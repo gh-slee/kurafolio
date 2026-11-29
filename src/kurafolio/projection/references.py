@@ -1,8 +1,7 @@
 """Read public valuation references without accessing portfolio data or files."""
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
-from decimal import Decimal, DecimalException
-from http.client import HTTPException
+from decimal import Decimal
 import json
 from threading import Lock
 from typing import Protocol
@@ -123,8 +122,8 @@ class LiveReferences(_SnapshotCache):
             return cached[0]
         try:
             result = provider(now)
-        except (OSError, HTTPException, ValueError, TypeError, KeyError, IndexError,
-                DecimalException, OverflowError):
+        except Exception:
+            # A provider failure leaves only its own reference unavailable.
             result = None
         self._sources[key] = (result, now + (window if result is not None else self._retry_window))
         return result

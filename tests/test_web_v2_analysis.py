@@ -1,8 +1,9 @@
 """Fixed acceptance oracles for the versioned V2 analysis contract."""
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr
 from dataclasses import replace
 from decimal import Decimal, localcontext
 import importlib.util
+from io import StringIO
 import json
 from pathlib import Path
 import re
@@ -288,8 +289,12 @@ class AnalysisDocumentTests(unittest.TestCase):
         self.assertEqual(document('crypto', 'CAD', activities=purchases())[0]['rows'][0]['account']['label'],
                          EXCHANGE.label)
         empty_label = CurrentEntities({EXCHANGE.id: replace(renamed, label='')}, {})
-        self.assertEqual(document('crypto', 'CAD', activities=mixed, entities=empty_label)[0]
-                         ['rows'][0]['account']['label'], '')
+        empty_doc, _ = document('crypto', 'CAD', activities=mixed, entities=empty_label)
+        self.assertEqual(empty_doc['rows'][0]['account']['label'], '')
+        for response in (doc, empty_doc):
+            for row in response['rows']:
+                with self.assertRaises(ValueError):
+                    UUID(row['account']['label'])
         with self.assertRaises(ProjectionUnavailable) as caught:
             document('crypto', 'CAD', activities=mixed)
         self.assertEqual(caught.exception.code, 'projection_reference_missing')
@@ -443,6 +448,22 @@ class AnalysisHttpTests(unittest.TestCase):
             self.assertEqual(response.headers['cache-control'], 'no-store, private')
         self.assertEqual(len(calls), 3)
         self.assertNotIn('admit', [call[0] for call in app.state.auth.calls])
+
+    def test_ac_03_no_reference_fetch_refused_outside_ingestion(self):
+        """AC-ANL-012A-03: the reference flag belongs only to the ingestion profile."""
+        from kurafolio.web_v2.__main__ import main
+
+        args = ['serve', '--identity-file', 'synthetic-identity', '--financial-file',
+                'synthetic-runtime', '--key-file', 'synthetic-key', '--origin',
+                'http://localhost', '--host', 'localhost', '--port', '8888',
+                '--no-reference-fetch']
+        for profile in ('identity', 'sources'):
+            with self.subTest(profile=profile), redirect_stderr(StringIO()) as stderr:
+                with self.assertRaises(SystemExit) as caught:
+                    main([*args, '--schema-profile', profile])
+                self.assertEqual(caught.exception.code, 2)
+                self.assertIn('--no-reference-fetch requires --schema-profile ingestion',
+                              stderr.getvalue())
 
     def test_ac_05_ingestion_only_openapi_matches_export(self):
         """AC-ANL-012A-05: analysis paths and their component schemas match the export."""

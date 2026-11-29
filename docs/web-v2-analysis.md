@@ -35,11 +35,13 @@ Amounts are decimal strings. An amount with a currency is an object containing
 currencies. Unsupported positions have an unavailable value.
 
 Each row lists its asset class, account (ID, label, category and role) and
-instrument (ID, kind, currency, ticker, MIC, symbol and network). The account
-label comes from the current mapping when available. Historical facts keep
-the versions they pinned. The row includes its quantity, whether it is
-BTC-equivalent, native and converted value, valuation basis and date, native
-and converted cost and unrealized gain, cost status, any CAD book cost,
+instrument (ID, kind, currency, ticker, MIC, symbol and network). Current
+mappings supply the account label and instrument metadata when available.
+The API checks that the instrument's identifying fields match its pinned
+versions. Historical facts keep the versions they pinned. The row includes
+its quantity, whether it is BTC-equivalent, the native and converted value,
+the valuation basis and date, native and converted cost and unrealized
+gain, cost status, any CAD book cost,
 assumption codes and gap codes. Source dates retain the stored time token.
 Security values are source-reported until MKT-009B adds stored quotes.
 
@@ -54,9 +56,11 @@ lists its economic group, kind, account, instrument, quantity, cost, source
 time and crypto fee flag. The rate uses eligible BTC-equivalent buys with
 known costs in a single currency and no duplicate economic group. The rate
 stays in that cost currency. With no eligible acquisitions, the quantity and
-amounts are null and the figure explains their absence. If purchases and
-reported sales leave a known zero, the quantity and converted value show
-zero. Broker cash is a separate line on Total.
+amounts are null and the figure explains their absence. A sale that cannot
+be counted because of its shape appears in `gaps` as
+`sale_shape_unsupported`, including when the crypto figure is empty. If
+purchases and reported sales leave a known zero, the quantity and converted
+value show zero. Broker cash is a separate line on Total.
 
 ## References and errors
 

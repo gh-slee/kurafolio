@@ -2,7 +2,7 @@
 id: ANL-012A
 title: Define the V2 analysis read contract for securities, crypto and total
 priority: P0
-status: in_progress
+status: done
 type: feature
 parent: ANL-012
 depends_on: [ANL-008, IMP-007E]
@@ -14,10 +14,10 @@ gate: owner
 gate_approval: "owner 2026-11-10, V2 MVP scope as written in this ticket"
 review: independent
 branch: ticket/anl-012a-define-the-v2-analysis-read-contract-for
-pr:
+pr: https://github.com/gh-slee/kurafolio/pull/127
 spec:
 spec_approved: sha256:53db5ddc3a935a30bdbdefb6bc5d90d43426429e417c2ebb3db32784d205d4ee
-updated: 2026-11-27
+updated: 2026-11-28
 ---
 
 # ANL-012A: Define the V2 analysis read contract for securities, crypto and total
@@ -825,11 +825,11 @@ Answered earlier: on 2026-11-10 the owner answered yes: the first version may va
 
 ## Handoff
 
-- State: The analysis contract is implemented in Parts A to E. The three authenticated read routes are available on the ingestion profile. The Build plan includes the G07 comparison amendment (#125).
-- Next step: Finish the local candidate image check and obtain publication approval for the branch. Request independent QA and architecture review before owner review.
-- Verify: The final focused Python run passed 69 tests, with 10 identity cases skipped in that run and passed separately on isolated PostgreSQL. The new analysis PostgreSQL tests passed both cases. The accepted reader passed four tests with one optional effects skip, and all ten import route tests passed. Frontend formatting, source check, build and 46 tests passed. Both generated schema files reproduced byte for byte. The publication guard admits the exact approved public document and generated fixture and still refuses neighboring paths.
-- Gotchas: The G07 comparison uses the literal's precision in tests only. The API retains the full calculated Decimal. There is no schema migration or analysis page.
-- Open questions: None.
+- State: Parts A to E are implemented. PR #127 is open as a draft. The independent QA and architecture reviewer approved `052d222` with no blocking code findings, subject to an isolated PostgreSQL run before owner review.
+- Next step: The builder recorded the isolated PostgreSQL evidence and prepared the review repairs. After approval to push the repair commit, request independent confirmation of the changes and check CI on the updated head before owner review.
+- Verify: The 27 focused tests passed after the reference failure and coverage changes. Both analysis PostgreSQL cases passed without skips, and four accepted reader cases passed with its existing optional effects case skipped. The analysis run covered tenant isolation, generation changes, metadata rename and re-point, and live OpenAPI using a synthetic database. This is developer-run evidence. Prior checks include the identity and import regression suites, 46 frontend tests and byte-identical generated contracts.
+- Gotchas: The G07 comparison applies to test literals only. The API retains the calculated Decimal. The publication allowlist names only the approved public document and generated fixture and still rejects neighboring paths. The shared test seed changes behavior only when requested by the analysis fixture.
+- Open questions: None. The approval on `052d222` does not cover this repair commit.
 
 ## Log
 
@@ -855,3 +855,5 @@ Answered earlier: on 2026-11-10 the owner answered yes: the first version may va
 - 2026-11-26 codex/gpt-6.2-sol: added the current entity resolver and passed its five pure tests alongside the 36 existing reference and calculator tests. Blocked at the G07 TWD cost oracle because per-row conversions under the required decimal context give 89600 plus 1E-115.
 - 2026-11-27 codex/gpt-6.2-sol: rebased onto #125 and resumed Part C with the revised oracle comparison rule.
 - 2026-11-27 codex/gpt-6.2-sol: implemented the scoped analysis documents, ingestion-only HTTP routes, reference flag, and generated contract. Fixed-oracle, scoped PostgreSQL, identity and frontend checks passed. Independent review and publication are pending.
+- 2026-11-28 codex/gpt-6.2-sol: addressed the findings in the [independent review](https://github.com/gh-slee/kurafolio/pull/127#issuecomment-7249167771). Recorded isolated PostgreSQL evidence, applied per-source retry backoff to provider failures, added coverage for metadata labels, tenant amounts and the CLI flag, and clarified the current-entity documentation.
+- 2026-11-28 codex/gpt-6.2-sol: Outcome: codex/gpt-6.2-sol implemented and Claude Code Opus 5.5 reviewed `052d222`. One repair round awaits confirmation. Build plan gaps for entity versions and oracle precision were resolved in #123 and #125.

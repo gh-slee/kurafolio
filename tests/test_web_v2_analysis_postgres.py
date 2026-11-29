@@ -102,6 +102,26 @@ class AnalysisPostgresTests(harness.ImportRoutesPostgresTests):
         self.assertEqual(result.status_code, 200, result.text)
         return result.json()
 
+    @staticmethod
+    def monetary_amounts(document):
+        fields = {'amount', 'value_converted', 'cost_converted', 'unrealized_gain_converted',
+                  'known_subtotal', 'complete_total'}
+        amounts = set()
+
+        def collect(value):
+            if isinstance(value, dict):
+                for key, item in value.items():
+                    if key in fields and item is not None:
+                        amounts.add(Decimal(item))
+                    else:
+                        collect(item)
+            elif isinstance(value, list):
+                for item in value:
+                    collect(item)
+
+        collect(document)
+        return amounts
+
     def test_ac_01_02_04_05_scoped_reads_generation_and_live_contract(self):
         """AC-ANL-012A-01 AC-ANL-012A-02 AC-ANL-012A-04 AC-ANL-012A-05."""
         database = self.app.state.auth.financial
@@ -123,6 +143,12 @@ class AnalysisPostgresTests(harness.ImportRoutesPostgresTests):
                          {value for (kind, _), value in self.alpha_entities.items() if kind == 'instrument'})
         self.assertEqual({row['instrument']['id'] for row in other['rows']},
                          {value for (kind, _), value in self.beta_entities.items() if kind == 'instrument'})
+        alpha_amounts = self.monetary_amounts(before)
+        beta_amounts = self.monetary_amounts(other)
+        self.assertTrue({Decimal('2200'), Decimal('1000')} <= alpha_amounts)
+        self.assertTrue({Decimal('466.2'), Decimal('333')} <= beta_amounts)
+        self.assertFalse({Decimal('2200'), Decimal('1000')} & beta_amounts)
+        self.assertFalse({Decimal('466.2'), Decimal('333')} & alpha_amounts)
         self.assertEqual(self.report(), before)
         client = self.clients['SyntheticAlpha']
         refused = client.get('/api/v2/analysis/total?currency=CAD&portfolio_id=' + self.beta.portfolio_id)

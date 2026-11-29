@@ -125,6 +125,24 @@ class ReferenceTests(unittest.TestCase):
         self.assertEqual([r.currency for r in reader.snapshot().fx], ['CAD', 'TWD'])
         self.assertEqual(sum(url.hostname == TWD for url, _ in self.calls), 2)
 
+    def test_ac_anl_012a_03_unexpected_provider_failure_obeys_retry_window(self):
+        reader = LiveReferences(fetch=self.fetch, clock=lambda: self.now, snapshot_seconds=10)
+        first = reader.snapshot()
+        self.assertIsNotNone(first.btc)
+        self.now += timedelta(seconds=11)
+        self.changes[BTC] = RuntimeError('synthetic provider failure')
+        failed = reader.snapshot()
+        self.assertIsNone(failed.btc)
+        self.assertEqual(failed.fx, first.fx)
+        self.assertEqual(failed.valuation_time, self.now)
+        del self.changes[BTC]
+        self.now += timedelta(seconds=11)
+        self.assertIsNone(reader.snapshot().btc)
+        self.assertEqual(Counter(url.hostname for url, _ in self.calls), {BTC: 2, CAD: 1, TWD: 1})
+        self.now += timedelta(seconds=50)
+        self.assertIsNotNone(reader.snapshot().btc)
+        self.assertEqual(Counter(url.hostname for url, _ in self.calls), {BTC: 3, CAD: 1, TWD: 1})
+
     def test_ac_anl_012a_03_old_snapshot_served_during_refresh(self):
         entered = Event()
         release = Event()
