@@ -743,28 +743,10 @@ here as the record. No question is open.
 
 ## Handoff
 
-- State: Not started. No code written. The Build plan is complete and records the
-  owner's answers of 2026-11-20. The build waits for IMP-007E, which supplies the
-  ingestion runtime profile. IMP-007E itself waits for the owner's Gate A on its
-  new gated text (pull request #87), so it cannot be built yet.
-- Next step: After IMP-007E has merged, run `git fetch origin` and
-  `python3 scripts/tickets.py spec APP-011I`. Then check the merged profile against
-  Build plan step 9 before writing Part A. Start with
-  `src/kurafolio/persistence/invite_status_schema.py` and its unit tests.
-- Verify: the commands under "Tests and expected values" in the Build plan.
-- Gotchas:
-  - `identity-api` is shared with IMP-007E and IMP-007U. Only one of them builds at
-    a time; `claim` refuses while another holds it. APP-011E shares
-    `migration-order` and `postgres-schema` with this ticket and is ordered after it
-    by `depends_on`; it would also hold `identity-api` only if the owner answers its
-    Decision 3 with (a).
-  - APP-011E's `0006_user_preferences` follows `0005` (owner, 2026-11-20). Do not
-    take `0006`.
-  - IMP-007S's draft AC-03 (pull request #87, not approved) refuses an inventory
-    other than `0004`. If IMP-007S merges first with that rule, activation refuses
-    a `0005` instance; Stop and ask covers it.
-  - ANL-008 may merge before this build. If it has, step 18 applies, and its
-    `tests/test_projection_positions.py` fails until `0005_invite_status` is added.
+- State: Part A (revision `0005_invite_status`, `invite_status_migration`, restore profiles, `migrate-invite-status`), Part B (ingestion runtime profile pinned to `0005`, `invite_status_v1` through `IdentityStore`/`Auth`, `POST /api/v2/auth/invitation-status`, registration page states, locale keys), docs, CI step and ANL-008's `SUPPORTED_REVISIONS` are written and committed on the ticket branch. DB-free unit and HTTP tests and the real-PostgreSQL tests of `tests/test_invite_status_postgres.py` pass locally.
+- Next step: independent review and the PR (see Log).
+- Verify: `PYTHONPATH=src python -m unittest discover -s tests -v`; `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src:tests python -m unittest tests.test_invite_status_postgres -v` (Docker, outside the Bash sandbox); `npm --prefix frontend test`; `npm --prefix frontend run check:source`; `KURAFOLIO_TEST_PYTHON=<venv python with requirements-web-test.lock> KURAFOLIO_E2E_PORT=56500 npm --prefix frontend run test:e2e -- tests/browser/v2-identity.spec.ts`.
+- Gotchas: Bash sandbox blocks loopback ports and Chromium; the PostgreSQL and browser suites ran through the Terminal panel. Backup tests need `backup` paths resolved (macOS temp dirs are symlinks). The runtime inventory must stay free of operator rights.
 - Open questions: none.
 
 ## Log

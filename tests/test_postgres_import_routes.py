@@ -62,6 +62,7 @@ class ImportRoutesPostgresTests(unittest.TestCase):
         from kurafolio.persistence.context import Database,execute
         from kurafolio.persistence.source_migration import migrate_sources
         from kurafolio.persistence.ingestion_migration import migrate_ingestion
+        from kurafolio.persistence.invite_status_migration import migrate_invite_status
         from kurafolio.web_v2.config import Settings
         from kurafolio.web_v2.api import create_app
         self.execute = execute
@@ -88,6 +89,9 @@ class ImportRoutesPostgresTests(unittest.TestCase):
             execute(conn,'UPDATE wl_identity.instance_auth_state SET bootstrap_closed=true,admin_user_id=:t WHERE id=1',t=self.tenant)
         migrate_ingestion(self.owner,self.fixture['runtime_role'],self.fixture['identity_role'],self.worker_role,
                           hashlib.sha256(self.key).hexdigest(),empty)
+        # The ingestion runtime profile pins 0005_invite_status (APP-011I).
+        migrate_invite_status(self.owner,self.fixture['runtime_role'],self.fixture['identity_role'],self.worker_role,
+                              hashlib.sha256(self.key).hexdigest(),empty)
         descriptor = replace(builtin_descriptors(package_distribution='synthetic-import-tests',package_version='1',
             artifact_sha256='a'*64,execution_image_digest='b'*64,entry_point_target='kurafolio.source_builtin:registrations')[0],
             plugin_id='synthetic.qa',provider_id='synthetic.qa',adapter_id='synthetic.qa.csv',
@@ -202,6 +206,7 @@ class ImportRoutesPostgresTests(unittest.TestCase):
         def inventory(database,*,gateway,**kwargs):
             self.assertTrue(gateway);return role_inventory(database,gateway=gateway,**kwargs)
         with patch('kurafolio.persistence.ingestion_migration.verify_inventory',side_effect=AssertionError()), \
+             patch('kurafolio.persistence.invite_status_migration.verify_inventory',side_effect=AssertionError()), \
              patch('kurafolio.persistence.migration._operator',side_effect=AssertionError()), \
              patch('kurafolio.persistence.source_migration.verify_inventory',side_effect=AssertionError()), \
              patch('kurafolio.web_v2.auth.role_inventory',side_effect=inventory):

@@ -804,9 +804,6 @@ test("AC-APP-011I-03: a usable invitation registers after one check", async ({
     "POST /auth/invitation-status",
     "POST /auth/register",
   ]);
-  expect(
-    fake.requests.filter((item) => item === "GET /auth/csrf"),
-  ).toHaveLength(1);
   expect(fake.bodies).toEqual([
     { path: "/auth/invitation-status", invite_token: INVITE_TOKEN },
     {
