@@ -154,6 +154,8 @@ class V2AdapterTests(unittest.TestCase):
         old = BullBitcoinOrders().normalize(buys, export_version=BULL_FORMAT, context=CONTEXT)
         new = self.batch(buys)
         self.assertEqual(old.records, new.records)
+        with_sales = [record for record in self.batch().records if record.type == "purchase"]
+        self.assertEqual(list(old.records), with_sales)
 
     def test_ac_01_coverage_membership_and_diagnostics_claim_no_wallet_or_cash_balance(self):
         """AC-PLG-105-01, AC-PLG-105-06: a sale is one more crypto row, nothing is inferred."""
