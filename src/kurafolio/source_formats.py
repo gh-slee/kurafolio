@@ -179,7 +179,9 @@ def parse_wealthsimple(raw):
         return _parse_wealthsimple(raw)
 
 
-def parse_bull(raw, source_account):
+def parse_bull(raw, source_account, *, allow_sales=False):
+    if type(allow_sales) is not bool:
+        raise TypeError("allow_sales must be a bool")
     reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")))
     fields = reader.fieldnames or []
     if len(fields) != len(set(fields)) or any(key not in fields for key in BULL_REQUIRED):
@@ -196,7 +198,8 @@ def parse_bull(raw, source_account):
                 "ORDER_STATUS", "PAYIN_STATUS", "PAYOUT_STATUS")):
             raise ValueError(f"Missing order ID or status at row {line}")
         order_type = row["ORDER_TYPE"]
-        if order_type not in ("Funding", "Buy Bitcoin"):
+        if order_type not in ("Funding", "Buy Bitcoin") and not (
+                allow_sales and order_type == "Sell Bitcoin"):
             raise ValueError(f"Unsupported Bull order type at row {line}: {order_type}")
         order = {
             "order_key": _order_key(source_account, row["ORDER_ID"]),
@@ -217,26 +220,39 @@ def parse_bull(raw, source_account):
             "index_rate_amount": _number(row.get("INDEX_RATE_AMOUNT", ""), optional=True),
             "index_rate_currency": row.get("INDEX_RATE_CURRENCY", ""),
         }
-        if order["payin_currency"] != "CAD":
-            raise ValueError("Only CAD-funded Bull orders are supported")
-        if order_type == "Funding":
+        if order_type == "Sell Bitcoin":
+            asset = order["payin_currency"]
+            if asset not in NETWORKS or order["payin_method"] != METHODS[asset]:
+                raise ValueError("Unsupported Bitcoin sale currency/network combination")
             if order["payout_currency"] != "CAD" or order["payout_method"] != "CAD Balance":
-                raise ValueError("Funding must credit the CAD balance")
-            if Decimal(order["payin_amount"]) != Decimal(order["payout_amount"]):
-                raise ValueError("Funding payin and payout differ; fee treatment requires explicit support")
-            order["network"] = None
-        else:
-            asset = order["payout_currency"]
-            if asset not in NETWORKS or order["payout_method"] != METHODS[asset]:
-                raise ValueError("Unsupported Bitcoin payout currency/network combination")
-            if order["payin_method"] != "CAD Balance":
-                raise ValueError("Buy Bitcoin must debit the CAD balance")
+                raise ValueError("Sell Bitcoin must credit the CAD balance")
             order["network"] = NETWORKS[asset]
             with localcontext() as context:
                 context.prec = 80
-                quantity = Decimal(order["payout_amount"])
+                quantity = Decimal(order["payin_amount"])
                 if quantity != quantity.quantize(Decimal("0.00000001")):
                     raise ValueError("BTC/LBTC quantities cannot exceed eight decimal places")
+        else:
+            if order["payin_currency"] != "CAD":
+                raise ValueError("Only CAD-funded Bull orders are supported")
+            if order_type == "Funding":
+                if order["payout_currency"] != "CAD" or order["payout_method"] != "CAD Balance":
+                    raise ValueError("Funding must credit the CAD balance")
+                if Decimal(order["payin_amount"]) != Decimal(order["payout_amount"]):
+                    raise ValueError("Funding payin and payout differ; fee treatment requires explicit support")
+                order["network"] = None
+            else:
+                asset = order["payout_currency"]
+                if asset not in NETWORKS or order["payout_method"] != METHODS[asset]:
+                    raise ValueError("Unsupported Bitcoin payout currency/network combination")
+                if order["payin_method"] != "CAD Balance":
+                    raise ValueError("Buy Bitcoin must debit the CAD balance")
+                order["network"] = NETWORKS[asset]
+                with localcontext() as context:
+                    context.prec = 80
+                    quantity = Decimal(order["payout_amount"])
+                    if quantity != quantity.quantize(Decimal("0.00000001")):
+                        raise ValueError("BTC/LBTC quantities cannot exceed eight decimal places")
         if _complete(order):
             if order["completed_at"] is None:
                 raise ValueError("Completed orders require a completion timestamp")
