@@ -45,7 +45,8 @@ IMPORT_DYNAMIC = (
     (re.compile(r'/api/v2/import-previews/[^/]+\Z'), ('GET',)),
     (re.compile(r'/api/v2/import-previews/[^/]+/confirm\Z'), ('POST',)),
     (re.compile(r'/api/v2/import-receipts/[^/]+\Z'), ('GET',)))
-ANONYMOUS = {'/api/v2/auth/login','/api/v2/auth/register','/api/v2/auth/setup'}
+INVITATION_STATUS = '/api/v2/auth/invitation-status'
+ANONYMOUS = {'/api/v2/auth/login','/api/v2/auth/register','/api/v2/auth/setup',INVITATION_STATUS}
 # Anonymous GET-only browser bundle paths; they never reach identity or finance code.
 FRONTEND_PAGES = ('/','/login','/setup','/register')
 FRONTEND = re.compile(r'(?:/|/login|/setup|/register|/app|/app/.*|/assets/[^/]+)\Z')
@@ -201,6 +202,8 @@ class Boundary:
             if methods is None:
                 methods = next((m for pattern,m in IMPORT_DYNAMIC if pattern.fullmatch(path)), None)
             import_request = methods is not None
+        if methods is None and path==INVITATION_STATUS and getattr(self.settings,'schema_profile','identity') == 'ingestion':
+            methods = ('POST',)
         if methods is None:
             raise RequestError('not_found',404)
         if method not in methods:
@@ -374,6 +377,11 @@ def create_app(settings, *, frontend_root=None):
         value=auth.provision(request.state.token,body,request.state.peer)
         set_cookie(response,settings)
         return value
+
+    if getattr(settings,'schema_profile','identity') == 'ingestion':
+        @app.post(INVITATION_STATUS,response_model=s.InvitationStatus,responses=errors)
+        def invitation_status(body:s.InvitationStatusRequest,request:Request):
+            return auth.invite_status(body,request.state.peer)
 
     @app.post('/api/v2/auth/login',response_model=s.LoggedIn,responses=errors)
     def login(body:s.Login,request:Request,response:Response):

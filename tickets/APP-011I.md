@@ -2,7 +2,7 @@
 id: APP-011I
 title: Tell an invitee whether their invitation is still usable
 priority: P0
-status: ready
+status: in_progress
 type: feature
 parent: APP-011
 depends_on: [APP-011B, AUTH-101, IMP-007D, IMP-007E]
@@ -17,7 +17,7 @@ branch: ticket/wl-p0-011i-tell-an-invitee-whether-their-invitation
 pr: 
 spec: docs/specs/v2-drafts/WL-P0-011.md
 spec_approved: sha256:4b2a286b772f4c5edbdde50b081fafbaa69205f535dda1002a55419cc2fa13af
-updated: 2026-11-21
+updated: 2026-11-29
 ---
 
 # APP-011I: Tell an invitee whether their invitation is still usable
@@ -692,7 +692,7 @@ tests.test_projection_positions -v`; `npm --prefix frontend test`,
 - [x] Owner answers Decision 1 and confirms the change to `depends_on` in the Log
   (2026-11-20).
 - [x] Recheck the Build plan against `main` at `4c87113` and IMP-007E's Part A.
-- [ ] Wait for IMP-007E to merge.
+- [x] Wait for IMP-007E to merge.
 - [ ] Part A: revision `0005_invite_status`, operator command, backup and restore, with
   unit and PostgreSQL tests.
 - [ ] Part B: ingestion runtime profile at `0005`, route, registration page states,
@@ -782,3 +782,4 @@ here as the record. No question is open.
 - 2026-11-21 claude-code/opus-5.5: raised `priority` from P1 to P0. Asked how APP-011E's revision 0006 should follow this ticket's 0005, the owner chose on 2026-11-20 "Raise APP-011I to P0 (Recommended)": "keep 0005 invite status, 0006 preferences; APP-011E depends on APP-011I and the profile ticket (IMP-007E)." `gate_approval` and the gated Requirements still record the 2026-11-12 choice of P1 as history; neither was edited.
 - 2026-11-21 claude-code/opus-5.5: updated the plan in plan pull request https://github.com/gh-slee/kurafolio/pull/82. Rechecked against `main` at `4c87113` and against IMP-007E's Part A in pull request #87; step 9 now names IMP-007E's interfaces (the `"ingestion"` literal in `Database.__init__` and its unit test, `Auth.ready()`'s `verify_inventory` call, `role_inventory`, the test environment builders and the `/readyz` cases). Added step 18 (ANL-008's `SUPPORTED_REVISIONS`) and step 19 (a CI step for the new PostgreSQL test file), recorded Decision 1 as answered, and rewrote Handoff. Goal, Requirements and Acceptance criteria unchanged.
 - 2026-11-21 claude-code/opus-5.5: revised the readiness check in the Build plan for IMP-007W in plan pull request https://github.com/gh-slee/kurafolio/pull/93 (filed from IMP-007E Decisions needed item 7, owner answer "New prerequisite ticket"). The operator `verify_inventory` needs database CREATE, which no application role has from `0004` on, so step 4 adds `invite_status_migration.verify_runtime_inventory` on IMP-007W's `_runtime_owner` and `owner` keyword, step 9's `Auth.ready()` calls it, and a test row covers it. Gated sections and `depends_on` unchanged; IMP-007E now depends on IMP-007W.
+- 2026-11-29 claude-code/sonnet-5.5: took over the orphaned claim (claude-code/sonnet-5.5, 2026-11-29T16:06Z, isolation_id wl-app-011i-29fb, port_base 56500, from a failed `claim --worktree` whose worktree was never created). The owner approved in conversation: asked "May I use [--owner-approved] to take over that orphaned claim (keeps isolation_id wl-app-011i-29fb and port 56500) and continue the build?", they answered "Yes, take over (Recommended)". Build plan step 9 checked against merged code (IMP-007E and IMP-007W are done): all listed interfaces exist. Spec hash matches the approved one. Status in_progress.

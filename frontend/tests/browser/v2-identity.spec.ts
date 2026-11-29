@@ -30,6 +30,8 @@ const member: Account = {
   role: "member",
 };
 
+type InviteStatus = "usable" | "expired" | "revoked" | "consumed";
+
 type Fake = {
   signedIn: Account | null;
   requests: string[];
@@ -37,6 +39,9 @@ type Fake = {
   invitations: Invitation[];
   setupCode?: string;
   registerCode?: string;
+  // The answer to POST /auth/invitation-status. Unset means the server has no
+  // such route (the identity and sources profiles), which answers 404.
+  inviteStatus?: InviteStatus | { status: number; code: string };
   issueFailure?: "lost";
   // Simulates another tab replacing the session cookie.
   rejectCsrfFor?: string;
@@ -65,6 +70,14 @@ async function mockV2(page: Page, fake: Fake) {
     const url = new URL(request.url());
     const path = url.pathname.replace("/api/v2", "");
     fake.requests.push(`${request.method()} ${path}${url.search}`);
+    // An unknown path is answered before the origin and CSRF checks and the
+    // body is never recorded.
+    if (
+      request.method() === "POST" &&
+      path === "/auth/invitation-status" &&
+      fake.inviteStatus === undefined
+    )
+      return error(route, 404, "not_found");
     if (request.method() === "POST") {
       if (request.headers()["x-csrf-token"] !== CSRF)
         return error(route, 403, "csrf_rejected");
@@ -113,6 +126,12 @@ async function mockV2(page: Page, fake: Fake) {
               fake.setupCode,
             )
           : route.fulfill({ status: 201, json: { initialized: true } });
+      case "POST /auth/invitation-status": {
+        const answer = fake.inviteStatus;
+        return typeof answer === "object"
+          ? error(route, answer.status, answer.code)
+          : route.fulfill({ json: { status: answer } });
+      }
       case "POST /auth/register":
         return fake.registerCode
           ? error(
@@ -366,6 +385,10 @@ test("registration handles missing, rejected and accepted invitations", async ({
   const rejected = newFake({ registerCode: "registration_rejected" });
   await mockV2(page, rejected);
   await page.goto(`/register?token=${INVITE_TOKEN}`);
+  // AC-APP-011I-02: the check answers 404, so the form shows at once and
+  // nothing is reported before submit.
+  await expect(page.getByLabel("Confirm password")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
   await page.getByLabel("Username").fill("example member");
   await page.getByLabel("Password", { exact: true }).fill(EXAMPLE_PASSWORD);
   await page.getByLabel("Confirm password").fill(EXAMPLE_PASSWORD);
@@ -696,4 +719,202 @@ test("a setup link opened while signed in asks to sign out first", async ({
     "Your account is ready. Sign in to continue.",
   );
   expect(fake.bodies.at(-1)).toMatchObject({ invite_token: INVITE_TOKEN });
+});
+
+const INACTIVE: [InviteStatus, string][] = [
+  [
+    "expired",
+    "This invitation has expired. Ask the person who invited you for a new one.",
+  ],
+  [
+    "revoked",
+    "This invitation was revoked. Ask the person who invited you for a new one.",
+  ],
+  [
+    "consumed",
+    "This invitation was already used to create an account. Sign in with that account.",
+  ],
+];
+
+async function fillRegistration(page: Page, username: string) {
+  await page.getByLabel("Username").fill(username);
+  await page.getByLabel("Password", { exact: true }).fill(EXAMPLE_PASSWORD);
+  await page.getByLabel("Confirm password").fill(EXAMPLE_PASSWORD);
+  await page.getByRole("button", { name: "Create account" }).click();
+}
+
+test("AC-APP-011I-01: an inactive invitation shows its own message and no form", async ({
+  page,
+}) => {
+  for (const [status, message] of INACTIVE) {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    const fake = newFake({ inviteStatus: status });
+    await mockV2(page, fake);
+    await page.goto(`/register?token=${INVITE_TOKEN}`);
+    await expect(page.getByRole("alert")).toHaveText(message);
+    await expect(page.getByRole("textbox")).toHaveCount(0);
+    await expect(
+      page.getByRole("link", { name: "Go to sign-in" }),
+    ).toBeVisible();
+    await expect(page.locator("body")).not.toContainText(
+      "registration_rejected",
+    );
+    await expectAccessible(page);
+    expect(fake.requests.filter((item) => item.includes("register"))).toEqual(
+      [],
+    );
+  }
+});
+
+test("AC-APP-011I-03: a taken username is reported on the username field", async ({
+  page,
+}) => {
+  const fake = newFake({
+    inviteStatus: "usable",
+    registerCode: "registration_rejected",
+  });
+  await mockV2(page, fake);
+  await page.goto(`/register?token=${INVITE_TOKEN}`);
+  await expect(page.getByLabel("Confirm password")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await fillRegistration(page, "example-admin");
+  const username = page.getByLabel("Username");
+  await expect(username).toHaveAccessibleDescription(
+    /This username is not available\. Choose a different one\./,
+  );
+  await expect(username).toHaveAttribute("aria-invalid", "true");
+  await expect(username).toBeFocused();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByLabel("Confirm password")).toBeVisible();
+  await expectAccessible(page);
+});
+
+test("AC-APP-011I-03: a usable invitation registers after one check", async ({
+  page,
+}) => {
+  const fake = newFake({ inviteStatus: "usable" });
+  await mockV2(page, fake);
+  await page.goto(`/register?token=${INVITE_TOKEN}`);
+  await expect(page).toHaveURL(/\/register$/);
+  await fillRegistration(page, "example-member");
+  await expect(page.getByRole("status")).toHaveText(
+    "Your account is ready. Sign in to continue.",
+  );
+  expect(fake.requests.filter((item) => item.startsWith("POST"))).toEqual([
+    "POST /auth/invitation-status",
+    "POST /auth/register",
+  ]);
+  expect(
+    fake.requests.filter((item) => item === "GET /auth/csrf"),
+  ).toHaveLength(1);
+  expect(fake.bodies).toEqual([
+    { path: "/auth/invitation-status", invite_token: INVITE_TOKEN },
+    {
+      path: "/auth/register",
+      invite_token: INVITE_TOKEN,
+      username: "example-member",
+      password: EXAMPLE_PASSWORD,
+    },
+  ]);
+});
+
+test("AC-APP-011I-04: a failed check explains itself, and one retry reaches the form", async ({
+  page,
+}) => {
+  await mockV2(
+    page,
+    newFake({ inviteStatus: { status: 400, code: "registration_rejected" } }),
+  );
+  await page.goto(`/register?token=${INVITE_TOKEN}`);
+  await expect(
+    page.getByText("This invitation link is incomplete"),
+  ).toBeVisible();
+  await expect(page.getByRole("textbox")).toHaveCount(0);
+  await expect(page.locator("body")).not.toContainText("registration_rejected");
+
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  await mockV2(
+    page,
+    newFake({ inviteStatus: { status: 409, code: "setup_required" } }),
+  );
+  await page.goto(`/register?token=${INVITE_TOKEN}`);
+  await expect(page.getByRole("alert")).toContainText(
+    "This server is not set up yet.",
+  );
+  await expect(page.getByRole("textbox")).toHaveCount(0);
+
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  const limited = newFake({
+    inviteStatus: { status: 429, code: "rate_limited" },
+  });
+  await mockV2(page, limited);
+  await page.goto(`/register?token=${INVITE_TOKEN}`);
+  await expect(page.getByRole("alert")).toHaveText(
+    "Too many attempts. Wait 15 minutes, then try again.",
+  );
+  await expect(page.getByRole("textbox")).toHaveCount(0);
+  await expectAccessible(page);
+  limited.inviteStatus = "usable";
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByLabel("Confirm password")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(
+    limited.requests.filter((item) => item === "POST /auth/invitation-status"),
+  ).toHaveLength(2);
+});
+
+test("AC-APP-011I-04: the page checks once and keeps the token out of URLs and storage", async ({
+  page,
+}) => {
+  const fake = newFake({ inviteStatus: "usable" });
+  await mockV2(page, fake);
+  await page.goto(`/register?token=${INVITE_TOKEN}`);
+  await expect(page.getByLabel("Confirm password")).toBeVisible();
+  await page.waitForTimeout(250);
+  expect(
+    fake.requests.filter((item) => item === "POST /auth/invitation-status"),
+  ).toHaveLength(1);
+  expect(fake.requests.join("\n")).not.toContain(INVITE_TOKEN);
+  expect(await storedText(page)).not.toContain(INVITE_TOKEN);
+  expect(fake.bodies).toEqual([
+    { path: "/auth/invitation-status", invite_token: INVITE_TOKEN },
+  ]);
+});
+
+test("AC-APP-011I-01: inactive invitation messages work in every locale, in dark mode and at phone width", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  const fake = newFake();
+  await mockV2(page, fake);
+  const messages: Record<string, string[]> = {
+    "zh-TW": [
+      "這個邀請已過期。請向邀請你的人索取新的邀請。",
+      "這個邀請已被撤銷。請向邀請你的人索取新的邀請。",
+      "這個邀請已被用來建立帳號。請使用該帳號登入。",
+    ],
+    "zh-CN": [
+      "这个邀请已过期。请向邀请你的人索取新的邀请。",
+      "这个邀请已被撤销。请向邀请你的人索取新的邀请。",
+      "这个邀请已被用来创建账号。请使用该账号登录。",
+    ],
+    "en-CA": INACTIVE.map(([, message]) => message),
+  };
+  for (const [locale, texts] of Object.entries(messages)) {
+    await page.goto("/login");
+    await page.getByRole("combobox").selectOption(locale);
+    await expect(page.locator("html")).toHaveAttribute("lang", locale);
+    for (const [index, [status]] of INACTIVE.entries()) {
+      fake.inviteStatus = status;
+      await page.goto(`/register?token=${INVITE_TOKEN}`);
+      await expect(page.getByRole("alert")).toHaveText(texts[index]);
+      await expect(page.getByRole("textbox")).toHaveCount(0);
+      await expect(page.locator("body")).not.toContainText(
+        "registration_rejected",
+      );
+      await expectAccessible(page);
+    }
+  }
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
 });

@@ -8,6 +8,7 @@ export type Me = {
   user: { id: string; username: string; role: Role };
   portfolio: { id: string };
 };
+export type InvitationStatus = "usable" | "expired" | "revoked" | "consumed";
 export type InvitationState = "issued" | "expired" | "revoked" | "consumed";
 export type Invitation = {
   id: string;
@@ -43,6 +44,7 @@ const anonymous = new Set([
   "/auth/login",
   "/auth/setup",
   "/auth/register",
+  "/auth/invitation-status",
 ]);
 // The server clears the session cookie after these succeed, which also
 // invalidates the CSRF token bound to it.
