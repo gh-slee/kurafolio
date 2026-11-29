@@ -213,6 +213,21 @@ class AnalysisDocumentTests(unittest.TestCase):
         self.assertEqual(doc['crypto']['btc_equivalent_quantity'], '0.000')
         self.assertTrue(doc['crypto']['sales_counted'])
 
+    def test_ac_03_unsupported_sale_remains_a_gap_when_crypto_is_empty(self):
+        """AC-ANL-012A-03: an uncountable sale does not imply a zero holding."""
+        sale = purchase(12, '0.030', kind='SELL', legs=())
+        doc, _ = document('crypto', 'CAD', activities=(sale,))
+        self.unavailable(doc['value'], 'no_eligible_acquisitions')
+        self.assertEqual(doc['crypto']['state'], 'no_eligible_acquisitions')
+        self.assertIsNone(doc['crypto']['btc_equivalent_quantity'])
+        self.assertFalse(doc['crypto']['sales_counted'])
+        self.assertEqual(doc['rows'], [])
+        self.assertEqual(doc['gaps'], [{
+            'code': 'sale_shape_unsupported',
+            'account_id': EXCHANGE.id,
+            'instrument_id': None,
+        }])
+
     def test_ac_03_missing_value_keeps_only_known_subtotal(self):
         """AC-ANL-012A-03: G09 leaves one unknown row and no complete total."""
         holdings = securities(missing_value=True)
