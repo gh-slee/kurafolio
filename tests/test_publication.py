@@ -90,6 +90,16 @@ class PublicationPolicyTests(unittest.TestCase):
             'tests/fixtures/source_capabilities/extra.py','tests/fixtures/source_capabilities/image.tar'):
             self.assertFalse(guard.path_allowed(path),path)
 
+    def test_exact_bull_sales_fixtures_do_not_allow_private_neighbors(self):
+        for name in ('orders-with-sales.csv', 'orders-sale-lifecycle.csv', 'README.md'):
+            path = 'tests/fixtures/bull_sales/' + name
+            self.assertTrue(guard.path_allowed(path), path)
+            self.assertTrue(guard.content_issues(b'PRIVATE_' + b'FINANCIAL_FIXTURE', path))
+        for path in ('tests/fixtures/bull_sales/private.csv', 'tests/fixtures/bull_sales/orders.csv',
+                     'tests/fixtures/bull_sales/AGENTS.override.md', 'tests/fixtures/bull_sales/extra.json',
+                     'tests/fixtures/bull_sales/nested/orders-with-sales.csv'):
+            self.assertFalse(guard.path_allowed(path), path)
+
     def test_private_and_unknown_paths(self):
         for path in ('data/raw/export.csv', 'reports/report.md', 'backups/history.db',
                      'config/publish.local.toml', 'docs/session-handoff.md', 'private/readme.md',

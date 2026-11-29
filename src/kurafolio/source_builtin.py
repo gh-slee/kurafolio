@@ -17,6 +17,7 @@ from .source_registry import AdapterRegistration, ProviderInfo
 
 WS_FORMAT = "wealthsimple-holdings-footer-v1"
 BULL_FORMAT = "bullbitcoin-orders-utc-v1"
+BULL_FORMAT_V2 = "bullbitcoin-orders-utc-v2"
 
 
 def _number(value):
@@ -146,16 +147,17 @@ def _rate(order, prefix):
 
 class BullBitcoinOrders:
     info = AdapterInfo("bullbitcoin", "bullbitcoin.orders", "0.1.0", (BULL_FORMAT,), ("cash_flows", "crypto_transactions"), api_version=2)
+    ALLOW_SALES = False
 
     def detect(self, raw):
-        return _detect(raw, BULL_REQUIRED, BULL_FORMAT)
+        return _detect(raw, BULL_REQUIRED, self.info.export_versions[0])
 
     def normalize(self, raw, *, export_version, context):
         _context(self.info, export_version, context, raw)
         alias = context.account_alias
         if alias is None or alias != alias.strip() or not 0 < len(alias) <= 160:
             raise ValueError("Bull orders require an explicit stable source account alias")
-        _, orders, row_count, duplicates, semantic = parse_bull(raw, alias)
+        _, orders, row_count, duplicates, semantic = parse_bull(raw, alias, allow_sales=self.ALLOW_SALES)
         orders = sorted(orders, key=lambda item: item["order_key"])
         crypto = AccountKey(self.info.provider_id, alias)
         funding = AccountKey(self.info.provider_id, alias + ":cad")
@@ -172,17 +174,28 @@ class BullBitcoinOrders:
             cad = AssetKey("cash", "CAD", "CAD")
             payout = (cad if order["payout_currency"] == "CAD" else
                 AssetKey("crypto", order["payout_currency"], "CAD", network=order["network"]))
+            if order["order_type"] == "Sell Bitcoin":
+                sold = AssetKey("crypto", order["payin_currency"], "CAD", network=order["network"])
+                payin = v2.AssetAmount(sold, Decimal(order["payin_amount"]), order["payin_method"])
+                payout_amount = v2.AssetAmount(cad, Decimal(order["payout_amount"]), order["payout_method"])
+            else:
+                payin = v2.AssetAmount(cad, Decimal(order["payin_amount"]), order["payin_method"])
+                payout_amount = v2.AssetAmount(payout, Decimal(order["payout_amount"]), order["payout_method"])
             lifecycle = v2.Lifecycle(_at(order["created_at"]), _at(order["completed_at"]), _at(order["sent_at"]),
                 order["order_type"], order["order_subtype"], order["order_status"], order["payin_status"], order["payout_status"],
-                v2.AssetAmount(cad, Decimal(order["payin_amount"]), order["payin_method"]),
-                v2.AssetAmount(payout, Decimal(order["payout_amount"]), order["payout_method"]),
-                _rate(order, "exchange_rate"), _rate(order, "index_rate"))
+                payin, payout_amount, _rate(order, "exchange_rate"), _rate(order, "index_rate"))
             audit = tuple((name, str(value) if value is not None else "") for name, value in sorted(order.items()))
             revision = _digest(order)
             if order["order_type"] == "Funding":
                 key = _key(context, funding, "cash_flows", order["order_key"], revision)
                 records.append(v2.CashFlow(key, occurred, "deposit", "in", Money(Decimal(order["payout_amount"]), "CAD"),
                     status, "unclassified", lifecycle=lifecycle, revision_reason=_reason(key), source_fields=audit))
+            elif order["order_type"] == "Sell Bitcoin":
+                key = _key(context, crypto, "crypto_transactions", order["order_key"], revision)
+                records.append(v2.CryptoTransaction(key, occurred, "sale", status,
+                    (CryptoLeg(crypto, sold, Decimal(order["payin_amount"]).copy_negate()),
+                     CryptoLeg(funding, cad, Decimal(order["payout_amount"]))), None, None, None,
+                    lifecycle, revision_reason=_reason(key), source_fields=audit))
             else:
                 key = _key(context, crypto, "crypto_transactions", order["order_key"], revision)
                 amount = Money(Decimal(order["payin_amount"]), "CAD")
@@ -213,7 +226,19 @@ class BullBitcoinOrders:
         return batch
 
 
+class BullBitcoinOrdersV2(BullBitcoinOrders):
+    """V2 import path only: reads Sell Bitcoin orders as canonical sales."""
+    info = AdapterInfo("bullbitcoin", "bullbitcoin.orders", "0.1.0", (BULL_FORMAT_V2,), ("cash_flows", "crypto_transactions"), api_version=2)
+    ALLOW_SALES = True
+
+
 def registrations():
     """Explicit trusted built-ins; registry defaults and v1 plans stay unchanged."""
     return (AdapterRegistration(ProviderInfo("wealthsimple", "Wealthsimple"), WealthsimpleHoldings()),
             AdapterRegistration(ProviderInfo("bullbitcoin", "Bull Bitcoin"), BullBitcoinOrders()))
+
+
+def import_registrations():
+    """Built-ins the V2 import catalog installs; registrations() stays the shipped set."""
+    return (AdapterRegistration(ProviderInfo("wealthsimple", "Wealthsimple"), WealthsimpleHoldings()),
+            AdapterRegistration(ProviderInfo("bullbitcoin", "Bull Bitcoin"), BullBitcoinOrdersV2()))

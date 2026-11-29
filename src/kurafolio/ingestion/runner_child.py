@@ -17,7 +17,7 @@ from kurafolio.ingestion.codec import decode, sha256, validate
 from kurafolio.ingestion.contracts import MAX_MINIMAL, IngestionError
 from kurafolio.ingestion.runner_client import pack_result, unpack_input
 from kurafolio import source_v2
-from kurafolio.source_builtin import registrations
+from kurafolio.source_builtin import import_registrations, registrations
 
 MAX_FRAME = 4 + 16 * 1024 + 1024 * 1024 + 10 * 1024 * 1024
 
@@ -29,7 +29,8 @@ def run(frame):
     if context['payload_kind'] != 'parser_v2':
         raise IngestionError('import_evidence_unsupported')
     binding = source.decode(source_v2.ParseContext, context['parser_context'])
-    adapter = _fixed_adapter(registrations(), metadata['format_version'])
+    adapter = _fixed_adapter(registrations() + import_registrations(),
+                             metadata['format_version'])
     batch = adapter.normalize(raw, export_version=metadata['format_version'],
                               context=binding)
     payload = source_v2.canonical_json(batch).encode()
@@ -49,11 +50,13 @@ def run(frame):
 
 def _fixed_adapter(registrations, format_version):
     """Select the one reviewed registration that declares this format."""
-    matches = [registered.adapter for registered in registrations
-               if format_version in registered.adapter.info.export_versions]
+    matches = {}
+    for registered in registrations:
+        if format_version in registered.adapter.info.export_versions:
+            matches.setdefault(registered.adapter.info, registered.adapter)
     if len(matches) != 1:
         raise IngestionError('import_evidence_unsupported')
-    return matches[0]
+    return next(iter(matches.values()))
 
 
 def main():
