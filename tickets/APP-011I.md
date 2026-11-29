@@ -693,12 +693,12 @@ tests.test_projection_positions -v`; `npm --prefix frontend test`,
   (2026-11-20).
 - [x] Recheck the Build plan against `main` at `4c87113` and IMP-007E's Part A.
 - [x] Wait for IMP-007E to merge.
-- [ ] Part A: revision `0005_invite_status`, operator command, backup and restore, with
+- [x] Part A: revision `0005_invite_status`, operator command, backup and restore, with
   unit and PostgreSQL tests.
-- [ ] Part B: ingestion runtime profile at `0005`, route, registration page states,
+- [x] Part B: ingestion runtime profile at `0005`, route, registration page states,
   locale keys, HTTP and browser tests.
-- [ ] Docs: web-v2-identity.md, web-v2-imports.md, web-frontend.md, capability-status.md.
-- [ ] ANL-008's `SUPPORTED_REVISIONS` if it has merged; CI step for
+- [x] Docs: web-v2-identity.md, web-v2-imports.md, web-frontend.md, capability-status.md.
+- [x] ANL-008's `SUPPORTED_REVISIONS` if it has merged; CI step for
   `test_invite_status_postgres.py`.
 
 ## Decisions needed
