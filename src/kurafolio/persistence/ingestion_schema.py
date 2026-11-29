@@ -4272,6 +4272,7 @@ REVOKE ALL ON FUNCTION wl_ingestion.prepare_preview_v1(uuid,text,jsonb,bytea) FR
 # The normalize job ID of a held attempt: its member's database-built context.
 _ATTEMPT_JOB_SQL = "pg_catalog.convert_from(m.context_bytes,'UTF8')::jsonb->>'job_id'"
 
+
 def _NATIVE_REFUSAL_SQL(lease: str, member: str) -> str:
     # SQL built the context. No worker may launch this kind while this rule exists.
     return f"""({lease}.work_kind='normalize' AND {lease}.state='finished' AND
