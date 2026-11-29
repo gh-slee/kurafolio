@@ -19,6 +19,8 @@
 *.log
 *.bak
 *.csv
+!tests/fixtures/bull_sales/orders-with-sales.csv
+!tests/fixtures/bull_sales/orders-sale-lifecycle.csv
 *.ods
 *.pdf
 *.xlsx

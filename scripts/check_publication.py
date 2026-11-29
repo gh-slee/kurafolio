@@ -198,6 +198,7 @@ def path_allowed(path: str) -> bool:
                 or parts[1:3] == ('fixtures', 'postgres_foundation') and p.name in {'golden.json','oracles.json'}
                 or parts[1:3] == ('fixtures', 'identity_v2') and p.name == 'oracle.json'
                 or parts[1:3] == ('fixtures', 'ingestion') and p.name in {'README.md', 'oracle.json', 'discovery_child.py'}
+                or parts[1:3] == ('fixtures', 'bull_sales') and p.name in {'orders-with-sales.csv', 'orders-sale-lifecycle.csv', 'README.md'}
                 or parts[1:3] == ('fixtures', 'source_capabilities') and p.name in {'catalog.json','oracle.json','Dockerfile','worker.py','fake_api.py','README.md'})
     if parts[0] == 'examples':
         if path in {'examples/parser-plugin/pyproject.toml', 'examples/parser-plugin/README.md', 'examples/parser-plugin/LICENSE',
