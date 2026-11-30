@@ -663,3 +663,9 @@ and report-only retry. The independent v2 synthetic plugin proves actual reports
 without adding a provider branch. Normal automatic CLI/Web routing, optional-total
 integration and source-aware browser/export projections remain C3C2; the ordinary
 canonical report gate is retained.
+
+## Bull Bitcoin sell orders on the V2 import path
+
+V2 imports read `Sell Bitcoin` orders that are paid in from `Bitcoin On-Chain` (BTC) or `Liquid Network` (LBTC) and credit the CAD balance. Each one becomes a canonical `SELL` activity: the sold coin is a negative `PAYMENT` leg on the crypto account, the CAD proceeds are a positive `OTHER` leg on the CAD balance account, and there is no acquisition cost. Pending and cancelled sells keep their status. Any other sell shape (another asset or network, a pay-in method that does not match its asset, a payout that is not CAD to the CAD balance, more than eight decimal places, or a zero amount on a completed sell) is refused with a fixed message, not skipped.
+
+The shipped SQLite importer and the shipped source pipeline still refuse a file with a sell row. The V2 catalog selects the reading through `source_builtin.import_registrations()`, `compatibility_v1.import_descriptors(...)` and the export version `bullbitcoin-orders-utc-v2`; the adapter keeps the ID `bullbitcoin.orders` and the package version. An operator installs either the v1 or the v2 Bull descriptor, never both. The artifact manifest must list the `kurafolio.source_builtin:import_registrations` entry point for the v2 descriptor, and switching descriptors makes older unaccepted previews stale. Wallet balances, cost basis and realized gains are still not computed.

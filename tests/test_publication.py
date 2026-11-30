@@ -90,6 +90,16 @@ class PublicationPolicyTests(unittest.TestCase):
             'tests/fixtures/source_capabilities/extra.py','tests/fixtures/source_capabilities/image.tar'):
             self.assertFalse(guard.path_allowed(path),path)
 
+    def test_exact_bull_sales_fixtures_do_not_allow_private_neighbors(self):
+        for name in ('orders-with-sales.csv', 'orders-sale-lifecycle.csv', 'README.md'):
+            path = 'tests/fixtures/bull_sales/' + name
+            self.assertTrue(guard.path_allowed(path), path)
+            self.assertTrue(guard.content_issues(b'PRIVATE_' + b'FINANCIAL_FIXTURE', path))
+        for path in ('tests/fixtures/bull_sales/private.csv', 'tests/fixtures/bull_sales/orders.csv',
+                     'tests/fixtures/bull_sales/AGENTS.override.md', 'tests/fixtures/bull_sales/extra.json',
+                     'tests/fixtures/bull_sales/nested/orders-with-sales.csv'):
+            self.assertFalse(guard.path_allowed(path), path)
+
     def test_private_and_unknown_paths(self):
         for path in ('data/raw/export.csv', 'reports/report.md', 'backups/history.db',
                      'config/publish.local.toml', 'docs/session-handoff.md', 'private/readme.md',
@@ -124,6 +134,15 @@ class PublicationPolicyTests(unittest.TestCase):
         for name in ('AGENTS.override.md', 'operator.conninfo', 'wallet.csv', 'orders.csv',
                      'key.pem', 'extra.json', 'extra.py', 'backups/history.sqlite'):
             self.assertFalse(guard.path_allowed('tests/fixtures/ingestion/' + name), name)
+
+    def test_analysis_contract_allows_only_the_two_reviewed_artifacts(self):
+        """AC-ANL-012A-05: exact public schema and docs do not admit private neighbors."""
+        for path in ('docs/web-v2-analysis.md', 'tests/fixtures/web_v2/analysis-openapi.json'):
+            self.assertTrue(guard.path_allowed(path), path)
+            self.assertTrue(guard.content_issues(b'PRIVATE_' + b'FINANCIAL_FIXTURE', path))
+        for path in ('docs/web-v2-analysis.local.md', 'tests/fixtures/web_v2/orders.csv',
+                     'tests/fixtures/web_v2/analysis-openapi.local.json'):
+            self.assertFalse(guard.path_allowed(path), path)
 
     def test_synthetic_secret_patterns(self):
         secrets = (b'ghp_' + b'a' * 36, b'AKIA' + b'A' * 16,

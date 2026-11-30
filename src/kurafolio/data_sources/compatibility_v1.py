@@ -2,11 +2,10 @@
 from .contract_v1 import Descriptor, validate_descriptor
 
 
-def builtin_descriptors(*, package_distribution, package_version, artifact_sha256,
-                        execution_image_digest, entry_point_target):
-    from ..source_builtin import registrations
+def _descriptors(registrations, *, package_distribution, package_version, artifact_sha256,
+                 execution_image_digest, entry_point_target):
     result = []
-    for registration in registrations():
+    for registration in registrations:
         info = registration.adapter.info
         categories = ("CASH", "SECURITY") if info.provider_id == "wealthsimple" else ("CASH", "CRYPTO")
         result.append(validate_descriptor(Descriptor(1, info.provider_id, info.provider_id,
@@ -15,6 +14,23 @@ def builtin_descriptors(*, package_distribution, package_version, artifact_sha25
             info.api_version, "parser_v2", ("FILE_IMPORT",), tuple(sorted(info.export_versions)),
             categories, "forbidden" if info.provider_id == "wealthsimple" else "required", "reviewed-file-v1")))
     return tuple(result)
+
+
+def builtin_descriptors(*, package_distribution, package_version, artifact_sha256,
+                        execution_image_digest, entry_point_target):
+    from ..source_builtin import registrations
+    return _descriptors(registrations(), package_distribution=package_distribution,
+        package_version=package_version, artifact_sha256=artifact_sha256,
+        execution_image_digest=execution_image_digest, entry_point_target=entry_point_target)
+
+
+def import_descriptors(*, package_distribution, package_version, artifact_sha256,
+                       execution_image_digest, entry_point_target):
+    """Descriptors the V2 import catalog installs, from source_builtin.import_registrations()."""
+    from ..source_builtin import import_registrations
+    return _descriptors(import_registrations(), package_distribution=package_distribution,
+        package_version=package_version, artifact_sha256=artifact_sha256,
+        execution_image_digest=execution_image_digest, entry_point_target=entry_point_target)
 
 
 

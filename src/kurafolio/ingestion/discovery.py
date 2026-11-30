@@ -295,6 +295,31 @@ def _native_projection(data, context, profile, discovery_digest):
             'coverage': coverage, 'snapshots': snapshots, 'records': records}
 
 
+def _sale_legs(row, account_id, asset_id):
+    """Generic parser2 sale: one crypto leg given up and one cash leg received.
+
+    Names no provider or format. Any other sale shape is unsupported evidence.
+    """
+    legs = row['legs']
+    if len(legs) != 2:
+        raise IngestionError('import_evidence_unsupported', '$.records[].legs')
+    given = [leg for leg in legs if leg['asset']['kind'] == 'crypto' and Decimal(leg['quantity']) < 0]
+    received = [leg for leg in legs if leg['asset']['kind'] == 'cash' and Decimal(leg['quantity']) > 0]
+    if len(given) != 1 or len(received) != 1:
+        raise IngestionError('import_evidence_unsupported', '$.records[].legs')
+    if row['acquisition_cost'] is not None or row['acquisition_cost_cad'] is not None:
+        raise IngestionError('import_evidence_unsupported', '$.records[].acquisition_cost')
+    lifecycle = row['lifecycle']
+    if lifecycle is not None:
+        payin, payout = lifecycle['payin'], lifecycle['payout']
+        if (payin['asset'] != given[0]['asset'] or Decimal(payin['quantity']) != abs(Decimal(given[0]['quantity']))
+                or payout['asset'] != received[0]['asset']
+                or Decimal(payout['quantity']) != Decimal(received[0]['quantity'])):
+            raise IngestionError('import_evidence_unsupported', '$.records[].lifecycle')
+    return [{'account_local_id': account_id(leg['account']), 'asset_local_id': asset_id(leg['asset']),
+             'quantity': leg['quantity'], 'role': 'PAYMENT' if leg is given[0] else 'OTHER'} for leg in legs]
+
+
 def _parser_projection(data, context, profile, discovery_digest):
     evidence = data['evidence']
     adapter = data['adapter']
@@ -387,7 +412,14 @@ def _parser_projection(data, context, profile, discovery_digest):
                 economic_references=[], cash_flow=None)
             if row['counterpart'] is not None:
                 base['economic_references'].append(claim(row['counterpart']))
-            if row['kind'] == 'crypto_transactions':
+            if row['kind'] == 'crypto_transactions' and row['type'] == 'sale':
+                base.update(kind='SELL', acquisition_cost=None, acquisition_cost_cad=None,
+                            legs=_sale_legs(row, account_id, asset_id))
+                base['fees'] = None if row['fees'] is None else [
+                    {'account_local_id': account_id(f['account']), 'asset_local_id': asset_id(f['asset']),
+                     **{k: f[k] for k in ('quantity', 'included_in_leg', 'included_in_cost')}}
+                    for f in row['fees']]
+            elif row['kind'] == 'crypto_transactions':
                 if row['type'] != 'purchase' or len(row['legs']) != 2:
                     raise IngestionError('import_evidence_unsupported', '$.records[].legs')
                 base.update(kind='BUY', acquisition_cost=row['acquisition_cost'],

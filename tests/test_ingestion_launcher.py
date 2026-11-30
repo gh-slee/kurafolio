@@ -470,6 +470,21 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(2, child_main())
         self.assertEqual(b'', stdout.buffer.getvalue())
 
+    def test_plg_105_ac_08_child_selects_the_adapter_by_format_version(self):
+        """AC-PLG-105-08: one lookup over registrations() and import_registrations()."""
+        from kurafolio.ingestion.runner_child import _fixed_adapter
+        from kurafolio.source_builtin import (BullBitcoinOrders, BullBitcoinOrdersV2, WealthsimpleHoldings,
+                                              import_registrations, registrations)
+        every = registrations() + import_registrations()
+        for format_version, adapter_type in (('bullbitcoin-orders-utc-v1', BullBitcoinOrders),
+                                             ('bullbitcoin-orders-utc-v2', BullBitcoinOrdersV2),
+                                             ('wealthsimple-holdings-footer-v1', WealthsimpleHoldings)):
+            with self.subTest(format_version=format_version):
+                self.assertIs(adapter_type, type(_fixed_adapter(every, format_version)))
+        with self.assertRaises(IngestionError) as refused:
+            _fixed_adapter(every, 'unknown-format-v1')
+        self.assertEqual('import_evidence_unsupported', refused.exception.code)
+
     def test_ac_02_child_refuses_unreviewed_frames(self):
         from kurafolio.ingestion.runner_child import run as child_run
         from kurafolio.ingestion.runner_client import pack_input
