@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -1426,11 +1427,266 @@ class IngestionProviderPostgresTests(unittest.TestCase):
                         restore_ingestion(failed, backup, receipt, roles, resume=True)
 
 
+MEMORY_DIAGNOSTICS_PREFIX = 'Synthetic PostgreSQL memory diagnostics: '
+MEMORY_DIAGNOSTICS_LIMIT = 1024
+_BACKEND_SIGKILL = re.compile(rb'\(PID [0-9]+\) was terminated by signal 9')
+
+
+def container_memory_diagnostics(command, container):
+    inspect_keys = ('status', 'oom_killed', 'exit_code', 'host_memory', 'host_memory_swap')
+    memory_keys = ('memory.max', 'memory.peak', 'memory.current',
+                   'memory.swap.max', 'memory.swap.current')
+    event_files = (
+        ('memory.events', 'events', ('high', 'max', 'oom', 'oom_kill', 'oom_group_kill')),
+        ('memory.swap.events', 'swap_events', ('high', 'max', 'fail')),
+    )
+    event_keys = tuple(prefix + '.' + key for _, prefix, keys in event_files for key in keys)
+    fields = dict.fromkeys((*inspect_keys, *memory_keys, *event_keys, 'backend_sigkill'),
+                           'unavailable')
+
+    def read(args, timeout):
+        try:
+            result = command(args, timeout=timeout)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return result if result.returncode == 0 else None
+
+    result = read(['docker', 'inspect', '--format',
+                   '{{.State.Status}} {{.State.OOMKilled}} {{.State.ExitCode}} '
+                   '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}', container], 10)
+    tokens = result.stdout.split() if result is not None else []
+    statuses = {b'created', b'running', b'paused', b'restarting', b'removing', b'exited', b'dead'}
+    if (len(tokens) == len(inspect_keys)
+            and tokens[0] in statuses and tokens[1] in {b'true', b'false'}
+            and all(re.fullmatch(rb'-?[0-9]+', token) for token in tokens[2:])):
+        fields.update(zip(inspect_keys, (token.decode('ascii') for token in tokens)))
+
+    def read_cgroup(name):
+        result = read(['docker', 'exec', container, 'cat', '/sys/fs/cgroup/' + name], 5)
+        return result.stdout[:4096] if result is not None else b''
+
+    if fields['status'] == 'running':
+        for key in memory_keys:
+            value = read_cgroup(key).strip()
+            if re.fullmatch(rb'[0-9]+|max', value):
+                fields[key] = value.decode('ascii')
+        for filename, prefix, keys in event_files:
+            for line in read_cgroup(filename).splitlines():
+                match = re.fullmatch(rb'([a-z_]+) ([0-9]+)', line)
+                if match and (key := match[1].decode('ascii')) in keys:
+                    fields[prefix + '.' + key] = match[2].decode('ascii')
+
+    result = read(['docker', 'logs', '--tail', '1000', container], 10)
+    if result is not None:
+        fields['backend_sigkill'] = str(sum(
+            1 for stream in (result.stdout, result.stderr) for _ in _BACKEND_SIGKILL.finditer(stream)
+        ))
+    line = MEMORY_DIAGNOSTICS_PREFIX + ' '.join(f'{key}={value}' for key, value in fields.items())
+    return line[:MEMORY_DIAGNOSTICS_LIMIT]
+
+
+class IngestionFixtureDiagnosticsTests(unittest.TestCase):
+    @staticmethod
+    def _stub(responses, sql_error=None):
+        class Stub(IngestionAppendOnlyPostgresTests):
+            __unittest_skip__ = False
+            calls = []
+
+            @classmethod
+            def command(cls, args, **kwargs):
+                cls.calls.append(args)
+                if args[:3] == ['docker', 'container', 'ls']:
+                    return subprocess.CompletedProcess(args, 0, f'{cls.container} {cls.owner}\n'.encode(), b'')
+                if args[1] == 'exec' and args[-1] == '/proc/1/comm':
+                    return subprocess.CompletedProcess(args, 0, b'postgres\n', b'')
+                if args[1] in {'run', 'rm'} or (args[1] == 'exec' and args[3] == 'pg_isready'):
+                    return subprocess.CompletedProcess(args, 0, b'', b'')
+                key = args[-1].removeprefix('/sys/fs/cgroup/') if args[1] == 'exec' else args[1]
+                value = responses.get(key, subprocess.CompletedProcess(args, 1, b'', b''))
+                if isinstance(value, Exception):
+                    raise value
+                return value
+
+            @classmethod
+            def sql(cls, statement):
+                if sql_error is not None:
+                    raise sql_error
+
+        return Stub
+
+    @staticmethod
+    def _capture():
+        import contextlib
+        import io
+        stderr = io.StringIO()
+        return stderr, contextlib.redirect_stderr(stderr)
+
+    def test_fixture_starts_with_1_gib_and_reports_before_removal(self):
+        stub = self._stub({})
+        stderr, capture = self._capture()
+        with capture:
+            try:
+                stub.setUpClass()
+                self.assertFalse(stub.failure_seen)
+                stub.failure_seen = True
+            finally:
+                stub.doClassCleanups()
+
+        run = next(args for args in stub.calls if args[:2] == ['docker', 'run'])
+        for option, value in (
+            ('--memory', '1g'), ('--network', 'none'), ('--cpus', '1'), ('--pids-limit', '128'),
+            ('--tmpfs', '/var/lib/postgresql:rw,nosuid,nodev,size=512m'), ('--pull', 'never'),
+        ):
+            self.assertEqual(run[run.index(option) + 1], value)
+        self.assertNotIn('--memory-swap', run)
+        self.assertEqual(run[-1], IngestionAppendOnlyPostgresTests.IMAGE)
+        verbs = [args[1] for args in stub.calls]
+        self.assertLess(verbs.index('inspect'), verbs.index('rm'))
+        self.assertEqual(len(stderr.getvalue().splitlines()), 1)
+        self.assertTrue(stderr.getvalue().startswith(MEMORY_DIAGNOSTICS_PREFIX))
+
+    def test_passing_fixture_collects_nothing(self):
+        stub = self._stub({})
+        stderr, capture = self._capture()
+        with capture:
+            try:
+                stub.setUpClass()
+            finally:
+                stub.doClassCleanups()
+
+        for args in stub.calls:
+            self.assertNotIn(args[1], {'inspect', 'logs'})
+            self.assertFalse(args[-1].startswith('/sys/fs/cgroup/'))
+        self.assertIn(['docker', 'rm', '-f', '-v', stub.container], stub.calls)
+        self.assertEqual(stderr.getvalue(), '')
+
+    def test_setup_failure_marks_the_fixture_and_still_removes_it(self):
+        error = AssertionError('Synthetic PostgreSQL fragment statement failed')
+        stub = self._stub({}, sql_error=error)
+        stderr, capture = self._capture()
+        with capture:
+            try:
+                with self.assertRaises(AssertionError) as caught:
+                    stub.setUpClass()
+                self.assertIs(caught.exception, error)
+                self.assertTrue(stub.failure_seen)
+            finally:
+                stub.doClassCleanups()
+
+        verbs = [args[1] for args in stub.calls]
+        self.assertLess(verbs.index('inspect'), verbs.index('rm'))
+        self.assertEqual(len(stderr.getvalue().splitlines()), 1)
+        self.assertTrue(stderr.getvalue().startswith(MEMORY_DIAGNOSTICS_PREFIX))
+
+    def test_a_failed_case_marks_the_fixture_and_a_passing_case_does_not(self):
+        def test_pass(case):
+            pass
+
+        def test_fail(case):
+            case.fail('synthetic failure')
+
+        def test_subtest_fail(case):
+            with case.subTest(label='synthetic subtest'):
+                case.fail('synthetic subtest failure')
+
+        for test, failures in ((test_pass, 0), (test_fail, 1), (test_subtest_fail, 1)):
+            with self.subTest(test=test.__name__):
+                stub = self._stub({})
+                setattr(stub, test.__name__, test)
+                result = unittest.TestResult()
+                self.assertIs(stub(test.__name__).run(result), result)
+                self.assertEqual(len(result.failures), failures)
+                self.assertEqual(stub.failure_seen, bool(failures))
+
+    def test_memory_diagnostics_report_only_allowlisted_counters(self):
+        outputs = {
+            'inspect': b'running false 0 1073741824 -1',
+            'memory.max': b'1073741824',
+            'memory.peak': b'1048576000',
+            'memory.current': b'524288000',
+            'memory.swap.max': b'0',
+            'memory.swap.current': b'0',
+            'memory.events': b'low 0\nhigh 0\nmax 41\noom 12\noom_kill 12\noom_group_kill 0\nprivate_key 7',
+            'memory.swap.events': b'high 0\nmax 0\nfail 0',
+        }
+        responses = {key: subprocess.CompletedProcess([], 0, value, b'') for key, value in outputs.items()}
+        responses['logs'] = subprocess.CompletedProcess([], 0, b'',
+            b'LOG: server process (PID 41) was terminated by signal 9: Killed\n'
+            b'LOG: client backend (PID 42) was terminated by signal 9: Killed\n'
+            b"DETAIL:  Failed process was running: SELECT 'synthetic-statement-text'\n")
+        stub = self._stub(responses)
+        line = container_memory_diagnostics(stub.command, 'synthetic-container')
+        self.assertEqual(line,
+            'Synthetic PostgreSQL memory diagnostics: status=running oom_killed=false exit_code=0 '
+            'host_memory=1073741824 host_memory_swap=-1 memory.max=1073741824 memory.peak=1048576000 '
+            'memory.current=524288000 memory.swap.max=0 memory.swap.current=0 '
+            'events.high=0 events.max=41 events.oom=12 events.oom_kill=12 events.oom_group_kill=0 '
+            'swap_events.high=0 swap_events.max=0 swap_events.fail=0 backend_sigkill=2')
+        self.assertNotIn('synthetic-statement-text', line)
+        self.assertNotIn('private_key', line)
+
+    def test_memory_diagnostics_mark_missing_and_malformed_counters_unavailable(self):
+        unavailable_cgroup = (
+            'memory.max', 'memory.peak', 'memory.current', 'memory.swap.max', 'memory.swap.current',
+            'events.high', 'events.max', 'events.oom', 'events.oom_kill', 'events.oom_group_kill',
+            'swap_events.high', 'swap_events.max', 'swap_events.fail',
+        )
+        for status, responses, expected, reads_cgroup in (
+            ('exited', {
+                'inspect': subprocess.CompletedProcess([], 0, b'exited true 137 1073741824 -1', b''),
+                'logs': subprocess.CompletedProcess([], 1, b'', b''),
+            }, dict.fromkeys((*unavailable_cgroup, 'backend_sigkill'), 'unavailable') | {
+                'status': 'exited', 'oom_killed': 'true', 'exit_code': '137',
+            }, False),
+            ('running', {
+                'inspect': subprocess.CompletedProcess([], 0, b'running false 0 1073741824 -1', b''),
+                'memory.peak': subprocess.CompletedProcess([], 1, b'524288000', b''),
+                'memory.events': subprocess.CompletedProcess([], 0, b'high 2\noom_kill x', b''),
+            }, {'status': 'running', 'memory.peak': 'unavailable', 'events.oom_kill': 'unavailable',
+                'events.high': '2'}, True),
+            ('timeout', {'inspect': subprocess.TimeoutExpired(['docker', 'inspect'], 10)},
+             dict.fromkeys(('status', 'oom_killed', 'exit_code', 'host_memory', 'host_memory_swap',
+                            *unavailable_cgroup), 'unavailable'), False),
+        ):
+            with self.subTest(status=status):
+                stub = self._stub(responses)
+                line = container_memory_diagnostics(stub.command, 'synthetic-container')
+                fields = dict(pair.split('=', 1) for pair in line.removeprefix(MEMORY_DIAGNOSTICS_PREFIX).split())
+                for key, value in expected.items():
+                    self.assertEqual(fields[key], value, key)
+                self.assertEqual(any(args[1] == 'exec' for args in stub.calls), reads_cgroup)
+
+    def test_a_diagnostics_error_keeps_cleanup_and_prints_one_line(self):
+        stub = self._stub({'inspect': RuntimeError('synthetic diagnostic failure')})
+        stderr, capture = self._capture()
+        with capture:
+            try:
+                stub.setUpClass()
+                stub.failure_seen = True
+            finally:
+                stub.doClassCleanups()
+
+        self.assertEqual(stderr.getvalue(), MEMORY_DIAGNOSTICS_PREFIX + 'unavailable (RuntimeError)\n')
+        self.assertIn(['docker', 'rm', '-f', '-v', stub.container], stub.calls)
+
+
 @unittest.skipUnless(os.environ.get('KURAFOLIO_INGESTION_TEST') == '1',
                      'Opt-in isolated ingestion PostgreSQL fragment acceptance')
 class IngestionAppendOnlyPostgresTests(unittest.TestCase):
     """Real SQL fragment checks; incomplete deferred-parent inserts roll back."""
     IMAGE = 'postgres@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6'
+
+    MEMORY = '1g'
+    failure_seen = False
+
+    def run(self, result=None):
+        if result is None:
+            return super().run(result)
+        failures = len(result.failures) + len(result.errors)
+        outcome = super().run(result)
+        if len(result.failures) + len(result.errors) > failures:
+            type(self).failure_seen = True
+        return outcome
 
     @classmethod
     def command(cls, args, **kwargs):
@@ -1445,13 +1701,17 @@ class IngestionAppendOnlyPostgresTests(unittest.TestCase):
         return result.stdout.decode().strip()
 
     @classmethod
-    def remove_owned_container(cls):
+    def _owned_container_rows(cls):
         listing = cls.command(['docker', 'container', 'ls', '-a', '--filter',
             'name=' + cls.container, '--format', '{{.Names}} {{.Label "kurafolio.test-owner"}}'])
         if listing.returncode:
             raise AssertionError('Owned synthetic PostgreSQL cleanup could not be verified')
-        exact = [line.split() for line in listing.stdout.decode().splitlines()
-                 if line.split() and line.split()[0] == cls.container]
+        return [line.split() for line in listing.stdout.decode().splitlines()
+                if line.split() and line.split()[0] == cls.container]
+
+    @classmethod
+    def remove_owned_container(cls):
+        exact = cls._owned_container_rows()
         if not exact:
             return
         if exact != [[cls.container, cls.owner]]:
@@ -1461,7 +1721,25 @@ class IngestionAppendOnlyPostgresTests(unittest.TestCase):
             raise AssertionError('Owned synthetic PostgreSQL cleanup failed')
 
     @classmethod
+    def report_memory_diagnostics(cls):
+        if not cls.failure_seen:
+            return
+        try:
+            if cls._owned_container_rows() == [[cls.container, cls.owner]]:
+                line = container_memory_diagnostics(cls.command, cls.container)
+            else:
+                line = MEMORY_DIAGNOSTICS_PREFIX + 'skipped (container not owned or missing)'
+        except Exception as error:
+            line = MEMORY_DIAGNOSTICS_PREFIX + 'unavailable (' + type(error).__name__ + ')'
+        try:
+            print(line[:MEMORY_DIAGNOSTICS_LIMIT], file=sys.stderr, flush=True)
+        except Exception:
+            # A diagnostic output failure must not affect the test or cleanup.
+            pass
+
+    @classmethod
     def setUpClass(cls):
+        cls.failure_seen = True
         from kurafolio.persistence import schema as foundation, identity_schema, source_schema
         cls.directory = tempfile.TemporaryDirectory(prefix='wl007-append-only-')
         cls.addClassCleanup(cls.directory.cleanup)
@@ -1472,10 +1750,11 @@ class IngestionAppendOnlyPostgresTests(unittest.TestCase):
         cls.owner = uuid.uuid4().hex
         cls.container = 'wl007-test-append-only-' + cls.owner[:12]
         cls.addClassCleanup(cls.remove_owned_container)
+        cls.addClassCleanup(cls.report_memory_diagnostics)
         result = cls.command(['docker', 'run', '-d', '--pull', 'never', '--name', cls.container,
             '--label', 'kurafolio.test=ingestion-append-only',
             '--label', 'kurafolio.test-owner=' + cls.owner, '--network', 'none',
-            '--memory', '512m', '--cpus', '1', '--pids-limit', '128',
+            '--memory', cls.MEMORY, '--cpus', '1', '--pids-limit', '128',
             '--tmpfs', '/var/lib/postgresql:rw,nosuid,nodev,size=512m',
             '--mount', 'type=bind,source=' + str(secret) + ',target=/run/secrets/bootstrap,readonly',
             '-e', 'POSTGRES_PASSWORD_FILE=/run/secrets/bootstrap', cls.IMAGE])
@@ -1513,6 +1792,7 @@ class IngestionAppendOnlyPostgresTests(unittest.TestCase):
                         'wl_ingestion._immutable_v1();')
         cls.sql('CREATE TRIGGER outbox_guard BEFORE INSERT OR UPDATE OR DELETE ON '
                 'wl_ingestion.outbox FOR EACH ROW EXECUTE FUNCTION wl_ingestion._outbox_guard_v1();')
+        cls.failure_seen = False
 
     def test_closed_minimal_shape_scalars_without_claiming_graph_admission(self):
         from copy import deepcopy
