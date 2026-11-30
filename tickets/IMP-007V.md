@@ -29,11 +29,11 @@ After every file of an import set is normalized, and again after the user answer
 ## Context
 
 - Filed on 2026-11-20 in plan pull request #86 from the owner's decision Q16, which moved the prepare step, the former AC-IMP-007F-04 and the prepare case of AC-IMP-007F-05 out of IMP-007F, so that IMP-007F (worker and launcher) can finish without waiting for IMP-007P.
-- Builds on IMP-007F's worker (`src/kurafolio/ingestion/worker.py`, `worker_sql.py`). Under IMP-007F's plan, `WorkerSQL.CALLS` holds six names without `read_plan_basis_v1` and `prepare_preview_v1`, `WorkerSQL.call` refuses a `claim_plan_v1` request whose `work_kind` is not `"cleanup"`, and the worker does no prepare work: a normalized set waits in `NORMALIZING` until the user cancels it or it expires. Both tickets hold the `v2-import-worker` resource. The Build plan is written from IMP-007F's merged code.
-- Builder: IMP-007P's `src/kurafolio/ingestion/review_bundle.py`. This ticket imports it and does not change it.
-- Merged SQL (`main` at `d902717`, `src/kurafolio/persistence/ingestion_schema.py`, IMP-007L):
+- Builds on IMP-007F's worker (`src/kurafolio/ingestion/worker.py`, `worker_sql.py`, merged in PR #116). In the merged code `worker_sql.CALLS` holds six names without `read_plan_basis_v1` and `prepare_preview_v1`, `WorkerSQL.call` raises `ValueError` for a `claim_plan_v1` request whose `work_kind` is not `"cleanup"`, and the worker does no prepare work: a normalized set waits in `NORMALIZING` until the user cancels it or it expires. Both tickets hold the `v2-import-worker` resource. The Build plan is written from IMP-007F's merged code.
+- Builder: IMP-007P's `src/kurafolio/ingestion/review_bundle.py` (merged in PR #108). This ticket imports it and does not change it. Its `RESOURCES` tuple has eight resources, and `build_review_bundle` refuses a basis without exactly one terminal page for each of them.
+- Merged SQL (`main` at `3ab27ab`, `src/kurafolio/persistence/ingestion_schema.py`, IMP-007L):
   - `claim_plan_v1{work_kind: "prepare"}` (`_PREPARE_CLAIM_SQL`) picks, oldest first, a set in `NORMALIZING` or `RECONCILING` that has not expired, has a stored prepare session, has every member `admitted` with its stage, and has no live prepare lease. The lease lasts until `LEAST(now + 60 s, set expiry, the user's session expiry, the session's last activity + 1800 s)`, cut to whole seconds, and cannot be renewed. A candidate whose user session changed or ended is skipped. A replay with the same `claim_request_id` and token returns `already_claimed`.
-  - `read_plan_basis_v1` serves six resources (`inputs`, `entities`, `mappings`, `revisions`, `heads`, `authorities`) in pages of at most 50 rows and 4,210,688 bytes, each carrying the set revision and the accepted, mapping and control generations. It keeps no replay cache: a retry regenerates the page under the same live lease and pins, or returns `import_stale` (`wire-contracts.json#/basis_read_policy`).
+  - `read_plan_basis_v1` serves eight resources (`inputs`, `entities`, `mappings`, `revisions`, `heads`, `authorities`, `decisions`, `context`) in pages of at most 50 rows and 4,210,688 bytes, each carrying the set revision and the accepted, mapping and control generations. The frozen `docs/specs/imp-007-r7/wire-contracts.json` lists only the first six in its `ReadBasisRequest`, `BasisPage` and `BasisCursor` enums; the merged `contracts._WIRE` copies, the SQL and the builder all use eight, and the frozen bundle stays as it is (Requirements). It keeps no replay cache: a retry regenerates the page under the same live lease and pins, or returns `import_stale` (`wire-contracts.json#/basis_read_policy`).
   - `prepare_preview_v1` takes `p_bytes` = the encoded `ReviewBundle` (at most 16,777,216 bytes) and a `PreparePreviewRequest` with `bundle_digest`, `payload_bytes`, `expected_set_revision` and the three generations. It returns a `PreviewAck` with state `NEEDS_MAPPING`, `CONFLICT` or `READY`. A stale fence, token or pin is refused.
   - `decide_set_v1` moves a reviewed set to `RECONCILING` with revision + 1, cancels any live prepare lease of the set and bumps the control generation, so the worker prepares the new revision.
   - No worker function reports that a set cannot be prepared. A bundle the worker cannot build leaves the set where it is; the owner accepted that for the MVP (Decision 1).
@@ -67,13 +67,193 @@ After every file of an import set is normalized, and again after the user answer
 - [ ] AC-IMP-007V-07: No basis page, bundle byte or financial value appears in the worker journal, a file or a log after a prepare step, whether it succeeded, was refused or gave up.
 - [ ] AC-IMP-007V-08: `docs/web-v2-imports.md` and `docs/web-v2-import-worker.md` say that sets now reach a preview without a human step, and no longer say that sets stop after normalization; `docs/web-v2-imports.md` says that a set the worker cannot prepare waits until it is cancelled or expires.
 
+## Build plan
+
+- Based on: `main` at `3ab27ab` (after #127 and #128). IMP-007F (#116), IMP-007P (#108) and IMP-007L (#46) are merged.
+- Tier: `frontier`, `risk: critical`, `review: independent`. The reviewer model's fresh-context QA review and a second Architect review are required before the owner's review (tickets/README.md, "Reviews").
+
+### Before you claim
+
+1. Run `python3 scripts/tickets.py spec IMP-007V`. It must report `MATCHES` against `sha256:4b99ed6139aa7ea5e31268a7f185c93b2b57e28a6c808d107422763bc827ad6b`. If it reports `CHANGED`, do not build.
+2. Run `git log 3ab27ab..origin/main -- src/kurafolio/ingestion/ src/kurafolio/persistence/ingestion_schema.py src/kurafolio/persistence/ingestion_migration.py tests/test_postgres_worker.py tests/test_ingestion_worker.py .github/workflows/ci.yml`. If the prepare claim, basis or prepare SQL, `ingestion_schema.WORKER` (IMP-007Q, IMP-007R), `review_bundle.py`, `approval.py` or the worker changed, re-check every rule below against the new code before you edit, and stop and ask if one no longer holds.
+3. If IMP-007U (the upload route) is `done` on `main`, AC-01 must upload through that route, which this plan does not cover. Stop and ask for a plan amendment.
+4. The Handoff still describes the pre-plan state ("neither is merged"). Overwrite it when you claim.
+
+### Files
+
+- `src/kurafolio/ingestion/worker_sql.py`: two new names and contracts, the `claim_plan_v1` kind check, request guards for the two new names, an optional `not_after` deadline and an injectable clock. Update the module docstring ("six fenced TRANSACTION functions", "this worker never claims prepare work").
+- `src/kurafolio/ingestion/worker.py`: the prepare loop and step. Update the module docstring ("fenced normalize and cleanup loops").
+- `tests/test_ingestion_worker.py`: change the two AC-IMP-007F-01 tests named under AC-06 below, and add the unit cases below. Default suite; no PostgreSQL.
+- `tests/test_postgres_worker.py`: new gated methods in `WorkerPostgresTests` and a per-provider member helper. Change no other existing method except as AC-01 says for `_wealthsimple_member`.
+- `.github/workflows/ci.yml`: job `postgres-foundation` runs `test_postgres_*.py` without `KURAFOLIO_INGESTION_TEST`, so every new method in `WorkerPostgresTests` is one more skip. Raise `--expect-skipped` (172 at `3ab27ab`) by the number of methods you add, counted on your build base, and keep the comment above it true. Job `postgres-ingestion` keeps `--expect-skipped 0` for `test_postgres_worker.py`; it already exports `KURAFOLIO_LAUNCHER_CHILD_IMAGE`, so the Docker variant of AC-01 runs there.
+- `docs/web-v2-import-worker.md`, `docs/web-v2-imports.md`, `docs/capability-status.md`: AC-08, passages listed below.
+- `tickets/IMP-007V.md`: status, Handoff, Log and Plan ticks.
+
+### Interfaces
+
+`worker_sql.py`:
+
+```python
+CALLS = ('claim_member_v1', 'renew_member_v1', 'admit_stage_v1', 'finish_member_v1',
+         'claim_plan_v1', 'cleanup_set_v1', 'read_plan_basis_v1', 'prepare_preview_v1')
+_CONTRACTS = {...,  # the six merged entries unchanged
+    'read_plan_basis_v1': ('ReadBasisRequest', 'BasisPage', False),
+    'prepare_preview_v1': ('PreparePreviewRequest', 'PreviewAck', True),
+}
+
+class WorkerSQL:
+    def __init__(self, database, worker_id, *, sleep=time.sleep, jitter=random.random,
+                 clock=lambda: datetime.now(timezone.utc)): ...
+    def call(self, name, request, payload=None, *, token, not_after=None): ...
+```
+
+- Keep the import-time check that every name in `CALLS` is in `ingestion_schema.WORKER` (both new names are there, `execute: ingestion_worker_only`). Do not require equality.
+- Before any connection, `call` raises `ValueError` when: the name is not in `CALLS`; `claim_plan_v1` has a `work_kind` other than `"cleanup"` or `"prepare"`; `read_plan_basis_v1` or `prepare_preview_v1` has `work_kind` other than `"prepare"` or a non-null `member_id`. The merged `takes_bytes` rule already requires `bytes` for `prepare_preview_v1` and `None` for `read_plan_basis_v1`.
+- `not_after` is an aware `datetime` or `None`. Before every attempt, the first and each retry, if it is set and `self._clock() > not_after`, log `worker_call function=<name> request_id=<id> code=lease_margin` and raise `WorkerCallError('lease_margin')` without executing. `lease_margin` is a worker-local code and never comes from PostgreSQL. With `not_after=None` every merged behaviour is unchanged.
+- `ImportWorker.__init__` builds its own `WorkerSQL(..., clock=clock)` when `sql` is `None`, so both clocks agree.
+
+`worker.py` additions:
+
+```python
+from . import approval, review_bundle   # module references, so tests can patch each one
+
+PREPARE_MARGIN = timedelta(seconds=5)
+BASIS_LIMIT = 50
+BASIS_ORDER = review_bundle.RESOURCES
+# ('inputs', 'entities', 'mappings', 'revisions', 'heads', 'authorities', 'decisions', 'context')
+
+class ImportWorker:
+    def _prepare_loop(self): ...   # thread target; started by start(), joined by stop()
+    def _prepare_once(self): ...   # one claim and at most one step; returns an outcome string
+```
+
+- Call `review_bundle.build_review_bundle(...)` and `approval.validate_review_bundle(...)` through the module names. The builder binds its own copy of `validate_review_bundle`, so a test that patches `approval.validate_review_bundle` changes only the worker's check.
+- Prepare state lives in local variables of `_prepare_once`. Never put a prepare lease in `self._attempts`, or `LeaseKeeper` would send `renew_member_v1` for it. Write nothing to `WorkerJournal` for prepare.
+
+### The prepare step
+
+`_prepare_once()` does the following and returns `'no_work'`, `'prepared'`, `'refused'` or `'gave_up'`.
+
+1. Claim. `token = secrets.token_hex(32)` (256 bits) and `claim_request_id = str(uuid.uuid4())`, both new for every claim and never reused. Send `claim_plan_v1` with `{'version': 1, 'realm_digest': config.realm_digest, 'credential_epoch': config.credential_epoch, 'work_kind': 'prepare', 'claim_request_id': ...}`. `no_work` (or a null `lease`) returns `'no_work'` without logging. `claimed` and `already_claimed` both give this worker's lease: `already_claimed` can only be the replay of this same request after a WorkerSQL retry, because the ID is new each time. Check `lease['work_kind'] == 'prepare'` and `lease['member_id'] is None`; otherwise end the step with `internal_error`.
+2. Deadline. `not_after = _time(lease['expires_at']) - PREPARE_MARGIN`. Before building each later request, if `self.clock() > not_after` or `self._stop` is set, send nothing more and end the step with code `lease_margin` or `stopping`. Pass `not_after` to every later `sql.call`. Exactly 5.000 s left still sends; 4.999 s left does not.
+3. Basis. For each resource in `BASIS_ORDER`, start with `cursor = None` and call `read_plan_basis_v1` with `{'version': 1, 'realm_digest', 'credential_epoch', 'job_id': lease['job_id'], 'set_id': lease['set_id'], 'member_id': None, 'work_kind': 'prepare', 'fence': lease['fence'], 'request_id': str(uuid.uuid4()), 'resource': resource, 'cursor': cursor, 'limit': BASIS_LIMIT}`. Append the page unchanged, set `cursor = page['next_cursor']` unchanged, and repeat until it is `None`; then go to the next resource. Every page must have `resource` equal to the request, `job_id` and `fence` equal to the lease's, and `set_revision`, `accepted_generation`, `mapping_generation`, `control_generation` equal to the first page's. A mismatch ends the step with `import_stale` (function `read_plan_basis_v1`) before any further call. These are the merged AC-IMP-007P-02 order and paging, except that the limit is 50, not 7.
+4. Build. `preview_id = str(uuid.uuid4())` and `allocate_id = lambda slot: str(uuid.uuid4())`. Call `review_bundle.build_review_bundle(pages, preview_id=preview_id, allocate_id=allocate_id)`. An `IngestionError` ends the step with `error.code` (function `build_review_bundle`); any other exception ends it with `internal_error`.
+5. Check. `raw = codec.encode(bundle)` and `stages = {row['id']: codec.encode(row['minimal']) for page in pages if page['resource'] == 'inputs' for row in page['rows']}`. Call `approval.validate_review_bundle(raw, stages=stages)`. An `IngestionError` ends the step with `error.code` (function `validate_review_bundle`); any other exception ends it with `internal_error`. These are the same bytes the next step sends.
+6. Publish. Send `prepare_preview_v1` with `payload=raw` and `{'version': 1, 'realm_digest', 'credential_epoch', 'job_id', 'set_id', 'member_id': None, 'work_kind': 'prepare', 'fence', 'request_id': str(uuid.uuid4()), 'bundle_digest': codec.sha256(raw), 'payload_bytes': len(raw), 'expected_set_revision': first_page['set_revision'], 'accepted_generation': first_page['accepted_generation'], 'mapping_generation': first_page['mapping_generation'], 'control_generation': first_page['control_generation']}`. The four pins come from the basis pages only. `LeaseAck` carries none, and they are not the bundle's values: a READY review and Plan carry `set_revision` + 1, while the SQL compares the request with the lease's `prepare_set_revision`. `prepared` and `already_prepared` are success when the ack's `job_id`, `fence` and `preview_id` match; a mismatch is `internal_error`.
+7. End. On any end, in a `finally` block, clear `pages` and drop `bundle`, `raw` and `stages`. Never retry a call under the same lease with a new `request_id`, and never send a call after a refusal. WorkerSQL's own retry of the same request is the only resend, and it stops at `not_after`.
+
+Log lines. These are the only lines the prepare path writes, at INFO for success and WARNING otherwise, through `LOG` (`kurafolio.ingestion.worker`):
+
+```text
+prepare_finished function=prepare_preview_v1 request_id=<uuid> set_id=<uuid> code=<needs_mapping|conflict|ready>
+prepare_refused function=<claim_plan_v1|read_plan_basis_v1|prepare_preview_v1|build_review_bundle|validate_review_bundle|worker> request_id=<uuid> set_id=<uuid|none> code=<fixed code>
+prepare_gave_up function=<next function> request_id=<uuid> set_id=<uuid> code=<lease_margin|stopping>
+```
+
+- `request_id` is the ID of the request that failed. For the builder, the check or a `worker` failure it is the step's `claim_request_id`. `set_id` is `none` only before a lease exists.
+- `code` is a `WorkerCallError.code`, an `IngestionError.code`, `lease_margin`, `stopping` or `internal_error`. Never log `IngestionError.field`, an exception message, a traceback, a token, a digest, a preview ID or any page or bundle value. Do not use `LOG.exception` anywhere in the prepare path, unlike `_cleanup_loop`.
+
+`_prepare_loop()`: while the stop event is not set, call `_prepare_once()` inside `try`. On an unexpected exception, log `prepare_refused function=worker request_id=<claim id or none> set_id=none code=internal_error` and wait 2 s. After `'no_work'`, wait `1 + secrets.randbelow(1000) / 1000` s; after any other outcome, loop at once (the claim then skips any set whose lease is still live). `start()` starts it as thread `prepare` after the cleanup thread; `stop()` sets the event and joins it with a 5 s timeout, as for cleanup. One prepare step runs at a time per worker and uses no `MAX_ACTIVE` slot.
+
+Refusals and what follows:
+
+| Event | Worker | Database afterwards |
+|---|---|---|
+| `claim_plan_v1` refused (`import_busy`, `credentials_changed`, ...) | log `prepare_refused function=claim_plan_v1`, return `'refused'` | unchanged |
+| A basis page or `prepare_preview_v1` refused (`import_stale`, `import_invalid`, `session_changed`, ...) | log, send nothing more, return `'refused'` | set unchanged; the lease lapses at `expires_at` |
+| Page pins or lease fields mismatch | log `import_stale`, send nothing more | unchanged |
+| Builder or check refusal (Q25) | log its code, send nothing more, return `'refused'` | set state, revision and generations unchanged; no preview; the set is claimed again after its lease lapses |
+| Less than 5 s left, or stopping | log `prepare_gave_up`, return `'gave_up'` | unchanged; a later claim after expiry starts again from `inputs` with `cursor: None` |
+
+### Tests
+
+Name the acceptance ID in each test name or docstring. Unit tests use `FakeSQL`, `FakeClock`, `FakeConfig` and `InlineExecutor` from `tests/test_ingestion_worker.py`. Add a `PrepareSQL(FakeSQL)` that answers `claim_plan_v1{work_kind: 'prepare'}` with a `LeaseAck` (`work_kind: 'prepare'`, `member_id: None`, fence counting up from 1, `expires_at` = its clock + 60 s, whole seconds). It serves the pages of `tests.test_ingestion_review_bundle.oracle_basis('first-use', page_size=1, initial=True)`, with `job_id`, `fence` and every cursor's `job_id`, `fence` and `expires_at` rewritten to the current lease. It asserts that each request's `cursor` equals the previous page's `next_cursor`. It answers `prepare_preview_v1` with a contract-valid `PreviewAck` built from the request and the decoded bundle. PostgreSQL tests are new methods of `WorkerPostgresTests` (`KURAFOLIO_INGESTION_TEST=1`, the claim's `KURAFOLIO_PORT_BASE`).
+
+| AC | Test | Case | Expected |
+|---|---|---|---|
+| 01 | PG `test_ac_01_wealthsimple_example_reaches_a_preview_and_books` | `examples/data/wealthsimple-holdings.csv` through the in-process child launcher (below), the worker's `_prepare_loop` running in a thread | below |
+| 01 | PG `test_ac_01_bull_example_reaches_a_preview_and_books` | `examples/data/bull-orders.csv`, the same way | below |
+| 01 | PG `test_ac_01_examples_through_the_real_launcher_and_child` | both files through `Launcher` and `_MappedEngine` with `KURAFOLIO_LAUNCHER_CHILD_IMAGE`, as `test_ac_02_real_child_reaches_stage_admitted_through_the_worker` does; skip only when the variable is unset (CI sets it) | the same values as the two in-process tests, and no container left with the instance label |
+| 02 | PG `test_ac_02_a_stalled_worker_cannot_publish_after_expiry` | Workers A and B on one database. Wrap A's `sql.call` so that its first `prepare_preview_v1` first forces A's lease to lapse (`session_replication_role=replica` UPDATE of `created_at` and `expires_at`, as in `test_ac_05_cleanup_lease_lapses_and_the_next_claim_fences_it`). A's in-memory `expires_at` stays about 60 s ahead, so A really sends the call. Two orders, as subtests on fresh databases: (a) B runs `_prepare_once()` before A's call goes through; (b) A's call goes through first, then B runs | A's call raises `import_stale` and A sends nothing more. B's lease fence = A's + 1. Exactly one `previews` row for the set, with B's `preview_id`. A logs `prepare_refused function=prepare_preview_v1 ... code=import_stale` |
+| 02 | unit `test_ac_02_stale_publish_ends_the_step` | `PrepareSQL` raises `WorkerCallError('import_stale')` on `prepare_preview_v1` | no further call with that fence; no second `prepare_preview_v1`; outcome `'refused'` |
+| 03 | unit `test_ac_03_margin_stops_calls_and_next_claim_reads_a_fresh_basis` | `PrepareSQL` advances the `FakeClock` by 10 s on every basis read | the first call with `clock > expires_at - 5 s` is not sent; no `prepare_preview_v1` and no `renew_member_v1` for the fence; outcome `'gave_up'`. After the clock passes `expires_at`, the next `_prepare_once()` claims fence 2, reads all eight resources in `BASIS_ORDER` (each first request has `cursor: None`) and sends `prepare_preview_v1` with fence 2 |
+| 03 | unit `test_ac_03_five_second_boundary` | `prepare_preview_v1` due at exactly 5.000 s and at 4.999 s before `expires_at` | sent at 5.000 s; not sent at 4.999 s |
+| 03 | unit `test_ac_03_worker_sql_retry_honours_not_after` | a `Retrying(WorkerSQL)` raising SQLSTATE `40001` once while its clock moves past `not_after` | exactly one `_execute`; `WorkerCallError('lease_margin')`. With `not_after=None` the merged retry test still passes |
+| 03 | PG `test_ac_03_one_unrenewed_lease_then_a_fresh_basis` | worker and WorkerSQL share a clock function; after the `inputs` read it returns `expires_at - 4.999 s` | one prepare lease row, still `active` with its original `expires_at`; no preview; no further call. After forced expiry, `_prepare_once()` claims fence 2, reads from `inputs` again and creates one preview |
+| 04 | PG `test_ac_04_decisions_reconcile_and_the_worker_prepares_the_new_revision` | Wealthsimple set prepared to NEEDS_MAPPING at revision `r` (capture lease 1's token, `job_id`, fence, its exact `prepare_preview_v1` request and bytes). Decide all proposed candidates through `decide_set_v1` | set `RECONCILING` at `r + 1`, control generation + 1. Replaying lease 1's exact `prepare_preview_v1` raises `import_stale`; a new `read_plan_basis_v1` with lease 1's fence and token raises `import_stale`. The next `_prepare_once()` claims fence 2; its pages carry `set_revision` `r + 1`; the preview is READY at `r + 2`; the set is READY |
+| 05 | unit `test_ac_05_builder_refusal_is_logged_and_nothing_is_sent` | patch `review_bundle.build_review_bundle` to raise `IngestionError('import_invalid', '$.basis.inputs')` | no `prepare_preview_v1`; exactly one line `prepare_refused function=build_review_bundle request_id=<claim id> set_id=<set> code=import_invalid`; `$.basis` not in any log |
+| 05 | unit `test_ac_05_check_refusal_is_logged_and_nothing_is_sent` | patch `approval.validate_review_bundle` to raise `IngestionError('import_invalid', '$.review.content_digest')` | as above with `function=validate_review_bundle` |
+| 05 | unit `test_ac_05_unexpected_error_is_internal_error_without_text` | the builder raises `KeyError('Synthetic label 565.00')` | code `internal_error`; neither `Synthetic` nor `565` in any log |
+| 05 | unit `test_ac_05_other_sets_are_served_while_a_refused_lease_is_live` | `PrepareSQL` offers set X, then set Y; the builder refuses X only | X refused and nothing sent for it; the next `_prepare_once()` prepares Y |
+| 05 | PG `test_ac_05_refused_bundle_is_never_sent_and_the_set_is_claimed_again` | Wealthsimple set admitted; builder patched to refuse; then, separately, the check patched to refuse | no `previews` row; set state, revision and the three root generations equal their values before; one log line per attempt; a second `_prepare_once()` while the lease is live returns `'no_work'`; after forced expiry it claims fence 2 and is refused the same way, with a second log line |
+| 06 | unit `test_ac_01_calls_are_the_six_worker_functions_and_nothing_else` (rename to `test_ac_06_calls_are_the_eight_worker_functions`) | the merged AC-IMP-007F-01 test | `CALLS` equals the 8-tuple above; every name is in `ingestion_schema.WORKER`. Replace the scan that forbids `read_plan_basis_v1`, `prepare_preview_v1` and `'prepare'` in `worker*.py` with: every `wl_ingestion` function name (`[a-z_]+_v1` string literal) in `worker*.py` is in `CALLS` |
+| 06 | unit `test_ac_01_refuses_unknown_and_prepare_names_before_connecting` (rename to `test_ac_06_refuses_unknown_names_and_kinds_before_connecting`) | the merged test, with the database that raises on `engine` | still refused: an unknown name, `wl_ingestion.claim_member_v1`, `claim_plan_v1` with `work_kind: 'normalize'`, `read_plan_basis_v1` with `work_kind: 'cleanup'` or a non-null `member_id`, `read_plan_basis_v1` with `payload=b'x'`, `prepare_preview_v1` with `payload=None`. Accepted: `claim_plan_v1` with `work_kind: 'prepare'` reaches `_execute` (use a `Retrying`-style subclass) |
+| 06 | PG, existing | `test_ac_01_worker_role_reads_and_gateway_functions_are_denied` and `test_ac_01_request_id_replay_returns_the_same_claim` | still pass unchanged |
+| 07 | unit `test_ac_07_prepare_writes_no_basis_to_journal_files_or_logs` | a success, a builder refusal and a margin give-up, with `assertLogs('kurafolio', 'DEBUG')` | every record from `kurafolio.ingestion.worker` with a `prepare_` prefix matches the three formats above in full, and every `kurafolio.ingestion.worker_sql` record matches `worker_call function=\S+ request_id=\S+ code=[a-z_]+`; no log contains a stage digest, an account `label` or `source_account_key`, an amount from the minimal, the bundle's `content_digest` or the `preview_id`; `journal.records()` and the journal directory listing are unchanged |
+| 07 | PG, inside the AC-01, AC-03 and AC-05 tests | the same helper `_assert_content_free(logs, worker, minimal)` | the same, on real example data |
+| 08 | unit `test_ac_08_docs_say_sets_reach_a_preview` | read the three docs | none contains "Until IMP-007V", "never prepares work", "Neither process performs preparation" or "No worker calls the builder until IMP-007V"; `docs/web-v2-imports.md` contains a sentence saying a set the worker cannot prepare waits until it is cancelled or expires |
+
+AC-01 setup and expected values:
+
+- Generalize `_wealthsimple_member(name, child_image)` into `_example_member(name, provider, image_digest)`, and keep `_wealthsimple_member` as a thin wrapper so `test_ac_02_real_child_reaches_stage_admitted_through_the_worker` is unchanged. Wealthsimple: `builtin_descriptors`, `wealthsimple-holdings-footer-v1`, `identity_policy: 'snapshot_semantic'`. Bull: `import_descriptors`, `bullbitcoin-orders-utc-v2` (the PLG-105 V2 path; v1 and v2 give the same expected values), `identity_policy: 'provider_scoped_stable'` and `ParseContext(..., account_alias='synthetic-bull')`. Both use entry point `kurafolio.ingestion.runner_child:main`. In-process runs use image digest `'2' * 64`.
+- In-process child launcher: a `FakeLauncher` subclass whose `start()` computes `payload` with the child's logic: `runner_child._fixed_adapter(registrations() + import_registrations(), metadata['format_version']).normalize(raw, export_version=..., context=source.decode(source_v2.ParseContext, context['parser_context']))`, then `source_v2.canonical_json(batch).encode()`. Do not mock `discovery.admit_parser2`: the booked facts must come from the real projection.
+- Upload: the set is created and reserved with `create_set_v1` and `reserve_member_v1` (`reserve`, then `bind`) as `seed()` does, since IMP-007U is not merged. The handoff is `worker.handoff(metadata, context, raw)` followed by `worker._executor.run()`, as the merged IMP-007F tests do; the handoff transport is covered by AC-IMP-007F-01.
+- No human or test step: start `threading.Thread(target=worker._prepare_loop, daemon=True)` before the handoff, then poll the database every 0.2 s for at most 30 s until the set has a preview. The test never calls a prepare function or `_prepare_once()` itself. Stop the loop with the worker's stop event in cleanup.
+- Decisions: read the stored review (`review_bytes` of the set's preview). Its state must be `NEEDS_MAPPING`. Build decisions as `proposed_ready` in `tests/test_ingestion_review_bundle.py` does: map every `target_candidate` with `target.mode == 'proposed'`, the matching `new_entities`, no authorities or parents, and `expected_set_revision` = the review's `set_revision`. Send them with `gateway_statement('decide_set_v1', ...)`. Poll again until the set is `READY`, then confirm with `accept_statement` (`preview_digest` = `digest(plan)` of the stored `plan_bytes`).
+- Before confirming, read the stage `minimal_bytes` to resolve local IDs. Check every booked `source_revisions.typed_bytes` equals `codec.encode` of its staged row, as `tests/test_ingestion_sale_postgres.py` does. Compare amounts as `Decimal`.
+- Expected values are the independent literals in `tests/fixtures/ingestion/oracle.json` `builtin-inputs.json`. The oracle wins if code disagrees; never edit the oracle.
+
+| Oracle field | Booked assertion |
+|---|---|
+| `wealthsimple_expected.accounts` 3 | `wl_pg.accounts` rows for the portfolio = 3 |
+| `positions` 6 | 6 `records` revisions, each `record_type: 'position'` |
+| `cad_native_positions_sum` 565, `usd_native_positions_sum` 150 | sum of `market_value.amount` by currency: CAD 565, USD 150 |
+| `as_of` 2024-02-01T10:00:00-05:00 | the one `snapshots` revision has `as_of.token` equal to it |
+| `coverage` partial | every `coverage` revision has `status: 'partial'` |
+| `membership` unknown | one `membership` revision with `status: 'unknown'` |
+| `bull_expected.accounts` 2 | `wl_pg.accounts` rows = 2 |
+| `completed_orders` 3, `completed_buys` 2 | 3 `records` revisions with `status: 'completed'`; 2 of them `kind: 'BUY'` |
+| `btc` 0.00400000, `lbtc` 0.00300000 | sum of `ACQUISITION` leg quantities of the BUY records by asset symbol (via the stage's `assets`) |
+| `purchase_cost_cad` 700.00 | sum of `acquisition_cost_cad.amount` of the BUY records |
+| `funding_cad` 1000.00, `contribution_boundary` unclassified | sum of `cash_flow.cash_amount.amount` of the `FUNDING` records = 1000; each has `cash_flow.boundary: 'unclassified'` and `legs: []`; record kinds are only `BUY` and `FUNDING` |
+| `wallet_truth` false | no `snapshots` revision and no `snapshot_heads` row for the portfolio |
+
+Both sets end `COMMITTED` with one receipt.
+
+### Docs (AC-08)
+
+- `docs/web-v2-import-worker.md`: the intro sentence "Neither process performs preparation; that is IMP-007V." becomes a description of the prepare step: after every member is admitted, and again after the user's decisions, the worker claims the set's prepare lease, reads the basis, builds and checks the review and publishes one preview. Replace the bullet "Until IMP-007V, a set whose members normalize stays `NORMALIZING`..." with the prepare lease rules (one lease of at most 60 s, never renewed, 5 s margin) and the waiting rule below.
+- `docs/web-v2-imports.md`: in the worker bullet, "exactly six database calls (...) and never prepares work" becomes the eight calls and the prepare step, and "Until IMP-007V lands, a normalized set waits in NORMALIZING..." is removed. Add: "A set the worker cannot prepare waits until the user cancels it or it expires; the worker logs a fixed code on each attempt." Change "The prepare branch stays with IMP-007V." (storage fragments paragraph) and "No worker calls the builder until IMP-007V." (builder paragraph) to say the worker's prepare step calls them.
+- `docs/capability-status.md`: drop "prepare work (IMP-007V)" from "The remaining stages are ...", keep the other items, and re-check that the next sentence ("No new financial booking, browser workflow or workspace migration is activated.") is still true; with IMP-007U and IMP-007S unmerged it should be.
+
+### Rollback
+
+Revert the pull request. No schema, grant, migration or data change is made. A set whose step was in flight keeps its state; its prepare lease lapses within 60 s, and under the reverted worker it waits for cancel or expiry as before.
+
+### Do not touch
+
+`review_bundle.py`, `approval.py`, `codec.py`, `contracts.py`, `ingestion_schema.py`, `ingestion_migration.py` and the grants, the frozen `docs/specs/imp-007-r7/` bundle (including its six-resource enums) and `oracle.json`, the launcher, `handoff_server.py`, the journal format, `LeaseKeeper`, and normalize and cleanup behaviour. No renewal for prepare leases (D6). No SQL to reject an unpreparable set (Q25).
+
+### Stop and ask if
+
+- `spec` reports `CHANGED`, a "Before you claim" check fails, or IMP-007U merged.
+- The worker role is denied `EXECUTE` on `read_plan_basis_v1` or `prepare_preview_v1` under the merged grants.
+- The builder or the check refuses a real example basis, or either example set is CONFLICT after all proposed mappings are decided. Do not change the builder, and do not add authority decisions to force READY.
+- A booked value differs from `builtin-inputs.json`.
+- A refusal in AC-02 or AC-04 comes back with a code other than `import_stale`.
+- A prepare claim on a member rebuilt by `_example_member` returns `no_work` or `source_unavailable`. Check first that the seeded session's `expires_at` and `last_activity + 1800 s` are in the future, since the claim skips a set whose session ended. Do not change member pins beyond what `_wealthsimple_member` already does.
+- One step on an example set does not fit in one lease with the 5 s margin.
+- The new PostgreSQL methods push job `postgres-ingestion` past its 15-minute timeout.
+- Any log line would need a field outside the three formats above.
+
 ## Plan
 
 - [x] Owner answers Decision 1 (2026-11-21: (a)).
-- [ ] Planner writes the Build plan from the merged IMP-007F and IMP-007P code, after Gate A.
-- [ ] Prepare loop, the two new `CALLS` names and the `prepare` claim kind.
-- [ ] Unit and real-PostgreSQL tests per acceptance ID, including the Docker variant of AC-01 through the real launcher.
-- [ ] Docs; full suite; pull request with the independent review.
+- [x] Planner writes the Build plan from the merged IMP-007F and IMP-007P code, after Gate A (plan pull request; takes effect when merged).
+- [ ] `worker_sql.py`: the two new `CALLS` names and contracts, the `prepare` claim kind, the request guards and `not_after`; update the two AC-IMP-007F-01 unit tests (AC-06).
+- [ ] `worker.py`: `_prepare_once` and `_prepare_loop`, the log formats and the 5 s margin; unit tests for AC-02, 03, 05, 07 and 08. Commit and push.
+- [ ] Real-PostgreSQL tests for AC-01 (both files in-process, then the Docker variant through the real launcher and child), 02, 03, 04, 05 and 07; raise `postgres-foundation --expect-skipped`. Commit and push.
+- [ ] Docs (AC-08); full suite, `check_language.py`, publication guards and `check_pr_image.py`; pull request with the independent QA and Architect reviews.
 
 ## Decisions needed
 
