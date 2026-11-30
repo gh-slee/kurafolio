@@ -17,7 +17,7 @@ branch:
 pr: 
 spec: docs/specs/imp-007-r7/spec.md
 spec_approved: sha256:167663b2dd59da7a397217e95289901da086e266862c36f3b094266c4f213d31
-updated: 2026-11-21
+updated: 2026-11-29
 ---
 
 # IMP-007S: Add an operator command that activates an ingestion instance
@@ -37,6 +37,23 @@ An instance migrated to the ingestion schema stays not ready. Nothing outside te
 - r7 rules this command follows: [sql-appendix.md](../docs/specs/imp-007-r7/sql-appendix.md) ("instance_state id=1, wrapper catalog bytes<=4194304 and exact digest, runtime profile digest valid; ready=true only after explicit inventory and native-control readiness. workers peer_identity<=256, role name trusted configured identifier, epoch>=1", and "Profile integration and readiness"), and [protocol-appendix.md](../docs/specs/imp-007-r7/protocol-appendix.md) ("Native controls and restart", including credential and CA rotation).
 - It depends on IMP-007E (the runtime profile serves the instance it activates) and IMP-007F (the worker and the launcher that prove native-control readiness).
 - `resources` holds a new `ingestion-operator` lock for `web_v2/operator.py` and the operator part of `web_v2/__main__.py`.
+
+### Findings from `main` at `3ab27ab` (planning, 2026-11-29)
+
+IMP-007E (#115) and IMP-007F (#116) are merged and `done`. What the merged code does today:
+
+- After `migrate_ingestion` there is no `wl_ingestion.instance_state` row at all; `migrate_ingestion` reports `ready` false because the `SELECT` finds nothing. No migration seeds `instance_state`, `instance_budgets` or `workers`.
+- `wl_ingestion._transition_v1` (`ingestion_schema.py`, `TRANSITION_DDL`) rules for the three tables:
+  - `instance_state`: an `INSERT` with `ready = true` is rejected; `DELETE` is rejected; while `OLD.ready` and `NEW.ready` are both true, `wrapper_catalog_bytes`, `wrapper_catalog_digest` and `runtime_profile_digest` cannot change. While `ready` is false they can.
+  - `instance_budgets`: an `INSERT` must have all counters 0 and `window_start` not after the database clock; counters never go down except the rate window reset. `_quota_v1` already inserts a missing bucket row the same way (`ON CONFLICT DO NOTHING`).
+  - `workers`: no `DELETE`; `credential_epoch` never decreases; `login_role` or `peer_identity` may change only together with a higher `credential_epoch`.
+- Table checks (`_value_rules`): `instance_state.id = 1`; `wrapper_catalog_bytes` is 1 to 4,194,304 bytes, equals `wl_ingestion._canonical_v1` of itself, and `wrapper_catalog_digest` is its SHA-256 hex. `workers.credential_epoch >= 1` and `length(peer_identity)` is 1 to 256. `instance_budgets.bucket` is one of `read`, `control`, `raw`, `storage`.
+- `create_v1` picks, for each member, exactly one wrapper-catalog entry with the member's `installation_id` and `format_version`; zero or two matches answer `source_unavailable`. The worker and the launcher check the same `profile_digest` and `image_digest` against their own `profiles_file`, read by `ingestion.worker_config.read_profiles_file` (a JSON array of 1 to 64 full `WrapperProfile` objects, file at most 64 KiB; `codec.validate` rechecks each `profile_digest`).
+- Nothing reads `runtime_profile_digest` or `workers.peer_identity` except the checks and the trigger above.
+- `_guard_user_v1` and `_guard_worker_v1` answer `instance_not_ready` unless `wl_pg.instance_state.ready` and `wl_ingestion.instance_state.ready` are both true; the worker guard also requires `alembic_version` to be exactly `0004_ingestion`, `workers.login_role = session_user`, `enabled` and a `credential_epoch` matching `^[1-9][0-9]{0,17}$`.
+- `ingestion_migration.verify_inventory` accepts only `alembic_version = ['0004_ingestion']`. No `0005` or `0006` migration is on `main`.
+- `restore_ingestion` leaves a quarantined instance: `wl_pg.instance_state.ready` false, every worker disabled, no grants (`verify_grants(quarantined=True)` expects none) and the restored structure digest `EXPECTED_RESTORED_STRUCTURE_SHA256`. `verify_inventory(..., quarantined=False)` therefore refuses a restored instance, and there is no ingestion finalize-restore command that puts the grants back. This command may not add grants (Requirements).
+- The launcher's only readiness surface is `python -m kurafolio.ingestion.launcher check --config <file>`. It creates a container from each pinned image, never starts it, prints its HostConfig as one JSON line per image and compares nothing. `docs/web-v2-import-worker.md` says those rows are configuration-only and are not counted as verified. The runtime probes exist only in the opt-in `tests/test_ingestion_containment.py`. The launcher's mTLS server accepts only the worker peer and has no readiness route. So no merged interface proves native-control readiness as r7 asks ("native denial/resource/descendant probes actually executed"; "Docker installed is insufficient"). Decisions needed item 2.
 
 ## Requirements
 
@@ -63,21 +80,234 @@ An instance migrated to the ingestion schema stays not ready. Nothing outside te
 - [ ] AC-IMP-007S-06: Opt-in real-PostgreSQL tests cover AC-01 to AC-03.
 - [ ] AC-IMP-007S-07: The operator documentation describes the command, its inputs and the order of its steps.
 
+## Build plan
+
+- Based on: `main` at `3ab27ab` (IMP-007E #115 and IMP-007F #116 merged). Written for the recommended answers to Decisions needed items 1, 2, 3 and 5. Those answers are still open.
+- Tier: `frontier`, `risk: critical`, `review: independent`. The reviewer model's fresh-context QA and Architect review run before the owner's review.
+- Not buildable yet. Step 5 needs a native-readiness input that no merged code provides (Decisions needed item 2). After the owner answers items 1, 2, 3 and 5, the planner amends this plan (the "Based on" line will say so) before anyone claims the ticket.
+
+### Before you claim
+
+1. `python3 scripts/tickets.py spec IMP-007S` reports MATCHES at sha256:167663b2dd59da7a397217e95289901da086e266862c36f3b094266c4f213d31.
+2. Decisions needed items 1, 2, 3 and 5 are answered on `main`, and this Build plan's "Based on" line names the amendment for them. If item 2 was answered (a), the readiness-receipt ticket is `done` on `main` and is in `depends_on`. Otherwise stop.
+3. `ls src/kurafolio/persistence/migrations/versions/` ends at `0004_ingestion.py` and `ingestion_schema.REVISION == '0004_ingestion'`. If `0005_invite_status` (APP-011I) or `0006_user_preferences` (APP-011E) has merged, stop and ask: the served revisions change, and `_guard_worker_v1` names `0004_ingestion` literally.
+4. `git log 3ab27ab..origin/main -- src/kurafolio/web_v2/operator.py src/kurafolio/web_v2/__main__.py src/kurafolio/persistence/ingestion_migration.py src/kurafolio/persistence/ingestion_restore.py src/kurafolio/persistence/source_migration.py src/kurafolio/ingestion/launcher.py src/kurafolio/ingestion/launcher_engine.py src/kurafolio/ingestion/worker_config.py src/kurafolio/ingestion/codec.py`. If a function named under Interfaces changed, stop and ask.
+5. `claim` takes the `ingestion-operator` lock. If a live claim holds it, stop.
+
+### Files
+
+- `src/kurafolio/ingestion/activation_inputs.py` (new, no database access): builds and checks every input before a connection opens. It holds `RUNTIME_PROFILE`, `runtime_profile_digest()`, `wrapper_catalog(profiles)`, `worker_peer_identity(instance_id)`, `check_worker(worker_id, credential_epoch)` and the native-readiness verifier chosen under item 2.
+- `src/kurafolio/persistence/ingestion_activation.py` (new): `activate_ingestion(...)`, the single transaction below.
+- `src/kurafolio/web_v2/operator.py`: an `activate-ingestion` branch in `execute_command`, next to `migrate-ingestion`.
+- `src/kurafolio/web_v2/__main__.py`: the subcommand, its arguments and one new refusal code in `permitted`.
+- `tests/test_ingestion_activation.py` (new, not gated): pure input and CLI cases.
+- `tests/test_postgres_ingestion_activation.py` (new, gated by `KURAFOLIO_INGESTION_TEST=1`): AC-01 to AC-05 on real PostgreSQL.
+- `.github/workflows/ci.yml`: in `postgres-ingestion`, a step running the new PostgreSQL file with `--expect-skipped 0`; in `postgres-foundation`, raise `--expect-skipped 172` by the number of new gated test methods.
+- `docs/web-v2-import-worker.md`: a new "Activate an instance" section (AC-07) and the "Until it lands" bullet replaced. `docs/web-v2-imports.md` (lines near "until IMP-007S activates the instance" and the closing "instance activation (IMP-007S)" list) and `docs/capability-status.md` (the "instance activation (IMP-007S)" entry): say the command exists and what it still does not do.
+- `tickets/IMP-007S.md`: status, Handoff, Log.
+
+### Command
+
+```bash
+python -m kurafolio.web_v2 operator activate-ingestion \
+  --secret-file <owner conninfo file> \
+  --runtime-role <runtime login> --identity-role <gateway login> --worker-role <worker login> \
+  --key-file <instance key file> \
+  --wrapper-profiles-file <the profiles file the worker and launcher read> \
+  --instance-id <instance UUID from the worker and launcher configuration> \
+  --worker-id <worker UUID from the worker configuration> \
+  --credential-epoch <the worker and launcher credential_epoch> \
+  --native-readiness-file <readiness evidence, item 2>
+```
+
+In `__main__.parser()` add `'activate-ingestion'` to the `operator` list. It takes `--runtime-role`, `--identity-role` and `--key-file` (the `migrate-*` group), `--worker-role` (the `migrate-ingestion` group), and its own required `--wrapper-profiles-file` (Path), `--instance-id`, `--worker-id`, `--credential-epoch` and `--native-readiness-file` (Path). It takes no `--source-catalog-file`. Add `native_readiness_failed` to `permitted` in `main`.
+
+Success prints one JSON line with exactly these keys: `{"ready": true, "schema_revision": "0004_ingestion", "wrapper_catalog_digest": <hex>, "runtime_profile_digest": <hex>, "profiles": <int>, "budget_buckets": 4, "worker_enabled": true, "changed": <bool>}`. Refusal prints `{"error": <code>}` to stderr and exits 2, through the existing handler. Nothing prints role names, the database name, the worker UUID, paths, catalog bytes or key material.
+
+### Inputs (`activation_inputs.py`, before any database connection)
+
+1. Wrapper catalog (item 1, recommended (a)). `profiles = worker_config.read_profiles_file(path)`. Refuse `invalid_config` if two profiles share a `profile_digest`, or if two profiles share an `(installation_id, format_version)` pair (`create_v1` would then answer `source_unavailable` for that pair). Sort by `(installation_id, profile_digest)`. `catalog_bytes = codec.encode(profiles)`, `catalog_digest = codec.sha256(catalog_bytes)`. Assert `len(catalog_bytes) <= 4194304`; the 64 KiB file cap means this always holds.
+2. Runtime profile digest (item 1, recommended (a)). `RUNTIME_PROFILE` is built from the launcher constants. Import them, do not copy them:
+   `{"version": 1, "profile": list(launcher_engine.PROFILE), "environment": list(launcher_engine.ENVIRONMENT), "entry": list(launcher_engine.ENTRY), "limits": {"setup_seconds": SETUP_TIMEOUT, "execution_seconds": EXECUTION_LIMIT, "reap_seconds": REAP_TIMEOUT, "join_seconds": JOIN_TIMEOUT, "remove_seconds": REMOVE_TIMEOUT}}`.
+   `runtime_profile_digest() = codec.digest(RUNTIME_PROFILE)`. Nothing in SQL reads it; docs say it records which child runtime profile the activation checked.
+3. Worker peer identity (item 5, recommended (a)): `worker_peer_identity(instance_id) = 'urn:wealth-ledger:instance:' + instance_id + ':peer:worker'`, the URI SAN `PeerTLS.verify_peer` requires of the worker. `instance_id` passes `codec.validate(..., 'UUID')`.
+4. Worker: `worker_id` passes `codec.validate(..., 'UUID')` and is not the nil UUID; `credential_epoch` matches `^[1-9][0-9]{0,17}$`, the worker guard's pattern, so `0` is refused even though `worker_config` accepts it. Either failure is `invalid_input`.
+5. Key: `private_bytes(key_file, 32)`, length 32, then `hashlib.sha256(key).hexdigest()`, exactly as `migrate-ingestion` does.
+6. Native readiness (item 2): parse and check the evidence file without a clock. The age check runs inside the transaction against the database clock (step 5 below). For the recommended option (a) the receipt format comes from the new launcher ticket. The checks this ticket needs are:
+   - `instance_id` equals `--instance-id`;
+   - `credential_epoch` equals `--credential-epoch`;
+   - `runtime_profile_digest` equals `runtime_profile_digest()`;
+   - its image digests include every `image_digest` in the catalog;
+   - every control in its control list is reported verified;
+   - `checked_at` is a UTC instant.
+
+   Any mismatch is `native_readiness_failed`. Stop and ask if the merged receipt format cannot express one of these.
+
+### Transaction (`persistence/ingestion_activation.py`)
+
+`activate_ingestion(database, *, runtime_role, gateway_role, worker_role, key_digest, catalog_bytes, catalog_digest, runtime_digest, installation_ids, worker_id, peer_identity, credential_epoch, readiness, fault=None) -> dict`
+
+Everything runs in one `with database.engine.begin() as conn:`. A refusal or exception rolls all of it back, so a failed run leaves the instance as it was. On a fresh instance that means no `instance_state` row and `ready` not true. `SQLAlchemyError` becomes `PersistenceError('migration_target_invalid')`, as in `migrate_ingestion`. Call `fault(name)` after each named point, if given.
+
+1. Revision and inventory. Before any write:
+   - `owner, _ = _checked_roles(conn, (runtime_role, gateway_role, worker_role))`.
+   - If `wl_pg.alembic_version` is missing (`to_regclass`), refuse `schema_unsupported`.
+   - `_source_operator_lock(conn)`: advisory lock 1950174004, then `wl_pg.instance_state` and `wl_identity.instance_auth_state` `FOR UPDATE`, in the declared lock order.
+   - The recorded revisions must equal `[ingestion_schema.REVISION]`; otherwise `schema_unsupported`.
+   - `verify_inventory(conn, runtime_role=..., gateway_role=..., worker_role=...)` with `quarantined=False` raises `migration_target_invalid` on any mismatch. That covers a restored, quarantined instance.
+   - Run the `migrate_ingestion` state query (`key_digest`, `wl_pg.instance_state.ready`, `bootstrap_closed AND admin user`). Not ready or not initialized is `restore_required`. A key digest that differs (`hmac.compare_digest`) is `invalid_config`.
+   - Every catalog `installation_id` must exist in `wl_sources.installations`; otherwise `invalid_config`.
+   - Then `fault('after_inventory')`.
+2. Catalog and digests: `SELECT * FROM wl_ingestion.instance_state WHERE id=1 FOR UPDATE`.
+   - No row: `INSERT ... VALUES(1, :bytes, :digest, :runtime, false)`.
+   - Row with `ready = false`: `UPDATE` the three columns when any differs.
+   - Row with `ready = true`: if any of the three differs, refuse `invalid_config` (item 3). Identical values write nothing.
+   - Then `fault('after_catalog')`.
+3. Budgets: for each of `read`, `control`, `raw`, `storage`, run `INSERT INTO wl_ingestion.instance_budgets(bucket,window_start,used_count,reserved_bytes,lease_count,outstanding_sets) VALUES(:bucket, pg_catalog.clock_timestamp(), 0, 0, 0, 0) ON CONFLICT (bucket) DO NOTHING`. Use the database clock, never a Python timestamp. Never update an existing row: its counters are live accounting. Then check that exactly those four buckets exist, then `fault('after_budgets')`.
+4. Worker: `SELECT * FROM wl_ingestion.workers ORDER BY id FOR UPDATE`.
+   - An enabled row with another `id`: refuse `invalid_config` (one worker).
+   - A row with this `id` and the same `login_role`, `peer_identity` and `credential_epoch`: `UPDATE ... SET enabled=true WHERE id=:id AND NOT enabled`.
+   - A row with this `id` and any different value: refuse `invalid_config`; rotation is not this command (item 3).
+   - No row: `INSERT ... VALUES(:id, :worker_role, :peer, true, :epoch)`. `login_role` is the same `--worker-role` that `verify_inventory` just checked, because the worker guard compares it with `session_user`.
+   - Then `fault('after_worker')`.
+5. Native readiness (item 2): `n = SELECT wl_identity._clock_timestamp_v1()`. The evidence must not be older than the age limit the receipt ticket sets, and not more than 60 s in the future; otherwise `native_readiness_failed`. Then `fault('before_ready')`.
+6. Ready last: `UPDATE wl_ingestion.instance_state SET ready=true WHERE id=1 AND NOT ready`. Re-read the row and check `ready`, the three values and `sha256(bytes) == digest`. `changed` is true when any statement in steps 2 to 6 wrote a row. Then `fault('before_commit')`.
+
+The function returns the success keys listed under Command; `execute_command` adds nothing.
+
+### Interfaces (merged code)
+
+- `ingestion_migration._checked_roles(conn, roles, *, owner=None) -> (owner, quoted_roles)`; `verify_inventory(conn, *, runtime_role, gateway_role, worker_role, quarantined=False)`.
+- `source_migration._source_operator_lock(conn)`; `persistence.context.execute(conn, sql, **params)`; `persistence.context.Database(PostgresConfig)`; `PostgresConfig.from_secret_file(path)`; `persistence.errors.PersistenceError(code)`.
+- `ingestion_schema.REVISION == '0004_ingestion'`.
+- `ingestion.worker_config.read_profiles_file(path) -> list[dict]` (raises `ConfigError`; map it to `invalid_config`).
+- `ingestion.codec.encode(value) -> bytes`, `codec.sha256(bytes) -> str`, `codec.digest(value) -> str`, `codec.validate(value, schema)`.
+- `ingestion.launcher_engine.PROFILE`, `ENVIRONMENT`, `ENTRY`, `SETUP_TIMEOUT`, `EXECUTION_LIMIT`, `REAP_TIMEOUT`, `JOIN_TIMEOUT`, `REMOVE_TIMEOUT`.
+- `web_v2.config.private_bytes(path, maximum)`.
+
+### Expected values (computed on `3ab27ab`, independent of the new code)
+
+- Runtime profile digest: `c145b9dd96ceb96f8fcdcc9ead48b7a08941e0bdca6267f302f2a263650e6bfb`. The unit test writes the preimage as literals (the `PROFILE`, `ENVIRONMENT` and `ENTRY` strings and the limits 30, 10, 5, 2, 5) and hashes `json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()` with `hashlib`. A second assertion compares `runtime_profile_digest()` with it. If the launcher constants change before the build, stop and ask; do not update the literal to match.
+- AC-01 profile, for the installation that `tests/test_postgres_import_routes.py` builds (`synthetic.qa`, installation `6f815567d19733df633930eb3859ed4d196a6c7752ae0962bc6ee44368a1e6af`): `{"version": 1, "installation_id": <that>, "image_digest": "b"*64, "wrapper_sha256": "3"*64, "distribution": "synthetic-import-tests", "entry_point": "kurafolio.source_builtin:registrations", "projection": "parser2-minimal-v1", "format_versions": ["synthetic-csv-v1"], "identity_policy": "snapshot_semantic"}`. Its `profile_digest` is `e061d39572c0e375371e91935a07635d5e9039463a82f0fe573ae04136d5884e`. The one-profile catalog is 556 bytes with SHA-256 `ad918b8dbf501bca55d10a195f4b05a1565930e12b6a0aea194b0103ab59a878`.
+- `worker_peer_identity('70000000-0000-4000-8000-0000000000aa')` is `urn:wealth-ledger:instance:70000000-0000-4000-8000-0000000000aa:peer:worker` (75 characters).
+- After activation: four `instance_budgets` rows (`control`, `raw`, `read`, `storage`), every counter 0; one `workers` row `(worker_id, 'synthetic_ingestion_worker', <peer>, true, 1)`.
+
+### Tests
+
+`tests/test_postgres_ingestion_activation.py` copies the provisioning of `tests/test_postgres_import_routes.py` (`setUpClass`, and `setUp` up to and including `migrate_ingestion` and the source installation and catalog rows). It does not copy the hand-written `instance_state`, `workers` or `instance_budgets` inserts. It runs the command through `kurafolio.web_v2.__main__.main([...])`, with private files under the test's temporary directory: `migration.conninfo` as `--secret-file`, `identity.key` as `--key-file`, the AC-01 profile file and a synthetic readiness file. Name the AC ID in each test method name.
+
+| AC | Case | Expected |
+|---|---|---|
+| 01 | Before the command, enable the source capability and connection as the routes test does, then `POST /api/v2/import-sets` | `503`, `instance_not_ready` (control) |
+| 01 | Run the command, then the same `POST` | exit 0; stdout keys exactly as listed under Command, `changed` true, digests as under Expected values; the `instance_state` row holds the 556 catalog bytes, `ad918b8d…`, `c145b9dd…` and `ready` true; the four budget rows; one enabled worker row; the `POST` answers `201` |
+| 01 | Run the command a second time with the same inputs | exit 0, `changed` false; all three tables row-for-row equal to the first run |
+| 02 | One run each with a `fault` that raises at `after_inventory`, `after_catalog`, `after_budgets`, `after_worker` and `before_ready`, calling `activate_ingestion` directly | exception; afterwards no `instance_state` row, no `workers` row, no `instance_budgets` row |
+| 02 | `fault('before_commit')` that reads the row inside the transaction, then raises | inside: `ready` is false while the catalog, the four budgets and the worker row are present; after rollback: nothing is left |
+| 02 | Failing checks on a fresh migrated instance, one run each: readiness with another `instance_id`; another `credential_epoch`; a `runtime_profile_digest` of `"0"*64`; image digests without `"b"*64`; one control not verified; `checked_at` older than the limit; profile for an installation not in `wl_sources.installations`; two profiles with the same installation and format; `--credential-epoch 0`; `--worker-id` nil | exit 2 with `native_readiness_failed`, `invalid_config` or `invalid_input` as listed under Inputs and Transaction; no row in any of the three tables |
+| 02 | On a fresh migrated instance, insert an enabled `workers` row with another UUID through the owner connection, then run | `invalid_config`; no `instance_state` row and no budget row; the inserted worker row unchanged |
+| 02 | After a successful run (ready), run again with a different profile file; then with `--credential-epoch 2` | `invalid_config` each; the row, catalog, digests and worker row are unchanged and `ready` stays true |
+| 03 | Database migrated only to `0003_source_lifecycle` (`migrate_sources`, no `migrate_ingestion`) | exit 2, `schema_unsupported`; `alembic_version` still `0003_source_lifecycle`; schema `wl_ingestion` absent |
+| 03 | Empty database with no `wl_pg.alembic_version` | `schema_unsupported`; no relation created |
+| 03 | `0004` database whose `alembic_version` the owner set to `0005_invite_status` | `schema_unsupported`; the three tables empty |
+| 03 | `0004` database with one extra grant (`GRANT SELECT ON wl_ingestion.workers TO <runtime_role>`), then separately one revoked worker `EXECUTE` | `migration_target_invalid` each; the three tables empty |
+| 03 | `0004` database whose identity bootstrap is still open (no admin) | `restore_required`; the three tables empty |
+| 04 | After the AC-01 run, in a new transaction: `verify_inventory(...)` and `ingestion_migration._structure_digest(conn, runtime_role)` | inventory passes; digest equals `EXPECTED_STRUCTURE_SHA256` (`bfa65a66…`) |
+| 05 | Collect stdout, stderr and every log record (a root handler at `DEBUG`) across the AC-01 and AC-02 runs | none contains the catalog bytes (raw, hex or base64), the key bytes or their hex, the password in `migration.conninfo`, the conninfo string or any input path; refusals print only `{"error": code}` |
+| 06 | CI | `postgres-ingestion` runs the new file with `--expect-skipped 0` |
+
+`tests/test_ingestion_activation.py` (no database):
+
+| AC | Case | Expected |
+|---|---|---|
+| 01 | `runtime_profile_digest()` and the literal preimage | both `c145b9dd…` |
+| 01 | `wrapper_catalog` on the AC-01 profile, and on the same two-profile list in both file orders | 556 bytes, `ad918b8d…`; both orders give equal bytes |
+| 02 | Duplicate `profile_digest`; duplicate `(installation_id, format_version)`; a profile whose `profile_digest` is altered; a 65,537-byte file; an empty list | `invalid_config` each |
+| 02 | Readiness verifier: each mismatch listed in Inputs step 6 | `native_readiness_failed` each |
+| 02 | `check_worker` with epoch `0`, `01`, 19 digits, nil UUID | `invalid_input` each |
+| 05 | `parser().parse_args([... 'activate-ingestion' ...])` without each required flag | argparse error; `native_readiness_failed` is in `permitted` |
+| 07 | `docs/web-v2-import-worker.md` names `operator activate-ingestion`, each flag under Command and the six steps in the Transaction order | present |
+
+### Docs (AC-07)
+
+`docs/web-v2-import-worker.md`, new section "Activate an instance", after "Secrets and configuration":
+
+- Prerequisites: `migrate-identity`, `migrate-sources`, `migrate-ingestion`, identity setup closed with an administrator, the source catalog applied, the launcher and worker configured, and the readiness evidence (item 2).
+- The command block and a table of inputs: where each value comes from (worker or launcher configuration, profiles file, readiness evidence). Say that the profiles file must be the one both services mount.
+- The six steps in order with `ready` last, the success output and the refusal codes.
+- Re-running with the same inputs changes nothing. A changed catalog, worker or epoch on a ready instance is refused.
+- What it does not do: credential and CA rotation, restore finalization, deactivation (item 3).
+
+Replace the "Until it lands" bullet with a link to the section. Update the two `docs/web-v2-imports.md` lines and the `docs/capability-status.md` entry to say activation exists and what it does not cover.
+
+### Verify
+
+- `PYTHONPATH=src .venv/bin/python -m unittest tests.test_ingestion_activation -v`
+- `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest tests.test_postgres_ingestion_activation -v` (no skip)
+- `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest tests.test_postgres_migration tests.test_postgres_import_routes tests.test_postgres_worker -v` (unchanged, no skip)
+- `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v`
+- `git diff --exit-code origin/main -- src/kurafolio/persistence/ingestion_schema.py src/kurafolio/persistence/ingestion_migration.py src/kurafolio/persistence/ingestion_restore.py src/kurafolio/persistence/migrations/ src/kurafolio/persistence/schema.py src/kurafolio/persistence/identity_schema.py src/kurafolio/persistence/source_schema.py src/kurafolio/ingestion/ docs/specs/imp-007-r7/ tests/test_postgres_migration.py`. The new `src/kurafolio/ingestion/activation_inputs.py` is the only path under `src/kurafolio/ingestion/` that may differ; check it with `git status`.
+- `scripts/check_language.py`, `scripts/check_publication.py --worktree`, `python scripts/check_pr_image.py`.
+
+### Rollback
+
+Revert the commit. The change adds no table, column, function, grant or migration. On an instance it already activated, the rows it wrote are the ones the routes test seeds by hand today. Reverting the code leaves that instance active, and the merged API and worker keep working with it. Deactivation is not in scope.
+
+### Negative cases the review should check
+
+- No write happens before the revision, inventory, identity, key and installation checks pass.
+- `ready` is the last write, and every refusal rolls back the whole transaction.
+- An existing `instance_budgets` row is never updated or reset.
+- No `workers` change other than an insert or setting `enabled` to true; no epoch, role or peer change.
+- A ready instance's catalog and digests are never changed.
+- A restored or quarantined instance is refused with `migration_target_invalid`, not partly activated.
+- No secret, path, role name or catalog byte reaches stdout, stderr or a log record.
+- No SQL text is built from input values; every value is a bound parameter.
+
+### Do not touch
+
+`src/kurafolio/persistence/ingestion_schema.py`, `ingestion_migration.py`, `ingestion_restore.py`, `source_migration.py`, `migration.py`, `schema.py`, `identity_schema.py`, `source_schema.py`, `src/kurafolio/persistence/migrations/`, every existing file under `src/kurafolio/ingestion/` (launcher, worker, runner, codec, contracts), `docs/specs/imp-007-r7/`, `compose.ingestion.yaml`, `Dockerfile*`, `tests/test_postgres_migration.py`, `tests/test_postgres_import_routes.py`, `tests/test_postgres_worker.py` and the gated sections of this ticket.
+
+### Stop and ask if
+
+- Any of Decisions needed items 1, 2, 3 or 5 is unanswered, or answered differently from the option this plan assumes.
+- The readiness evidence on `main` cannot bind the instance, epoch, runtime profile digest, image digests, verified controls and a time.
+- The SQL check rejects `codec.encode` bytes, or `verify_inventory` fails after a successful activation on a fresh synthetic instance.
+- The AC-01 `POST` still answers `instance_not_ready` after activation, or answers something other than `201` for a reason outside activation.
+- Any step seems to need a grant, a SQL change, a launcher or worker change, or a write to a table other than the three named here.
+- `0005` or `0006` has merged.
+
 ## Plan
 
-- [ ] Command and inputs in `web_v2/operator.py` and `web_v2/__main__.py`.
-- [ ] Inventory check, catalog and digests, budgets, worker row, readiness check, `ready` last.
-- [ ] Real-PostgreSQL tests; docs.
+- [ ] Owner answers Decisions needed items 1, 2, 3 and 5; the planner amends this Build plan (not a builder step).
+- [ ] `activation_inputs.py`: catalog, runtime profile digest, peer identity, worker checks, readiness verifier; unit tests.
+- [ ] `ingestion_activation.py`: the six-step transaction with `fault` hooks.
+- [ ] `operator.py` and `__main__.py`: subcommand, arguments, refusal code.
+- [ ] `tests/test_postgres_ingestion_activation.py`: AC-01 to AC-05; CI wiring (AC-06).
+- [ ] Docs (AC-07).
 
 ## Decisions needed
 
-The planner turns these into options with a recommendation once the dependencies have merged; only the owner answers.
+The planner wrote options for items 1 to 3 and added item 5 on 2026-11-29 from `main` at `3ab27ab` (see "Findings" under Context). Only the owner answers. Item 2 decides whether the approved Requirements can be met without a new dependency; read it first.
 
-1. Where the wrapper catalog bytes and the runtime profile digest come from (a file the operator supplies, or a value the worker or launcher reports).
-2. How the command proves native-control readiness, which needs an interface from the IMP-007F launcher.
-3. Whether the command also covers credential and CA rotation (raise `credential_epoch` and recheck readiness, as protocol-appendix.md "Native controls and restart" asks) and re-activation after `ingestion_restore` disables the workers, or whether those are separate commands.
+1. **Where the wrapper catalog bytes and the runtime profile digest come from.** `create_v1` picks the member's profile from the wrapper catalog, and the worker and launcher check that same `profile_digest` and `image_digest` against their own `profiles_file`. No merged code defines the runtime profile digest's preimage, and nothing reads it except the trigger.
+   - (a) **Recommended.** The catalog is the operator's wrapper-profiles file, the same file the worker and launcher mount. It is read with `read_profiles_file`, checked for duplicate `(installation_id, format_version)` pairs, sorted and stored as `codec.encode` bytes with their SHA-256. The runtime profile digest is code-owned: `codec.digest` over the launcher's `PROFILE`, `ENVIRONMENT`, `ENTRY` and time limits (`c145b9dd…` on `3ab27ab`). Under item 2 (a) or (c) the readiness evidence must report the same digest, which ties the stored value to what was checked.
+   - (b) Both come from operator input: the profiles file, plus a `--runtime-profile-digest` hex value. Simple, but the command cannot check that the digest means anything.
+   - (c) Both are reported by the launcher: the receipt under item 2 (a) carries the catalog digest and the runtime profile digest. The command still needs the catalog bytes from a file, so this adds a cross-check on top of (a) and is not a separate source. Choose it together with item 2 (a) if you want the receipt to name the catalog too.
+2. **How the command proves native-control readiness.** r7 asks for effective controls inspected and denial, resource and descendant probes actually run on the engine before `ready`; "Docker installed is insufficient". On `main`, `launcher check` only prints the HostConfig of a container it never starts, and the docs say that is not verification. The real probes exist only in an opt-in test. The launcher has no readiness route, and its mTLS server accepts only the worker. This ticket's Requirements put the launcher out of scope.
+   - (a) **Recommended.** File a new launcher ticket (frontier, `gate: owner`, resource `v2-import-worker`). It turns `launcher check` into a probe run with the production `PROFILE` and writes a content-free readiness receipt: instance ID, credential epoch, runtime profile digest, the image digests it checked, one verified result per control, engine version and architecture, and a time. This command verifies that receipt (Build plan, Inputs step 6 and Transaction step 5). IMP-007S then depends on the new ticket, which needs your confirmation in this Log, and stays unbuildable until it merges. It meets r7 as written and keeps Docker access out of the operator command.
+   - (b) Run the probes inside this command, through the launcher's `DockerEngine` on the launcher host. The operator command then needs Docker control as well as the owner database login. It also contradicts "Not in scope: ... the worker and launcher (IMP-007F)" and the `resources` field, so it needs changed gated text and a new Gate A. Size grows to L.
+   - (c) Accept the existing `launcher check` output as the evidence. The command checks every HostConfig value against `PROFILE` and every catalog image digest, and the docs require the containment test suite to have passed on that engine. This can be built now, but it is weaker than r7: configuration only, no probes run at activation. You would be accepting a documented gap in the frozen r7 contract, which this ticket should record.
+   - Not offered: a database-only check. It contradicts Requirements step 5.
+3. **Rotation, re-activation after restore, and re-runs.** A restored instance is quarantined: no grants, `wl_pg.instance_state.ready` false, workers disabled. `verify_inventory` refuses it, and no ingestion finalize-restore command exists to restore the grants. This command may not add grants.
+   - (a) **Recommended.** This command does first activation and an idempotent re-run. With the same inputs it changes nothing; it re-enables a disabled worker row only when the row's ID, role, peer and epoch are unchanged. On a ready instance it refuses a different catalog, runtime digest, worker or epoch. On an instance that is not ready it may install a new catalog. It refuses a quarantined restored instance with `migration_target_invalid`. File two follow-up tickets. First, `operator finalize-ingestion-restore`: re-grants, sets `wl_pg.instance_state.ready`, ends the quarantine, after which this command re-activates. Second, credential and CA rotation: fence leases, raise `credential_epoch`, update the launcher's allowed peer, reconcile old children and recheck readiness, as protocol-appendix.md "Native controls and restart" asks.
+   - (b) Add rotation to this command (`--rotate`): set `ready` false, cancel live leases, raise the epoch and peer, recheck readiness, set `ready` true. It needs no SQL change, but it cancels leases by direct owner writes outside the SQL functions and has to coordinate with launcher and worker restarts. Size grows to L.
+   - (c) Also cover restore finalization here. That needs grants, which the approved text forbids, so it needs changed gated text and a new Gate A.
 4. Gate A: the owner approves the Goal, Requirements and Acceptance criteria above, or asks for changes.
    **Resolved 2026-11-21.** Asked "Gate A, tickets whose text is unchanged since filing (full text on PR #95's branch). Which do you approve exactly as written?" with this ticket listed at sha256:167663b2dd59da7a397217e95289901da086e266862c36f3b094266c4f213d31, the owner selected "IMP-007O,IMP-007P,IMP-007U,IMP-007S" (Q31). `gate_approval` and `spec_approved` record it. Items 1 to 3 stay open for this ticket's planner.
+5. **What `workers.peer_identity` holds.** Nothing reads it today; it must be 1 to 256 characters and can change only with a higher epoch.
+   - (a) **Recommended.** The worker's URI SAN that `PeerTLS.verify_peer` already requires: `urn:wealth-ledger:instance:<instance-id>:peer:worker`, derived from `--instance-id`.
+   - (b) A free-text `--peer-identity` the operator supplies, 1 to 256 printable ASCII characters.
+   - (c) The worker certificate's DNS name (the launcher's `peer_dns`).
 
 ## Handoff
 
