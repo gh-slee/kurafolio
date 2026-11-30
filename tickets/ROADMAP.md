@@ -72,7 +72,7 @@ which part of the product a ticket belongs to, and the priority lives only in th
 original V2 plan tickets kept their numbers (`WL-P0-007D` is `IMP-007D`). [ID_MAP.md](ID_MAP.md) has the
 prefixes and every old ID.
 
-### Step 1: a V2 MVP the owner can use (16 tickets left)
+### Step 1: a V2 MVP the owner can use (17 tickets left)
 
 The owner's flow works end to end: register, enable plugins, import, see Stock/Bond, Crypto and Total.
 
@@ -86,7 +86,8 @@ The owner's flow works end to end: register, enable plugins, import, see Stock/B
 | 2 | IMP-007E | The ingestion runtime profile and the eight JSON import routes the browser calls | frontier | IMP-007W |
 | 2 | IMP-007V | The worker's prepare step, moved out of IMP-007F | frontier | IMP-007F, IMP-007P; the owner's Gate A |
 | 3 | IMP-007U | The upload route, moved out of IMP-007E | frontier | IMP-007E, IMP-007O; the owner's Gate A |
-| 3 | IMP-007S | Operator command that activates an ingestion instance | frontier | IMP-007E, IMP-007F; the owner's Gate A |
+| 2 | IMP-108 | Launcher readiness probe and the receipt activation verifies | frontier | IMP-007F (done); the owner's Gate A (filed in #131) |
+| 3 | IMP-007S | Operator command that activates an ingestion instance | frontier | IMP-007E, IMP-007F, IMP-108 (owner decision 2026-11-29, #131) |
 | 3 | ANL-012A | One analysis contract for securities, crypto and total | frontier | ANL-008 (done), IMP-007E for the ingestion runtime profile (owner decision 2026-11-22, recorded in #106); shares `identity-api` with IMP-007U, so one at a time |
 | 4 | ANL-012B | Stock/Bond page and the shared toolbar | standard | ANL-012A |
 | 4 | APP-011D | Import Data page: upload, review, confirm, history | standard | IMP-007E, IMP-007U |

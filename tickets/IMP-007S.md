@@ -5,7 +5,7 @@ priority: P0
 status: ready
 type: feature
 parent: IMP-007
-depends_on: [IMP-007E, IMP-007F]
+depends_on: [IMP-007E, IMP-007F, IMP-108]
 resources: [ingestion-operator]
 risk: critical
 size: M
@@ -36,6 +36,7 @@ An instance migrated to the ingestion schema stays not ready. Nothing outside te
   - The rate and capacity limits live in SQL (`QUOTA_LIMITS` in `ingestion_schema.py`); `instance_budgets` rows hold only counters and windows. `tests/test_postgres_migration.py` seeds `instance_state`, `instance_budgets` and `workers` through the owner connection today; that seeding is the only activation code in the repository.
 - r7 rules this command follows: [sql-appendix.md](../docs/specs/imp-007-r7/sql-appendix.md) ("instance_state id=1, wrapper catalog bytes<=4194304 and exact digest, runtime profile digest valid; ready=true only after explicit inventory and native-control readiness. workers peer_identity<=256, role name trusted configured identifier, epoch>=1", and "Profile integration and readiness"), and [protocol-appendix.md](../docs/specs/imp-007-r7/protocol-appendix.md) ("Native controls and restart", including credential and CA rotation).
 - It depends on IMP-007E (the runtime profile serves the instance it activates) and IMP-007F (the worker and the launcher that prove native-control readiness).
+- Since 2026-11-29 it also depends on IMP-108, the launcher readiness probe and its receipt, which this command verifies (Decisions needed item 2, owner's answer). IMP-109 (finalize an ingestion restore) and IMP-110 (credential and CA rotation) are the follow-ups from item 3.
 - `resources` holds a new `ingestion-operator` lock for `web_v2/operator.py` and the operator part of `web_v2/__main__.py`.
 
 ### Findings from `main` at `3ab27ab` (planning, 2026-11-29)
@@ -82,21 +83,21 @@ IMP-007E (#115) and IMP-007F (#116) are merged and `done`. What the merged code 
 
 ## Build plan
 
-- Based on: `main` at `3ab27ab` (IMP-007E #115 and IMP-007F #116 merged). Written for the recommended answers to Decisions needed items 1, 2, 3 and 5. Those answers are still open.
+- Based on: `main` at `3ab27ab` (IMP-007E #115 and IMP-007F #116 merged), amended on 2026-11-29 for the owner's answers to Decisions needed items 1, 2, 3 and 5 (option (a) each). The readiness receipt interface comes from IMP-108's draft Requirements, which are not approved or built yet.
 - Tier: `frontier`, `risk: critical`, `review: independent`. The reviewer model's fresh-context QA and Architect review run before the owner's review.
-- Not buildable yet. Step 5 needs a native-readiness input that no merged code provides (Decisions needed item 2). After the owner answers items 1, 2, 3 and 5, the planner amends this plan (the "Based on" line will say so) before anyone claims the ticket.
+- Not claimable until IMP-108 is `done`: `depends_on` lists it. When IMP-108 merges, compare its merged `runtime_profile` module with the interface below before you claim (Before you claim, step 2).
 
 ### Before you claim
 
 1. `python3 scripts/tickets.py spec IMP-007S` reports MATCHES at sha256:167663b2dd59da7a397217e95289901da086e266862c36f3b094266c4f213d31.
-2. Decisions needed items 1, 2, 3 and 5 are answered on `main`, and this Build plan's "Based on" line names the amendment for them. If item 2 was answered (a), the readiness-receipt ticket is `done` on `main` and is in `depends_on`. Otherwise stop.
+2. IMP-108 is `done` on `main`, and its merged `src/kurafolio/ingestion/runtime_profile.py` provides `RUNTIME_PROFILE`, `runtime_profile_digest()`, `CONTROLS`, `RECEIPT_MAX_AGE_SECONDS` and `read_receipt(path)` with the receipt keys listed under Inputs step 6. If any name, key or meaning differs, or `runtime_profile_digest()` no longer returns `c145b9dd…`, stop and ask the planner to amend this plan.
 3. `ls src/kurafolio/persistence/migrations/versions/` ends at `0004_ingestion.py` and `ingestion_schema.REVISION == '0004_ingestion'`. If `0005_invite_status` (APP-011I) or `0006_user_preferences` (APP-011E) has merged, stop and ask: the served revisions change, and `_guard_worker_v1` names `0004_ingestion` literally.
 4. `git log 3ab27ab..origin/main -- src/kurafolio/web_v2/operator.py src/kurafolio/web_v2/__main__.py src/kurafolio/persistence/ingestion_migration.py src/kurafolio/persistence/ingestion_restore.py src/kurafolio/persistence/source_migration.py src/kurafolio/ingestion/launcher.py src/kurafolio/ingestion/launcher_engine.py src/kurafolio/ingestion/worker_config.py src/kurafolio/ingestion/codec.py`. If a function named under Interfaces changed, stop and ask.
 5. `claim` takes the `ingestion-operator` lock. If a live claim holds it, stop.
 
 ### Files
 
-- `src/kurafolio/ingestion/activation_inputs.py` (new, no database access): builds and checks every input before a connection opens. It holds `RUNTIME_PROFILE`, `runtime_profile_digest()`, `wrapper_catalog(profiles)`, `worker_peer_identity(instance_id)`, `check_worker(worker_id, credential_epoch)` and the native-readiness verifier chosen under item 2.
+- `src/kurafolio/ingestion/activation_inputs.py` (new, no database access): builds and checks every input before a connection opens. It holds `wrapper_catalog(profiles)`, `worker_peer_identity(instance_id)`, `check_worker(worker_id, credential_epoch)` and `check_receipt(receipt, *, instance_id, credential_epoch, image_digests)`. It imports `runtime_profile_digest`, `CONTROLS`, `RECEIPT_MAX_AGE_SECONDS` and `read_receipt` from IMP-108's `ingestion/runtime_profile.py` and defines none of them again.
 - `src/kurafolio/persistence/ingestion_activation.py` (new): `activate_ingestion(...)`, the single transaction below.
 - `src/kurafolio/web_v2/operator.py`: an `activate-ingestion` branch in `execute_command`, next to `migrate-ingestion`.
 - `src/kurafolio/web_v2/__main__.py`: the subcommand, its arguments and one new refusal code in `permitted`.
@@ -117,7 +118,7 @@ python -m kurafolio.web_v2 operator activate-ingestion \
   --instance-id <instance UUID from the worker and launcher configuration> \
   --worker-id <worker UUID from the worker configuration> \
   --credential-epoch <the worker and launcher credential_epoch> \
-  --native-readiness-file <readiness evidence, item 2>
+  --native-readiness-file <receipt from launcher readiness, IMP-108>
 ```
 
 In `__main__.parser()` add `'activate-ingestion'` to the `operator` list. It takes `--runtime-role`, `--identity-role` and `--key-file` (the `migrate-*` group), `--worker-role` (the `migrate-ingestion` group), and its own required `--wrapper-profiles-file` (Path), `--instance-id`, `--worker-id`, `--credential-epoch` and `--native-readiness-file` (Path). It takes no `--source-catalog-file`. Add `native_readiness_failed` to `permitted` in `main`.
@@ -126,22 +127,21 @@ Success prints one JSON line with exactly these keys: `{"ready": true, "schema_r
 
 ### Inputs (`activation_inputs.py`, before any database connection)
 
-1. Wrapper catalog (item 1, recommended (a)). `profiles = worker_config.read_profiles_file(path)`. Refuse `invalid_config` if two profiles share a `profile_digest`, or if two profiles share an `(installation_id, format_version)` pair (`create_v1` would then answer `source_unavailable` for that pair). Sort by `(installation_id, profile_digest)`. `catalog_bytes = codec.encode(profiles)`, `catalog_digest = codec.sha256(catalog_bytes)`. Assert `len(catalog_bytes) <= 4194304`; the 64 KiB file cap means this always holds.
-2. Runtime profile digest (item 1, recommended (a)). `RUNTIME_PROFILE` is built from the launcher constants. Import them, do not copy them:
-   `{"version": 1, "profile": list(launcher_engine.PROFILE), "environment": list(launcher_engine.ENVIRONMENT), "entry": list(launcher_engine.ENTRY), "limits": {"setup_seconds": SETUP_TIMEOUT, "execution_seconds": EXECUTION_LIMIT, "reap_seconds": REAP_TIMEOUT, "join_seconds": JOIN_TIMEOUT, "remove_seconds": REMOVE_TIMEOUT}}`.
-   `runtime_profile_digest() = codec.digest(RUNTIME_PROFILE)`. Nothing in SQL reads it; docs say it records which child runtime profile the activation checked.
-3. Worker peer identity (item 5, recommended (a)): `worker_peer_identity(instance_id) = 'urn:wealth-ledger:instance:' + instance_id + ':peer:worker'`, the URI SAN `PeerTLS.verify_peer` requires of the worker. `instance_id` passes `codec.validate(..., 'UUID')`.
+1. Wrapper catalog (item 1 (a)). `profiles = worker_config.read_profiles_file(path)`. Refuse `invalid_config` if two profiles share a `profile_digest`, or if two profiles share an `(installation_id, format_version)` pair (`create_v1` would then answer `source_unavailable` for that pair). Sort by `(installation_id, profile_digest)`. `catalog_bytes = codec.encode(profiles)`, `catalog_digest = codec.sha256(catalog_bytes)`. Assert `len(catalog_bytes) <= 4194304`; the 64 KiB file cap means this always holds.
+2. Runtime profile digest (item 1 (a)): `runtime_profile.runtime_profile_digest()` from IMP-108. Its preimage, fixed in IMP-108's Requirements, is built from the launcher constants:
+   `{"version": 1, "profile": list(launcher_engine.PROFILE), "environment": list(launcher_engine.ENVIRONMENT), "entry": list(launcher_engine.ENTRY), "limits": {"setup_seconds": SETUP_TIMEOUT, "execution_seconds": EXECUTION_LIMIT, "reap_seconds": REAP_TIMEOUT, "join_seconds": JOIN_TIMEOUT, "remove_seconds": REMOVE_TIMEOUT}}`, hashed with `codec.digest`.
+   Nothing in SQL reads it. The docs say it records which child runtime profile the launcher probed.
+3. Worker peer identity (item 5 (a)): `worker_peer_identity(instance_id) = 'urn:wealth-ledger:instance:' + instance_id + ':peer:worker'`, the URI SAN `PeerTLS.verify_peer` requires of the worker. `instance_id` passes `codec.validate(..., 'UUID')`.
 4. Worker: `worker_id` passes `codec.validate(..., 'UUID')` and is not the nil UUID; `credential_epoch` matches `^[1-9][0-9]{0,17}$`, the worker guard's pattern, so `0` is refused even though `worker_config` accepts it. Either failure is `invalid_input`.
 5. Key: `private_bytes(key_file, 32)`, length 32, then `hashlib.sha256(key).hexdigest()`, exactly as `migrate-ingestion` does.
-6. Native readiness (item 2): parse and check the evidence file without a clock. The age check runs inside the transaction against the database clock (step 5 below). For the recommended option (a) the receipt format comes from the new launcher ticket. The checks this ticket needs are:
+6. Native readiness (item 2 (a)): `receipt = runtime_profile.read_receipt(path)` (IMP-108; it rejects a file that is not a closed, canonical receipt). The receipt keys, per IMP-108's draft, are `version` (1), `instance_id`, `credential_epoch`, `runtime_profile_digest`, `image_digests` (sorted hex), `engine` (`version`, `os`, `architecture`), `controls` (one entry per name in `CONTROLS`, each `verified` or `failed`), `checked_at` (an `Instant`) and `ok`. `check_receipt` then requires:
+   - `ok` is true and every name in `CONTROLS` is `verified`;
    - `instance_id` equals `--instance-id`;
    - `credential_epoch` equals `--credential-epoch`;
    - `runtime_profile_digest` equals `runtime_profile_digest()`;
-   - its image digests include every `image_digest` in the catalog;
-   - every control in its control list is reported verified;
-   - `checked_at` is a UTC instant.
+   - `image_digests` includes every `image_digest` in the catalog.
 
-   Any mismatch is `native_readiness_failed`. Stop and ask if the merged receipt format cannot express one of these.
+   A failed read or any mismatch is `native_readiness_failed`. The age check needs the database clock, so it runs in Transaction step 5.
 
 ### Transaction (`persistence/ingestion_activation.py`)
 
@@ -170,7 +170,7 @@ Everything runs in one `with database.engine.begin() as conn:`. A refusal or exc
    - A row with this `id` and any different value: refuse `invalid_config`; rotation is not this command (item 3).
    - No row: `INSERT ... VALUES(:id, :worker_role, :peer, true, :epoch)`. `login_role` is the same `--worker-role` that `verify_inventory` just checked, because the worker guard compares it with `session_user`.
    - Then `fault('after_worker')`.
-5. Native readiness (item 2): `n = SELECT wl_identity._clock_timestamp_v1()`. The evidence must not be older than the age limit the receipt ticket sets, and not more than 60 s in the future; otherwise `native_readiness_failed`. Then `fault('before_ready')`.
+5. Native readiness (item 2 (a)): `n = SELECT wl_identity._clock_timestamp_v1()`. `checked_at` must be no more than `RECEIPT_MAX_AGE_SECONDS` before `n` (IMP-108 Decisions needed item 1) and no more than 60 s after it; otherwise `native_readiness_failed`. Then `fault('before_ready')`.
 6. Ready last: `UPDATE wl_ingestion.instance_state SET ready=true WHERE id=1 AND NOT ready`. Re-read the row and check `ready`, the three values and `sha256(bytes) == digest`. `changed` is true when any statement in steps 2 to 6 wrote a row. Then `fault('before_commit')`.
 
 The function returns the success keys listed under Command; `execute_command` adds nothing.
@@ -184,6 +184,7 @@ The function returns the success keys listed under Command; `execute_command` ad
 - `ingestion.codec.encode(value) -> bytes`, `codec.sha256(bytes) -> str`, `codec.digest(value) -> str`, `codec.validate(value, schema)`.
 - `ingestion.launcher_engine.PROFILE`, `ENVIRONMENT`, `ENTRY`, `SETUP_TIMEOUT`, `EXECUTION_LIMIT`, `REAP_TIMEOUT`, `JOIN_TIMEOUT`, `REMOVE_TIMEOUT`.
 - `web_v2.config.private_bytes(path, maximum)`.
+- From IMP-108 (not merged yet; Before you claim, step 2): `ingestion.runtime_profile.RUNTIME_PROFILE`, `runtime_profile_digest() -> str`, `CONTROLS: tuple[str, ...]`, `RECEIPT_MAX_AGE_SECONDS: int`, `read_receipt(path) -> dict`.
 
 ### Expected values (computed on `3ab27ab`, independent of the new code)
 
@@ -194,7 +195,7 @@ The function returns the success keys listed under Command; `execute_command` ad
 
 ### Tests
 
-`tests/test_postgres_ingestion_activation.py` copies the provisioning of `tests/test_postgres_import_routes.py` (`setUpClass`, and `setUp` up to and including `migrate_ingestion` and the source installation and catalog rows). It does not copy the hand-written `instance_state`, `workers` or `instance_budgets` inserts. It runs the command through `kurafolio.web_v2.__main__.main([...])`, with private files under the test's temporary directory: `migration.conninfo` as `--secret-file`, `identity.key` as `--key-file`, the AC-01 profile file and a synthetic readiness file. Name the AC ID in each test method name.
+`tests/test_postgres_ingestion_activation.py` copies the provisioning of `tests/test_postgres_import_routes.py` (`setUpClass`, and `setUp` up to and including `migrate_ingestion` and the source installation and catalog rows). It does not copy the hand-written `instance_state`, `workers` or `instance_budgets` inserts. It runs the command through `kurafolio.web_v2.__main__.main([...])`, with private files under the test's temporary directory: `migration.conninfo` as `--secret-file`, `identity.key` as `--key-file`, the AC-01 profile file and a synthetic receipt built with the keys in Inputs step 6, every `CONTROLS` name `verified`, `checked_at` taken from the database clock, encoded with `codec.encode` and written with mode 0600 so that `read_receipt` accepts it. Name the AC ID in each test method name.
 
 In every negative case, every input except the one under test stays consistent with the others, so the refusal comes from the step the case targets. This matters most for the readiness evidence: it binds the instance ID, the epoch, the runtime profile digest and the catalog's image digests. A case that changes the epoch or the catalog therefore gets a readiness file written for that epoch or catalog, and a changed profile names an installation that exists in `wl_sources.installations`. Assert the refusal code each time, not only the exit status.
 
@@ -208,7 +209,7 @@ Create the FastAPI app and sign in before the command runs, and keep using the s
 | 02 | One run each with a `fault` that raises at `after_inventory`, `after_catalog`, `after_budgets`, `after_worker` and `before_ready`, calling `activate_ingestion` directly | exception; afterwards no `instance_state` row, no `workers` row, no `instance_budgets` row |
 | 02 | `fault('before_ready')` that reads the three tables through the same connection, then raises | inside: `ready` is false while the catalog row, the four budget rows and the enabled worker row are present; after rollback: nothing is left |
 | 02 | `fault('before_commit')` that reads `instance_state` through the same connection, then raises | inside: `ready` is true; after rollback: no `instance_state` row. With the row above, this shows `ready` is the last write |
-| 02 | Failing checks on a fresh migrated instance, one run each: readiness with another `instance_id`; another `credential_epoch`; a `runtime_profile_digest` of `"0"*64`; image digests without `"b"*64`; one control not verified; `checked_at` older than the limit; profile for an installation not in `wl_sources.installations`; two profiles with the same installation and format; `--credential-epoch 0`; `--worker-id` nil | exit 2 with `native_readiness_failed`, `invalid_config` or `invalid_input` as listed under Inputs and Transaction; no row in any of the three tables |
+| 02 | Failing checks on a fresh migrated instance, one run each: readiness with another `instance_id`; another `credential_epoch`; a `runtime_profile_digest` of `"0"*64`; image digests without `"b"*64`; one control `failed`; `ok` false; a receipt with an extra key; `checked_at` older than the limit; profile for an installation not in `wl_sources.installations`; two profiles with the same installation and format; `--credential-epoch 0`; `--worker-id` nil | exit 2 with `native_readiness_failed`, `invalid_config` or `invalid_input` as listed under Inputs and Transaction; no row in any of the three tables |
 | 02 | On a fresh migrated instance, insert an enabled `workers` row with another UUID through the owner connection, then run | `invalid_config`; no `instance_state` row and no budget row; the inserted worker row unchanged |
 | 02 | After a successful run (ready), run again with a different profile file (same installation, another `format_versions`, with a readiness file for that catalog); then with `--credential-epoch 2` and a readiness file for epoch 2 | `invalid_config` each, from Transaction steps 2 and 4; the row, catalog, digests and worker row are unchanged and `ready` stays true |
 | 03 | Database migrated only to `0003_source_lifecycle` (`migrate_sources`, no `migrate_ingestion`) | exit 2, `schema_unsupported`; `alembic_version` still `0003_source_lifecycle`; schema `wl_ingestion` absent |
@@ -236,11 +237,11 @@ Create the FastAPI app and sign in before the command runs, and keep using the s
 
 `docs/web-v2-import-worker.md`, new section "Activate an instance", after "Secrets and configuration":
 
-- Prerequisites: `migrate-identity`, `migrate-sources`, `migrate-ingestion`, identity setup closed with an administrator, the source catalog applied, the launcher and worker configured, and the readiness evidence (item 2).
+- Prerequisites: `migrate-identity`, `migrate-sources`, `migrate-ingestion`, identity setup closed with an administrator, the source catalog applied, the launcher and worker configured, and a fresh receipt from `launcher readiness` (IMP-108).
 - The command block and a table of inputs: where each value comes from (worker or launcher configuration, profiles file, readiness evidence). Say that the profiles file must be the one both services mount.
 - The six steps in order with `ready` last, the success output and the refusal codes.
 - Re-running with the same inputs changes nothing. A changed catalog, worker or epoch on a ready instance is refused.
-- What it does not do: credential and CA rotation, restore finalization, deactivation (item 3).
+- What it does not do: credential and CA rotation (IMP-110), restore finalization (IMP-109), deactivation (item 3).
 
 Replace the "Until it lands" bullet with a link to the section. Update the two `docs/web-v2-imports.md` lines and the `docs/capability-status.md` entry to say activation exists and what it does not cover.
 
@@ -274,8 +275,7 @@ Revert the commit. The change adds no table, column, function, grant or migratio
 
 ### Stop and ask if
 
-- Any of Decisions needed items 1, 2, 3 or 5 is unanswered, or answered differently from the option this plan assumes.
-- The readiness evidence on `main` cannot bind the instance, epoch, runtime profile digest, image digests, verified controls and a time.
+- IMP-108's merged receipt or `runtime_profile` module differs from Inputs step 6 or the Interfaces list.
 - The SQL check rejects `codec.encode` bytes, or `verify_inventory` fails after a successful activation on a fresh synthetic instance.
 - The AC-01 `POST` still answers `instance_not_ready` after activation, or answers something other than `201` for a reason outside activation.
 - Any step seems to need a grant, a SQL change, a launcher or worker change, or a write to a table other than the three named here.
@@ -283,8 +283,9 @@ Revert the commit. The change adds no table, column, function, grant or migratio
 
 ## Plan
 
-- [ ] Owner answers Decisions needed items 1, 2, 3 and 5; the planner amends this Build plan (not a builder step).
-- [ ] `activation_inputs.py`: catalog, runtime profile digest, peer identity, worker checks, readiness verifier; unit tests.
+- [x] Owner answered Decisions needed items 1, 2, 3 and 5 (2026-11-29); Build plan amended.
+- [ ] IMP-108 done; its interface checked against this plan.
+- [ ] `activation_inputs.py`: catalog, peer identity, worker checks, `check_receipt` (using IMP-108's `runtime_profile`); unit tests.
 - [ ] `ingestion_activation.py`: the six-step transaction with `fault` hooks.
 - [ ] `operator.py` and `__main__.py`: subcommand, arguments, refusal code.
 - [ ] `tests/test_postgres_ingestion_activation.py`: AC-01 to AC-05; CI wiring (AC-06).
@@ -292,24 +293,28 @@ Revert the commit. The change adds no table, column, function, grant or migratio
 
 ## Decisions needed
 
-The planner wrote options for items 1 to 3 and added item 5 on 2026-11-29 from `main` at `3ab27ab` (see "Findings" under Context). Only the owner answers. Item 2 decides whether the approved Requirements can be met without a new dependency; read it first.
+The planner wrote options for items 1 to 3 and added item 5 on 2026-11-29 from `main` at `3ab27ab` (see "Findings" under Context). The owner answered all four the same day; none is open.
 
 1. **Where the wrapper catalog bytes and the runtime profile digest come from.** `create_v1` picks the member's profile from the wrapper catalog, and the worker and launcher check that same `profile_digest` and `image_digest` against their own `profiles_file`. No merged code defines the runtime profile digest's preimage, and nothing reads it except the trigger.
+   **Resolved 2026-11-29: option (a).** Asked "Do you accept the planner's recommended option (a) for items 1, 2, 3 and 5?", the owner answered "Accept all (a)". The catalog is the wrapper-profiles file the worker and launcher mount; the runtime profile digest is code-owned and defined once in IMP-108's `runtime_profile` module.
    - (a) **Recommended.** The catalog is the operator's wrapper-profiles file, the same file the worker and launcher mount. It is read with `read_profiles_file`, checked for duplicate `(installation_id, format_version)` pairs, sorted and stored as `codec.encode` bytes with their SHA-256. The runtime profile digest is code-owned: `codec.digest` over the launcher's `PROFILE`, `ENVIRONMENT`, `ENTRY` and time limits (`c145b9dd…` on `3ab27ab`). Under item 2 (a) or (c) the readiness evidence must report the same digest, which ties the stored value to what was checked.
    - (b) Both come from operator input: the profiles file, plus a `--runtime-profile-digest` hex value. Simple, but the command cannot check that the digest means anything.
    - (c) Both are reported by the launcher: the receipt under item 2 (a) carries the catalog digest and the runtime profile digest. The command still needs the catalog bytes from a file, so this adds a cross-check on top of (a) and is not a separate source. Choose it together with item 2 (a) if you want the receipt to name the catalog too.
 2. **How the command proves native-control readiness.** r7 asks for effective controls inspected and denial, resource and descendant probes actually run on the engine before `ready`; "Docker installed is insufficient". On `main`, `launcher check` only prints the HostConfig of a container it never starts, and the docs say that is not verification. The real probes exist only in an opt-in test. The launcher has no readiness route, and its mTLS server accepts only the worker. This ticket's Requirements put the launcher out of scope.
+   **Resolved 2026-11-29: option (a).** Asked "Do you accept the planner's recommended option (a) for items 1, 2, 3 and 5?", the owner answered "Accept all (a)". IMP-108 was filed for the launcher readiness probe and receipt, and `depends_on` now lists it; the owner's answer is the confirmation that change needs.
    - (a) **Recommended.** File a new launcher ticket (frontier, `gate: owner`, resource `v2-import-worker`). It turns `launcher check` into a probe run with the production `PROFILE` and writes a content-free readiness receipt: instance ID, credential epoch, runtime profile digest, the image digests it checked, one verified result per control, engine version and architecture, and a time. This command verifies that receipt (Build plan, Inputs step 6 and Transaction step 5). IMP-007S then depends on the new ticket, which needs your confirmation in this Log, and stays unbuildable until it merges. It meets r7 as written and keeps Docker access out of the operator command.
    - (b) Run the probes inside this command, through the launcher's `DockerEngine` on the launcher host. The operator command then needs Docker control as well as the owner database login. It also contradicts "Not in scope: ... the worker and launcher (IMP-007F)" and the `resources` field, so it needs changed gated text and a new Gate A. Size grows to L.
    - (c) Accept the existing `launcher check` output as the evidence. The command checks every HostConfig value against `PROFILE` and every catalog image digest, and the docs require the containment test suite to have passed on that engine. This can be built now, but it is weaker than r7: configuration only, no probes run at activation. You would be accepting a documented gap in the frozen r7 contract, which this ticket should record.
    - Not offered: a database-only check. It contradicts Requirements step 5.
 3. **Rotation, re-activation after restore, and re-runs.** A restored instance is quarantined: no grants, `wl_pg.instance_state.ready` false, workers disabled. `verify_inventory` refuses it, and no ingestion finalize-restore command exists to restore the grants. This command may not add grants.
+   **Resolved 2026-11-29: option (a).** Asked "Do you accept the planner's recommended option (a) for items 1, 2, 3 and 5?", the owner answered "Accept all (a)". This command does first activation and idempotent re-runs. IMP-109 (`operator finalize-ingestion-restore`) and IMP-110 (credential and CA rotation) were filed as backlog tickets.
    - (a) **Recommended.** This command does first activation and an idempotent re-run. With the same inputs it changes nothing; it re-enables a disabled worker row only when the row's ID, role, peer and epoch are unchanged. On a ready instance it refuses a different catalog, runtime digest, worker or epoch. On an instance that is not ready it may install a new catalog. It refuses a quarantined restored instance with `migration_target_invalid`. File two follow-up tickets. First, `operator finalize-ingestion-restore`: re-grants, sets `wl_pg.instance_state.ready`, ends the quarantine, after which this command re-activates. Second, credential and CA rotation: fence leases, raise `credential_epoch`, update the launcher's allowed peer, reconcile old children and recheck readiness, as protocol-appendix.md "Native controls and restart" asks.
    - (b) Add rotation to this command (`--rotate`): set `ready` false, cancel live leases, raise the epoch and peer, recheck readiness, set `ready` true. It needs no SQL change, but it cancels leases by direct owner writes outside the SQL functions and has to coordinate with launcher and worker restarts. Size grows to L.
    - (c) Also cover restore finalization here. That needs grants, which the approved text forbids, so it needs changed gated text and a new Gate A.
 4. Gate A: the owner approves the Goal, Requirements and Acceptance criteria above, or asks for changes.
    **Resolved 2026-11-21.** Asked "Gate A, tickets whose text is unchanged since filing (full text on PR #95's branch). Which do you approve exactly as written?" with this ticket listed at sha256:167663b2dd59da7a397217e95289901da086e266862c36f3b094266c4f213d31, the owner selected "IMP-007O,IMP-007P,IMP-007U,IMP-007S" (Q31). `gate_approval` and `spec_approved` record it. Items 1 to 3 stay open for this ticket's planner.
 5. **What `workers.peer_identity` holds.** Nothing reads it today; it must be 1 to 256 characters and can change only with a higher epoch.
+   **Resolved 2026-11-29: option (a).** Asked "Do you accept the planner's recommended option (a) for items 1, 2, 3 and 5?", the owner answered "Accept all (a)". `peer_identity` is `urn:wealth-ledger:instance:<instance-id>:peer:worker`.
    - (a) **Recommended.** The worker's URI SAN that `PeerTLS.verify_peer` already requires: `urn:wealth-ledger:instance:<instance-id>:peer:worker`, derived from `--instance-id`.
    - (b) A free-text `--peer-identity` the operator supplies, 1 to 256 printable ASCII characters.
    - (c) The worker certificate's DNS name (the launcher's `peer_dns`).
@@ -328,3 +333,4 @@ The planner wrote options for items 1 to 3 and added item 5 on 2026-11-29 from `
 - 2026-11-21 claude-code/opus-5.5: reworded the unapproved draft so activation accepts the revision the `ingestion` runtime profile serves, not only `0004`. APP-011I plans `0005_invite_status` and APP-011E plans `0006_user_preferences` after it (owner answer Q4), and the old text would have refused instances at either. Requirements step 1 now reads the recorded revision, refuses an unmigrated database or a revision the profile does not serve and runs that revision's inventory check; AC-03 refuses an unmigrated database, a revision the profile does not serve and an inventory that does not match its recorded revision; the Goal and AC-01 no longer name `0004` alone. Spec hash now sha256:167663b2dd59da7a397217e95289901da086e266862c36f3b094266c4f213d31. Still backlog with no Gate A.
 - 2026-11-21 claude-code/opus-5.5: recorded Gate A in plan pull request #95. Asked "Gate A, tickets whose text is unchanged since filing (full text on PR #95's branch). Which do you approve exactly as written?" (Q31) with this ticket listed at sha256:167663b2dd59da7a397217e95289901da086e266862c36f3b094266c4f213d31, the owner selected "IMP-007O,IMP-007P,IMP-007U,IMP-007S". `gate_approval` set to "owner 2026-11-21, Gate A on the text as written on PR #95's branch (Q31)"; `spec_approved` set to sha256:167663b2dd59da7a397217e95289901da086e266862c36f3b094266c4f213d31, which `tickets.py spec` reports as the current hash; status backlog becomes ready. Decisions needed item 4 resolved; items 1 to 3 stay open for this ticket's planner. The question noted that the served-revision list in Requirements step 1 stops at `0006` and that IMP-007T's later revision will need a small text change, which needs a new Gate A. No Build plan yet; the planner writes it in a later pull request.
 - 2026-11-29 claude-code/opus-5.5: wrote the Build plan in plan pull request #131 from `main` at `3ab27ab`, after IMP-007E (#115) and IMP-007F (#116) merged. Added Context findings from the merged code, options with a recommendation for Decisions needed items 1 to 3, and a new item 5 (`workers.peer_identity`). No merged interface proves native-control readiness as r7 asks (`launcher check` is configuration-only), so the plan is not buildable until the owner answers item 2; the recommended option adds a launcher readiness-receipt ticket and a `depends_on` entry, which needs the owner's confirmation here. Gated sections unchanged; the spec hash still matches sha256:167663b2dd59da7a397217e95289901da086e266862c36f3b094266c4f213d31.
+- 2026-11-29 claude-code/opus-5.5: recorded the owner's answers in plan pull request #131. The owner was asked "Do you accept the planner's recommended option (a) for items 1, 2, 3 and 5?", the owner answered "Accept all (a)". Items 1, 2, 3 and 5 are resolved with option (a). `depends_on` gains IMP-108 (filed in the same pull request: the launcher readiness probe and receipt); the owner's acceptance of item 2 (a), which names that new dependency, is the confirmation a `depends_on` change needs. Filed IMP-109 and IMP-110 as the item 3 follow-ups. The Build plan now uses IMP-108's `runtime_profile` interface. Front matter, Context, Build plan, Plan, Decisions needed and Log changed; Goal, Requirements and Acceptance criteria did not, and the spec hash still matches sha256:167663b2dd59da7a397217e95289901da086e266862c36f3b094266c4f213d31.
