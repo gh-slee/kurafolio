@@ -96,7 +96,7 @@ class Auth:
             left = self.instance()
             gateway_role=role_inventory(self.store.database,gateway=True)
             if self.settings.schema_profile == 'ingestion':
-                from kurafolio.persistence.ingestion_migration import verify_runtime_inventory
+                from kurafolio.persistence.invite_status_migration import verify_runtime_inventory
                 with self.financial.engine.begin() as conn:
                     runtime_role = execute(conn, 'SELECT current_user').scalar_one()
                     verify_runtime_inventory(conn, runtime_role=runtime_role, gateway_role=gateway_role,
@@ -180,6 +180,11 @@ class Auth:
         code = body.setup_token if setup else body.invite_token
         return self.store.call('bootstrap_commit_v1' if setup else 'register_commit_v1',
                                digest(code), body.username, encoded, digest(token))
+
+    def invite_status(self, body, peer):
+        # One shared budget with registration; the answer is advisory and names no record.
+        self.budget('register', peer)
+        return {'status': self.store.invite_status(digest(body.invite_token))}
 
     def password(self, token, principal, body, peer):
         self.budget('password_change', peer, principal.user_id)

@@ -74,9 +74,24 @@ query cache before the next page renders. Error codes are mapped to
 messages and never shown. Password reset and account enable or disable remain
 host commands ([V2 identity](web-v2-identity.md)).
 
-The registration API answers an expired, revoked or used invitation and a
-taken username with the same code after submit, so the page names both
-causes in one message. APP-011I tracks telling them apart.
+The registration page asks the server whether the invitation can still be used
+before it shows the form (`POST /api/v2/auth/invitation-status`, once per page
+load, with the token in the body). While the answer is pending the page shows
+only its title and a loading status.
+
+| Answer | Page |
+|---|---|
+| `usable` | The form. A later `registration_rejected` is reported on the username field ("This username is not available"), with no alert, and focus moves to that field. |
+| `expired`, `revoked` or `consumed` | Its own message as an alert, a sign-in link and no form. |
+| 404 `not_found` (the server runs the `identity` or `sources` profile) | The form with no message before submit; after submit the one combined `registration_rejected` message that names an expired, revoked or used invitation and a taken username. |
+| 400 `registration_rejected` (unknown token) | The "link is incomplete" message and no form. |
+| 409 `setup_required` | The "server is not set up" message and no form. |
+| 429, 503, 403 or a network failure | The failure message and a "Try again" button that repeats the check; no form. |
+
+The check and each registration attempt share one budget of five attempts per
+peer in 15 minutes, so one page load and one submit use two of them. An
+invitation that lapses between the check and the submit also reads as an
+unavailable username.
 
 The browser specs intercept `/api/v2` with a stateful synthetic fake. The
 SQLite fixture serves the bundle only at `/` and `/login`, so

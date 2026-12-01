@@ -10,7 +10,7 @@ import { BookOpen, CircleAlert } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Button } from "../components/ui/button";
 import { useI18n, type Message } from "../lib/i18n";
-import { mutate, read, V2Error, type Me } from "./api";
+import { mutate, read, V2Error, type InvitationStatus, type Me } from "./api";
 import {
   linkToken,
   passwordProblem,
@@ -231,7 +231,14 @@ export function LoginPage({
 
 type Kind = "setup" | "register";
 type Blocked =
-  "missing" | "setupRejected" | "setupClosed" | "setupRequired" | "signedIn";
+  | "missing"
+  | "setupRejected"
+  | "setupClosed"
+  | "setupRequired"
+  | "signedIn"
+  | "expired"
+  | "revoked"
+  | "consumed";
 
 const blockedMessages: Record<Kind, Record<Blocked, Message>> = {
   setup: {
@@ -240,6 +247,9 @@ const blockedMessages: Record<Kind, Record<Blocked, Message>> = {
     setupClosed: "wlP0011b.setup.closed",
     setupRequired: "wlP0011b.failed",
     signedIn: "wlP0011b.signedInLink",
+    expired: "wlP0011b.failed",
+    revoked: "wlP0011b.failed",
+    consumed: "wlP0011b.failed",
   },
   register: {
     missing: "wlP0011b.register.missing",
@@ -247,8 +257,17 @@ const blockedMessages: Record<Kind, Record<Blocked, Message>> = {
     setupClosed: "wlP0011b.failed",
     setupRequired: "wlP0011b.register.setupRequired",
     signedIn: "wlP0011b.signedInLink",
+    expired: "wlP0011i.register.expired",
+    revoked: "wlP0011i.register.revoked",
+    consumed: "wlP0011i.register.consumed",
   },
 };
+
+// What the page knows about an invitation before the form is shown:
+// "pending" while the check runs, "usable" after a positive answer,
+// "unchecked" when the server has no status check (it answers 404) or the
+// page is not a registration, and "failed" when the check itself failed.
+type Check = "pending" | "usable" | "unchecked" | "failed";
 
 const usernameMessages: Record<UsernameProblem, Message> = {
   required: "wlP0011b.username.required",
@@ -292,6 +311,13 @@ export function CredentialsPage({
   const [blocked, setBlocked] = useState<Blocked | null>(null);
   const [failure, setFailure] = useState<Message | null>(null);
   const [busy, setBusy] = useState(false);
+  const checks = kind === "register" && Boolean(token);
+  const [check, setCheck] = useState<Check>(checks ? "pending" : "unchecked");
+  const [checkFailure, setCheckFailure] = useState<Message>("wlP0011b.failed");
+  const [attempt, setAttempt] = useState(0);
+  const [focusUsername, setFocusUsername] = useState(0);
+  const alive = useRef(true);
+  const started = useRef(-1);
   const fields = {
     username: useRef<HTMLInputElement>(null),
     newPassword: useRef<HTMLInputElement>(null),
@@ -302,6 +328,59 @@ export function CredentialsPage({
     if (location.search)
       navigate(location.pathname, { replace: true, state: location.state });
   }, [location.pathname, location.search, location.state, navigate]);
+
+  // An answer that arrives after the page is gone is ignored. Strict mode runs
+  // effects twice in development, so this effect re-arms the flag.
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
+  // One check per page load (and per explicit retry), only when nobody is
+  // signed in. The anonymous session it creates is the one the submit reuses.
+  useEffect(() => {
+    if (!checks || me || started.current === attempt) return;
+    started.current = attempt;
+    setCheck("pending");
+    mutate<{ status: InvitationStatus }>("/auth/invitation-status", {
+      invite_token: token,
+    }).then(
+      (answer) => {
+        if (!alive.current) return;
+        if (answer?.status === "usable") setCheck("usable");
+        else if (
+          answer?.status === "expired" ||
+          answer?.status === "revoked" ||
+          answer?.status === "consumed"
+        )
+          setBlocked(answer.status);
+        else {
+          setCheckFailure("wlP0011b.failed");
+          setCheck("failed");
+        }
+      },
+      (error: unknown) => {
+        if (!alive.current) return;
+        const status = error instanceof V2Error ? error.status : 0;
+        const code = error instanceof V2Error ? error.code : "";
+        if (status === 404 && code === "not_found") setCheck("unchecked");
+        else if (code === "registration_rejected") setBlocked("missing");
+        else if (code === "setup_required") setBlocked("setupRequired");
+        else {
+          setCheckFailure(failureMessage(error));
+          setCheck("failed");
+        }
+      },
+    );
+  }, [attempt, checks, me, token]);
+
+  useEffect(() => {
+    if (focusUsername) fields.username.current?.focus();
+    // The refs are stable; only a new request should move focus.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusUsername]);
 
   const title = t(
     kind === "setup" ? "wlP0011b.setup.title" : "wlP0011b.register.title",
@@ -342,6 +421,24 @@ export function CredentialsPage({
       </AuthLayout>
     );
   }
+
+  if (check === "pending" || check === "failed")
+    return (
+      <AuthLayout title={title}>
+        {check === "pending" ? (
+          <p role="status">{t("loading")}</p>
+        ) : (
+          <>
+            <Alert message={t(checkFailure)} />
+            <div className="v2-auth-actions">
+              <Button onClick={() => setAttempt((count) => count + 1)}>
+                {t("retry")}
+              </Button>
+            </div>
+          </>
+        )}
+      </AuthLayout>
+    );
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -384,9 +481,14 @@ export function CredentialsPage({
       if (code === "setup_rejected") setBlocked("setupRejected");
       else if (code === "setup_closed") setBlocked("setupClosed");
       else if (code === "setup_required") setBlocked("setupRequired");
-      else if (code === "registration_rejected")
-        setFailure("wlP0011b.register.rejected");
-      else setFailure(failureMessage(error));
+      else if (code === "registration_rejected") {
+        if (check === "usable") {
+          // The check just said the invitation works, so the username is the
+          // likely cause. An invitation that lapsed in between reads the same.
+          setProblems({ username: "wlP0011i.username.taken" });
+          setFocusUsername((count) => count + 1);
+        } else setFailure("wlP0011b.register.rejected");
+      } else setFailure(failureMessage(error));
     }
   }
 

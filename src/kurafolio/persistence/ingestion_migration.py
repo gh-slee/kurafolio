@@ -136,8 +136,12 @@ def grants(conn, runtime_role, gateway_role, worker_role):
         execute(conn, f"GRANT EXECUTE ON FUNCTION {ingestion.signature(name)} TO {worker}")
 
 
-def verify_functions(conn):
-    """Check inherited and ingestion function definitions against the source."""
+def verify_functions(conn, *, revision=ingestion.REVISION, extra=None):
+    """Check inherited and ingestion function definitions against the source.
+
+    A later revision passes its own literal and the expected tuples of the functions
+    it adds; the defaults check the 0004 catalog exactly as before.
+    """
     import re
 
     from . import identity_schema
@@ -150,10 +154,16 @@ def verify_functions(conn):
         item["body"] = item["body"].replace(
             "'" + ingestion.PREDECESSOR + "'", "'" + ingestion.REVISION + "'",
         )
+        if revision != ingestion.REVISION:
+            item["body"] = item["body"].replace("'" + ingestion.REVISION + "'", "'" + revision + "'")
     ddl = ingestion.tables_ddl() + "\n" + function_ddl()
     pattern = r"CREATE FUNCTION wl_ingestion\.([a-z_0-9]+)\(([^)]*)\)\s+([^;]*?) AS (\$[a-z_]*\$)(.*?)\4;"
     new = {name: (tuple(arg.strip().split()[0] for arg in args.split(",") if arg.strip()), header, body)
            for name, args, header, _, body in re.findall(pattern, ddl, re.S)}
+    if revision != ingestion.REVISION:
+        new = {name: (names, header, body.replace("'" + ingestion.REVISION + "'", "'" + revision + "'"))
+               for name, (names, header, body) in new.items()}
+    extra = {} if extra is None else extra
     declarations = {item["name"]: item for item in ingestion.inventory()["functions"]}
     if new.keys() != declarations.keys():
         raise PersistenceError("migration_target_invalid")
@@ -169,7 +179,7 @@ def verify_functions(conn):
         JOIN pg_catalog.pg_language l ON l.oid=p.prolang
         WHERE n.nspname IN ('wl_pg','wl_identity','wl_sources','wl_ingestion')
     """).mappings().all()
-    if len(rows) != len(inherited) + len(new):
+    if len(rows) != len(inherited) + len(new) + len(extra):
         raise PersistenceError("migration_target_invalid")
     seen = set()
     for row in rows:
@@ -180,7 +190,9 @@ def verify_functions(conn):
             raise PersistenceError("migration_target_invalid")
         seen.add(key)
         config = tuple(value.replace(" ", "") for value in row["config"] or ())
-        if schema == ingestion.SCHEMA:
+        if key in extra:
+            expected = extra[key]
+        elif schema == ingestion.SCHEMA:
             declaration = declarations.get(name)
             if declaration is None:
                 raise PersistenceError("migration_target_invalid")
@@ -311,7 +323,8 @@ EXPECTED_STRUCTURE_SHA256 = "bfa65a6614b9c31be0acbaf2ee4ead29cfc814f18eae2b89267
 EXPECTED_RESTORED_STRUCTURE_SHA256 = "7008e006523e3bb88f72b7816061f4658f1eade29958c411ecf78479608e7d67"
 
 
-def verify_grants(conn, runtime_role, gateway_role, worker_role, *, quarantined=False, owner=None):
+def verify_grants(conn, runtime_role, gateway_role, worker_role, *, quarantined=False, owner=None,
+                  extra_gateway=()):
     """Reject extra ACLs, grant options, role powers, or missing grants."""
     from . import identity_schema
     from .context import execute
@@ -340,6 +353,7 @@ def verify_grants(conn, runtime_role, gateway_role, worker_role, *, quarantined=
         ("wl_ingestion", ingestion.WORKER, worker_role),
     ):
         expected.update((namespace, "function", name, role, "EXECUTE") for name in names)
+    expected.update((namespace, "function", name, gateway_role, "EXECUTE") for namespace, name in extra_gateway)
     if quarantined:
         expected.clear()
     rows = execute(conn, """

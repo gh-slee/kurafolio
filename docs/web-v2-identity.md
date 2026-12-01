@@ -118,6 +118,35 @@ Password reset uses hidden TTY input and confirmation. For a protected pipe, add
 in shell history, process arguments, chat or example scripts. Reset does not enable
 a disabled account. Username changes/additional administrators are not implemented.
 
+## Invitation status
+
+On the `ingestion` profile (revision `0005_invite_status`, see
+[web-v2-imports.md](web-v2-imports.md#explicit-0005-invitation-status)) the browser asks
+whether an invitation link still works before it shows the registration form:
+
+| API | Body and result |
+|---|---|
+| `POST /api/v2/auth/invitation-status` | Exactly `{invite_token}` (43 base64url characters); 200 `{status}` with `usable`, `expired`, `revoked` or `consumed` and nothing else. |
+
+The route needs the anonymous cookie, the exact `Origin` and a matching CSRF token,
+and refuses a signed-in caller with `anonymous_session_required`. A query string or
+an extra field is 422. An unknown token is 400 `registration_rejected` (the same body
+for every unknown token), an instance without a completed setup is 409
+`setup_required`, and a malformed or inconsistent instance state is 503
+`instance_not_ready`. The cookie is never cleared. The answer is advisory:
+`register_commit_v1` rechecks the invitation under a row lock. A stored `revoked` or
+`consumed` state wins over expiry, and an invitation is `expired` from exactly
+86,400 seconds after it was issued. The function returns no ID, date, username or
+reason, takes no row lock on the invitation and writes only the instance clock.
+
+The check spends one attempt of the `register` budget (5 per peer and 20 per
+instance in 900 seconds), shared with registration, so one page load and one submit
+use two of the five. A taken username after a `usable` answer is still reported by
+`register` as 400 `registration_rejected`; the page maps it to the username field.
+On the `identity` and `sources` profiles the route does not exist: it answers 404
+`not_found` before the origin and CSRF checks and is absent from
+`/api/v2/openapi.json`, and the page keeps the combined message.
+
 ## Invitation recovery and secret files
 
 Admin APIs require the current live administrator session and CSRF on mutations:

@@ -56,6 +56,14 @@ class Register(Closed):
     password: SecretStr = Field(min_length=15, max_length=256)
 
 
+class InvitationStatusRequest(Closed):
+    invite_token: Token
+
+
+class InvitationStatus(Closed):
+    status: Literal['usable','expired','revoked','consumed']
+
+
 class Setup(Closed):
     setup_token: Token
     username: Username

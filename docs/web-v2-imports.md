@@ -488,6 +488,36 @@ the installed inventory matches. It leaves ingestion inactive pending runtime
 profile and launcher readiness. Existing 0001–0003 clients refuse the newer
 revision. The migration has no destructive downgrade.
 
+## Explicit 0005 invitation status
+
+The `ingestion` runtime profile serves `0005_invite_status`, which adds one gateway
+function, `wl_identity.invite_status_v1(text)`, and re-guards the 28 functions that
+check the revision. `0005` adds no table, column, constraint, index, policy, type or
+trigger, so the structure digests of `0004` still apply. Run the operator order for
+an ingestion instance as follows: `migrate-ingestion`, then `migrate-invite-status`,
+then `serve --schema-profile ingestion`. A `0004` database is refused at startup, and the operator `setup`, `invite`, `account` and `identity status` commands with `--schema-profile ingestion` need a `0005` database too.
+
+```sh
+python -m kurafolio.web_v2 operator migrate-invite-status \
+  --secret-file operator.conninfo --key-file identity.key \
+  --source-catalog-file source-catalog.json \
+  --runtime-role financial_reader --identity-role identity_gateway \
+  --worker-role ingestion_worker
+```
+
+The command takes the same arguments as `migrate-ingestion`, runs in one operator
+transaction on a verified, initialized `0004` instance, prints
+`{"schema_revision": "0005_invite_status", "functions": 69, "ready": ...}` and has no
+downgrade. A second run on `0005` only verifies. `migrate-ingestion` stops at `0004`
+and answers `schema_unsupported` on a `0005` database. `0005` is not applied to
+`identity` or `sources` instances. Take `backup-ingestion` first; to go back, restore
+that `0004` backup into a new empty database.
+
+`backup-ingestion` and `restore-ingestion` accept `0004` and `0005`. The manifest
+`revision` selects the profile (`functions` is `68` or `69`) and any other revision is
+`restore_required`. Existing `0004` manifests verify unchanged, and a restore returns
+the revision the backup recorded.
+
 ## Verify a synthetic 0004 backup and restore
 
 Use PostgreSQL 18 `pg_dump` and `pg_restore` on PATH and explicit operator

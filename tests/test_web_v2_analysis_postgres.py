@@ -68,6 +68,10 @@ class AnalysisPostgresTests(harness.ImportRoutesPostgresTests):
                     'admin_user_id=:admin WHERE id=1', admin=self.alpha.tenant_id)
         migrate_ingestion(self.owner, self.fixture['runtime_role'], self.fixture['identity_role'],
                           self.worker_role, key_digest, catalog)
+        # The ingestion runtime profile pins 0005_invite_status (APP-011I).
+        from kurafolio.persistence.invite_status_migration import migrate_invite_status
+        migrate_invite_status(self.owner, self.fixture['runtime_role'], self.fixture['identity_role'],
+                              self.worker_role, key_digest, catalog)
         descriptor = encode({'plugin_id': 'synthetic.projection', 'provider_id': 'synthetic.projection',
                              'adapter_id': 'synthetic.projection'})
         type(self).installation = hashlib.sha256(descriptor).hexdigest()

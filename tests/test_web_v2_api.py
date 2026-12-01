@@ -66,6 +66,24 @@ class IdentityHttp(IdentityCase):
             self.assertEqual(member.get('/api/v2/admin/invitations?unknown=1').status_code,403)
             self.assertEqual(member.get('/api/v2/me').json()['user']['role'],'member')
 
+    def test_invitation_status_is_absent_and_registration_keeps_one_rejection_code(self):
+        """AC-APP-011I-02: the identity profile has no status route; an inactive invitation and a taken username read alike."""
+        from fastapi.testclient import TestClient
+        self.logged_in()
+        gone=self.post('/api/v2/auth/invitation-status',{'invite_token':'I'*43})
+        self.assertEqual((gone.status_code,gone.json()['error']['code']),(404,'not_found'))
+        self.assertEqual(self.client.post('/api/v2/auth/invitation-status',json={'invite_token':'I'*43}).status_code,404)
+        revoked,fresh=secrets.token_urlsafe(32),secrets.token_urlsafe(32)
+        record=self.operator.call('issue_invite_v1',digest(revoked))['invite_id']
+        self.operator.call('revoke_invite_v1',record)
+        self.operator.call('issue_invite_v1',digest(fresh))
+        for token,username in ((revoked,'FreshName'),(fresh,'AdminExample')):
+            with TestClient(self.app,base_url='http://localhost',client=('127.0.0.3',1234)) as member:
+                response=member.post('/api/v2/auth/register',json={'invite_token':token,'username':username,'password':self.password},
+                                     headers={'Origin':'http://localhost','X-CSRF-Token':self.csrf(member)})
+                self.assertEqual((response.status_code,response.json()['error']['code']),(400,'registration_rejected'))
+        self.assertNotIn('/api/v2/auth/invitation-status',self.client.get('/api/v2/openapi.json').json()['paths'])
+
     def test_wrong_unknown_disabled_quarantined_passwords_are_uniform_one_verify(self):
         token,principal=self.bootstrap()
         checks=[]

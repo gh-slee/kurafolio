@@ -146,7 +146,7 @@ def _identity_grants(conn, runtime_role, gateway_role):
         execute(conn, f'GRANT EXECUTE ON FUNCTION {signature(name)} TO {gateway}')
 
 
-def _identity_target_inventory(conn, version):
+def _identity_target_inventory(conn, version, *, extra_functions=()):
     """Recognize only the immutable PG18 catalog identities for0001/0002."""
     import hashlib
     import json
@@ -178,6 +178,7 @@ def _identity_target_inventory(conn, version):
       ('wl_pg','connection_generation_only',()),('wl_pg','job_request_immutable',())} if version else set()
     if version==identity_revision:
         expected_functions.update(('wl_identity',name,tuple(types)) for name,types in SIGNATURES.items())
+    expected_functions.update(extra_functions)
     rows=execute(conn,"""SELECT n.nspname,p.proname,pg_catalog.oidvectortypes(p.proargtypes) AS args,p.prokind
       FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
       WHERE n.nspname IN ('public','wl_pg','wl_identity')""").all()

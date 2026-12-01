@@ -11,7 +11,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import ingestion_schema, source_schema
+from . import ingestion_schema, invite_status_schema, source_schema
 from .context import COUNTER_MAX, execute
 from .errors import PersistenceError
 from .ingestion_migration import EXPECTED_STRUCTURE_SHA256
@@ -37,6 +37,20 @@ PROFILE = {
     "functions": "68",
     "initialized": True,
 }
+# A 0005 backup keeps the keys and the structure digests: that revision adds no relation.
+PROFILE_0005 = dict(PROFILE, revision=invite_status_schema.REVISION, functions=str(invite_status_schema.FUNCTIONS))
+PROFILES = {profile["revision"]: profile for profile in (PROFILE, PROFILE_0005)}
+
+
+def _inventory(revision):
+    """Return the operator inventory check that matches one supported revision."""
+    if revision == PROFILE["revision"]:
+        from .ingestion_migration import verify_inventory
+    elif revision == PROFILE_0005["revision"]:
+        from .invite_status_migration import verify_inventory
+    else:
+        raise PersistenceError("restore_required")
+    return verify_inventory
 
 
 def _digest_token(value):
@@ -66,11 +80,14 @@ def _manifest(raw, receipt):
         raise PersistenceError("restore_required")
     try:
         value = json.loads(raw.decode("ascii"), object_pairs_hook=_unique_object)
-        if type(value) is not dict or set(value) != {*PROFILE, "dump_sha256", "incarnation",
-                                                     "restore_epoch", "relations"}:
+        if type(value) is not dict or type(value.get("revision")) is not str:
+            raise ValueError()
+        profile = PROFILES.get(value["revision"])
+        if profile is None or set(value) != {*profile, "dump_sha256", "incarnation",
+                                             "restore_epoch", "relations"}:
             raise ValueError()
         if any(type(value[key]) is not type(expected) or value[key] != expected
-               for key, expected in PROFILE.items()):
+               for key, expected in profile.items()):
             raise ValueError()
         incarnation = uuid.UUID(value["incarnation"])
         if (not incarnation.int or str(incarnation) != value["incarnation"]
@@ -296,7 +313,6 @@ def backup_ingestion(config, path, roles):
     """Capture the dump and manifest from the same read-only snapshot."""
     from sqlalchemy.exc import SQLAlchemyError
     from .context import Database
-    from .ingestion_migration import verify_inventory
     database = Database(config)
     try:
         with tempfile.TemporaryFile() as archive:
@@ -304,7 +320,10 @@ def backup_ingestion(config, path, roles):
                 execute(conn, "SET TRANSACTION READ ONLY")
                 execute(conn, "SELECT pg_catalog.pg_advisory_xact_lock(1950174004)")
                 _utf8(conn)
-                verify_inventory(conn, **roles)
+                revisions = execute(conn, "SELECT version_num FROM wl_pg.alembic_version").scalars().all()
+                if len(revisions) != 1:
+                    raise PersistenceError("restore_required")
+                _inventory(revisions[0])(conn, **roles)
                 state = _initialized_realm(conn)
                 _verify_history(conn)
                 snapshot = execute(conn, "SELECT pg_catalog.pg_export_snapshot()").scalar_one()
@@ -314,7 +333,7 @@ def backup_ingestion(config, path, roles):
                 if archive.read(5) != b"PGDMP":
                     raise PersistenceError("restore_required")
                 archive.seek(0)
-                manifest = dict(PROFILE, dump_sha256=_copy_digest(archive),
+                manifest = dict(PROFILES[revisions[0]], dump_sha256=_copy_digest(archive),
                                 incarnation=str(state["incarnation"]), restore_epoch=str(state["restore_epoch"]),
                                 relations=_relation_evidence(conn))
             receipt = _publish_backup(path, archive, manifest)
@@ -677,12 +696,15 @@ def restore_ingestion(config, path, receipt, roles, *, resume=False, fault=None)
     """Load a checked archive into an operator-fenced empty database and quarantine it."""
     from sqlalchemy.exc import SQLAlchemyError
     from .context import Database
-    from .ingestion_migration import _checked_roles, verify_inventory, verify_role_create_privileges
+    from .ingestion_migration import _checked_roles, verify_role_create_privileges
     from .source_migration import _source_operator_lock
 
+    revision = None
     database = Database(config)
     try:
         with verified_archive(path, receipt) as (manifest, archive), database.engine.connect() as conn:
+            revision = manifest["revision"]
+            verify_inventory = _inventory(revision)
             # Session locks span the separate pg_restore connection and both
             # database transactions. Release explicitly before pooling the session.
             with conn.begin():
@@ -739,7 +761,7 @@ def restore_ingestion(config, path, receipt, roles, *, resume=False, fault=None)
         raise PersistenceError("restore_required") from None
     finally:
         database.close()
-    return {"schema_revision": ingestion_schema.REVISION, "ready": False, "quarantined": True}
+    return {"schema_revision": revision, "ready": False, "quarantined": True}
 
 
 def _database_name(config):

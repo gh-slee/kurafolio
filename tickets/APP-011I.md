@@ -2,7 +2,7 @@
 id: APP-011I
 title: Tell an invitee whether their invitation is still usable
 priority: P0
-status: ready
+status: done
 type: feature
 parent: APP-011
 depends_on: [APP-011B, AUTH-101, IMP-007D, IMP-007E]
@@ -14,10 +14,10 @@ gate: owner
 gate_approval: "owner 2026-11-12, option 1 (anonymous link check before the form), priority P1"
 review: independent
 branch: ticket/wl-p0-011i-tell-an-invitee-whether-their-invitation
-pr: 
+pr: https://github.com/gh-slee/kurafolio/pull/129
 spec: docs/specs/v2-drafts/WL-P0-011.md
 spec_approved: sha256:4b2a286b772f4c5edbdde50b081fafbaa69205f535dda1002a55419cc2fa13af
-updated: 2026-11-21
+updated: 2026-11-29
 ---
 
 # APP-011I: Tell an invitee whether their invitation is still usable
@@ -692,13 +692,13 @@ tests.test_projection_positions -v`; `npm --prefix frontend test`,
 - [x] Owner answers Decision 1 and confirms the change to `depends_on` in the Log
   (2026-11-20).
 - [x] Recheck the Build plan against `main` at `4c87113` and IMP-007E's Part A.
-- [ ] Wait for IMP-007E to merge.
-- [ ] Part A: revision `0005_invite_status`, operator command, backup and restore, with
+- [x] Wait for IMP-007E to merge.
+- [x] Part A: revision `0005_invite_status`, operator command, backup and restore, with
   unit and PostgreSQL tests.
-- [ ] Part B: ingestion runtime profile at `0005`, route, registration page states,
+- [x] Part B: ingestion runtime profile at `0005`, route, registration page states,
   locale keys, HTTP and browser tests.
-- [ ] Docs: web-v2-identity.md, web-v2-imports.md, web-frontend.md, capability-status.md.
-- [ ] ANL-008's `SUPPORTED_REVISIONS` if it has merged; CI step for
+- [x] Docs: web-v2-identity.md, web-v2-imports.md, web-frontend.md, capability-status.md.
+- [x] ANL-008's `SUPPORTED_REVISIONS` if it has merged; CI step for
   `test_invite_status_postgres.py`.
 
 ## Decisions needed
@@ -743,28 +743,10 @@ here as the record. No question is open.
 
 ## Handoff
 
-- State: Not started. No code written. The Build plan is complete and records the
-  owner's answers of 2026-11-20. The build waits for IMP-007E, which supplies the
-  ingestion runtime profile. IMP-007E itself waits for the owner's Gate A on its
-  new gated text (pull request #87), so it cannot be built yet.
-- Next step: After IMP-007E has merged, run `git fetch origin` and
-  `python3 scripts/tickets.py spec APP-011I`. Then check the merged profile against
-  Build plan step 9 before writing Part A. Start with
-  `src/kurafolio/persistence/invite_status_schema.py` and its unit tests.
-- Verify: the commands under "Tests and expected values" in the Build plan.
-- Gotchas:
-  - `identity-api` is shared with IMP-007E and IMP-007U. Only one of them builds at
-    a time; `claim` refuses while another holds it. APP-011E shares
-    `migration-order` and `postgres-schema` with this ticket and is ordered after it
-    by `depends_on`; it would also hold `identity-api` only if the owner answers its
-    Decision 3 with (a).
-  - APP-011E's `0006_user_preferences` follows `0005` (owner, 2026-11-20). Do not
-    take `0006`.
-  - IMP-007S's draft AC-03 (pull request #87, not approved) refuses an inventory
-    other than `0004`. If IMP-007S merges first with that rule, activation refuses
-    a `0005` instance; Stop and ask covers it.
-  - ANL-008 may merge before this build. If it has, step 18 applies, and its
-    `tests/test_projection_positions.py` fails until `0005_invite_status` is added.
+- State: Part A (revision `0005_invite_status`, `invite_status_migration`, restore profiles, `migrate-invite-status`), Part B (ingestion runtime profile pinned to `0005`, `invite_status_v1` through `IdentityStore`/`Auth`, `POST /api/v2/auth/invitation-status`, registration page states, locale keys), docs, CI step and ANL-008's `SUPPORTED_REVISIONS` are written and committed on the ticket branch. DB-free unit and HTTP tests and the real-PostgreSQL tests of `tests/test_invite_status_postgres.py` pass locally.
+- Next step: the owner's review of https://github.com/gh-slee/kurafolio/pull/129. Independent review is done and answered on the PR.
+- Verify: `PYTHONPATH=src python -m unittest discover -s tests -v`; `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src:tests python -m unittest tests.test_invite_status_postgres -v` (Docker, outside the Bash sandbox); `npm --prefix frontend test`; `npm --prefix frontend run check:source`; `KURAFOLIO_TEST_PYTHON=<venv python with requirements-web-test.lock> KURAFOLIO_E2E_PORT=56500 npm --prefix frontend run test:e2e -- tests/browser/v2-identity.spec.ts`.
+- Gotchas: Bash sandbox blocks loopback ports and Chromium; the PostgreSQL and browser suites ran through the Terminal panel. Backup tests need `backup` paths resolved (macOS temp dirs are symlinks). The runtime inventory must stay free of operator rights.
 - Open questions: none.
 
 ## Log
@@ -782,3 +764,6 @@ here as the record. No question is open.
 - 2026-11-21 claude-code/opus-5.5: raised `priority` from P1 to P0. Asked how APP-011E's revision 0006 should follow this ticket's 0005, the owner chose on 2026-11-20 "Raise APP-011I to P0 (Recommended)": "keep 0005 invite status, 0006 preferences; APP-011E depends on APP-011I and the profile ticket (IMP-007E)." `gate_approval` and the gated Requirements still record the 2026-11-12 choice of P1 as history; neither was edited.
 - 2026-11-21 claude-code/opus-5.5: updated the plan in plan pull request https://github.com/gh-slee/kurafolio/pull/82. Rechecked against `main` at `4c87113` and against IMP-007E's Part A in pull request #87; step 9 now names IMP-007E's interfaces (the `"ingestion"` literal in `Database.__init__` and its unit test, `Auth.ready()`'s `verify_inventory` call, `role_inventory`, the test environment builders and the `/readyz` cases). Added step 18 (ANL-008's `SUPPORTED_REVISIONS`) and step 19 (a CI step for the new PostgreSQL test file), recorded Decision 1 as answered, and rewrote Handoff. Goal, Requirements and Acceptance criteria unchanged.
 - 2026-11-21 claude-code/opus-5.5: revised the readiness check in the Build plan for IMP-007W in plan pull request https://github.com/gh-slee/kurafolio/pull/93 (filed from IMP-007E Decisions needed item 7, owner answer "New prerequisite ticket"). The operator `verify_inventory` needs database CREATE, which no application role has from `0004` on, so step 4 adds `invite_status_migration.verify_runtime_inventory` on IMP-007W's `_runtime_owner` and `owner` keyword, step 9's `Auth.ready()` calls it, and a test row covers it. Gated sections and `depends_on` unchanged; IMP-007E now depends on IMP-007W.
+- 2026-11-29 claude-code/sonnet-5.5: took over the orphaned claim (claude-code/sonnet-5.5, 2026-11-29T16:06Z, isolation_id wl-app-011i-29fb, port_base 56500, from a failed `claim --worktree` whose worktree was never created). The owner approved in conversation: asked "May I use [--owner-approved] to take over that orphaned claim (keeps isolation_id wl-app-011i-29fb and port 56500) and continue the build?", they answered "Yes, take over (Recommended)". Build plan step 9 checked against merged code (IMP-007E and IMP-007W are done): all listed interfaces exist. Spec hash matches the approved one. Status in_progress.
+- 2026-11-29 claude-code/sonnet-5.5: pushed the build and opened https://github.com/gh-slee/kurafolio/pull/129. Independent review (claude-code/opus-5.5, fresh context): pass for AC-01 to 04; two coverage gaps (no real-target `sources` HTTP case, identity case unverified) and three nits, answered or fixed on the PR. Real PostgreSQL 18 (`test_invite_status_postgres`, `test_postgres_import_routes`: 28 OK; identity HTTP case OK) and Playwright (18 passed) ran outside the Bash sandbox. `test_postgres_migration.py` and the `sources` HTTP suite were not run locally.
+- 2026-11-29 claude-code/sonnet-5.5: outcome: implemented by claude-code/sonnet-5.5, reviewed by claude-code/opus-5.5, 1 review repair round; the Build plan and spec were silent on nothing needed (nothing missing).

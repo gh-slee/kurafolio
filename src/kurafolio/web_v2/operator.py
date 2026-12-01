@@ -133,10 +133,13 @@ def execute_command(args):
             return backup_ingestion(config, args.backup_directory, roles)
         return restore_ingestion(config, args.backup_directory, args.manifest_sha256, roles,
                                  resume=args.resume_loaded)
-    if args.action == 'operator' and args.operation == 'migrate-ingestion':
+    if args.action == 'operator' and args.operation in {'migrate-ingestion', 'migrate-invite-status'}:
         from kurafolio.data_sources.catalog_v1 import read_catalog_file
         from kurafolio.persistence.context import Database
-        from kurafolio.persistence.ingestion_migration import migrate_ingestion
+        if args.operation == 'migrate-ingestion':
+            from kurafolio.persistence.ingestion_migration import migrate_ingestion as migrate
+        else:
+            from kurafolio.persistence.invite_status_migration import migrate_invite_status as migrate
 
         key = private_bytes(args.key_file, 32)
         if len(key) != 32:
@@ -144,8 +147,8 @@ def execute_command(args):
         catalog = read_catalog_file(args.source_catalog_file)
         database = Database(PostgresConfig.from_secret_file(args.secret_file))
         try:
-            return migrate_ingestion(database, args.runtime_role, args.identity_role, args.worker_role,
-                                     hashlib.sha256(key).hexdigest(), catalog)
+            return migrate(database, args.runtime_role, args.identity_role, args.worker_role,
+                           hashlib.sha256(key).hexdigest(), catalog)
         finally:
             database.close()
     source_action=args.action=='sources' or args.action=='operator' and args.operation=='migrate-sources'

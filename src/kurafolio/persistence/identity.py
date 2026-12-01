@@ -104,17 +104,21 @@ class IdentityStore:
         if schema_mode not in {"identity", "sources", "ingestion"}:
             raise IdentityError()
         self.database=Database(config,schema_mode=schema_mode)
+        self.signatures=SIGNATURES
+        if schema_mode=='ingestion':
+            from .invite_status_schema import SIGNATURES as ADDED
+            self.signatures={**SIGNATURES,**ADDED}
 
     def close(self):
         self.database.close()
 
     def call(self,name,*arguments,before_commit=None):
-        if name not in SIGNATURES or name=='_clock_timestamp_v1' or len(arguments)!=len(SIGNATURES[name]):
+        if name not in self.signatures or name=='_clock_timestamp_v1' or len(arguments)!=len(self.signatures[name]):
             raise IdentityError()
         from sqlalchemy import text
         types={'bigint':'int8','integer':'int4','boolean':'bool'}
         parameters={f'p{i}':value for i,value in enumerate(arguments)}
-        slots=','.join(f'CAST(:p{i} AS pg_catalog.{types.get(kind,kind)})' for i,kind in enumerate(SIGNATURES[name]))
+        slots=','.join(f'CAST(:p{i} AS pg_catalog.{types.get(kind,kind)})' for i,kind in enumerate(self.signatures[name]))
         statement=text(f'SELECT wl_identity.{name}({slots})')
         result=None
         try:
@@ -159,6 +163,14 @@ class IdentityStore:
             raise IdentityError()
         return value
 
+    def invite_status(self,token_digest):
+        """Advisory state of one invitation; the answer carries nothing but the state."""
+        from .invite_status_schema import STATES
+        value=self.call('invite_status_v1',token_digest)
+        if set(value)!={'status'} or type(value['status']) is not str or value['status'] not in STATES:
+            raise IdentityError()
+        return value['status']
+
     def session(self,digest,kind='any'):
         value=self.call('validate_session_v1',digest,kind)
         if value.get('kind')=='anonymous' and set(value)=={'kind','expires_at'}:
@@ -184,6 +196,10 @@ def role_inventory(database, *, gateway, connection=None, role=None):
             from sqlalchemy import text
             sql=statement.text.replace('current_user','CAST(:inventory_role AS name)')
             return self.raw.execute(text(sql),{**(parameters or {}),'inventory_role':self.name})
+    signatures,gateway_names=SIGNATURES,GATEWAY
+    if database.schema_mode=='ingestion':
+        from .invite_status_schema import SIGNATURES as added
+        signatures,gateway_names={**SIGNATURES,**added},(*GATEWAY,*added)
     try:
         with (database.engine.begin() if connection is None else nullcontext(connection)) as checked:
             conn=CatalogRole(checked,role) if role is not None else checked
@@ -199,10 +215,10 @@ def role_inventory(database, *, gateway, connection=None, role=None):
             function_rows=execute(conn,"""SELECT p.proname,has_function_privilege(current_user,p.oid,'EXECUTE') AS can_execute,
               p.prosecdef,p.proowner=n.nspowner AS owned,p.proconfig
               FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='wl_identity'""").mappings().all()
-            if len(function_rows)!=22 or {r['proname'] for r in function_rows}!=set(SIGNATURES):
+            if len(function_rows)!=len(signatures) or {r['proname'] for r in function_rows}!=set(signatures):
                 raise IdentityError()
             for row in function_rows:
-                if (row['can_execute']!=(gateway and row['proname'] in GATEWAY)
+                if (row['can_execute']!=(gateway and row['proname'] in gateway_names)
                         or not row['prosecdef'] or not row['owned']
                         or 'search_path=pg_catalog,pg_temp' not in [s.replace(' ','') for s in row['proconfig'] or []]):
                     raise IdentityError()
