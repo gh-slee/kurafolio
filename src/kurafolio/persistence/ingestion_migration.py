@@ -234,8 +234,15 @@ def _structure_digest(conn, runtime_role, *, predecessor=False, restored=False):
     """Fingerprint the installed ingestion objects using stable catalog names."""
     import hashlib
 
-    from .context import execute
     from ..data_sources.contract_v1 import canonical
+
+    return hashlib.sha256(canonical(_structure_snapshot(conn, runtime_role, predecessor=predecessor,
+                                                        restored=restored))).hexdigest()
+
+
+def _structure_snapshot(conn, runtime_role, *, predecessor=False, restored=False):
+    """Return the stable catalog rows that _structure_digest hashes."""
+    from .context import execute
 
     # Role names and object OIDs differ across independent installation targets.
     queries = {
@@ -310,7 +317,7 @@ def _structure_digest(conn, runtime_role, *, predecessor=False, restored=False):
                                   "pg_catalog.pg_get_constraintdef(k.oid, true)")
         parameters = {"runtime": runtime_role} if key == "policies" else {}
         snapshot[key] = [list(row) for row in execute(conn, query, **parameters).all()]
-    return hashlib.sha256(canonical(snapshot)).hexdigest()
+    return snapshot
 
 
 # Frozen from the PG18 synthetic installation, never regenerated at startup.

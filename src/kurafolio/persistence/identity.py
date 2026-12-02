@@ -12,7 +12,7 @@ STATUS = {
     'rate_limited':429, 'instance_not_ready':503, 'operator_not_found':404,
     'invite_not_active':409, 'setup_closed':409, 'setup_required':409,
     'setup_rejected':400, 'setup_already_armed':409, 'setup_not_active':409,
-    'not_found':404, 'invite_already_issued':409,
+    'not_found':404, 'invite_already_issued':409, 'revision_conflict':409,
 }
 
 
@@ -107,7 +107,8 @@ class IdentityStore:
         self.signatures=SIGNATURES
         if schema_mode=='ingestion':
             from .invite_status_schema import SIGNATURES as ADDED
-            self.signatures={**SIGNATURES,**ADDED}
+            from .preferences_schema import SIGNATURES as PREFERENCES
+            self.signatures={**SIGNATURES,**ADDED,**PREFERENCES}
 
     def close(self):
         self.database.close()
@@ -171,6 +172,21 @@ class IdentityStore:
             raise IdentityError()
         return value['status']
 
+    def read_preferences(self,digest,version):
+        """The signed-in user's saved preferences; the user comes only from the session digest."""
+        return self._preferences(self.call('read_preferences_v1',digest,version))
+
+    def write_preferences(self,digest,version,expected,locale,zone,currency):
+        return self._preferences(self.call('write_preferences_v1',digest,version,expected,locale,zone,currency))
+
+    @staticmethod
+    def _preferences(value):
+        if (set(value)!={'locale','time_zone','reporting_currency','revision'}
+                or any(type(value[key]) is not str for key in ('locale','time_zone','reporting_currency'))
+                or type(value['revision']) is not int):
+            raise IdentityError()
+        return value
+
     def session(self,digest,kind='any'):
         value=self.call('validate_session_v1',digest,kind)
         if value.get('kind')=='anonymous' and set(value)=={'kind','expires_at'}:
@@ -199,7 +215,11 @@ def role_inventory(database, *, gateway, connection=None, role=None):
     signatures,gateway_names=SIGNATURES,GATEWAY
     if database.schema_mode=='ingestion':
         from .invite_status_schema import SIGNATURES as added
-        signatures,gateway_names={**SIGNATURES,**added},(*GATEWAY,*added)
+        from .preferences_schema import SIGNATURES as preferences
+        signatures,gateway_names={**SIGNATURES,**added,**preferences},(*GATEWAY,*added,*preferences)
+        identity_tables=(*TABLES,'user_preferences')
+    else:
+        identity_tables=TABLES
     try:
         with (database.engine.begin() if connection is None else nullcontext(connection)) as checked:
             conn=CatalogRole(checked,role) if role is not None else checked
@@ -232,7 +252,7 @@ def role_inventory(database, *, gateway, connection=None, role=None):
                     raise IdentityError()
             identity=[r for r in objects if r['nspname']=='wl_identity']
             finance=[r for r in objects if r['nspname']=='wl_pg' and r['relname'] not in {'instance_state','alembic_version'}]
-            if (len(identity)!=7 or {r['relname'] for r in identity}!=set(TABLES) or len(finance)!=22
+            if (len(identity)!=len(identity_tables) or {r['relname'] for r in identity}!=set(identity_tables) or len(finance)!=22
                     or not all(r['relrowsecurity'] and r['relforcerowsecurity'] for r in finance)):
                 raise IdentityError()
             if not gateway:

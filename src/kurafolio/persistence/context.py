@@ -44,7 +44,7 @@ def execute(connection, sql, **parameters):
 
 class Database:
     def __init__(self, config, *, schema_mode="foundation"):
-        revisions = {"foundation": REVISION, "identity": "0002_identity", "sources": "0003_source_lifecycle", "ingestion": "0005_invite_status"}
+        revisions = {"foundation": REVISION, "identity": "0002_identity", "sources": "0003_source_lifecycle", "ingestion": "0006_user_preferences"}
         if schema_mode not in revisions:
             raise PersistenceError("invalid_config")
         self.schema_mode = schema_mode

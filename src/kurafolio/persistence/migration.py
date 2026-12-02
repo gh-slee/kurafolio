@@ -146,14 +146,21 @@ def _identity_grants(conn, runtime_role, gateway_role):
         execute(conn, f'GRANT EXECUTE ON FUNCTION {signature(name)} TO {gateway}')
 
 
-def _identity_target_inventory(conn, version, *, extra_functions=()):
-    """Recognize only the immutable PG18 catalog identities for0001/0002."""
+def _identity_target_inventory(conn, version, *, extra_functions=(), extra_tables=(), extra_hashes=None):
+    """Recognize only the immutable PG18 catalog identities for0001/0002.
+
+    A later revision adds wl_identity tables through extra_tables; their constraint and column
+    rows are left out of the frozen 0002 hashes and checked against extra_hashes instead.
+    """
     import hashlib
     import json
     from .identity_schema import SIGNATURES, TABLES, REVISION as identity_revision
     _,finance,immutable=ddl()
     tables={('wl_pg',name) for name in [*finance,'instance_state','alembic_version']} if version else set()
     if version==identity_revision:tables.update(('wl_identity',name) for name in TABLES)
+    added={('wl_identity',name) for name in extra_tables} if version==identity_revision else set()
+    if added and (extra_hashes is None or len(extra_hashes)!=2):raise PersistenceError('migration_target_invalid')
+    tables.update(added)
     relations=execute(conn,"""SELECT n.nspname,c.relname,c.oid,c.relkind,c.relrowsecurity,c.relforcerowsecurity,
       EXISTS(SELECT 1 FROM pg_constraint k WHERE k.conindid=c.oid) AS constraint_index
       FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
@@ -225,7 +232,12 @@ def _identity_target_inventory(conn, version, *, extra_functions=()):
                               'b8a008cb1cabd9d9b992f03257ed5967bacd921f51c85559bce92320823309f5'),
            '0002_identity':('ad3b2348396b364708f413872e76981fd5b31a50a6d9afd97fa8175b26504d33',
                             'efaf8c384e319a44df4c1b278d0e73d54aaa480cdb449b170f07ef4804e92d90')}
-    hashes=tuple(hashlib.sha256(json.dumps(sorted(map(list,rows)),separators=(',',':')).encode()).hexdigest() for rows in [constraints,columns])
+    def fingerprint(rows):return hashlib.sha256(json.dumps(sorted(map(list,rows)),separators=(',',':')).encode()).hexdigest()
+    if added:
+        own=tuple([row for row in rows if (row[0],row[1]) in added] for rows in [constraints,columns])
+        constraints,columns=([row for row in rows if (row[0],row[1]) not in added] for rows in [constraints,columns])
+        if tuple(map(fingerprint,own))!=tuple(extra_hashes):raise PersistenceError('migration_target_invalid')
+    hashes=tuple(fingerprint(rows) for rows in [constraints,columns])
     if version:
         if hashes!=known[version]:raise PersistenceError('migration_target_invalid')
     elif constraints or columns:raise PersistenceError('migration_target_invalid')

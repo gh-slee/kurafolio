@@ -11,7 +11,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import ingestion_schema, invite_status_schema, source_schema
+from . import ingestion_schema, invite_status_schema, preferences_migration, preferences_schema, source_schema
 from .context import COUNTER_MAX, execute
 from .errors import PersistenceError
 from .ingestion_migration import EXPECTED_STRUCTURE_SHA256
@@ -39,7 +39,10 @@ PROFILE = {
 }
 # A 0005 backup keeps the keys and the structure digests: that revision adds no relation.
 PROFILE_0005 = dict(PROFILE, revision=invite_status_schema.REVISION, functions=str(invite_status_schema.FUNCTIONS))
-PROFILES = {profile["revision"]: profile for profile in (PROFILE, PROFILE_0005)}
+# A 0006 backup adds one wl_identity table, so only its structure digest and function count change.
+PROFILE_0006 = dict(PROFILE, revision=preferences_schema.REVISION, functions=str(preferences_schema.FUNCTIONS),
+                    structure_sha256=preferences_migration.EXPECTED_STRUCTURE_SHA256_0006)
+PROFILES = {profile["revision"]: profile for profile in (PROFILE, PROFILE_0005, PROFILE_0006)}
 
 
 def _inventory(revision):
@@ -48,6 +51,8 @@ def _inventory(revision):
         from .ingestion_migration import verify_inventory
     elif revision == PROFILE_0005["revision"]:
         from .invite_status_migration import verify_inventory
+    elif revision == PROFILE_0006["revision"]:
+        from .preferences_migration import verify_inventory
     else:
         raise PersistenceError("restore_required")
     return verify_inventory
