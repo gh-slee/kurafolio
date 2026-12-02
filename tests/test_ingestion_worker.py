@@ -12,6 +12,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import ssl
@@ -23,7 +24,7 @@ from datetime import datetime as clock_type
 import uuid
 from unittest import mock
 
-from kurafolio.ingestion import codec, contracts, worker as worker_module
+from kurafolio.ingestion import codec, contracts, review_bundle as review_bundle_module, worker as worker_module
 from kurafolio.ingestion.codec import digest, encode, sha256, validate
 from kurafolio.ingestion.contracts import IngestionError
 from kurafolio.ingestion.handoff_server import HandoffServer
@@ -1099,6 +1100,372 @@ class CleanupTests(unittest.TestCase):
         self.assertEqual(self.handle, worker.journal.records()[0].handle)
         self.assertEqual('cancel', worker.launcher.controls[0]['operation'])
         self.assertNotIn('forget', [control['operation'] for control in worker.launcher.controls])
+
+
+
+BUNDLE_ROOT = Path(__file__).resolve().parents[1]
+
+
+def oracle_pins(case, *, initial):
+    """The pins the basis pages of an oracle case carry, as the publication must repeat them."""
+    from tests.test_ingestion_review_bundle import oracle_basis
+    page = oracle_basis(case, initial=initial)[0][0]
+    pins = {k: page[k] for k in ('accepted_generation', 'mapping_generation', 'control_generation')}
+    pins['expected_set_revision'] = page['set_revision']
+    return pins
+
+
+class PrepareSQL(FakeSQL):
+    """Answers the prepare claim, basis reads and publication from the oracle basis."""
+
+    def __init__(self, clock, *, case='first-use', initial=True, page_size=1, sets=None):
+        super().__init__(clock)
+        from tests.test_ingestion_review_bundle import RESOURCES, oracle_basis
+        pages = oracle_basis(case, page_size=page_size, initial=initial)[0]
+        self.by_resource = {name: [p for p in pages if p['resource'] == name] for name in RESOURCES}
+        self.sets = list(sets) if sets else [str(uuid.uuid4())]
+        self.jobs = {}
+        self.fence = 0
+        self.lease = None
+        self.expected_cursor = {}
+        self.after_read = None
+        self.publish_error = None
+        self.published = []
+        self.requests = []
+
+    def _lease(self):
+        set_id = self.sets.pop(0) if len(self.sets) > 1 else self.sets[0]
+        self.fence += 1
+        job = self.jobs.setdefault(set_id, str(uuid.uuid4()))
+        self.lease = validate({
+            'version': 1, 'job_id': job, 'set_id': set_id, 'member_id': None, 'work_kind': 'prepare',
+            'fence': str(self.fence), 'credential_epoch': '1',
+            'expires_at': instant(self.clock() + timedelta(seconds=60)), 'outcome': 'claimed',
+            'source_fingerprint': 'f' * 64}, 'LeaseAck')
+        self.expected_cursor = {}
+        return {'version': 1, 'lease': self.lease, 'outcome': 'claimed'}
+
+    def _page(self, request):
+        lease = self.lease
+        assert request['fence'] == lease['fence'] and request['job_id'] == lease['job_id']
+        resource = request['resource']
+        assert request['cursor'] == self.expected_cursor.get(resource), 'cursor must follow the page'
+        index = 0 if request['cursor'] is None else int(request['cursor']['after_key']) + 1
+        page = json.loads(encode(self.by_resource[resource][index]))
+        page.update(job_id=lease['job_id'], fence=lease['fence'])
+        if page['next_cursor'] is not None:
+            page['next_cursor'].update(job_id=lease['job_id'], fence=lease['fence'],
+                                       expires_at=lease['expires_at'])
+        self.expected_cursor[resource] = page['next_cursor']
+        return validate(page, 'BasisPage')
+
+    def call(self, name, request, payload=None, *, token, not_after=None):
+        if name not in ('claim_plan_v1', 'read_plan_basis_v1', 'prepare_preview_v1'):
+            return super().call(name, request, payload, token=token)
+        request = json.loads(encode(request))
+        self.calls.append((name, request, payload, token))
+        self.requests.append((name, request, not_after))
+        if name == 'claim_plan_v1':
+            assert request['work_kind'] == 'prepare'
+            return validate(self._lease(), 'PlanClaimResult')
+        if name == 'read_plan_basis_v1':
+            page = self._page(request)
+            if self.after_read is not None:
+                self.after_read(self, request)
+            return page
+        if self.publish_error is not None:
+            raise WorkerCallError(self.publish_error)
+        bundle = codec.decode(payload, 'ReviewBundle')
+        self.published.append((request, payload))
+        review = bundle['review']
+        return validate({'version': 1, 'job_id': request['job_id'], 'fence': request['fence'],
+                         'preview_id': review['id'], 'review_digest': review['content_digest'],
+                         'plan_digest': review['plan_digest'], 'set_revision': review['set_revision'],
+                         'state': review['state'], 'outcome': 'prepared'}, 'PreviewAck')
+
+
+class PrepareTests(unittest.TestCase):
+    RESOURCES = ['inputs', 'entities', 'mappings', 'revisions', 'heads', 'authorities',
+                 'decisions', 'context']
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory(prefix='wl-007v-prepare-')
+        self.addCleanup(self.directory.cleanup)
+        os.chmod(self.directory.name, 0o700)
+        self.clock = FakeClock()
+
+    def _worker(self, sql=None, **kwargs):
+        self.sql = sql or PrepareSQL(self.clock.now, **kwargs)
+        return ImportWorker(FakeConfig(self.directory.name), sql=self.sql, clock=self.clock.now,
+                            sleep=self.clock.sleep, profiles=[], descriptors=[])
+
+    def _names(self):
+        return [name for name, _, _ in self.sql.requests]
+
+    def test_ac_01_a_claimed_set_is_read_in_order_built_and_published(self):
+        """AC-IMP-007V-01 (worker side): one lease, eight resources, one publication."""
+        worker = self._worker()
+        with self.assertLogs('kurafolio.ingestion.worker', 'INFO') as logs:
+            self.assertEqual('prepared', worker._prepare_once())
+        reads = [request for name, request, _ in self.sql.requests if name == 'read_plan_basis_v1']
+        self.assertEqual(self.RESOURCES, [r['resource'] for r in reads])
+        self.assertTrue(all(r['limit'] == 50 and r['cursor'] is None for r in reads))
+        self.assertEqual(1, len(self.sql.published))
+        request, payload = self.sql.published[0]
+        self.assertEqual((len(payload), sha256(payload), '1', None, 'prepare'),
+                         (request['payload_bytes'], request['bundle_digest'], request['fence'],
+                          request['member_id'], request['work_kind']))
+        pins = oracle_pins('first-use', initial=True)
+        self.assertEqual(pins, {k: request[k] for k in pins})
+        self.assertEqual(1, len(logs.output))
+        self.assertRegex(logs.output[0],
+                         r'prepare_finished function=prepare_preview_v1 .* code=needs_mapping$')
+        self.assertNotIn('renew_member_v1', self._names())
+
+    def test_ac_04_ready_bundle_follows_the_cursor_of_every_page(self):
+        """AC-IMP-007V-04 (worker side): paged decisions, pins from the pages, READY."""
+        worker = self._worker(case='first-use', initial=False)
+        self.assertEqual('prepared', worker._prepare_once())
+        reads = [r for n, r, _ in self.sql.requests if n == 'read_plan_basis_v1']
+        self.assertGreater(len(reads), 8)
+        request, payload = self.sql.published[0]
+        self.assertEqual('READY', codec.decode(payload, 'ReviewBundle')['review']['state'])
+        pins = oracle_pins('first-use', initial=False)
+        self.assertEqual(pins, {k: request[k] for k in pins})
+
+    def test_ac_01_no_work_and_a_foreign_lease(self):
+        """AC-IMP-007V-01: no lease means no work; a lease of another kind is internal_error."""
+        sql = FakeSQL(self.clock.now)
+        worker = self._worker(sql)
+        with self.assertNoLogs('kurafolio', 'DEBUG'):
+            self.assertEqual('no_work', worker._prepare_once())
+        lease = validate({'version': 1, 'job_id': str(uuid.uuid4()), 'set_id': str(uuid.uuid4()),
+                          'member_id': None, 'work_kind': 'cleanup', 'fence': '1',
+                          'credential_epoch': '1', 'expires_at': instant(later(seconds=60)),
+                          'outcome': 'claimed', 'source_fingerprint': 'f' * 64}, 'LeaseAck')
+        sql.cleanup = {'version': 1, 'lease': lease, 'outcome': 'claimed'}
+        with self.assertLogs('kurafolio.ingestion.worker', 'WARNING') as logs:
+            self.assertEqual('refused', worker._prepare_once())
+        self.assertRegex(logs.output[0], r'function=claim_plan_v1 .* code=internal_error$')
+        self.assertEqual(['claim_plan_v1'] * 2, sql.names())
+
+    def test_ac_01_each_claim_uses_a_fresh_token_and_request_id(self):
+        """AC-IMP-007V-01: 256-bit tokens and claim ids are never reused."""
+        worker = self._worker()
+        worker._prepare_once()
+        worker._prepare_once()
+        claims = [(request['claim_request_id'], token) for name, request, _, token in self.sql.calls
+                  if name == 'claim_plan_v1']
+        self.assertEqual(2, len({c[0] for c in claims}))
+        self.assertEqual(2, len({c[1] for c in claims}))
+        self.assertTrue(all(len(token) == 64 for _, token in claims))
+        self.assertEqual(2, len({token for _, _, _, token in self.sql.calls}))
+
+    def test_ac_02_stale_publish_ends_the_step(self):
+        """AC-IMP-007V-02: a refused publication is the end of the step."""
+        sql = PrepareSQL(self.clock.now)
+        sql.publish_error = 'import_stale'
+        worker = self._worker(sql)
+        with self.assertLogs('kurafolio.ingestion.worker', 'DEBUG') as logs:
+            self.assertEqual('refused', worker._prepare_once())
+        self.assertEqual(1, self._names().count('prepare_preview_v1'))
+        self.assertEqual('prepare_preview_v1', self._names()[-1])
+        self.assertEqual(1, len(logs.output))
+        self.assertRegex(logs.output[0], r'prepare_refused function=prepare_preview_v1 request_id=\S+ '
+                                         r'set_id=\S+ code=import_stale$')
+
+    def test_ac_02_page_pins_or_lease_fields_that_disagree_end_the_step(self):
+        """AC-IMP-007V-02: a page of another fence or generation is import_stale."""
+        for label, change in (('pins', lambda p: p.update(control_generation='99')),
+                              ('fence', lambda p: p.update(fence='7'))):
+            with self.subTest(label):
+                sql = PrepareSQL(self.clock.now)
+                original = sql._page
+                counter = []
+
+                def page(request, original=original, change=change, counter=counter):
+                    value = original(request)
+                    counter.append(1)
+                    if len(counter) == 3:
+                        change(value)
+                    return value
+
+                sql._page = page
+                worker = self._worker(sql)
+                with self.assertLogs('kurafolio.ingestion.worker', 'DEBUG') as logs:
+                    self.assertEqual('refused', worker._prepare_once())
+                self.assertRegex(logs.output[0], r'function=read_plan_basis_v1 .* code=import_stale$')
+                self.assertEqual(3, self._names().count('read_plan_basis_v1'))
+                self.assertNotIn('prepare_preview_v1', self._names())
+
+    def test_ac_03_margin_stops_calls_and_next_claim_reads_a_fresh_basis(self):
+        """AC-IMP-007V-03: a lease is never renewed; the next claim starts from inputs."""
+        sql = PrepareSQL(self.clock.now)
+        sql.after_read = lambda s, request: self.clock.sleep(10)
+        worker = self._worker(sql)
+        started = self.clock.now()
+        with self.assertLogs('kurafolio.ingestion.worker', 'DEBUG') as logs:
+            self.assertEqual('gave_up', worker._prepare_once())
+        self.assertRegex(logs.output[0],
+                         r'prepare_gave_up function=read_plan_basis_v1 .* code=lease_margin$')
+        self.assertEqual(6, self._names().count('read_plan_basis_v1'))
+        for name in ('prepare_preview_v1', 'renew_member_v1'):
+            self.assertNotIn(name, self._names())
+        self.assertTrue(all(not_after == started + timedelta(seconds=55)
+                            for name, _, not_after in sql.requests if name != 'claim_plan_v1'))
+        sql.after_read = None
+        self.clock.value = started + timedelta(seconds=61)
+        self.assertEqual('prepared', worker._prepare_once())
+        second = [r for n, r, _ in sql.requests if r.get('fence') == '2' and n == 'read_plan_basis_v1']
+        self.assertEqual(self.RESOURCES, [r['resource'] for r in second])
+        self.assertTrue(all(r['cursor'] is None for r in second))
+        self.assertEqual('2', sql.published[0][0]['fence'])
+
+    def test_ac_03_five_second_boundary(self):
+        """AC-IMP-007V-03: exactly 5.000 s left still sends; 4.999 s left does not."""
+        for left, expected in ((timedelta(seconds=5), 'prepared'),
+                               (timedelta(seconds=5) - timedelta(milliseconds=1), 'gave_up')):
+            with self.subTest(left=left):
+                self.clock = FakeClock()
+                sql = PrepareSQL(self.clock.now)
+                worker = self._worker(sql)
+                expires = self.clock.now() + timedelta(seconds=60)
+
+                def late(s, request, expires=expires, left=left):
+                    if request['resource'] == 'context':
+                        self.clock.value = expires - left
+
+                sql.after_read = late
+                self.assertEqual(expected, worker._prepare_once())
+                self.assertEqual(expected == 'prepared', 'prepare_preview_v1' in self._names())
+
+    def test_ac_03_stopping_gives_up_without_a_call(self):
+        """AC-IMP-007V-03: a stopping worker sends nothing more under the lease."""
+        sql = PrepareSQL(self.clock.now)
+        worker = self._worker(sql)
+        sql.after_read = lambda s, request: worker._stop.set()
+        with self.assertLogs('kurafolio.ingestion.worker', 'DEBUG') as logs:
+            self.assertEqual('gave_up', worker._prepare_once())
+        self.assertRegex(logs.output[0], r'code=stopping$')
+        self.assertEqual(1, self._names().count('read_plan_basis_v1'))
+
+    def test_ac_05_builder_refusal_is_logged_and_nothing_is_sent(self):
+        """AC-IMP-007V-05: a refused build sends nothing and logs one fixed line."""
+        worker = self._worker()
+        with mock.patch.object(worker_module.review_bundle, 'build_review_bundle',
+                               side_effect=IngestionError('import_invalid', '$.basis.inputs')):
+            with self.assertLogs('kurafolio', 'DEBUG') as logs:
+                self.assertEqual('refused', worker._prepare_once())
+        self.assertNotIn('prepare_preview_v1', self._names())
+        claim = [r for n, r, _ in self.sql.requests if n == 'claim_plan_v1'][0]['claim_request_id']
+        self.assertEqual(['WARNING:kurafolio.ingestion.worker:prepare_refused '
+                          'function=build_review_bundle request_id=%s set_id=%s code=import_invalid'
+                          % (claim, self.sql.lease['set_id'])], logs.output)
+
+    def test_ac_05_check_refusal_is_logged_and_nothing_is_sent(self):
+        """AC-IMP-007V-05: a refused check sends nothing and logs one fixed line."""
+        worker = self._worker()
+        with mock.patch.object(worker_module.approval, 'validate_review_bundle',
+                               side_effect=IngestionError('import_invalid', '$.review.content_digest')):
+            with self.assertLogs('kurafolio', 'DEBUG') as logs:
+                self.assertEqual('refused', worker._prepare_once())
+        self.assertNotIn('prepare_preview_v1', self._names())
+        self.assertEqual(1, len(logs.output))
+        self.assertRegex(logs.output[0], r'prepare_refused function=validate_review_bundle .* '
+                                         r'code=import_invalid$')
+        self.assertNotIn('$.review', logs.output[0])
+
+    def test_ac_05_unexpected_error_is_internal_error_without_text(self):
+        """AC-IMP-007V-05: exception text never reaches a log."""
+        worker = self._worker()
+        with mock.patch.object(worker_module.review_bundle, 'build_review_bundle',
+                               side_effect=KeyError('Synthetic label 565.00')):
+            with self.assertLogs('kurafolio', 'DEBUG') as logs:
+                self.assertEqual('refused', worker._prepare_once())
+        self.assertRegex(logs.output[0], r'function=build_review_bundle .* code=internal_error$')
+        text = '\n'.join(logs.output)
+        for forbidden in ('Synthetic', '565.00', 'Traceback'):
+            self.assertNotIn(forbidden, text)
+
+    def test_ac_05_other_sets_are_served_while_a_refused_lease_is_live(self):
+        """AC-IMP-007V-05: the next claim prepares another set."""
+        first, second = str(uuid.uuid4()), str(uuid.uuid4())
+        worker = self._worker(sets=[first, second])
+        real = review_bundle_module.build_review_bundle
+        calls = []
+
+        def refuse_first(pages, **kwargs):
+            calls.append(1)
+            if len(calls) == 1:
+                raise IngestionError('import_invalid', '$.basis')
+            return real(pages, **kwargs)
+
+        with mock.patch.object(worker_module.review_bundle, 'build_review_bundle', refuse_first):
+            self.assertEqual('refused', worker._prepare_once())
+            self.assertEqual([], self.sql.published)
+            self.assertEqual('prepared', worker._prepare_once())
+        self.assertEqual(second, self.sql.published[0][0]['set_id'])
+
+    def test_ac_07_prepare_writes_no_basis_to_journal_files_or_logs(self):
+        """AC-IMP-007V-07: every prepare log line is one of the three fixed formats."""
+        worker = self._worker()
+        before = sorted(os.listdir(self.directory.name))
+        formats = [
+            r'prepare_finished function=prepare_preview_v1 request_id=[0-9a-f-]{36} set_id=[0-9a-f-]{36} '
+            r'code=(needs_mapping|conflict|ready)',
+            r'prepare_refused function=(claim_plan_v1|read_plan_basis_v1|prepare_preview_v1|'
+            r'build_review_bundle|validate_review_bundle|worker) request_id=[0-9a-f-]{36} '
+            r'set_id=([0-9a-f-]{36}|none) code=[a-z_]+',
+            r'prepare_gave_up function=(read_plan_basis_v1|prepare_preview_v1) '
+            r'request_id=[0-9a-f-]{36} set_id=[0-9a-f-]{36} code=(lease_margin|stopping)']
+        with self.assertLogs('kurafolio', 'DEBUG') as captured:
+            self.assertEqual('prepared', worker._prepare_once())
+            with mock.patch.object(worker_module.review_bundle, 'build_review_bundle',
+                                   side_effect=IngestionError('import_invalid', '$.basis.inputs')):
+                self.assertEqual('refused', worker._prepare_once())
+            self.sql.after_read = lambda s, request: self.clock.sleep(30)
+            self.assertEqual('gave_up', worker._prepare_once())
+        logs = [record.getMessage() for record in captured.records]
+        self.assertEqual(3, len(logs))
+        for line in logs:
+            self.assertTrue(any(re.fullmatch(f, line) for f in formats), line)
+        text = '\n'.join(logs)
+        self.assertIsNone(re.search(r'\b[0-9a-f]{64}\b', text))
+        self.assertIsNone(re.search(r'\d\.\d', text))
+        preview_id = codec.decode(self.sql.published[0][1], 'ReviewBundle')['review']['id']
+        self.assertNotIn(preview_id, text)
+        self.assertEqual([], worker.journal.records())
+        self.assertEqual(before, sorted(os.listdir(self.directory.name)))
+
+    def test_ac_07_worker_sql_lines_are_fixed(self):
+        """AC-IMP-007V-07: the SQL layer logs only function, request id and a fixed code."""
+        class Failing(WorkerSQL):
+            def _execute(self, name, token, body, payload):
+                raise RuntimeError('Synthetic 565.00')
+
+        sql = Failing(_Unused(), str(uuid.uuid4()), clock=self.clock.now)
+        request = {'version': 1, 'realm_digest': REALM, 'credential_epoch': '1',
+                   'work_kind': 'prepare', 'claim_request_id': str(uuid.uuid4())}
+        with self.assertLogs('kurafolio.ingestion.worker_sql', 'DEBUG') as logs:
+            with self.assertRaises(WorkerCallError):
+                sql.call('claim_plan_v1', request, token=TOKEN)
+        for record in logs.records:
+            self.assertRegex(record.getMessage(),
+                             r'^worker_call function=\S+ request_id=\S+ code=[a-z_]+$')
+        self.assertNotIn('565', '\n'.join(logs.output))
+
+    def test_ac_08_docs_say_sets_reach_a_preview(self):
+        """AC-IMP-007V-08: the docs no longer say that sets stop after normalization."""
+        names = ('web-v2-import-worker.md', 'web-v2-imports.md', 'capability-status.md')
+        texts = {name: ' '.join((BUNDLE_ROOT / 'docs' / name).read_text().split()) for name in names}
+        for name, text in texts.items():
+            for phrase in ('Until IMP-007V', 'never prepares work', 'Neither process performs preparation',
+                           'No worker calls the builder until IMP-007V', 'prepare work (IMP-007V)'):
+                self.assertNotIn(phrase, text, name)
+        self.assertIn('A set the worker cannot prepare waits until the user cancels it or it expires',
+                      texts['web-v2-imports.md'])
+        self.assertIn('without a human step', texts['web-v2-imports.md'])
+        self.assertIn('without a human step', texts['web-v2-import-worker.md'])
 
 
 if __name__ == '__main__':

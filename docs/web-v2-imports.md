@@ -51,14 +51,26 @@ for tracking and reports. Existing Web/CLI workspaces remain on SQLite.
   It renews its lease on a fixed cadence and waits for the proof before `finish`,
   within the member's 120-second raw deadline. Its cleanup loop claims terminal
   sets and sends at most twelve journal proofs, one attempt per claim, using a
-  fresh token and no renewal. It has exactly six database calls
+  fresh token and no renewal. Its prepare loop claims one prepare lease at a time
+  with a fresh token and claim ID, reads the basis (`read_plan_basis_v1`, eight
+  resources in fixed order and pages of at most 50 rows), builds the review with
+  the pure builder, checks it with `approval.validate_review_bundle` and publishes
+  it with `prepare_preview_v1`. That lease is never renewed; with less than five
+  seconds left the worker sends nothing more, and a later claim starts again from
+  the basis. It has exactly eight database calls
   (`claim_member_v1`, `renew_member_v1`, `admit_stage_v1`, `finish_member_v1`,
-  `claim_plan_v1` and `cleanup_set_v1`) and never prepares work. Its journal holds
+  `claim_plan_v1`, `cleanup_set_v1`, `read_plan_basis_v1` and `prepare_preview_v1`).
+  Its journal holds
   one create-only record per owned attempt, so a crash cannot silently relaunch
-  the same bytes. A rejected member rejects its whole set. A slot without a
-  launcher proof stays held until the set ends and cleanup runs. Until IMP-007V
-  lands, a normalized set waits in NORMALIZING, holding its storage reservation,
-  until the user cancels it or it expires. A worker crash leaves the member
+  the same bytes; prepare writes nothing to it. A rejected member rejects its
+  whole set. A slot without a
+  launcher proof stays held until the set ends and cleanup runs. A set whose
+  members all normalize, and a set whose user has answered the review's questions,
+  now reach a preview without a human step. A set the worker cannot prepare waits
+  until the user cancels it or it expires; the worker logs a fixed code on each
+  attempt (the builder's or the check's error code, with the function name, request
+  ID and set ID, and never basis or bundle content) and the set is claimed again
+  each time its lease lapses. A worker crash leaves the member
   `receiving` or `normalizing`; the next `claim_plan_v1` sweep turns a lapsed
   attempt into `reupload_required`, while cancel or expiry remains the set-level
   recovery. The process commands, secret files and containment evidence are in
@@ -406,7 +418,7 @@ for tracking and reports. Existing Web/CLI workspaces remain on SQLite.
   nothing else. Opt-in PostgreSQL tests cover cancel during reception, cancel
   before claim, expiry before claim, a slot already released by finish, pending
   and failed proofs, oldest-first selection, backoff, replay and every refusal
-  leaving the lease and slot unchanged. The dedicated import worker's cleanup loop calls them; its normalize path calls `claim_member_v1`, `renew_member_v1`, `admit_stage_v1` and `finish_member_v1`. The prepare branch stays with IMP-007V.
+  leaving the lease and slot unchanged. The dedicated import worker's cleanup loop calls them; its normalize path calls `claim_member_v1`, `renew_member_v1`, `admit_stage_v1` and `finish_member_v1`. Its prepare step calls the `prepare` branch of `claim_plan_v1`, then `read_plan_basis_v1` and `prepare_preview_v1`.
   Every `claim_plan_v1` call that passes the worker guard and the READ COMMITTED
   check first sweeps up to eight normalize attempts whose lease and 120-second
   raw deadline have both passed, oldest lease deadline first. The set must be
@@ -458,7 +470,7 @@ wallet balances and zero holdings are never inferred. Fixed error codes refuse a
 untrusted basis or a bundle over 16 MiB. The builder cannot check competing streams
 against accepted revisions of other connections, which the database still refuses
 (IMP-007X), and an incoming fact on the left of a `mirror` decision remains
-CONFLICT with `unsupported` (IMP-007Y). No worker calls the builder until IMP-007V.
+CONFLICT with `unsupported` (IMP-007Y). The worker's prepare step calls the builder.
 
 ## Explicit 0004 installation
 

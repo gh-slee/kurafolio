@@ -5,7 +5,10 @@ processes. The worker receives one bound upload at a time, runs the reviewed
 child in a constrained container, admits its canonical evidence and waits for a
 cleanup proof. The launcher is the only process with Docker control; it starts
 only the pinned reviewed image with the fixed profile and journals ownership as
-digests. Neither process performs preparation; that is IMP-007V.
+digests. After every member of a set is admitted, and again after the user's
+decisions, the worker also prepares the set without a human step: it claims the
+set's prepare lease, reads the basis, builds and checks the review and publishes
+one preview. The launcher takes no part in it.
 
 ## Start and stop
 
@@ -111,9 +114,14 @@ bytes, context, results, stderr, a plaintext nonce or a plaintext handle.
 - After a credential epoch change, controls from the old epoch are refused.
   Attempts from before the rotation get no proof and their sets stay
   `cleanup_pending`.
-- Until IMP-007V, a set whose members normalize stays `NORMALIZING`. It holds
-  its storage reservation until the user cancels it or it expires, and cleanup
-  then purges it.
+- The prepare lease lasts at most 60 seconds, ends earlier with the user's
+  session and is never renewed. With less than five seconds left the worker
+  sends nothing more under it, and a later claim reads the basis again. A
+  worker whose lease has lapsed cannot publish: the database refuses its fence.
+- A set the worker cannot prepare, because the builder or the check refuses its
+  basis, waits in its state until the user cancels it or it expires. The worker
+  logs a fixed code on each attempt and claims the set again after each lapse.
+  It holds its storage reservation, and cleanup purges it when it ends.
 
 ## Containment evidence
 
