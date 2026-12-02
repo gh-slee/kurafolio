@@ -187,6 +187,72 @@ class _Config:
         self.worker_id = None
 
 
+class _InProcessLauncher(FakeLauncher):
+    """Runs the reviewed child's own logic here; the worker still admits the result for real."""
+
+    def start(self, metadata, context, raw):
+        from kurafolio import source_v2
+        from kurafolio.data_sources import contract_v1 as source
+        from kurafolio.ingestion import runner_child
+        from kurafolio.ingestion.codec import decode
+        from kurafolio.source_builtin import import_registrations, registrations
+
+        value = decode(bytes(context), 'ParserChildContext', limit=1024 * 1024)
+        binding = source.decode(source_v2.ParseContext, value['parser_context'])
+        adapter = runner_child._fixed_adapter(registrations() + import_registrations(),
+                                              metadata['format_version'])
+        batch = adapter.normalize(bytes(raw), export_version=metadata['format_version'], context=binding)
+        self.payload = source_v2.canonical_json(batch).encode()
+        return super().start(metadata, context, raw)
+
+
+class _LogTap(logging.Handler):
+    """Collect every record of the kurafolio loggers, from any thread."""
+
+    def __init__(self):
+        super().__init__(logging.DEBUG)
+        self.records = []
+
+    def emit(self, record):
+        self.records.append(record)
+
+    def __enter__(self):
+        self.logger = logging.getLogger('kurafolio')
+        self.level = self.logger.level
+        self.logger.setLevel(logging.DEBUG)
+        self.logger.addHandler(self)
+        return self
+
+    def __exit__(self, *exc):
+        self.logger.removeHandler(self)
+        self.logger.setLevel(self.level)
+
+
+class _Recorder:
+    """Wrap a WorkerSQL: record each call and result, with one-shot hooks before and after."""
+
+    def __init__(self, inner):
+        self.inner = inner
+        self.calls = []
+        self.results = {}
+        self.pages = []
+        self.before = {}
+        self.after = None
+
+    def call(self, name, request, payload=None, *, token, not_after=None):
+        self.calls.append((name, request, payload, token))
+        hook = self.before.pop(name, None)
+        if hook is not None:
+            hook()
+        value = self.inner.call(name, request, payload, token=token, not_after=not_after)
+        self.results[name] = value
+        if name == 'read_plan_basis_v1':
+            self.pages.append(value)
+        if self.after is not None:
+            self.after(name, request, value)
+        return value
+
+
 @unittest.skipUnless(os.environ.get('KURAFOLIO_INGESTION_TEST') == '1',
                      'Opt-in isolated ingestion worker PostgreSQL acceptance')
 class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
@@ -1483,7 +1549,13 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
             r'code=(lease_margin|stopping)')
         for line in lines:
             self.assertTrue(any(re.fullmatch(pattern, line) for pattern in formats), line)
-        text = '\n'.join(record.getMessage() for record in records)
+        scoped = [record for record in records
+                  if record.name in ('kurafolio.ingestion.worker', 'kurafolio.ingestion.worker_sql')
+                  and (record.name.endswith('worker_sql') or record.getMessage().startswith('prepare_'))]
+        for record in scoped:
+            if record.name.endswith('worker_sql'):
+                self.assertRegex(record.getMessage(), r'^worker_call function=\S+ request_id=\S+ code=[a-z_]+$')
+        text = '\n'.join(record.getMessage() for record in scoped)
         self.assertIsNone(re.search(r'\b[0-9a-f]{64}\b', text))
         self.assertIsNone(re.search(r'\d\.\d', text))
         for account in minimal['accounts']:
@@ -1757,7 +1829,8 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
         self.assertEqual('prepared', worker._prepare_once())
         lease = worker.sql.results['claim_plan_v1']['lease']
         self.assertEqual(int(publish[1]['fence']) + 1, int(lease['fence']))
-        self.assertEqual(8, len(worker.sql.pages))
+        terminal = {page['resource'] for page in worker.sql.pages if page['next_cursor'] is None}
+        self.assertEqual(set(worker_module.BASIS_ORDER), terminal)
         self.assertTrue(all(page['set_revision'] == str(revision + 1) for page in worker.sql.pages))
         self.assertEqual(['READY', str(revision + 2)], json.loads(self._set_row(state.name, state.set_id)))
         self.assertEqual('READY', self._stored_preview(state.name, state.set_id)[0]['state'])

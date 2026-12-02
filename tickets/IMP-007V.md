@@ -250,9 +250,9 @@ Revert the pull request. No schema, grant, migration or data change is made. A s
 
 - [x] Owner answers Decision 1 (2026-11-21: (a)).
 - [x] Planner writes the Build plan from the merged IMP-007F and IMP-007P code, after Gate A (plan pull request; takes effect when merged).
-- [ ] `worker_sql.py`: the two new `CALLS` names and contracts, the `prepare` claim kind, the request guards and `not_after`; update the two AC-IMP-007F-01 unit tests (AC-06).
-- [ ] `worker.py`: `_prepare_once` and `_prepare_loop`, the log formats and the 5 s margin; unit tests for AC-02, 03, 05, 07 and 08. Commit and push.
-- [ ] Real-PostgreSQL tests for AC-01 (both files in-process, then the Docker variant through the real launcher and child), 02, 03, 04, 05 and 07; raise `postgres-foundation --expect-skipped`. Commit and push.
+- [x] `worker_sql.py`: the two new `CALLS` names and contracts, the `prepare` claim kind, the request guards and `not_after`; update the two AC-IMP-007F-01 unit tests (AC-06).
+- [x] `worker.py`: `_prepare_once` and `_prepare_loop`, the log formats and the 5 s margin; unit tests for AC-02, 03, 05, 07 and 08. Commit and push.
+- [x] Real-PostgreSQL tests for AC-01 (both files in-process, then the Docker variant through the real launcher and child), 02, 03, 04, 05 and 07; raise `postgres-foundation --expect-skipped`. Commit and push.
 - [ ] Docs (AC-08); full suite, `check_language.py`, publication guards and `check_pr_image.py`; pull request with the independent QA and Architect reviews.
 
 ## Decisions needed
@@ -266,10 +266,10 @@ Only the owner answers. The planner recommends an option.
 
 ## Handoff
 
-- State: Claimed 2026-12-01 on `main` at `69d8404`. The plan's "Before you claim" checks pass (spec MATCHES; the only later changes under the watched paths are docs and the 0005/0006 migration helpers, not the prepare SQL, `ingestion_schema.WORKER`, the builder, `approval.py` or the worker). IMP-007U is not merged. `worker_sql.py` and the prepare loop in `worker.py` are written; the two AC-06 unit tests are changed and `test_ac_03_worker_sql_retry_honours_not_after` is added.
-- Next step: the remaining unit tests (AC-02, 03, 05, 07, 08), then the PostgreSQL tests and docs, as the Plan lists.
+- State: Built on `main` at `69d8404`. `worker_sql.py` (eight calls, `prepare` claim kind, request guards, `not_after` and an injectable clock), the prepare loop in `worker.py`, the unit tests (AC-02, 03, 05, 06, 07, 08), the docs (AC-08), the `ci.yml` skip count (172 to 179) and seven new real-PostgreSQL methods in `WorkerPostgresTests` are written and committed. The unit suite passes in the sandbox except the four tests that need `openssl` (a sandbox `PermissionError`). The PostgreSQL methods have NOT been run: the sandbox cannot bind a port, so they first run in CI job `postgres-ingestion`.
+- Next step: the pull request, then the independent review (QA and Architect) and its repairs.
 - Verify: `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v` and `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_postgres_*.py' -v`
-- Gotchas: A prepare lease ends at the user's session expiry or 1800 s after the session's last activity if that is sooner than 60 s, so a set whose user signed out is not claimed. Do not add renewal for prepare leases (D6). The sandbox cannot run the three `HandoffServerTests` (openssl `PermissionError`).
+- Gotchas: A prepare lease ends at the user's session expiry or 1800 s after the session's last activity if that is sooner than 60 s, so a set whose user signed out is not claimed. Do not add renewal for prepare leases (D6). `_example_member` returns the catalog digest it wrote (`sha256(availability)`), because the gateway functions compare `p_catalog_digest` with `wl_sources.catalog_state.digest`. After a claim refusal the loop retries at once, as the plan says; `WorkerSQL` still backs off between its own retries.
 - Open questions: none.
 
 ## Log

@@ -176,7 +176,6 @@ class ImportWorker:
         self._keeper = None
         self._cleanup = None
         self._prepare = None
-        self._prepare_backoff = False
         if profiles is not None:
             self._profiles = list(profiles)
         else:
@@ -591,7 +590,6 @@ class ImportWorker:
 
     def _prepare_loop(self):
         while not self._stop.is_set():
-            self._prepare_backoff = False
             try:
                 outcome = self._prepare_once()
             except Exception:
@@ -599,11 +597,7 @@ class ImportWorker:
                 if self._stop.wait(2):
                     return
                 continue
-            if outcome == 'no_work':
-                if self._stop.wait(1 + secrets.randbelow(1000) / 1000):
-                    return
-            elif self._prepare_backoff and self._stop.wait(2):
-                # No lease was obtained (the claim itself failed): do not hammer the database.
+            if outcome == 'no_work' and self._stop.wait(1 + secrets.randbelow(1000) / 1000):
                 return
 
     def _prepare_once(self):
@@ -625,7 +619,6 @@ class ImportWorker:
                      'credential_epoch': config.credential_epoch, 'work_kind': 'prepare',
                      'claim_request_id': claim_id}, token=token)
             except WorkerCallError as error:
-                self._prepare_backoff = True
                 return self._prepare_log('refused', 'claim_plan_v1', claim_id, None, error.code)
             lease = result['lease']
             if result['outcome'] == 'no_work' or lease is None:
