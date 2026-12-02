@@ -2,7 +2,7 @@
 id: IMP-007V
 title: Add the import worker's prepare step that brings a normalized set to a preview
 priority: P0
-status: ready
+status: in_progress
 type: feature
 parent: IMP-007
 depends_on: [IMP-007F, IMP-007P]
@@ -13,11 +13,11 @@ agent_tier: frontier
 gate: owner
 gate_approval: "owner 2026-11-21, Gate A on the text as written on PR #95's branch (Q32)"
 review: independent
-branch: 
+branch: ticket/imp-007v-add-the-import-worker-s-prepare-step-tha
 pr: 
 spec: docs/specs/imp-007-r7/spec.md
 spec_approved: sha256:4b99ed6139aa7ea5e31268a7f185c93b2b57e28a6c808d107422763bc827ad6b
-updated: 2026-11-21
+updated: 2026-12-01
 ---
 
 # IMP-007V: Add the import worker's prepare step that brings a normalized set to a preview
@@ -266,11 +266,11 @@ Only the owner answers. The planner recommends an option.
 
 ## Handoff
 
-- State: Filed on 2026-11-20; backlog. Decision 1 was resolved on 2026-11-21; waiting for the owner's Gate A and a Build plan. Depends on IMP-007F and IMP-007P; neither is merged.
-- Next step: After IMP-007F and IMP-007P merge, the planner reads their merged code and writes the Build plan, including the exact builder call, the paging order of the six basis resources and the test table per acceptance ID.
+- State: Claimed 2026-12-01 on `main` at `69d8404`. The plan's "Before you claim" checks pass (spec MATCHES; the only later changes under the watched paths are docs and the 0005/0006 migration helpers, not the prepare SQL, `ingestion_schema.WORKER`, the builder, `approval.py` or the worker). IMP-007U is not merged. `worker_sql.py` and the prepare loop in `worker.py` are written; the two AC-06 unit tests are changed and `test_ac_03_worker_sql_retry_honours_not_after` is added.
+- Next step: the remaining unit tests (AC-02, 03, 05, 07, 08), then the PostgreSQL tests and docs, as the Plan lists.
 - Verify: `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v` and `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_postgres_*.py' -v`
-- Gotchas: A prepare lease ends at the user's session expiry or 1800 s after the session's last activity if that is sooner than 60 s, so a set whose user signed out is not claimed. Do not add renewal for prepare leases (D6).
-- Open questions: Gate A (Decisions needed item 2).
+- Gotchas: A prepare lease ends at the user's session expiry or 1800 s after the session's last activity if that is sooner than 60 s, so a set whose user signed out is not claimed. Do not add renewal for prepare leases (D6). The sandbox cannot run the three `HandoffServerTests` (openssl `PermissionError`).
+- Open questions: none.
 
 ## Log
 
@@ -278,3 +278,4 @@ Only the owner answers. The planner recommends an option.
 - 2026-11-21 claude-code/opus-5.5: recorded the owner's answer of 2026-11-21 in plan pull request #95. Decision 1: asked "IMP-007V (prepare step): if the ReviewBundle builder refuses a set's basis ... What now?", the owner chose "Accept for MVP (Recommended)": the worker logs a fixed code each attempt; the docs say such a set waits for cancel or expiry; a SQL ticket is filed later only if it happens in practice. Gated changes: a new Requirements bullet states that rule (the worker logs the builder's or the check's fixed error code with the function name, `request_id` and set ID, sends nothing more and ends the step; the set is reclaimed after each lapse until cancel or expiry); AC-05 adds the log and the reclaim; AC-08 adds the docs sentence. Spec hash sha256:6daff94ac59979da4c3fc2e0b2a2abbc9dacac823c566afb651e91e2e22c49fe becomes sha256:4b99ed6139aa7ea5e31268a7f185c93b2b57e28a6c808d107422763bc827ad6b; still backlog, no Gate A.
 - 2026-11-21 claude-code/opus-5.5: recorded Gate A in plan pull request #95. Asked "Gate A, tickets rewritten with your decisions. Which do you approve exactly as written?" (Q32) with this ticket listed at sha256:4b99ed6139aa7ea5e31268a7f185c93b2b57e28a6c808d107422763bc827ad6b, the owner selected "IMP-007Q,IMP-007R,IMP-007V". `gate_approval` set to "owner 2026-11-21, Gate A on the text as written on PR #95's branch (Q32)"; `spec_approved` set to sha256:4b99ed6139aa7ea5e31268a7f185c93b2b57e28a6c808d107422763bc827ad6b, which `tickets.py spec` reports as the current hash; status backlog becomes ready. Decisions needed item 2 resolved. No Build plan yet; the planner writes it in a later pull request.
 - 2026-11-29 claude-code/opus-5.5: wrote the Build plan in plan pull request #132, from `main` at `3ab27ab` after IMP-007F (#116) and IMP-007P (#108) merged. Context corrected: `read_plan_basis_v1` and the builder use eight basis resources (`decisions` and `context` besides the six named before); the frozen r7 bundle still lists six and stays unchanged. Goal, Requirements and Acceptance criteria are unchanged; the spec hash still matches `spec_approved`. No new owner decision.
+- 2026-12-01 claude-code/sonnet-5.5: claimed IMP-007V with `--worktree-path` (the sandbox cannot create worktrees); status ready becomes in_progress. No owner model override.

@@ -326,38 +326,93 @@ class FakeTLS:
 
 
 class WorkerSQLUnitTests(unittest.TestCase):
-    def test_ac_01_calls_are_the_six_worker_functions_and_nothing_else(self):
-        """AC-IMP-007F-01: the fixed inventory and no prepare function."""
+    def test_ac_06_calls_are_the_eight_worker_functions(self):
+        """AC-IMP-007F-01, AC-IMP-007V-06: the fixed inventory of eight functions."""
         from kurafolio.persistence import ingestion_schema
         self.assertEqual(('claim_member_v1', 'renew_member_v1', 'admit_stage_v1',
-                          'finish_member_v1', 'claim_plan_v1', 'cleanup_set_v1'), CALLS)
+                          'finish_member_v1', 'claim_plan_v1', 'cleanup_set_v1',
+                          'read_plan_basis_v1', 'prepare_preview_v1'), CALLS)
         for name in CALLS:
             self.assertIn(name, ingestion_schema.WORKER)
-        for name in ('read_plan_basis_v1', 'prepare_preview_v1'):
-            self.assertNotIn(name, CALLS)
+        others = {item['name'] for item in ingestion_schema.inventory()['functions']} - set(CALLS)
+        self.assertTrue(others)
         directory = Path(__file__).resolve().parents[1] / 'src/kurafolio/ingestion'
         for path in sorted(directory.glob('worker*.py')):
             text = path.read_text()
-            self.assertNotIn('read_plan_basis_v1', text, path.name)
-            self.assertNotIn('prepare_preview_v1', text, path.name)
-            self.assertNotIn("'prepare'", text, path.name)
+            for name in sorted(others):
+                self.assertNotIn(name, text, path.name)
 
-    def test_ac_01_refuses_unknown_and_prepare_names_before_connecting(self):
-        """AC-IMP-007F-01: programming errors never reach PostgreSQL."""
+    def test_ac_06_refuses_unknown_names_and_kinds_before_connecting(self):
+        """AC-IMP-007F-01, AC-IMP-007V-06: programming errors never reach PostgreSQL."""
         class Database:
             @property
             def engine(self):
                 raise AssertionError('connection opened')
 
         sql = WorkerSQL(Database(), str(uuid.uuid4()))
-        for name in ('read_plan_basis_v1', 'prepare_preview_v1', 'wl_ingestion.claim_member_v1'):
-            with self.subTest(name=name):
+        claim = {'version': 1, 'realm_digest': REALM, 'credential_epoch': '1',
+                 'claim_request_id': str(uuid.uuid4())}
+        base = {'version': 1, 'realm_digest': REALM, 'credential_epoch': '1',
+                'job_id': str(uuid.uuid4()), 'set_id': str(uuid.uuid4()), 'fence': '1',
+                'request_id': str(uuid.uuid4())}
+        read = {**base, 'member_id': None, 'work_kind': 'prepare', 'resource': 'inputs',
+                'cursor': None, 'limit': 50}
+        prepare = {**base, 'member_id': None, 'work_kind': 'prepare', 'bundle_digest': 'a' * 64,
+                   'payload_bytes': 1, 'expected_set_revision': '1', 'accepted_generation': '1',
+                   'mapping_generation': '1', 'control_generation': '1'}
+        refused = [
+            ('unknown', ('nothing_v1', {}, None)),
+            ('qualified', ('wl_ingestion.claim_member_v1', {}, None)),
+            ('claim normalize', ('claim_plan_v1', {**claim, 'work_kind': 'normalize'}, None)),
+            ('read cleanup', ('read_plan_basis_v1', {**read, 'work_kind': 'cleanup'}, None)),
+            ('read member', ('read_plan_basis_v1', {**read, 'member_id': str(uuid.uuid4())}, None)),
+            ('read payload', ('read_plan_basis_v1', read, b'x')),
+            ('prepare no payload', ('prepare_preview_v1', prepare, None)),
+            ('prepare cleanup', ('prepare_preview_v1', {**prepare, 'work_kind': 'cleanup'}, b'x')),
+            ('prepare member', ('prepare_preview_v1', {**prepare, 'member_id': str(uuid.uuid4())}, b'x')),
+        ]
+        for label, (name, request, payload) in refused:
+            with self.subTest(label):
                 with self.assertRaises(ValueError):
-                    sql.call(name, {}, token=TOKEN)
-        with self.assertRaises(ValueError):
-            sql.call('claim_plan_v1', {'version': 1, 'realm_digest': REALM, 'credential_epoch': '1',
-                                       'work_kind': 'prepare',
-                                       'claim_request_id': str(uuid.uuid4())}, token=TOKEN)
+                    sql.call(name, request, payload, token=TOKEN)
+
+        reached = []
+
+        class Reaching(WorkerSQL):
+            def _execute(self, name, token, body, payload):
+                reached.append(name)
+                return {'ok': True, 'value': {'version': 1, 'lease': None, 'outcome': 'no_work'}}
+
+        sql = Reaching(Database(), str(uuid.uuid4()))
+        sql.call('claim_plan_v1', {**claim, 'work_kind': 'prepare'}, token=TOKEN)
+        self.assertEqual(['claim_plan_v1'], reached)
+
+    def test_ac_03_worker_sql_retry_honours_not_after(self):
+        """AC-IMP-007V-03: no attempt starts after the deadline, retries included."""
+        class Failure(Exception):
+            def __init__(self):
+                self.orig = type('Orig', (), {'sqlstate': '40001'})()
+
+        now = [datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)]
+        executed = []
+
+        class Retrying(WorkerSQL):
+            def _execute(self, name, token, body, payload):
+                executed.append(name)
+                now[0] += timedelta(seconds=10)
+                raise Failure()
+
+        request = {'version': 1, 'realm_digest': REALM, 'credential_epoch': '1',
+                   'work_kind': 'prepare', 'claim_request_id': str(uuid.uuid4())}
+        sql = Retrying(_Unused(), str(uuid.uuid4()), sleep=lambda _: None, jitter=lambda: 0.0,
+                       clock=lambda: now[0])
+        with self.assertLogs('kurafolio.ingestion.worker_sql', 'DEBUG') as logs:
+            with self.assertRaises(WorkerCallError) as caught:
+                sql.call('claim_plan_v1', request, token=TOKEN,
+                         not_after=now[0] + timedelta(seconds=5))
+        self.assertEqual('lease_margin', caught.exception.code)
+        self.assertEqual(1, len(executed))
+        self.assertTrue(any('code=lease_margin' in line for line in logs.output))
 
     def test_ac_01_transient_database_failure_retries_the_same_request(self):
         """AC-IMP-007F-03: a serialization failure retries with one request id."""

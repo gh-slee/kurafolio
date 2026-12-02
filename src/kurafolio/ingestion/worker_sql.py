@@ -1,11 +1,13 @@
-"""The worker's only database entry point: six fenced TRANSACTION functions.
+"""The worker's only database entry point: eight fenced TRANSACTION functions.
 
 The worker has no tenant scope. Scope comes from the stored set, and every call
 carries the lease fence plus the token the claim was made with. Names outside the
-fixed tuple never reach PostgreSQL, and this worker never claims prepare work.
+fixed tuple never reach PostgreSQL. A call may carry a ``not_after`` deadline, the
+prepare lease's expiry less its margin: no attempt starts after it.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import logging
 import random
 import time
@@ -18,7 +20,7 @@ from .contracts import IngestionError
 LOG = logging.getLogger('kurafolio.ingestion.worker_sql')
 
 CALLS = ('claim_member_v1', 'renew_member_v1', 'admit_stage_v1', 'finish_member_v1',
-         'claim_plan_v1', 'cleanup_set_v1')
+         'claim_plan_v1', 'cleanup_set_v1', 'read_plan_basis_v1', 'prepare_preview_v1')
 _CONTRACTS = {
     'claim_member_v1': ('ClaimMemberRequest', 'LeaseAck', False),
     'renew_member_v1': ('RenewMemberRequest', 'LeaseAck', False),
@@ -26,6 +28,8 @@ _CONTRACTS = {
     'finish_member_v1': ('FinishMemberRequest', 'FinishAck', False),
     'claim_plan_v1': ('ClaimPlanRequest', 'PlanClaimResult', False),
     'cleanup_set_v1': ('CleanupSetRequest', 'CleanupAck', False),
+    'read_plan_basis_v1': ('ReadBasisRequest', 'BasisPage', False),
+    'prepare_preview_v1': ('PreparePreviewRequest', 'PreviewAck', True),
 }
 if any(name not in ingestion_schema.WORKER for name in CALLS):
     raise RuntimeError('worker function inventory mismatch')
@@ -46,7 +50,8 @@ class WorkerCallError(RuntimeError):
 class WorkerSQL:
     """One worker role; every call is a fresh READ COMMITTED transaction."""
 
-    def __init__(self, database, worker_id, *, sleep=time.sleep, jitter=random.random):
+    def __init__(self, database, worker_id, *, sleep=time.sleep, jitter=random.random,
+                 clock=lambda: datetime.now(timezone.utc)):
         if type(worker_id) is not str:
             raise ValueError('worker')
         validate(worker_id, 'UUID')
@@ -54,16 +59,22 @@ class WorkerSQL:
         self.worker_id = worker_id
         self._sleep = sleep
         self._jitter = jitter
+        self._clock = clock
 
-    def call(self, name, request, payload=None, *, token):
+    def call(self, name, request, payload=None, *, token, not_after=None):
         """Run one fenced function and return its value, or raise WorkerCallError."""
         if name not in CALLS:
             raise ValueError('unknown worker function')
         request_schema, value_schema, takes_bytes = _CONTRACTS[name]
         if type(request) is not dict:
             raise ValueError('request')
-        if name == 'claim_plan_v1' and request.get('work_kind') != 'cleanup':
-            raise ValueError('prepare work is not in this worker')
+        if name == 'claim_plan_v1' and request.get('work_kind') not in ('cleanup', 'prepare'):
+            raise ValueError('work kind')
+        if name in ('read_plan_basis_v1', 'prepare_preview_v1') and (
+                request.get('work_kind') != 'prepare' or request.get('member_id') is not None):
+            raise ValueError('prepare request')
+        if not_after is not None and (type(not_after) is not datetime or not_after.tzinfo is None):
+            raise ValueError('not_after')
         if type(token) is not str or not 1 <= len(token) <= 1024:
             raise ValueError('token')
         if takes_bytes:
@@ -77,6 +88,9 @@ class WorkerSQL:
         attempt = 0
         while True:
             attempt += 1
+            if not_after is not None and self._clock() > not_after:
+                LOG.warning('worker_call function=%s request_id=%s code=lease_margin', name, request_id)
+                raise WorkerCallError('lease_margin')
             try:
                 value = self._execute(name, token, body, payload)
             except Exception as error:  # narrowed below; never log driver text
