@@ -6,7 +6,7 @@ from kurafolio.persistence.context import TenantContext, execute
 from .model import (AcceptedState, Account, ActivityFact, HoldingsHead, Instrument,
                     Leg, Money, PositionFact)
 
-SUPPORTED_REVISIONS = ('0004_ingestion', '0005_invite_status')
+SUPPORTED_REVISIONS = ('0004_ingestion', '0005_invite_status', '0006_user_preferences')
 UNAVAILABLE_CODES = frozenset(('projection_snapshot_required', 'projection_scope_mismatch',
     'projection_schema_unsupported', 'restore_required', 'projection_reference_missing',
     'projection_head_inconsistent'))

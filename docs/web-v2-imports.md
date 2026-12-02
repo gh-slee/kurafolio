@@ -490,12 +490,14 @@ revision. The migration has no destructive downgrade.
 
 ## Explicit 0005 invitation status
 
-The `ingestion` runtime profile serves `0005_invite_status`, which adds one gateway
-function, `wl_identity.invite_status_v1(text)`, and re-guards the 28 functions that
+Revision `0005_invite_status` adds one gateway function, `wl_identity.invite_status_v1(text)`, and re-guards the 28 functions that
 check the revision. `0005` adds no table, column, constraint, index, policy, type or
 trigger, so the structure digests of `0004` still apply. Run the operator order for
 an ingestion instance as follows: `migrate-ingestion`, then `migrate-invite-status`,
-then `serve --schema-profile ingestion`. A `0004` database is refused at startup, and the operator `setup`, `invite`, `account` and `identity status` commands with `--schema-profile ingestion` need a `0005` database too.
+then `migrate-preferences`, then `serve --schema-profile ingestion`. The `ingestion`
+runtime profile now serves `0006_user_preferences` (see the next section), so a `0004`
+or `0005` database is refused at startup, and so are the operator `setup`, `invite`,
+`account` and `identity status` commands with `--schema-profile ingestion`.
 
 ```sh
 python -m kurafolio.web_v2 operator migrate-invite-status \
@@ -513,10 +515,43 @@ and answers `schema_unsupported` on a `0005` database. `0005` is not applied to
 `identity` or `sources` instances. Take `backup-ingestion` first; to go back, restore
 that `0004` backup into a new empty database.
 
-`backup-ingestion` and `restore-ingestion` accept `0004` and `0005`. The manifest
-`revision` selects the profile (`functions` is `68` or `69`) and any other revision is
-`restore_required`. Existing `0004` manifests verify unchanged, and a restore returns
-the revision the backup recorded.
+`backup-ingestion` and `restore-ingestion` accept `0004`, `0005` and `0006`. The manifest
+`revision` selects the profile (`functions` is `68`, `69` or `71`) and any other
+revision is `restore_required`. Existing `0004` and `0005` manifests verify unchanged,
+and a restore returns the revision the backup recorded.
+
+## Explicit 0006 user preferences
+
+The `ingestion` runtime profile serves `0006_user_preferences`. It adds one table,
+`wl_identity.user_preferences` (one row per user, no row-level security and no grant
+to any role), and two gateway functions, `read_preferences_v1(text, bigint)` and
+`write_preferences_v1(text, bigint, bigint, text, text, text)`. Both find the user from
+the session digest only; no argument names a user. `0006` re-guards the 29 functions
+that check the revision (the 28 of `0005` and `invite_status_v1`), so a `0005` database
+answers `instance_not_ready` to every identity call and the profile refuses it. The
+operator order for an ingestion instance is `migrate-ingestion`, `migrate-invite-status`,
+`migrate-preferences`, then `serve --schema-profile ingestion`.
+
+```sh
+python -m kurafolio.web_v2 operator migrate-preferences \
+  --secret-file operator.conninfo --key-file identity.key \
+  --source-catalog-file source-catalog.json \
+  --runtime-role financial_reader --identity-role identity_gateway \
+  --worker-role ingestion_worker
+```
+
+The command takes the same arguments as `migrate-invite-status`, runs in one operator
+transaction on a verified, initialized `0005` instance, prints
+`{"schema_revision": "0006_user_preferences", "functions": 71, "ready": ...}` and has no
+downgrade. A second run on `0006` only verifies; `migrate-ingestion` and
+`migrate-invite-status` answer `schema_unsupported` on a `0006` database, and
+`migrate-preferences` answers it on `0002` to `0004`. `0006` is not applied to
+`identity` or `sources` instances. The inventory freezes the structure digests of the
+PG18 synthetic installation and the constraint and column hashes of the new table.
+Take `backup-ingestion` first; to go back, restore that `0005` backup into a new empty
+database, which loses preferences saved after the backup. A `0006` backup keeps the
+preference rows and revisions; a restore still revokes sessions, invitations and
+setup codes. The contract is in [web-v2-identity.md](web-v2-identity.md#user-preferences).
 
 ## Verify a synthetic 0004 backup and restore
 

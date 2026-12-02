@@ -1,9 +1,12 @@
 """Actual ASGI HTTP contracts on private synthetic PostgreSQL targets."""
 import asyncio
+import importlib.util
 import json
+import os
 from pathlib import Path
 import secrets
 import time
+import unittest
 from unittest.mock import patch
 import uuid
 
@@ -36,6 +39,16 @@ class IdentityHttp(IdentityCase):
         response=self.post('/api/v2/auth/login',{'username':'AdminExample','password':self.password})
         self.assertEqual(response.status_code,200,response.text)
         return response.json()['csrf_token']
+
+    def test_ac_06_preferences_routes_do_not_exist_on_the_identity_profile(self):
+        """AC-APP-011E-06: 404 not_found before origin and CSRF checks, and absent from OpenAPI."""
+        csrf=self.logged_in()
+        for method in ('get','put','post'):
+            for headers in ({},{'Origin':'http://localhost','X-CSRF-Token':csrf}):
+                response=getattr(self.client,method)('/api/v2/me/preferences',headers=headers,**({} if method=='get' else {'json':{}}))
+                self.assertEqual((response.status_code,response.json()['error']['code']),(404,'not_found'),(method,headers))
+        document=self.client.get('/api/v2/openapi.json').json()
+        self.assertNotIn('/api/v2/me/preferences',document['paths'])
 
     def test_http_setup_no_auto_login_and_admin_member_scope(self):
         code=secrets.token_urlsafe(32);self.operator.call('arm_setup_v1',digest(code))
@@ -323,3 +336,136 @@ class IdentityFrontendHttp(IdentityCase):
             self.assertEqual(await invoke('/assets/app-1a2b3c.js'),200)
             self.assertEqual(await asyncio.wait_for(asyncio.gather(*tasks),13),[408]*8)
         asyncio.run(run())
+
+
+PREFERENCES = '/api/v2/me/preferences'
+SYNTHETIC_ZONE_BODY = {'locale': 'zh-TW', 'time_zone': 'Asia/Taipei', 'reporting_currency': 'TWD', 'expected_revision': 0}
+
+
+@unittest.skipUnless(os.environ.get('KURAFOLIO_INGESTION_TEST') == '1' and importlib.util.find_spec('fastapi'),
+                     'Opt-in isolated ingestion PostgreSQL HTTP acceptance')
+class PreferencesIngestionHttpTests(unittest.TestCase):
+    """Serve create_app on the ingestion profile at 0006; the fixture comes from the import-route tests."""
+    @classmethod
+    def setUpClass(cls):
+        # Imported here, after the skip guard: the default suites import this module.
+        import test_postgres_import_routes as routes
+        cls.routes = routes.ImportRoutesPostgresTests
+        cls.routes.setUpClass.__func__(cls)
+        cls.login_client = cls.routes.login_client
+        cls.scalar = cls.routes.scalar
+
+    def setUp(self):
+        from fastapi.testclient import TestClient
+        self.routes.setUp(self)
+        self.alpha_headers = dict(self.headers)
+        self.alpha = self.client
+        with self.owner.engine.begin() as conn:
+            tenant, portfolio = str(uuid.uuid4()), str(uuid.uuid4())
+            self.execute(conn, 'INSERT INTO wl_pg.tenant_roots VALUES(:t,:p)', t=tenant, p=portfolio)
+            self.execute(conn, 'INSERT INTO wl_pg.portfolios(tenant_id,portfolio_id) VALUES(:t,:p)', t=tenant, p=portfolio)
+            self.execute(conn, """INSERT INTO wl_identity.users(id,portfolio_id,username,username_key,argon_hash,
+                credential_incarnation,credential_epoch,created_at) SELECT :t,:p,'SyntheticBeta','syntheticbeta',:h,
+                incarnation,restore_epoch,clock_timestamp() FROM wl_pg.instance_state WHERE id=1""",
+                         t=tenant, p=portfolio, h=self.encoded)
+        self.beta = TestClient(self.app, base_url='http://localhost')
+        self.beta.__enter__()
+        self.addCleanup(self.beta.__exit__, None, None, None)
+        self.login_client(self.beta, 'syntheticbeta')
+        self.beta_headers = dict(self.headers)
+        self.headers = self.alpha_headers
+
+    def put(self, client, headers, body, **kwargs):
+        return client.put(PREFERENCES, json=body, headers=headers, **kwargs)
+
+    def test_ac_01_a_new_user_gets_the_defaults(self):
+        """AC-APP-011E-01: 200 with exactly the defaults and revision 0."""
+        response = self.alpha.get(PREFERENCES)
+        self.assertEqual((response.status_code, response.json()),
+                         (200, {'locale': 'en-CA', 'time_zone': 'UTC', 'reporting_currency': 'CAD', 'revision': 0}))
+
+    def test_ac_02_a_save_is_stored_on_the_server_for_every_device(self):
+        """AC-APP-011E-02: revision 1; a second login on a new client sees the same body."""
+        from fastapi.testclient import TestClient
+        response = self.put(self.alpha, self.alpha_headers, SYNTHETIC_ZONE_BODY)
+        self.assertEqual((response.status_code, response.json()),
+                         (200, {'locale': 'zh-TW', 'time_zone': 'Asia/Taipei', 'reporting_currency': 'TWD', 'revision': 1}))
+        self.assertEqual(self.alpha.get(PREFERENCES).json(), response.json())
+        with TestClient(self.app, base_url='http://localhost', client=('127.0.0.8', 1234)) as other:
+            self.login_client(other, 'syntheticadmin')
+            self.assertEqual(other.get(PREFERENCES).json(), response.json())
+        self.headers = self.alpha_headers
+        again = self.put(self.alpha, self.alpha_headers, SYNTHETIC_ZONE_BODY | {'expected_revision': 1})
+        self.assertEqual(again.json()['revision'], 2)
+
+    def test_ac_03_every_refusal_leaves_the_saved_values(self):
+        """AC-APP-011E-03: 409 revision_conflict for a stale revision, 422 invalid_input for unsupported values."""
+        self.assertEqual(self.put(self.alpha, self.alpha_headers, SYNTHETIC_ZONE_BODY).status_code, 200)
+        saved = self.alpha.get(PREFERENCES).json()
+        stale = self.put(self.alpha, self.alpha_headers, SYNTHETIC_ZONE_BODY)
+        self.assertEqual((stale.status_code, stale.json()['error']['code']), (409, 'revision_conflict'))
+        self.assertEqual(self.alpha.get(PREFERENCES).json(), saved)
+        for change in ({'locale': 'fr-CA'}, {'time_zone': 'Mars/Olympus'}, {'reporting_currency': 'BTC'},
+                       {'expected_revision': True}, {'expected_revision': '1'}):
+            response = self.put(self.alpha, self.alpha_headers, SYNTHETIC_ZONE_BODY | {'expected_revision': 1} | change)
+            self.assertEqual((response.status_code, response.json()['error']['code']), (422, 'invalid_input'), change)
+            self.assertEqual(self.alpha.get(PREFERENCES).json(), saved)
+        extra = self.put(self.alpha, self.alpha_headers, SYNTHETIC_ZONE_BODY | {'expected_revision': 1, 'user_id': 'x'})
+        self.assertEqual(extra.status_code, 422)
+        self.assertEqual(self.alpha.get(PREFERENCES).json(), saved)
+
+    def test_ac_04_each_user_sees_only_their_own_values(self):
+        """AC-APP-011E-04: separate rows; a user query parameter is refused."""
+        self.assertEqual(self.put(self.alpha, self.alpha_headers, SYNTHETIC_ZONE_BODY).status_code, 200)
+        beta = SYNTHETIC_ZONE_BODY | {'locale': 'zh-CN', 'time_zone': 'America/Toronto', 'reporting_currency': 'JPY'}
+        self.assertEqual(self.put(self.beta, self.beta_headers, beta).status_code, 200)
+        self.assertEqual(self.alpha.get(PREFERENCES).json()['reporting_currency'], 'TWD')
+        self.assertEqual(self.beta.get(PREFERENCES).json()['reporting_currency'], 'JPY')
+        user_id = self.scalar("SELECT id::text FROM wl_identity.users WHERE username_key='syntheticbeta'")
+        for client in (self.alpha, self.beta):
+            response = client.get(PREFERENCES, params={'user': user_id})
+            self.assertEqual((response.status_code, response.json()['error']['code']), (422, 'invalid_input'))
+        self.assertEqual(self.scalar('SELECT count(*) FROM wl_identity.user_preferences'), 2)
+
+    def test_ac_05_unauthenticated_and_unprotected_requests_are_refused(self):
+        """AC-APP-011E-05: 401, 403 csrf_rejected, 403 origin_rejected, 415 and 405 as for other V2 routes."""
+        from fastapi.testclient import TestClient
+        with TestClient(self.app, base_url='http://localhost', client=('127.0.0.9', 1234)) as fresh:
+            self.assertEqual(fresh.get(PREFERENCES).status_code, 401)
+            self.assertEqual(fresh.get(PREFERENCES).json()['error']['code'], 'authentication_required')
+            csrf = fresh.get('/api/v2/auth/csrf').json()['csrf_token']
+            response = self.put(fresh, {'Origin': self.settings.origin, 'X-CSRF-Token': csrf}, SYNTHETIC_ZONE_BODY)
+            self.assertEqual((response.status_code, response.json()['error']['code']), (401, 'authentication_required'))
+        for headers, status, code in (
+                ({'Origin': self.settings.origin}, 403, 'csrf_rejected'),
+                ({'Origin': 'http://evil.example', 'X-CSRF-Token': self.alpha_headers['X-CSRF-Token']}, 403, 'origin_rejected')):
+            response = self.put(self.alpha, headers, SYNTHETIC_ZONE_BODY)
+            self.assertEqual((response.status_code, response.json()['error']['code']), (status, code))
+        response = self.alpha.put(PREFERENCES, content=b'x', headers=self.alpha_headers | {'Content-Type': 'text/plain'})
+        self.assertEqual(response.status_code, 415)
+        response = self.alpha.post(PREFERENCES, json={}, headers=self.alpha_headers)
+        self.assertEqual((response.status_code, response.headers['Allow']), (405, 'GET, PUT'))
+        self.assertEqual(self.scalar('SELECT count(*) FROM wl_identity.user_preferences'), 0)
+
+    def test_ac_06_openapi_describes_both_routes(self):
+        """AC-APP-011E-06: get and put, three locales, twelve currencies and the new error code."""
+        document = self.alpha.get('/api/v2/openapi.json').json()
+        self.assertEqual(sorted(document['paths'][PREFERENCES]), ['get', 'put'])
+        schemas = document['components']['schemas']
+        self.assertEqual(len(schemas['Preferences']['properties']['locale']['enum']), 3)
+        self.assertEqual(len(schemas['PreferencesUpdate']['properties']['reporting_currency']['enum']), 12)
+        self.assertIn('revision_conflict', schemas['ErrorDetail']['properties']['code']['enum'])
+
+    def test_ac_06_a_database_left_at_0005_is_refused_until_it_is_upgraded(self):
+        """AC-APP-011E-06: Auth raises IdentityError on 0005; the same target serves again at 0006."""
+        from kurafolio.persistence.identity import IdentityError
+        from kurafolio.web_v2.auth import Auth
+        with self.owner.engine.begin() as conn:
+            self.execute(conn, "UPDATE wl_pg.alembic_version SET version_num='0005_invite_status'")
+        try:
+            with self.assertRaises(IdentityError):
+                Auth(self.settings)
+        finally:
+            with self.owner.engine.begin() as conn:
+                self.execute(conn, "UPDATE wl_pg.alembic_version SET version_num='0006_user_preferences'")
+        self.assertEqual(self.alpha.get('/readyz').status_code, 200)
