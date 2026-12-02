@@ -2,7 +2,7 @@
 id: APP-011E
 title: Add user preferences to the V2 identity API
 priority: P0
-status: in_progress
+status: blocked
 type: feature
 parent: APP-011
 depends_on: [APP-011I, IMP-007E]
@@ -756,9 +756,29 @@ needed: the criteria are met and tested on the `ingestion` profile at `0006`.
 
    Recommendation: (a). Without an answer the build may go ahead under (b).
 
+4. **Open (2026-12-01, raised by the builder): may the build change a second
+   test that asserts the ingestion runtime revision?** The Stop and ask list says
+   "A merged test other than those step 13 names asserts that the ingestion runtime
+   revision is `0005_invite_status`; ask before changing what it asserts." One such
+   test exists on `main`: `tests/test_invite_status_schema.py:187`,
+   `self.assertEqual(self.store('ingestion').database.revision, '0005_invite_status')`.
+   Step 13 names `tests/test_web_v2_imports.py:237` (it compares with
+   `invite_status_schema.REVISION`), the environment builders and the HTTP class of
+   `tests/test_invite_status_postgres.py`, but not this line. Moving the profile to
+   `0006` (step 13) makes it fail. Everything else the builder checked matches the
+   plan: IMP-007E, APP-011I and IMP-007W are done; `0005` has 69 functions and 28
+   guarded definitions plus `invite_status_v1`; `extra_functions`, `revision`,
+   `extra`, `extra_gateway`, `owner` and `_runtime_owner` exist as the plan names
+   them; the restore profile mechanism has `PROFILES`; no other `0006`; `tzdata`
+   lists 598 zones; ANL-008 has merged, so step 16 applies.
+   - (a) Change that assertion to `'0006_user_preferences'` (compare it with
+     `preferences_schema.REVISION` like the `test_web_v2_imports.py` test). Nothing
+     else in the test changes. Recommended: it is the same literal step 13 moves.
+   - (b) Another change; say which.
+
 ## Handoff
 
-- State: Not started. No code written. Gate A recorded 2026-11-12; the owner's
+- State: Blocked on Decisions needed item 4 (one assertion in `tests/test_invite_status_schema.py`). Claimed 2026-12-01; no code written. Gate A recorded 2026-11-12; the owner's
   answers of 2026-11-20 to Decisions 1 and 2 are in the Build plan. The build waits
   for IMP-007E and APP-011I. IMP-007E's Gate A for its new gated text was recorded
   on 2026-11-21 in pull request #87, and APP-011I waits for IMP-007E.
@@ -793,3 +813,4 @@ needed: the criteria are met and tested on the `ingestion` profile at `0006`.
 - 2026-11-21 claude-code/opus-5.5: added `identity-api` to `resources`, with the owner's confirmation of that change to this approved ticket. The owner was asked "APP-011E edits api.py, auth.py and __main__.py, the same files IMP-007E and IMP-007U edit under the identity-api lock. Add identity-api to APP-011E's resources so they can't be built at the same time?" and chose "Add identity-api (Recommended)". This answers Decision 3 with option (a). Context and Handoff updated for that answer, for IMP-007E's recorded Gate A and for IMP-007S's reworded revision rule (pull request #87). Gated sections unchanged.
 - 2026-11-21 claude-code/opus-5.5: revised the readiness check in the Build plan for IMP-007W in plan pull request https://github.com/gh-slee/kurafolio/pull/93 (filed from IMP-007E Decisions needed item 7, owner answer "New prerequisite ticket"). The operator `verify_inventory` needs database CREATE, which no application role has from `0004` on, so step 4 adds `preferences_migration.verify_runtime_inventory` on IMP-007W's `_runtime_owner` and `owner` keyword, step 13's `Auth.ready()` calls it, and a test row covers it. Gated sections and `depends_on` unchanged.
 - 2026-12-01 claude-code/sonnet-5.5: claimed and started the build. IMP-007E, APP-011I and IMP-007W are done on `main`; the spec hash matches the approved one. Local PostgreSQL tests run inside a container with host networking, because the Bash sandbox cannot connect to local ports.
+- 2026-12-01 claude-code/sonnet-5.5: set `blocked`. Stop and ask: a merged test other than those step 13 names (`tests/test_invite_status_schema.py:187`) asserts the ingestion runtime revision is `0005_invite_status`; see Decisions needed item 4. No other plan conflict found. Local PostgreSQL tests run in a host-network container (the sandbox cannot connect to local ports); that setup works.
