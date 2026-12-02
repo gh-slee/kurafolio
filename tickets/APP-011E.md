@@ -2,7 +2,7 @@
 id: APP-011E
 title: Add user preferences to the V2 identity API
 priority: P0
-status: blocked
+status: in_progress
 type: feature
 parent: APP-011
 depends_on: [APP-011I, IMP-007E]
@@ -756,7 +756,7 @@ needed: the criteria are met and tested on the `ingestion` profile at `0006`.
 
    Recommendation: (a). Without an answer the build may go ahead under (b).
 
-4. **Open (2026-12-01, raised by the builder): may the build change a second
+4. **Answered 2026-12-01: option (a).** The owner replied "Yes, option (a)". Asked: may the build change a second
    test that asserts the ingestion runtime revision?** The Stop and ask list says
    "A merged test other than those step 13 names asserts that the ingestion runtime
    revision is `0005_invite_status`; ask before changing what it asserts." One such
@@ -778,7 +778,7 @@ needed: the criteria are met and tested on the `ingestion` profile at `0006`.
 
 ## Handoff
 
-- State: Blocked on Decisions needed item 4 (one assertion in `tests/test_invite_status_schema.py`). Claimed 2026-12-01; no code written. Gate A recorded 2026-11-12; the owner's
+- State: Unblocked 2026-12-01 (item 4 answered, option (a)); build in progress. Claimed 2026-12-01; no code written. Gate A recorded 2026-11-12; the owner's
   answers of 2026-11-20 to Decisions 1 and 2 are in the Build plan. The build waits
   for IMP-007E and APP-011I. IMP-007E's Gate A for its new gated text was recorded
   on 2026-11-21 in pull request #87, and APP-011I waits for IMP-007E.
@@ -814,3 +814,4 @@ needed: the criteria are met and tested on the `ingestion` profile at `0006`.
 - 2026-11-21 claude-code/opus-5.5: revised the readiness check in the Build plan for IMP-007W in plan pull request https://github.com/gh-slee/kurafolio/pull/93 (filed from IMP-007E Decisions needed item 7, owner answer "New prerequisite ticket"). The operator `verify_inventory` needs database CREATE, which no application role has from `0004` on, so step 4 adds `preferences_migration.verify_runtime_inventory` on IMP-007W's `_runtime_owner` and `owner` keyword, step 13's `Auth.ready()` calls it, and a test row covers it. Gated sections and `depends_on` unchanged.
 - 2026-12-01 claude-code/sonnet-5.5: claimed and started the build. IMP-007E, APP-011I and IMP-007W are done on `main`; the spec hash matches the approved one. Local PostgreSQL tests run inside a container with host networking, because the Bash sandbox cannot connect to local ports.
 - 2026-12-01 claude-code/sonnet-5.5: set `blocked`. Stop and ask: a merged test other than those step 13 names (`tests/test_invite_status_schema.py:187`) asserts the ingestion runtime revision is `0005_invite_status`; see Decisions needed item 4. No other plan conflict found. Local PostgreSQL tests run in a host-network container (the sandbox cannot connect to local ports); that setup works.
+- 2026-12-01 claude-code/sonnet-5.5: the owner answered Decisions needed item 4 in chat with "Yes, option (a)": change `tests/test_invite_status_schema.py:187` to expect `preferences_schema.REVISION`. Status back to `in_progress`; continuing the build per the Build plan.
