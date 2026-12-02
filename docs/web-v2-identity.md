@@ -177,10 +177,10 @@ An unsupported value, an extra field or a non-integer revision is 422
 another user's row. The routes need a signed-in session; the unsafe method also needs
 the exact `Origin`, a matching CSRF token, `application/json` and at most 16 KiB. They
 take no rate budget and do not extend the session's idle time. Appearance (light,
-dark) stays in the browser. On the `identity` and `sources` profiles, and on an
-`ingestion` database below `0006`, the routes do not exist: both methods answer 404
-`not_found` before the origin and CSRF checks and the paths are absent from
-`/api/v2/openapi.json`.
+dark) stays in the browser. On the `identity` and `sources` profiles the routes do not
+exist: both methods answer 404 `not_found` before the origin and CSRF checks and the
+paths are absent from `/api/v2/openapi.json`. An `ingestion` database below `0006` is
+refused at startup, so no route is served from it.
 
 ## Invitation recovery and secret files
 

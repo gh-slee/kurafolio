@@ -2,7 +2,7 @@
 id: APP-011E
 title: Add user preferences to the V2 identity API
 priority: P0
-status: in_progress
+status: done
 type: feature
 parent: APP-011
 depends_on: [APP-011I, IMP-007E]
@@ -14,7 +14,7 @@ gate: owner
 gate_approval: "owner 2026-11-12, scope as written; locale, time zone and reporting currency stored on the server; session list deferred"
 review: independent
 branch: ticket/app-011e-add-user-preferences-to-the-v2-identity
-pr:
+pr: https://github.com/gh-slee/kurafolio/pull/134
 spec:
 spec_approved: sha256:3c4a7cd2b13f7fe8a817e6aaa23b8058c6a5a4a01f56df10dad50048674932b8
 updated: 2026-12-01
@@ -678,16 +678,16 @@ skipped PostgreSQL test is not acceptance.
 - [x] Write the Build plan from `main` at `a2f5f2b`.
 - [x] Owner answers Decisions 1 and 2 and confirms the `depends_on` change in the Log (2026-11-20).
 - [x] Recheck the Build plan against `main` at `4c87113`, IMP-007E's Part A and APP-011I's updated plan.
-- [ ] Wait for IMP-007E and APP-011I to merge.
-- [ ] Part A: revision `0006_user_preferences`, operator command, backup and restore, with unit and PostgreSQL tests.
-- [ ] Part B: constants, DTOs, runtime profile at `0006`, routes and HTTP tests.
-- [ ] Documentation.
-- [ ] ANL-008's `SUPPORTED_REVISIONS` if it has merged; CI steps.
+- [x] Wait for IMP-007E and APP-011I to merge.
+- [x] Part A: revision `0006_user_preferences`, operator command, backup and restore, with unit and PostgreSQL tests.
+- [x] Part B: constants, DTOs, runtime profile at `0006`, routes and HTTP tests.
+- [x] Documentation.
+- [x] ANL-008's `SUPPORTED_REVISIONS` if it has merged; CI steps.
 
 ## Decisions needed
 
-Items 1 and 2 were answered by the owner on 2026-11-20 and item 3 on 2026-11-21;
-all are kept here as the record. None is open.
+Items 1 and 2 were answered by the owner on 2026-11-20, item 3 on 2026-11-21 and
+item 4 on 2026-12-01; all are kept here as the record. None is open.
 
 1. **Answered 2026-11-20: option (a).** Asked how this ticket's `0006` should follow
    APP-011I's `0005`, the owner chose "Raise APP-011I to P0 (Recommended)": keep
@@ -778,26 +778,26 @@ needed: the criteria are met and tested on the `ingestion` profile at `0006`.
 
 ## Handoff
 
-- State: Unblocked 2026-12-01 (item 4 answered, option (a)); build in progress. Claimed 2026-12-01; no code written. Gate A recorded 2026-11-12; the owner's
-  answers of 2026-11-20 to Decisions 1 and 2 are in the Build plan. The build waits
-  for IMP-007E and APP-011I. IMP-007E's Gate A for its new gated text was recorded
-  on 2026-11-21 in pull request #87, and APP-011I waits for IMP-007E.
-- Next step: After both have merged, run `git fetch origin` and
-  `python3 scripts/tickets.py spec APP-011E`, then check the merged `0005` and
-  profile code against Context ("Rechecked") and Build plan step 13 before writing
-  `src/kurafolio/persistence/preferences_schema.py`.
-- Verify: the commands under "Tests and expected values" in the Build plan.
+- State: Built and pushed in pull request https://github.com/gh-slee/kurafolio/pull/134.
+  Revision `0006_user_preferences`, `migrate-preferences`, the `0006` restore profile,
+  the two routes, DTOs, docs, CI steps and `SUPPORTED_REVISIONS` are done. Decisions
+  needed item 4 was answered 2026-12-01 (option (a)). The independent review found the
+  stale analysis OpenAPI export and two docs sentences; they are fixed.
+- Next step: the owner's review and merge. Nothing is outstanding.
+- Verify: the commands under "Tests and expected values" in the Build plan. Local
+  PostgreSQL tests ran in a host-network container because the Bash sandbox cannot
+  connect to local ports.
 - Gotchas:
   - Real-PostgreSQL tests need the explicit isolated environment; a skipped test is
     not acceptance. Never run against a real instance.
-  - IMP-007S's draft (pull request #87, not approved) now accepts the revision the
-    `ingestion` profile serves. If IMP-007S merges with a rule that refuses a `0006`
-    instance, Stop and ask covers it.
-  - ANL-008 may merge before this build. If it has, step 16 applies, and its
-    `tests/test_projection_positions.py` fails until `0006_user_preferences` is
-    added.
+  - `tests/test_web_v2_sources.py` (including the new 404 case) needs the immutable
+    source image and artifact and was not run locally.
+  - If IMP-007S merges with a rule that refuses a `0006` instance, Stop and ask covers it.
   - APP-011F's planner must raise the "preferences unavailable" state with the
     owner (Decision 2).
+  - `schemas.Preferences` re-validates stored values against today's lists, so a later
+    list change that drops a stored value would make GET fail; a follow-up ticket
+    should decide how to handle that.
 - Open questions: none.
 
 ## Log
@@ -815,3 +815,5 @@ needed: the criteria are met and tested on the `ingestion` profile at `0006`.
 - 2026-12-01 claude-code/sonnet-5.5: claimed and started the build. IMP-007E, APP-011I and IMP-007W are done on `main`; the spec hash matches the approved one. Local PostgreSQL tests run inside a container with host networking, because the Bash sandbox cannot connect to local ports.
 - 2026-12-01 claude-code/sonnet-5.5: set `blocked`. Stop and ask: a merged test other than those step 13 names (`tests/test_invite_status_schema.py:187`) asserts the ingestion runtime revision is `0005_invite_status`; see Decisions needed item 4. No other plan conflict found. Local PostgreSQL tests run in a host-network container (the sandbox cannot connect to local ports); that setup works.
 - 2026-12-01 claude-code/sonnet-5.5: the owner answered Decisions needed item 4 in chat with "Yes, option (a)": change `tests/test_invite_status_schema.py:187` to expect `preferences_schema.REVISION`. Status back to `in_progress`; continuing the build per the Build plan.
+- 2026-12-01 claude-code/sonnet-5.5: independent review by claude-code/opus-5.5 found the frozen analysis OpenAPI export (and its generated type) missing the new `revision_conflict` error code, two inaccurate docs sentences, stale ticket Plan and Handoff text and a PR body that cited evidence the ticket lacked. All fixed in the repair round; the review noted, without requiring a change, that GET re-validates stored values against today's lists.
+- 2026-12-01 claude-code/sonnet-5.5: done. Pull request https://github.com/gh-slee/kurafolio/pull/134. Outcome: implemented by claude-code/sonnet-5.5, reviewed by claude-code/opus-5.5, 1 review repair round; the plan did not say the shared error enum change also regenerates `tests/fixtures/web_v2/analysis-openapi.json` and `frontend/src/v2/analysis-schema.d.ts`, nor that `tests/test_invite_status_schema.py:187` and its migration-file list would need changing (the owner answered the first). The type file was edited by hand to match the generator's output because `frontend/node_modules` was not installed.

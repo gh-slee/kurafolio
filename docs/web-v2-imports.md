@@ -527,8 +527,10 @@ The `ingestion` runtime profile serves `0006_user_preferences`. It adds one tabl
 to any role), and two gateway functions, `read_preferences_v1(text, bigint)` and
 `write_preferences_v1(text, bigint, bigint, text, text, text)`. Both find the user from
 the session digest only; no argument names a user. `0006` re-guards the 29 functions
-that check the revision (the 28 of `0005` and `invite_status_v1`), so a `0005` database
-answers `instance_not_ready` to every identity call and the profile refuses it. The
+that check the revision (the 28 of `0005` and `invite_status_v1`). The profile checks the
+installed revision and inventory at startup and refuses a `0004` or `0005` database; a
+catalog whose revision row disagrees with the function bodies answers
+`instance_not_ready`. The
 operator order for an ingestion instance is `migrate-ingestion`, `migrate-invite-status`,
 `migrate-preferences`, then `serve --schema-profile ingestion`.
 
