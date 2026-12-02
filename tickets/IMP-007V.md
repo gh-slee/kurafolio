@@ -14,7 +14,7 @@ gate: owner
 gate_approval: "owner 2026-11-21, Gate A on the text as written on PR #95's branch (Q32)"
 review: independent
 branch: ticket/imp-007v-add-the-import-worker-s-prepare-step-tha
-pr: 
+pr: https://github.com/gh-slee/kurafolio/pull/136
 spec: docs/specs/imp-007-r7/spec.md
 spec_approved: sha256:4b99ed6139aa7ea5e31268a7f185c93b2b57e28a6c808d107422763bc827ad6b
 updated: 2026-12-01

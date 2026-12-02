@@ -1595,7 +1595,7 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
         accounts_before = int(self.scalar(name, 'SELECT count(*) FROM wl_pg.accounts;'))
         accepted = self.labelled_on(name, 'BEGIN;' + self.accept_statement('accept', {
             'operation_id': str(uuid.uuid4()), 'preview_id': review['id'],
-            'preview_digest': review['plan_digest']}, catalog) + 'COMMIT;')
+            'preview_digest': digest_body(stored_plan)}, catalog) + 'COMMIT;')
         self.assertTrue(accepted['ACCEPT']['ok'], accepted['ACCEPT'])
         self.assertEqual('["COMMITTED"]', self.scalar(name, "SELECT pg_catalog.jsonb_build_array(state)::text "
             "FROM wl_ingestion.sets WHERE id='" + set_id + "';"))
@@ -1789,6 +1789,7 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
             "minimal_bytes,'hex') FROM wl_ingestion.stages WHERE set_id='" + state.set_id + "';")))
         self._assert_content_free(tap.records, worker, minimal)
         late['at'] = None
+        worker.sql.after = None
         self._force_lapse(state.name)
         worker.sql.calls.clear()
         self.assertEqual('prepared', worker._prepare_once())
