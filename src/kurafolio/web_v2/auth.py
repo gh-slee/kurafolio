@@ -96,7 +96,7 @@ class Auth:
             left = self.instance()
             gateway_role=role_inventory(self.store.database,gateway=True)
             if self.settings.schema_profile == 'ingestion':
-                from kurafolio.persistence.invite_status_migration import verify_runtime_inventory
+                from kurafolio.persistence.preferences_migration import verify_runtime_inventory
                 with self.financial.engine.begin() as conn:
                     runtime_role = execute(conn, 'SELECT current_user').scalar_one()
                     verify_runtime_inventory(conn, runtime_role=runtime_role, gateway_role=gateway_role,
@@ -196,6 +196,14 @@ class Auth:
                 raise RequestError('invalid_credentials', 401)
             encoded = self.passwords.hash(body.new_password)
         self.store.call('change_password_v1', principal.user_id, principal.credential_version, digest(token), encoded)
+
+    def preferences(self, principal):
+        return self.store.read_preferences(principal.session_digest, principal.credential_version)
+
+    def save_preferences(self, principal, body):
+        return self.store.write_preferences(
+            principal.session_digest, principal.credential_version, body.expected_revision,
+            body.locale, body.time_zone, body.reporting_currency)
 
     def admin(self, principal):
         if principal is None:

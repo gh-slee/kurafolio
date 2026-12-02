@@ -59,28 +59,20 @@ REVOKE ALL ON TABLE wl_identity.user_preferences FROM PUBLIC;
 
 def guard_replacements():
     """Advance the revision literal in the 29 functions that 0005 leaves guarded."""
-    definitions = [m.group() for m in _DEFINITION.finditer(invite.guard_replacements())]
     created = invite.invite_status_ddl()
     if created.count("CREATE FUNCTION ") != 1:
         raise ValueError("Inherited guard provider changed")
-    definitions.append(created.replace("CREATE FUNCTION ", "CREATE OR REPLACE FUNCTION ", 1))
-    names = set()
-    for text in definitions:
-        found = _DEFINITION.search(text)
-        if found is None:
-            raise ValueError("Inherited guard provider changed")
-        names.add(found.group(1, 2))
-    if len(definitions) != GUARDED or len(names) != GUARDED:
+    text = invite.guard_replacements() + "\n" + created.replace("CREATE FUNCTION ", "CREATE OR REPLACE FUNCTION ", 1)
+    definitions = [m.group() for m in _DEFINITION.finditer(text)]
+    names = {_DEFINITION.match(item).group(1, 2) for item in definitions}
+    if (len(definitions) != GUARDED or len(names) != GUARDED
+            or any(item.count(_PREDECESSOR_LITERAL) != 1 for item in definitions)
+            or text.count(_PREDECESSOR_LITERAL) != GUARDED):
         raise ValueError("Inherited guard provider changed")
-    result = []
-    for text in definitions:
-        if text.count(_PREDECESSOR_LITERAL) != 1:
-            raise ValueError("Inherited guard provider changed")
-        result.append(text.replace(_PREDECESSOR_LITERAL, _REVISION_LITERAL))
-    joined = "\n".join(result)
-    if joined.count(_REVISION_LITERAL) != GUARDED or _PREDECESSOR_LITERAL in joined:
+    result = text.replace(_PREDECESSOR_LITERAL, _REVISION_LITERAL)
+    if result.count(_REVISION_LITERAL) != GUARDED or _PREDECESSOR_LITERAL in result:
         raise ValueError("Inherited guard provider changed")
-    return joined
+    return result
 
 
 def _guard():

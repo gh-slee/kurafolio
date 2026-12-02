@@ -48,6 +48,7 @@ IMPORT_DYNAMIC = (
     (re.compile(r'/api/v2/import-previews/[^/]+/confirm\Z'), ('POST',)),
     (re.compile(r'/api/v2/import-receipts/[^/]+\Z'), ('GET',)))
 INVITATION_STATUS = '/api/v2/auth/invitation-status'
+PREFERENCES = '/api/v2/me/preferences'
 ANALYSIS_ROUTES = {f'/api/v2/analysis/{scope}': ('GET',) for scope in SCOPES}
 ERROR_STATUSES = (400, 401, 403, 404, 405, 408, 409, 413, 415, 422, 429, 500, 503)
 ANONYMOUS = {'/api/v2/auth/login','/api/v2/auth/register','/api/v2/auth/setup',INVITATION_STATUS}
@@ -212,6 +213,8 @@ class Boundary:
                 analysis_request = methods is not None
         if methods is None and path==INVITATION_STATUS and getattr(self.settings,'schema_profile','identity') == 'ingestion':
             methods = ('POST',)
+        if methods is None and path==PREFERENCES and getattr(self.settings,'schema_profile','identity') == 'ingestion':
+            methods = ('GET','PUT')
         if methods is None:
             raise RequestError('not_found',404)
         if method not in methods:
@@ -409,6 +412,15 @@ def create_app(settings, *, frontend_root=None, references=None):
         p=request.state.principal
         return {'authenticated':True,'user':{'id':p.user_id,'username':p.username,
                 'role':'instance_admin' if p.is_instance_admin else 'member'},'portfolio':{'id':p.portfolio_id}}
+
+    if getattr(settings,'schema_profile','identity') == 'ingestion':
+        @app.get(PREFERENCES,response_model=s.Preferences,responses=errors)
+        def preferences(request:Request):
+            return auth.preferences(request.state.principal)
+
+        @app.put(PREFERENCES,response_model=s.Preferences,responses=errors)
+        def save_preferences(body:s.PreferencesUpdate,request:Request):
+            return auth.save_preferences(request.state.principal,body)
 
     @app.post('/api/v2/auth/activity',status_code=204,responses=errors)
     def activity(body:s.Empty,request:Request):

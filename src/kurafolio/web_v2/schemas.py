@@ -2,7 +2,9 @@
 from typing import Annotated, Literal
 import re
 from pydantic import BaseModel, ConfigDict, Field, AfterValidator, SecretStr, field_validator, model_validator
+from kurafolio.market.currencies import DISPLAY_CURRENCIES
 from kurafolio.persistence.errors import CODES
+from .preferences import LOCALES, zone
 from kurafolio.projection import model
 
 
@@ -121,6 +123,26 @@ class Me(Closed):
     portfolio: Portfolio
 
 
+Locale = Literal[LOCALES]
+Currency = Literal[DISPLAY_CURRENCIES]
+TimeZone = Annotated[str, Field(min_length=1, max_length=64), AfterValidator(zone)]
+Revision = Annotated[int, Field(strict=True, ge=0, le=9007199254740991)]
+
+
+class Preferences(Closed):
+    locale: Locale
+    time_zone: TimeZone
+    reporting_currency: Currency
+    revision: Revision
+
+
+class PreferencesUpdate(Closed):
+    locale: Locale
+    time_zone: TimeZone
+    reporting_currency: Currency
+    expected_revision: Revision
+
+
 class Invitation(Closed):
     id: UUID
     issue_request_id: UUID | None
@@ -158,7 +180,7 @@ ERROR_CODES = ('invalid_headers','invalid_host','invalid_length','not_found','me
  'source_catalog_unavailable','source_unavailable','source_capability_unavailable','source_context_incompatible',
  'source_connection_conflict','source_revision_conflict','source_idempotency_conflict','source_repreview_required',
  'source_capacity_reached','source_counter_exhausted','source_commit_uncertain',
- 'import_busy','import_cleanup_pending','import_commit_uncertain','import_conflict','import_evidence_unsupported','import_expired','import_invalid','import_limit','import_mapping_required','import_operation_conflict','import_reupload_required','import_runner_unavailable','import_stale','length_required','analysis_unavailable')
+ 'revision_conflict','import_busy','import_cleanup_pending','import_commit_uncertain','import_conflict','import_evidence_unsupported','import_expired','import_invalid','import_limit','import_mapping_required','import_operation_conflict','import_reupload_required','import_runner_unavailable','import_stale','length_required','analysis_unavailable')
 
 
 class ErrorDetail(Closed):
