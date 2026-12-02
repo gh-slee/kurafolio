@@ -2,7 +2,7 @@
 id: APP-011E
 title: Add user preferences to the V2 identity API
 priority: P0
-status: ready
+status: in_progress
 type: feature
 parent: APP-011
 depends_on: [APP-011I, IMP-007E]
@@ -13,11 +13,11 @@ agent_tier: frontier
 gate: owner
 gate_approval: "owner 2026-11-12, scope as written; locale, time zone and reporting currency stored on the server; session list deferred"
 review: independent
-branch:
+branch: ticket/app-011e-add-user-preferences-to-the-v2-identity
 pr:
 spec:
 spec_approved: sha256:3c4a7cd2b13f7fe8a817e6aaa23b8058c6a5a4a01f56df10dad50048674932b8
-updated: 2026-11-21
+updated: 2026-12-01
 ---
 
 # APP-011E: Add user preferences to the V2 identity API
@@ -792,3 +792,4 @@ needed: the criteria are met and tested on the `ingestion` profile at `0006`.
 - 2026-11-21 claude-code/opus-5.5: updated the plan in plan pull request https://github.com/gh-slee/kurafolio/pull/84. Rechecked against `main` at `4c87113`, IMP-007E's Part A (pull request #87) and APP-011I's updated plan (pull request #82). Steps now use their interfaces: `0006` re-guards the 29 functions `0005` leaves guarded, 71 functions in total, and the `ingestion` profile moves from `0005` to `0006` (step 13). Added step 16 (ANL-008's `SUPPORTED_REVISIONS`), step 17 (CI steps), and Decision 3 (`identity-api` in `resources`, not blocking). Goal, Requirements and Acceptance criteria unchanged.
 - 2026-11-21 claude-code/opus-5.5: added `identity-api` to `resources`, with the owner's confirmation of that change to this approved ticket. The owner was asked "APP-011E edits api.py, auth.py and __main__.py, the same files IMP-007E and IMP-007U edit under the identity-api lock. Add identity-api to APP-011E's resources so they can't be built at the same time?" and chose "Add identity-api (Recommended)". This answers Decision 3 with option (a). Context and Handoff updated for that answer, for IMP-007E's recorded Gate A and for IMP-007S's reworded revision rule (pull request #87). Gated sections unchanged.
 - 2026-11-21 claude-code/opus-5.5: revised the readiness check in the Build plan for IMP-007W in plan pull request https://github.com/gh-slee/kurafolio/pull/93 (filed from IMP-007E Decisions needed item 7, owner answer "New prerequisite ticket"). The operator `verify_inventory` needs database CREATE, which no application role has from `0004` on, so step 4 adds `preferences_migration.verify_runtime_inventory` on IMP-007W's `_runtime_owner` and `owner` keyword, step 13's `Auth.ready()` calls it, and a test row covers it. Gated sections and `depends_on` unchanged.
+- 2026-12-01 claude-code/sonnet-5.5: claimed and started the build. IMP-007E, APP-011I and IMP-007W are done on `main`; the spec hash matches the approved one. Local PostgreSQL tests run inside a container with host networking, because the Bash sandbox cannot connect to local ports.
