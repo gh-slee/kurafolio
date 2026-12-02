@@ -2,7 +2,7 @@
 id: IMP-007V
 title: Add the import worker's prepare step that brings a normalized set to a preview
 priority: P0
-status: in_progress
+status: blocked
 type: feature
 parent: IMP-007
 depends_on: [IMP-007F, IMP-007P]
@@ -17,7 +17,7 @@ branch: ticket/imp-007v-add-the-import-worker-s-prepare-step-tha
 pr: https://github.com/gh-slee/kurafolio/pull/136
 spec: docs/specs/imp-007-r7/spec.md
 spec_approved: sha256:4b99ed6139aa7ea5e31268a7f185c93b2b57e28a6c808d107422763bc827ad6b
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 
 # IMP-007V: Add the import worker's prepare step that brings a normalized set to a preview
@@ -264,13 +264,15 @@ Only the owner answers. The planner recommends an option.
 2. Gate A: the owner approves the Goal, Requirements and Acceptance criteria above, with the answer to item 1 written into them, or asks for changes.
    **Resolved 2026-11-21.** Asked "Gate A, tickets rewritten with your decisions. Which do you approve exactly as written?" with this ticket listed at sha256:4b99ed6139aa7ea5e31268a7f185c93b2b57e28a6c808d107422763bc827ad6b, the owner selected "IMP-007Q,IMP-007R,IMP-007V" (Q32). `gate_approval` and `spec_approved` record it.
 
+3. Acceptance of the example sets fails against real PostgreSQL (builder, owner or planner answers; found 2026-12-02 in CI job `postgres-ingestion` of PR #136, runs 46810674992 and 46812687697). Both example sets reach a preview and a READY preview (AC-02 to AC-05 PostgreSQL tests pass, and the Bull and Wealthsimple sets get `NEEDS_MAPPING` then `READY`), but `accept_preview_v1` on the real example data does not book: on head 0b4843f the in-process Bull test got `{'ok': False, 'code': 'import_conflict'}` and the real-launcher Wealthsimple test crashed the PostgreSQL server ("terminating connection because of crash of another server process"); on head c26a838 the Bull accept crashed the server again. Every later test in the class then failed on a dead server. The CI log has no server-side message, so the constraint behind `import_conflict` and the crash cause are unknown. The code path is `accept_preview_v1` and `_effects_v1` in `ingestion_schema.py` (the `import_conflict` is raised for a unique or foreign-key violation, or for two sources sharing one mapping identity), or the worker test seed (`_example_member` retargets only `members_installation_fk`, not `accepted_inputs_installation_fk`). The plan lists both under "Do not touch" or does not cover them, and AC-01 asks for the confirmation to book. Question: should a planner amend the plan (fix the seed, or file a SQL ticket for accept on real example data), or is the PostgreSQL server log from a local run needed first?
+
 ## Handoff
 
-- State: Built on `main` at `69d8404`. `worker_sql.py` (eight calls, `prepare` claim kind, request guards, `not_after` and an injectable clock), the prepare loop in `worker.py`, the unit tests (AC-02, 03, 05, 06, 07, 08), the docs (AC-08), the `ci.yml` skip count (172 to 179) and seven new real-PostgreSQL methods in `WorkerPostgresTests` are written and committed. The unit suite passes in the sandbox except the four tests that need `openssl` (a sandbox `PermissionError`). The PostgreSQL methods have NOT been run: the sandbox cannot bind a port, so they first run in CI job `postgres-ingestion`.
-- Next step: the pull request, then the independent review (QA and Architect) and its repairs.
+- State: Blocked on Decisions needed item 3. The prepare step, unit tests and docs are done; the PostgreSQL tests for AC-02 (a_first order), AC-03, AC-04 and AC-05 passed in CI or failed only through the dead server, but the AC-01 tests cannot book: `accept_preview_v1` returns `import_conflict` or crashes the server on the real example sets. PR #136 is open; the independent review ran once on 0b4843f (no correctness finding in the prepare path; F1 asks for a wait after a refused claim, which the plan forbids).
+- Next step: after the answer, fix what it says, rerun CI `postgres-ingestion`, refresh the PR body, post the review, and set `status: done` with the outcome line.
 - Verify: `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v` and `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_postgres_*.py' -v`
-- Gotchas: A prepare lease ends at the user's session expiry or 1800 s after the session's last activity if that is sooner than 60 s, so a set whose user signed out is not claimed. Do not add renewal for prepare leases (D6). `_example_member` returns the catalog digest it wrote (`sha256(availability)`), because the gateway functions compare `p_catalog_digest` with `wl_sources.catalog_state.digest`. After a claim refusal the loop retries at once, as the plan says; `WorkerSQL` still backs off between its own retries.
-- Open questions: none.
+- Gotchas: The gateway functions compare `p_catalog_digest` with `wl_sources.catalog_state.digest`, so `_example_member` returns the digest it wrote. The sandbox cannot bind a port, so the PostgreSQL tests only run in CI. A set's prepare lease never renews (D6).
+- Open questions: Decisions needed item 3.
 
 ## Log
 
@@ -279,3 +281,4 @@ Only the owner answers. The planner recommends an option.
 - 2026-11-21 claude-code/opus-5.5: recorded Gate A in plan pull request #95. Asked "Gate A, tickets rewritten with your decisions. Which do you approve exactly as written?" (Q32) with this ticket listed at sha256:4b99ed6139aa7ea5e31268a7f185c93b2b57e28a6c808d107422763bc827ad6b, the owner selected "IMP-007Q,IMP-007R,IMP-007V". `gate_approval` set to "owner 2026-11-21, Gate A on the text as written on PR #95's branch (Q32)"; `spec_approved` set to sha256:4b99ed6139aa7ea5e31268a7f185c93b2b57e28a6c808d107422763bc827ad6b, which `tickets.py spec` reports as the current hash; status backlog becomes ready. Decisions needed item 2 resolved. No Build plan yet; the planner writes it in a later pull request.
 - 2026-11-29 claude-code/opus-5.5: wrote the Build plan in plan pull request #132, from `main` at `3ab27ab` after IMP-007F (#116) and IMP-007P (#108) merged. Context corrected: `read_plan_basis_v1` and the builder use eight basis resources (`decisions` and `context` besides the six named before); the frozen r7 bundle still lists six and stays unchanged. Goal, Requirements and Acceptance criteria are unchanged; the spec hash still matches `spec_approved`. No new owner decision.
 - 2026-12-01 claude-code/sonnet-5.5: claimed IMP-007V with `--worktree-path` (the sandbox cannot create worktrees); status ready becomes in_progress. No owner model override.
+- 2026-12-02 claude-code/sonnet-5.5: set blocked. CI `postgres-ingestion` on 0b4843f and c26a838 shows the example sets reach READY but `accept_preview_v1` returns `import_conflict` (Bull) or crashes the PostgreSQL server (Wealthsimple real launcher on 0b4843f, Bull on c26a838); no server log is available. Question recorded under Decisions needed item 3.
