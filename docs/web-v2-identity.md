@@ -120,7 +120,7 @@ a disabled account. Username changes/additional administrators are not implement
 
 ## Invitation status
 
-On the `ingestion` profile (revision `0005_invite_status`, see
+On the `ingestion` profile (revision `0005_invite_status` and later, see
 [web-v2-imports.md](web-v2-imports.md#explicit-0005-invitation-status)) the browser asks
 whether an invitation link still works before it shows the registration form:
 
@@ -146,6 +146,41 @@ use two of the five. A taken username after a `usable` answer is still reported 
 On the `identity` and `sources` profiles the route does not exist: it answers 404
 `not_found` before the origin and CSRF checks and is absent from
 `/api/v2/openapi.json`, and the page keeps the combined message.
+
+## User preferences
+
+The browser keeps a user's interface language, time zone and default reporting
+currency on the server, so a second device behaves the same. Only the `ingestion`
+profile at revision `0006_user_preferences` serves them (see
+[web-v2-imports.md](web-v2-imports.md#explicit-0006-user-preferences)):
+
+| API | Body and result |
+|---|---|
+| `GET /api/v2/me/preferences` | 200 `{locale, time_zone, reporting_currency, revision}`. A query string is 422. |
+| `PUT /api/v2/me/preferences` | Exactly `{locale, time_zone, reporting_currency, expected_revision}`; 200 with the new `{locale, time_zone, reporting_currency, revision}`. |
+
+A user who has not saved gets `en-CA`, `UTC`, `CAD` and revision `0`; a read stores
+nothing. `PUT` replaces all three values if `expected_revision` equals the stored
+revision (0 before the first save) and raises the revision by one, also when the values
+are unchanged; a different revision is 409 `revision_conflict` and changes nothing.
+The revision is an integer up to 9007199254740991. Supported values:
+
+- `locale`: `en-CA`, `zh-TW`, `zh-CN`.
+- `time_zone`: a name from the IANA database pinned with the `tzdata` package
+  (backward links such as `US/Eastern` included, `Factory` excluded), compared exactly
+  and case-sensitively.
+- `reporting_currency`: `CAD`, `USD`, `TWD`, `EUR`, `GBP`, `JPY`, `AUD`, `CHF`, `HKD`,
+  `SGD`, `CNY`, `KRW`.
+
+An unsupported value, an extra field or a non-integer revision is 422
+`invalid_input`. The user comes only from the session, so no request can read or write
+another user's row. The routes need a signed-in session; the unsafe method also needs
+the exact `Origin`, a matching CSRF token, `application/json` and at most 16 KiB. They
+take no rate budget and do not extend the session's idle time. Appearance (light,
+dark) stays in the browser. On the `identity` and `sources` profiles the routes do not
+exist: both methods answer 404 `not_found` before the origin and CSRF checks and the
+paths are absent from `/api/v2/openapi.json`. An `ingestion` database below `0006` is
+refused at startup, so no route is served from it.
 
 ## Invitation recovery and secret files
 

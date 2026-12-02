@@ -789,6 +789,7 @@
               "source_capacity_reached",
               "source_counter_exhausted",
               "source_commit_uncertain",
+              "revision_conflict",
               "import_busy",
               "import_cleanup_pending",
               "import_commit_uncertain",

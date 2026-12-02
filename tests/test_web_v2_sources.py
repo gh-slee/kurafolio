@@ -125,6 +125,15 @@ class SourceHttpTests(ConfiguredSourceCase):
         self.assertEqual((value.status_code,value.json()['error']['code']),(500,'internal_error'))
         self.assertNotIn('synthetic-sensitive-text',value.text)
 
+    def test_ac_06_preferences_routes_do_not_exist_on_the_sources_profile(self):
+        """AC-APP-011E-06: 404 not_found before origin and CSRF checks, and absent from OpenAPI."""
+        self.login()
+        for method in ('get','put'):
+            for headers in ({},self.headers):
+                response=getattr(self.client,method)('/api/v2/me/preferences',headers=headers,**({} if method=='get' else {'json':{}}))
+                self.assertEqual((response.status_code,response.json()['error']['code']),(404,'not_found'),(method,headers))
+        self.assertNotIn('/api/v2/me/preferences',self.client.get('/api/v2/openapi.json').json()['paths'])
+
     def test_origin_csrf_and_closed_operation_surface(self):
         realm=self.login();body=self.create_http_body(realm)
         self.assertEqual(self.client.post('/api/v2/source-connections',json=body).status_code,403)
