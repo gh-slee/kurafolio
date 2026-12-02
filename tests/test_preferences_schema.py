@@ -1,5 +1,6 @@
 """Database-free APP-011E contracts: DTO validation, supported lists and the 0006 renderer."""
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -185,11 +186,10 @@ class PreferencesSchemaTests(unittest.TestCase):
         self.assertEqual(restore.PROFILE_0005['functions'], '69')
         from kurafolio.persistence.identity import STATUS
         self.assertEqual(STATUS['revision_conflict'], 409)
-        try:
-            from kurafolio.persistence.config import PostgresConfig
-            from kurafolio.persistence.identity import IdentityStore
-        except ImportError:
-            return
+        if any(importlib.util.find_spec(name) is None for name in ('psycopg', 'sqlalchemy')):
+            return  # core install: the store wiring below needs the optional PostgreSQL extras
+        from kurafolio.persistence.config import PostgresConfig
+        from kurafolio.persistence.identity import IdentityStore
         config = PostgresConfig('host=localhost port=5432 dbname=x user=x password=x sslmode=disable')
         for mode, present in (('identity', False), ('sources', False), ('ingestion', True)):
             store = IdentityStore(config, schema_mode=mode)
