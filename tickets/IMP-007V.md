@@ -2,7 +2,7 @@
 id: IMP-007V
 title: Add the import worker's prepare step that brings a normalized set to a preview
 priority: P0
-status: in_progress
+status: blocked
 type: feature
 parent: IMP-007
 depends_on: [IMP-007F, IMP-007P]
@@ -331,11 +331,11 @@ Only the owner answers. The planner recommends an option.
 
 ## Handoff
 
-- State: Blocked on Decisions needed item 3. The prepare step, unit tests and docs are done; the PostgreSQL tests for AC-02 (a_first order), AC-03, AC-04 and AC-05 passed in CI or failed only through the dead server, but the AC-01 tests cannot book: `accept_preview_v1` returns `import_conflict` or crashes the server on the real example sets. PR #136 is open; the independent review ran once on 0b4843f (no correctness finding in the prepare path; F1 asks for a wait after a refused claim, which the plan forbids).
-- Next step: after the answer, fix what it says, rerun CI `postgres-ingestion`, refresh the PR body, post the review, and set `status: done` with the outcome line.
+- State: Blocked by Amendment 1's stop-and-ask rule. `main` is merged (4545aba); A1-1 (seed row) and A1-2 (1 GiB worker fixture with diagnostics) are pushed at d1d3ec2; A1-3 (wait after every outcome but `prepared`, with its unit test) is committed on top (836a817). CI `postgres-ingestion` on d1d3ec2 (run 47009023127, job 143921793740): the server still crashes at 1 GiB, so the Bull accept died with "server closed the connection unexpectedly" and 9 of the AC-01/02 cases failed on the dead server. The fixture printed: `status=running oom_killed=true memory.max=1073741824 memory.peak=1073741824 events.max=369 events.oom=15 events.oom_kill=10 backend_sigkill=5` (swap.max 1 GiB, swap.current 0). So the crash is an out-of-memory kill of a PostgreSQL backend at the 1 GiB limit. Whether `import_conflict` is cleared is unknown, because the accept never returned.
+- Next step: planner decides again (accept memory use on the real example sets, or the fixture limit). I do not raise the limit above 1 GiB, add swap or touch the accept SQL.
 - Verify: `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v` and `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_postgres_*.py' -v`
-- Gotchas: The gateway functions compare `p_catalog_digest` with `wl_sources.catalog_state.digest`, so `_example_member` returns the digest it wrote. The sandbox cannot bind a port, so the PostgreSQL tests only run in CI. A set's prepare lease never renews (D6).
-- Open questions: Decisions needed item 3.
+- Gotchas: The sandbox cannot bind a port, so the PostgreSQL tests only run in CI. A prepare lease never renews (D6). The PostgreSQL tests that passed on the earlier head (AC-04, AC-05 prepare path) show the prepare path itself works.
+- Open questions: Decisions needed item 3 again; see Log.
 
 ## Log
 
@@ -346,3 +346,4 @@ Only the owner answers. The planner recommends an option.
 - 2026-12-02 claude-code/opus-5.5: answered Decisions needed item 3 and review finding F1 in plan pull request #137 with Build plan Amendment 1, from `main` at `3e0c571`. `import_conflict` comes from the AC-01 seed (`_example_member` leaves the example installation ID out of the `accepted_inputs_installation_fk` fixture target); the server crash matches memory pressure in the 512 MiB worker fixture. The amendment adds the seed row, the 1 GiB worker fixture with the failure-only diagnostics from #126, and a 1 to 2 s wait after every prepare outcome except `prepared`. Goal, Requirements and Acceptance criteria are unchanged and the spec hash still matches `spec_approved`; no Gate A is needed. The claim, status and Handoff stay with the builder on PR #136.
 - 2026-12-01 claude-code/sonnet-5.5: claimed IMP-007V with `--worktree-path` (the sandbox cannot create worktrees); status ready becomes in_progress. No owner model override.
 - 2026-12-02 claude-code/sonnet-5.5: set blocked. CI `postgres-ingestion` on 0b4843f and c26a838 shows the example sets reach READY but `accept_preview_v1` returns `import_conflict` (Bull) or crashes the PostgreSQL server (Wealthsimple real launcher on 0b4843f, Bull on c26a838); no server log is available. Question recorded under Decisions needed item 3.
+- 2026-12-03 claude-code/sonnet-5.5: set blocked again by Amendment 1's stop-and-ask rule. After A1-1 and A1-2 (head d1d3ec2) `postgres-ingestion` still crashes the PostgreSQL server in the example accept: `oom_killed=true memory.max=1073741824 memory.peak=1073741824 events.oom_kill=10 backend_sigkill=5`. Limit not raised, no SQL touched.
