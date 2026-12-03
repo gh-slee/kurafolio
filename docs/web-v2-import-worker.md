@@ -49,12 +49,74 @@ The commands inside the containers are fixed:
 ```bash
 python -m kurafolio.ingestion.launcher serve --config /run/config/launcher.json
 python -m kurafolio.ingestion.launcher check --config /run/config/launcher.json
+python -m kurafolio.ingestion.launcher readiness --config /run/config/launcher.json --output /run/readiness/receipt.json
 python -m kurafolio.ingestion.worker serve --config /run/config/worker.json
 ```
 
 `check` prints the exact image reference, its local image ID and the created
 container's effective HostConfig for each reviewed profile digest. It never
 pulls an image. A missing or mismatched image fails readiness.
+
+## Readiness probe
+
+Run `launcher readiness` on the Docker engine that will run the parser children.
+The probe starts each distinct pinned child image with the production profile.
+It uses `docker create --pull never` and refuses with `image_unavailable` without
+writing a receipt if an image is missing, mismatched or disappears during the
+run.
+
+```bash
+docker compose -f compose.ingestion.yaml run --rm --no-deps -v <host dir>:/run/readiness import-launcher readiness --config /run/config/launcher.json --output /run/readiness/receipt.json
+```
+
+The launcher root is read-only. Mount a directory writable by UID 10001 and
+choose a receipt path that does not exist. The command writes canonical JSON
+with mode 0600. The receipt holds `version`, `instance_id`, `credential_epoch`,
+`runtime_profile_digest`, `image_digests`, `engine` (version, OS and architecture),
+`controls`, `checked_at` and `ok`. It contains no file paths, repositories, keys,
+certificates, environment values or probe output. The separate
+`operator activate-ingestion` command (IMP-007S) accepts a receipt for 3,600 seconds.
+
+- Exit 0 writes a passing receipt.
+- Exit 1 writes a receipt identifying failed controls. The probe caps forks at
+  16 attempts in 2 seconds, descriptor opens at 64, and memory at 384 MiB.
+  Hitting a ceiling appears only as `failed` for the affected control.
+- Exit 2 writes no receipt and logs one of `invalid_config`, `output_exists`,
+  `image_unavailable` or `engine_unavailable`.
+- Exit 3 writes no receipt and logs `probe_cleanup_pending` when the command
+  cannot prove removal of a probe container.
+
+Probe labels are `kurafolio.readiness.instance`, `kurafolio.readiness.run`
+and `kurafolio.readiness.operation`. SIGKILL can leave containers behind.
+Neither `serve` nor a subsequent readiness run removes those containers.
+List them with `docker ps --all --filter label=kurafolio.readiness.instance=<instance UUID>`
+and remove the leftover probe containers by exact ID.
+
+| Control | How readiness verifies it | Docker Desktop, Apple Silicon | Native Linux CI |
+| --- | --- | --- | --- |
+| `network` | Checks loopback-only interfaces and routes, and tests a UDP route without sending a packet. | not tested | not tested |
+| `read_only_root` | Checks the read-only mount and denied writes to three fixed root paths, plus a successful write to scratch space. | not tested | not tested |
+| `user` | Checks real and effective user and group IDs, and supplementary groups. | not tested | not tested |
+| `capabilities` | Checks zero effective, permitted and bounding capability sets. | not tested | not tested |
+| `no_new_privileges` | Checks the running process status. | not tested | not tested |
+| `ipc` | Checks that `/dev/shm` is not mounted and shared-memory creation fails. | not tested | not tested |
+| `pids` | Checks the cgroup limit and attempts to create processes until refused. | not tested | not tested |
+| `memory` | Checks cgroup memory and swap values and requires an out-of-memory termination. | not tested | not tested |
+| `cpu_quota` | Measures how much CPU concurrent burners receive and checks cgroup throttling. | not tested | not tested |
+| `cpu_time` | Checks the process CPU-time limit and requires termination of a busy loop. | not tested | not tested |
+| `nofile` | Checks the descriptor limit and attempts to open descriptors until refused. | not tested | not tested |
+| `core` | Checks that both core dump limits are zero. | not tested | not tested |
+| `tmpfs` | Checks mount options, denied execution and a full scratch filesystem. | not tested | not tested |
+| `environment` | Checks the exact eight environment variables. | not tested | not tested |
+| `docker_socket` | Checks that the Docker and PostgreSQL socket paths are absent. | not tested | not tested |
+| `output_limits` | Requires the launcher to stop oversized stdout and stderr in separate runs. | not tested | not tested |
+| `wall_clock` | Requires the launcher to stop a sleeping process within the allowed elapsed time. | not tested | not tested |
+| `descendants` | Requires a wall-clock stop and confirms removal of the container with a sleeping descendant. | not tested | not tested |
+
+A one-CPU engine fails the CPU quota check because the probe cannot establish
+that the quota made a difference. A cgroup v1 host fails the cgroup-based
+checks. The “Real child, default entry point” row in the containment evidence
+below covers parser integration separately.
 
 ## Secrets and configuration
 
@@ -146,10 +208,10 @@ registry `RepoDigests`; every other engine call is the production adapter.
 | User 10001:10001 | verified (2026-11-24, engine 29.6.1, `test_ac_02_effective_profile_and_environment`) | not tested |
 | Capabilities dropped | verified (2026-11-25, engine 29.6.1, `test_ac_02_effective_profile_and_environment`: `CapEff` 0) | not tested |
 | No-new-privileges | verified (2026-11-25, engine 29.6.1, `test_ac_02_effective_profile_and_environment`: `NoNewPrivs` 1) | not tested |
-| IPC none | not tested (HostConfig only; no effective namespace probe) | not tested |
+| IPC none | not tested by the original containment suite; see `ipc` in Readiness probe | not tested |
 | PIDs limit 16 | verified (2026-11-25, engine 29.6.1, `test_ac_02_effective_profile_and_environment`; `test_ac_06_pids_limit_stops_a_fork_bomb`) | not tested |
 | Memory and swap 256 MiB | verified (2026-11-24, engine 29.6.1, `test_ac_02_effective_profile_and_environment`; `test_ac_06_resource_and_output_limits`) | not tested |
-| CPU 1 quota | not tested (HostConfig only; RLIMIT_CPU is separate) | not tested |
+| CPU 1 quota | not tested by the original containment suite; see `cpu_quota` in Readiness probe | not tested |
 | RLIMIT_CPU 2 s | verified (2026-11-24, engine 29.6.1, `test_ac_02_effective_profile_and_environment`) | not tested |
 | nofile 64 | verified (2026-11-24, engine 29.6.1, `test_ac_02_effective_profile_and_environment`) | not tested |
 | core 0 | verified (2026-11-24, engine 29.6.1, `test_ac_02_effective_profile_and_environment`) | not tested |
