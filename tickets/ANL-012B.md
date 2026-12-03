@@ -356,8 +356,13 @@ useQuery({
     | `value`, `cost`, `unrealized_gain` (all `available`) | 6325.00, 5300.00, 1025.00 | 5060.00, 4240.00, 820.00 |
     | Cash line | 275.00 | 220.00 |
 
-- Fixture P (partial): G (CAD) plus XYZ in A2. XYZ is SECURITY USD, quantity 5, with `value` and `value_converted` null and `gaps: ["value_unavailable"]`. `value` is `partial`, with `known_subtotal` 6325.00, `complete_total` null, `counted_count` 2, `position_count` 3 and `reasons: ["value_unavailable"]`.
-- Fixture E (empty): `rows: []`, `observations: []`. The `securities` and `cash` lines and the `value`, `cost` and `unrealized_gain` Figures are all `unavailable` with `no_positions`, matching `tests/test_web_v2_analysis.py:110-127`.
+- Fixture P (partial): G (CAD) plus XYZ in A2.
+  - XYZ is SECURITY USD, quantity 5. `value`, `value_converted`, `unrealized_gain` and `unrealized_gain_converted` are null. Its cost is USD 300.00, `cost_converted` is 375.00, `cost_status` is `known` and `gaps` is `["value_unavailable"]`.
+  - `value` is `partial`: `known_subtotal` 6325.00, `complete_total` null, counts 2 of 3, `reasons: ["value_unavailable"]`.
+  - `cost` is `available`: 5675.00 for both totals, counts 3 of 3.
+  - `unrealized_gain` is `partial`: `known_subtotal` 1025.00, `complete_total` null, counts 2 of 3, `reasons: ["value_unavailable"]`.
+  - The gain percent is therefore not shown.
+- Fixture E (empty): `rows: []`, `observations: []`. The `securities` and `cash` lines and the `value`, `cost` and `unrealized_gain` Figures are all `unavailable` with `no_positions`, as `_empty_figure` builds them (`src/kurafolio/web_v2/analysis.py:162-177`). `test_ac_01_no_accepted_root` (`tests/test_web_v2_analysis.py:149`) asserts the `value` Figure of that document.
 - Browser cases (`v2-investments.spec.ts`, each test name starts with its AC ID):
 
 | AC | Case | Expected |
@@ -366,7 +371,7 @@ useQuery({
 | 02 | G | The cash table lists A1 `100.00 USD` → 125.00 and A2 `150.00 CAD` → 150.00. Its headers include no Book cost, Unrealized gain or Weight. XEQT and VTI are not in it, and no cash row is in the holdings table. |
 | 03 | G, then choose USD | The PUT body is `{locale:"en-CA", time_zone:"UTC", reporting_currency:"USD", expected_revision:0}`. The next request has `currency=USD`. The headline is `US$5,060.00` and the headers say `(USD)`. The allocation titles say USD, and the account table shows 2,660.00 (50.38%) and 2,620.00 (49.62%). After a reload the first analysis request has `currency=USD`, and no `currency=CAD` request is sent. |
 | 03 | The preference is EUR | The request has `currency=CAD`, the "not available on this page" note is shown, and no PUT is sent. |
-| 04 | P | The headline is `CA$6,325.00` beside "Partial". Opening it shows the en-CA text for `value_unavailable`. The XYZ value cell is "—". No `complete_total` figure or "Total" label appears for the value. |
+| 04 | P | The headline is `CA$6,325.00` beside "Partial". Opening it shows the en-CA text for `value_unavailable`. The XYZ value cell is "—". No `complete_total` figure or "Total" label appears for the value. The gain shows 1,025.00 with "Partial" and no percent; book cost shows 5,675.00. |
 | 05 | G, then Refresh with the response held | The old headline stays and "Updating…" shows. Release with 503 `instance_not_ready`: the values stay, an alert and Retry appear, and "Prices and rates checked" still shows the old time. Retry answers 200 with a new `valuation_time`, which is shown, and the alert disappears. |
 | 06 | E | An "Enable a source" link goes to `/app/sources`. `main` has no `0.00`, `CA$0` or `$0`. |
 | 07 | G | The value history section shows its empty-state text and no range buttons. The axis rule itself is a unit case. |
