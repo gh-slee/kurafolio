@@ -42,6 +42,10 @@ After every file of an import set is normalized, and again after the user answer
   - `examples/data/bull-orders.csv`, the same way: 2 accounts, 3 completed orders, 2 completed buys, BTC 0.00400000, LBTC 0.00300000, purchase cost CAD 700.00, funding CAD 1000.00, contribution boundary `unclassified`, no wallet truth; no contribution and no wallet balance booked.
   - A Docker variant of both through the real launcher and child, with the same values.
 - The upload route that hands files to the worker is IMP-007U's (filed in plan pull request #87). AC-01 allows the SQL functions while it is not merged.
+- Block of 2026-12-02 (Decisions needed item 3), found on the build PR #136. Both example sets reach a READY preview in CI job `postgres-ingestion`, and the AC-02 to AC-05 PostgreSQL tests pass. `accept_preview_v1` on the example sets did not book. Two causes, read from the code and CI logs:
+  - **`import_conflict` is a test-seed defect.** `seed()` uses `create_seed()`, which uses `accept_seed()` (`tests/test_postgres_migration.py`, `accept_seed`). That points `accepted_inputs_installation_fk` at `wl_sources.synthetic_installation_ids`, and the table holds only the oracle pin's installation ID. The plan's `_example_member` moves the member to the example descriptor's `install`. It adds `install` only to `synthetic_worker_installation_ids`, which is the target of `members_installation_fk`. Accept then inserts `accepted_inputs.installation_id = pin->>'installation_id'` (`src/kurafolio/persistence/ingestion_schema.py`, `_effects_v1`, the `INSERT INTO wl_ingestion.accepted_inputs` near line 1603), and the plan's pin is the member's `install` (the recheck near line 1947 compares them). Accept runs `SET CONSTRAINTS ... accepted_inputs_installation_fk ... IMMEDIATE` near line 1974, and its handler maps `foreign_key_violation` to `import_conflict` near line 1983. `accepted_inputs_installation_fk` is the only foreign key in that list whose target is in `wl_sources`; the others point to `wl_pg` rows that the seed or accept itself writes. The accept SQL is correct; the fixture is wrong.
+  - **The server crash is memory pressure in the test container, supported but not proven.** `WorkerPostgresTests.setUpClass` (`tests/test_postgres_worker.py`) starts PostgreSQL with `--memory 512m` and a 512 MB tmpfs data directory, whose pages count against the same limit. "terminating connection because of crash of another server process" is what PostgreSQL prints after a backend is killed. The crash site moved between runs: the real-launcher Wealthsimple test on 0b4843f, then the first Bull accept on c26a838, where it came before the deferred FK check could return `import_conflict`. In run 46937866942 for 3883b87, which tested the merge with `main` before #126, the unchanged `IngestionAppendOnlyPostgresTests` (512 MiB at that point) failed 13 cases with "server closed the connection unexpectedly". That is the pattern IMP-008 reproduced locally with OOM kills at 512 MiB, and PR #136 does not touch that file. IMP-008 (#126, merged at `3e0c571`) raised that class to 1 GiB and added failure-only memory diagnostics. `WorkerPostgresTests` overrides `setUpClass`, so it still uses 512 MiB and never registers `report_memory_diagnostics`, and its failures print no counters. On f44aae2 (PR #136 after merging `3e0c571`), job 143913743954 shows exactly that: the migration class passed all 173 tests at 1 GiB, the worker class failed 8 cases with the same crash at 512 MiB, and no diagnostics line was printed.
+- Review finding F1 (independent review of PR #136 on 0b4843f). After a refused claim, `_prepare_loop` loops at once, as the plan said. `WorkerSQL.call` turns a lost connection into `WorkerCallError('internal_error')` with no retry, because the SQLSTATE is not in `RETRY_SQLSTATES`. With PostgreSQL down, or under a persistent refusal such as `credentials_changed`, the loop writes a `worker_call` ERROR and a `prepare_refused` WARNING per iteration at connection-failure speed. `_cleanup_loop` waits 1 to 2 s after every pass.
 
 ## Requirements
 
@@ -69,7 +73,7 @@ After every file of an import set is normalized, and again after the user answer
 
 ## Build plan
 
-- Based on: `main` at `3ab27ab` (after #127 and #128). IMP-007F (#116), IMP-007P (#108) and IMP-007L (#46) are merged.
+- Based on: `main` at `3ab27ab` (after #127 and #128). IMP-007F (#116), IMP-007P (#108) and IMP-007L (#46) are merged. Amendment 1 (below) is based on `main` at `3e0c571`, after IMP-008 (#126) merged, and overrides the text above where they differ.
 - Tier: `frontier`, `risk: critical`, `review: independent`. The reviewer model's fresh-context QA review and a second Architect review are required before the owner's review (tickets/README.md, "Reviews").
 
 ### Before you claim
@@ -153,7 +157,7 @@ prepare_gave_up function=<next function> request_id=<uuid> set_id=<uuid> code=<l
 - `request_id` is the ID of the request that failed. For the builder, the check or a `worker` failure it is the step's `claim_request_id`. `set_id` is `none` only before a lease exists.
 - `code` is a `WorkerCallError.code`, an `IngestionError.code`, `lease_margin`, `stopping` or `internal_error`. Never log `IngestionError.field`, an exception message, a traceback, a token, a digest, a preview ID or any page or bundle value. Do not use `LOG.exception` anywhere in the prepare path, unlike `_cleanup_loop`.
 
-`_prepare_loop()`: while the stop event is not set, call `_prepare_once()` inside `try`. On an unexpected exception, log `prepare_refused function=worker request_id=<claim id or none> set_id=none code=internal_error` and wait 2 s. After `'no_work'`, wait `1 + secrets.randbelow(1000) / 1000` s; after any other outcome, loop at once (the claim then skips any set whose lease is still live). `start()` starts it as thread `prepare` after the cleanup thread; `stop()` sets the event and joins it with a 5 s timeout, as for cleanup. One prepare step runs at a time per worker and uses no `MAX_ACTIVE` slot.
+`_prepare_loop()`: while the stop event is not set, call `_prepare_once()` inside `try`. On an unexpected exception, log `prepare_refused function=worker request_id=<claim id or none> set_id=none code=internal_error` and wait 2 s. After `'prepared'`, loop at once. After any other outcome (`'no_work'`, `'refused'` or `'gave_up'`), wait `1 + secrets.randbelow(1000) / 1000` s through `self._stop.wait(...)` and return if it is set (Amendment 1, F1). `start()` starts it as thread `prepare` after the cleanup thread; `stop()` sets the event and joins it with a 5 s timeout, as for cleanup. One prepare step runs at a time per worker and uses no `MAX_ACTIVE` slot.
 
 Refusals and what follows:
 
@@ -241,10 +245,65 @@ Revert the pull request. No schema, grant, migration or data change is made. A s
 - The builder or the check refuses a real example basis, or either example set is CONFLICT after all proposed mappings are decided. Do not change the builder, and do not add authority decisions to force READY.
 - A booked value differs from `builtin-inputs.json`.
 - A refusal in AC-02 or AC-04 comes back with a code other than `import_stale`.
-- A prepare claim on a member rebuilt by `_example_member` returns `no_work` or `source_unavailable`. Check first that the seeded session's `expires_at` and `last_activity + 1800 s` are in the future, since the claim skips a set whose session ended. Do not change member pins beyond what `_wealthsimple_member` already does.
+- A prepare claim on a member rebuilt by `_example_member` returns `no_work` or `source_unavailable`. Check first that the seeded session's `expires_at` and `last_activity + 1800 s` are in the future, since the claim skips a set whose session ended. Do not change member pins beyond what `_wealthsimple_member` already does. Amendment 1's insert into `wl_sources.synthetic_installation_ids` is a fixture row, not a member pin, and is required.
 - One step on an example set does not fit in one lease with the 5 s margin.
 - The new PostgreSQL methods push job `postgres-ingestion` past its 15-minute timeout.
 - Any log line would need a field outside the three formats above.
+
+### Amendment 1 (2026-12-02): accept on the example sets, fixture memory and the refusal wait
+
+This amendment answers Decisions needed item 3 and review finding F1 (Context, "Block of 2026-12-02"). It changes test fixtures and one loop wait. It changes no SQL, grant, DTO, `review_bundle.py`, `approval.py` or gated text. Do the three steps in order, and push after each one so CI shows which fix cleared which failure.
+
+Before you start, merge `origin/main` into the build branch again after this amendment's pull request merges. The earlier merge of `3e0c571` (f44aae2) does not carry this amendment. `tests/test_postgres_worker.py`, `tests/test_postgres_migration.py`, `.github/workflows/ci.yml` and both worker docs changed in #126; re-run the "Before you claim" step 2 check against the new base. `tickets/IMP-007V.md` will conflict. Resolve it this way:
+
+- Context, Build plan, Decisions needed: take `main`'s text. `main`'s Decisions needed item 3 replaces the branch's.
+- Plan: take `main`'s list, then tick again the items the branch had ticked.
+- Front matter, Handoff and Log: keep the branch's, add `main`'s new Log line in date order, and set `status: in_progress` with an `updated` date when you resume.
+
+**A1-1. Seed fix for `import_conflict` (AC-01).** In `_example_member` (`tests/test_postgres_worker.py`), inside the existing `session_replication_role=replica` transaction, add `install` to the accepted-input FK target as well:
+
+```python
+"INSERT INTO wl_sources.synthetic_installation_ids VALUES('" + install + "') ON CONFLICT DO NOTHING;"
+```
+
+Put it next to the existing `synthetic_worker_installation_ids` insert. The table already exists in every database built by `seed()`, which runs `accept_seed()`'s `CREATE TABLE` and `ALTER TABLE ... accepted_inputs_installation_fk`. Do not drop or retarget the constraint again, and do not change `accept_seed`, `create_seed` or `seed`. `_wealthsimple_member` calls `_example_member`, so `test_ac_02_real_child_reaches_stage_admitted_through_the_worker` also gets the row. That test never accepts, so its assertions do not change.
+
+**A1-2. Worker fixture memory and diagnostics (the crash).** In `WorkerPostgresTests.setUpClass` (`tests/test_postgres_worker.py`), follow the pattern of the parent class `pg.IngestionAppendOnlyPostgresTests` from #126:
+
+- Set `cls.failure_seen = True` as the first statement, so a failed setup reports.
+- Right after `cls.addClassCleanup(cls.remove_owned_container)`, add `cls.addClassCleanup(cls.report_memory_diagnostics)`. Class cleanups run last-in first-out, so the diagnostics are taken before the container is removed.
+- Replace `'--memory', '512m'` with `'--memory', cls.MEMORY`. The class inherits `MEMORY = '1g'` from the parent. Keep `--tmpfs ...size=512m`, `--cpus 1` and `--pids-limit 128`, and add no `--memory-swap`. This is the same limit the owner approved as IMP-008 D9 for the parent fixture.
+- Set `cls.failure_seen = False` as the last statement of `setUpClass`, after the roles and grants succeed.
+- Reuse `pg.container_memory_diagnostics` and the inherited `report_memory_diagnostics` and `run` unchanged. Do not edit `tests/test_postgres_migration.py`.
+
+No new test is needed for this: the merged `IngestionFixtureDiagnosticsTests` cover the helper, and the independent review checks the four lines. The diagnostics line holds only allowlisted counters and no SQL or data.
+
+**A1-3. Wait after every outcome except `'prepared'` (F1).** `_prepare_loop` waits `1 + secrets.randbelow(1000) / 1000` s through `self._stop.wait(...)` after `'no_work'`, `'refused'` and `'gave_up'`, and loops at once only after `'prepared'`. The unexpected-exception branch keeps its 2 s wait. `_prepare_once`, the log formats and every AC test that calls `_prepare_once()` directly are unchanged. The PostgreSQL AC-01 tests run `_prepare_loop` and poll for up to 30 s, which leaves room for one wait.
+
+Add one unit test in `tests/test_ingestion_worker.py` (default suite, no PostgreSQL):
+
+| Test | Case | Expected |
+|---|---|---|
+| `test_prepare_loop_waits_after_every_outcome_but_prepared` (docstring names review finding F1) | Patch `worker._prepare_once` to return `'refused'`, `'prepared'`, `'gave_up'`, `'no_work'` in turn. Replace `worker._stop` with a fake event whose `is_set()` turns true after the fourth `_prepare_once` call and whose `wait(d)` records `d` and returns `False`. Run `worker._prepare_loop()` in the test thread | exactly four `_prepare_once` calls and exactly three recorded waits, after the first, third and fourth outcomes, each with `1 <= d < 2`. No wait follows `'prepared'` |
+
+Add a second case to the same test, or a sibling test: `_prepare_once` raises `RuntimeError` once and then stops the loop. One `prepare_refused function=worker request_id=none set_id=none code=internal_error` line is logged and one wait of exactly 2 is recorded. Match the logged line in full.
+
+**CI.** No PostgreSQL method is added, so `postgres-foundation --expect-skipped` and `postgres-ingestion --expect-skipped 0` stay as the merge with `3e0c571` leaves them. Recount the skips after the merge, because #126 changed the `postgres-foundation` count, and keep the comment above it true.
+
+**Order and evidence.** Push A1-1 and A1-2 together, then A1-3. Record in the Handoff and the PR description:
+
+- the `postgres-ingestion` run and job for each pushed head, and
+- the diagnostics line if any `WorkerPostgresTests` case fails (it prints only on failure).
+
+A clean run prints no line, and that is the expected result.
+
+**Stop and ask (in addition to the list above):**
+
+- Accept still returns `import_conflict` after A1-1 with no server crash. Then the cause is not the installation FK. Do not change the accept SQL; set `blocked` with the run link. The planner will then decide on a SQL ticket.
+- The server still crashes at 1 GiB. Set `blocked` with the diagnostics line (`events.oom_kill`, `backend_sigkill`, `memory.peak`). Do not raise the limit above 1 GiB, add swap, or change `--cpus`, `--pids-limit` or the tmpfs size.
+- Any accept code other than `ok: true` on either example set after both fixes, or a job time above 15 minutes.
+
+**Rollback.** As above: revert the pull request. A1-1 and A1-2 are test-only, and A1-3 only changes how long an idle or refused worker waits.
 
 ## Plan
 
@@ -254,6 +313,10 @@ Revert the pull request. No schema, grant, migration or data change is made. A s
 - [ ] `worker.py`: `_prepare_once` and `_prepare_loop`, the log formats and the 5 s margin; unit tests for AC-02, 03, 05, 07 and 08. Commit and push.
 - [ ] Real-PostgreSQL tests for AC-01 (both files in-process, then the Docker variant through the real launcher and child), 02, 03, 04, 05 and 07; raise `postgres-foundation --expect-skipped`. Commit and push.
 - [ ] Docs (AC-08); full suite, `check_language.py`, publication guards and `check_pr_image.py`; pull request with the independent QA and Architect reviews.
+- [x] Planner answers Decisions needed item 3 and review finding F1 with Build plan Amendment 1 (plan pull request; takes effect when merged).
+- [ ] After the plan pull request merges, merge `origin/main` into the build branch and resolve `tickets/IMP-007V.md` as Amendment 1 says.
+- [ ] Amendment 1 steps A1-1 (seed row) and A1-2 (1 GiB worker fixture and diagnostics); push and record the `postgres-ingestion` result.
+- [ ] Amendment 1 step A1-3 (wait after every outcome but `'prepared'`) and its unit test; push, rerun the independent review on the new head and refresh the PR body.
 
 ## Decisions needed
 
@@ -263,6 +326,8 @@ Only the owner answers. The planner recommends an option.
    **Resolved 2026-11-21: (a).** Asked "IMP-007V (prepare step): if the ReviewBundle builder refuses a set's basis ... What now?", the owner chose "Accept for MVP (Recommended)": the worker logs a fixed code each attempt; the docs say such a set waits for cancel or expiry; a SQL ticket is filed later only if it happens in practice. Requirements, AC-05 and AC-08 state this rule.
 2. Gate A: the owner approves the Goal, Requirements and Acceptance criteria above, with the answer to item 1 written into them, or asks for changes.
    **Resolved 2026-11-21.** Asked "Gate A, tickets rewritten with your decisions. Which do you approve exactly as written?" with this ticket listed at sha256:4b99ed6139aa7ea5e31268a7f185c93b2b57e28a6c808d107422763bc827ad6b, the owner selected "IMP-007Q,IMP-007R,IMP-007V" (Q32). `gate_approval` and `spec_approved` record it.
+3. Acceptance of the example sets fails against real PostgreSQL (builder, owner or planner answers; found 2026-12-02 in CI job `postgres-ingestion` of PR #136). Both sets reach a READY preview, but `accept_preview_v1` returned `import_conflict` (Bull, 0b4843f) or the PostgreSQL server crashed (real-launcher Wealthsimple on 0b4843f, Bull on c26a838 and 3883b87). Question: should a planner amend the plan (fix the seed, or file a SQL ticket for accept on real example data), or is a local server log needed first?
+   **Answered 2026-12-02 by the planner: amend the Build plan (Amendment 1).** `import_conflict` is a test-seed defect: `_example_member` does not add the example installation ID to `wl_sources.synthetic_installation_ids`, the fixture target of `accepted_inputs_installation_fk` (Context). The crash matches the memory pressure IMP-008 reproduced at 512 MiB, and the worker fixture still runs at 512 MiB without diagnostics. Amendment 1 adds the seed row, the 1 GiB limit and the failure-only diagnostics. No SQL ticket is filed, and no local log is required first, because the diagnostics line in CI tells an OOM kill from another crash. If either failure survives the fixes, the builder stops and the planner decides again with that evidence. Review finding F1 is accepted in the same amendment (step A1-3). Goal, Requirements and Acceptance criteria are unchanged, so no Gate A is needed. The owner can still reject the 1 GiB worker fixture when reviewing the plan pull request.
 
 ## Handoff
 
@@ -278,3 +343,4 @@ Only the owner answers. The planner recommends an option.
 - 2026-11-21 claude-code/opus-5.5: recorded the owner's answer of 2026-11-21 in plan pull request #95. Decision 1: asked "IMP-007V (prepare step): if the ReviewBundle builder refuses a set's basis ... What now?", the owner chose "Accept for MVP (Recommended)": the worker logs a fixed code each attempt; the docs say such a set waits for cancel or expiry; a SQL ticket is filed later only if it happens in practice. Gated changes: a new Requirements bullet states that rule (the worker logs the builder's or the check's fixed error code with the function name, `request_id` and set ID, sends nothing more and ends the step; the set is reclaimed after each lapse until cancel or expiry); AC-05 adds the log and the reclaim; AC-08 adds the docs sentence. Spec hash sha256:6daff94ac59979da4c3fc2e0b2a2abbc9dacac823c566afb651e91e2e22c49fe becomes sha256:4b99ed6139aa7ea5e31268a7f185c93b2b57e28a6c808d107422763bc827ad6b; still backlog, no Gate A.
 - 2026-11-21 claude-code/opus-5.5: recorded Gate A in plan pull request #95. Asked "Gate A, tickets rewritten with your decisions. Which do you approve exactly as written?" (Q32) with this ticket listed at sha256:4b99ed6139aa7ea5e31268a7f185c93b2b57e28a6c808d107422763bc827ad6b, the owner selected "IMP-007Q,IMP-007R,IMP-007V". `gate_approval` set to "owner 2026-11-21, Gate A on the text as written on PR #95's branch (Q32)"; `spec_approved` set to sha256:4b99ed6139aa7ea5e31268a7f185c93b2b57e28a6c808d107422763bc827ad6b, which `tickets.py spec` reports as the current hash; status backlog becomes ready. Decisions needed item 2 resolved. No Build plan yet; the planner writes it in a later pull request.
 - 2026-11-29 claude-code/opus-5.5: wrote the Build plan in plan pull request #132, from `main` at `3ab27ab` after IMP-007F (#116) and IMP-007P (#108) merged. Context corrected: `read_plan_basis_v1` and the builder use eight basis resources (`decisions` and `context` besides the six named before); the frozen r7 bundle still lists six and stays unchanged. Goal, Requirements and Acceptance criteria are unchanged; the spec hash still matches `spec_approved`. No new owner decision.
+- 2026-12-02 claude-code/opus-5.5: answered Decisions needed item 3 and review finding F1 in plan pull request #137 with Build plan Amendment 1, from `main` at `3e0c571`. `import_conflict` comes from the AC-01 seed (`_example_member` leaves the example installation ID out of the `accepted_inputs_installation_fk` fixture target); the server crash matches memory pressure in the 512 MiB worker fixture. The amendment adds the seed row, the 1 GiB worker fixture with the failure-only diagnostics from #126, and a 1 to 2 s wait after every prepare outcome except `prepared`. Goal, Requirements and Acceptance criteria are unchanged and the spec hash still matches `spec_approved`; no Gate A is needed. The claim, status and Handoff stay with the builder on PR #136.
