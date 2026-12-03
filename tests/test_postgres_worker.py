@@ -9,15 +9,23 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 import json
+import logging
 import multiprocessing
 import os
 from pathlib import Path
+import re
 import secrets
+import shutil
 import signal
 import socket
+import subprocess
+import sys
 import tempfile
+import threading
 import time
+import types
 import unittest
 import uuid
 from unittest import mock
@@ -25,6 +33,7 @@ from unittest import mock
 from kurafolio.ingestion import worker as worker_module
 from kurafolio.ingestion import runner_client
 from kurafolio.ingestion.codec import digest as digest_body, encode, sha256, validate
+from kurafolio.ingestion.contracts import IngestionError
 from kurafolio.ingestion.worker import ImportWorker
 from kurafolio.ingestion.launcher_engine import ENTRY, DockerEngine
 from kurafolio.ingestion.launcher_journal import LauncherJournal
@@ -180,6 +189,186 @@ class _Config:
         self.worker_id = None
 
 
+SAMPLE_FIELDS = ('current', 'anon', 'shmem', 'file', 'kernel', 'wal_kb', 'base_kb', 'proc_anon_kb')
+SAMPLE_SCRIPT = (
+    'echo "CUR $(cat /sys/fs/cgroup/memory.current)";'
+    "grep -E '^(anon|shmem|file|kernel) ' /sys/fs/cgroup/memory.stat | sed 's/^/STAT /';"
+    'du -sk "$PGDATA/pg_wal" "$PGDATA/base" | sed \'s/^/DU /\';'
+    'for f in /proc/[0-9]*/status; do grep -E \'^(Name|RssAnon):\' "$f"; echo ENDPROC; done')
+
+
+def _parse_container_sample(stdout):
+    """Read only the fixed counters of one sample; anything else is ignored or unavailable."""
+    sample = {key: 'unavailable' for key in SAMPLE_FIELDS}
+    sample['proc_comm'] = 'unavailable'
+    if type(stdout) is not str:
+        return sample
+    best = None
+    name = None
+    for line in stdout.splitlines():
+        match = re.fullmatch(r'CUR (\d{1,15})', line)
+        if match:
+            sample['current'] = int(match.group(1))
+        match = re.fullmatch(r'STAT (anon|shmem|file|kernel) (\d{1,15})', line)
+        if match:
+            sample[match.group(1)] = int(match.group(2))
+        match = re.fullmatch(r'DU (\d{1,15})\s+\S*/(pg_wal|base)', line)
+        if match:
+            sample['wal_kb' if match.group(2) == 'pg_wal' else 'base_kb'] = int(match.group(1))
+        match = re.fullmatch(r'Name:\s+(\S{1,40})', line)
+        if match:
+            name = match.group(1)
+        match = re.fullmatch(r'RssAnon:\s+(\d{1,15}) kB', line)
+        if match and (best is None or int(match.group(1)) > best[0]):
+            best = (int(match.group(1)), name)
+    if best is not None:
+        sample['proc_anon_kb'] = best[0]
+        sample['proc_comm'] = best[1] if re.fullmatch(r'[a-z_-]{1,15}', best[1] or '') else 'other'
+    return sample
+
+
+def _container_sample(command, container):
+    """One bounded docker exec; every field is unavailable if it cannot run."""
+    try:
+        result = command(['docker', 'exec', container, 'sh', '-c', SAMPLE_SCRIPT], timeout=5)
+        if result.returncode:
+            return _parse_container_sample(None)
+        return _parse_container_sample(result.stdout.decode('utf-8', 'replace'))
+    except (OSError, subprocess.SubprocessError):
+        return _parse_container_sample(None)
+
+
+class _AcceptSampler:
+    """Sample the worker container every 0.2 s while one accept call runs."""
+
+    def __init__(self, command, container):
+        self._command = command
+        self._container = container
+        self._stop = threading.Event()
+        self.before = _container_sample(command, container)
+        self.maximum = {key: 'unavailable' for key in SAMPLE_FIELDS}
+        self.comm = 'unavailable'
+        self.samples = 0
+        self._thread = threading.Thread(target=self._run, name='accept-sampler', daemon=True)
+
+    def start(self):
+        self._thread.start()
+
+    def _run(self):
+        while not self._stop.is_set():
+            sample = _container_sample(self._command, self._container)
+            self.samples += 1
+            for key in SAMPLE_FIELDS:
+                value = sample[key]
+                if type(value) is int and (type(self.maximum[key]) is not int or value > self.maximum[key]):
+                    self.maximum[key] = value
+                    if key == 'proc_anon_kb':
+                        self.comm = sample['proc_comm']
+            self._stop.wait(0.2)
+
+    def stop(self):
+        self._stop.set()
+        self._thread.join(timeout=10)
+
+    def line(self, provider, server):
+        before, top = self.before, self.maximum
+        text = ('Synthetic accept memory: provider=%s server=%s samples=%s before_current=%s before_anon=%s '
+                'before_shmem=%s before_wal_kb=%s before_base_kb=%s max_current=%s max_anon=%s max_shmem=%s '
+                'max_file=%s max_kernel=%s max_wal_kb=%s max_base_kb=%s max_proc_anon_kb=%s max_proc_comm=%s'
+                % (provider, server, self.samples, before['current'], before['anon'], before['shmem'],
+                   before['wal_kb'], before['base_kb'], top['current'], top['anon'], top['shmem'],
+                   top['file'], top['kernel'], top['wal_kb'], top['base_kb'], top['proc_anon_kb'], self.comm))
+        return text[:1024]
+
+
+class ContainerSampleParseTests(unittest.TestCase):
+    """No Docker: the accept sampler reads only its fixed counters."""
+
+    OUTPUT = (
+        'CUR 1000\nSTAT anon 400\nSTAT file 300\nSTAT kernel 50\nSTAT shmem 7\nSTAT slab 9\n'
+        'DU 262144\t/var/lib/postgresql/data/pg_wal\nDU 2048\t/var/lib/postgresql/data/base\n'
+        'Name:\tpostgres\nRssAnon:\t   1024 kB\nENDPROC\n'
+        'Name:\tpsql\nRssAnon:\t   4096 kB\nENDPROC\nsurprise 12\n')
+
+    def test_parse_reads_only_the_fixed_counters(self):
+        self.assertEqual({'current': 1000, 'anon': 400, 'shmem': 7, 'file': 300, 'kernel': 50,
+                          'wal_kb': 262144, 'base_kb': 2048, 'proc_anon_kb': 4096, 'proc_comm': 'psql'},
+                         _parse_container_sample(self.OUTPUT))
+
+    def test_parse_marks_malformed_fields_unavailable(self):
+        sample = _parse_container_sample('CUR 5\nSTAT anon x\nDU 9\tpg_wal\nName:\tPostgres 9\n')
+        self.assertEqual(5, sample['current'])
+        for key in ('anon', 'shmem', 'file', 'kernel', 'wal_kb', 'base_kb', 'proc_anon_kb', 'proc_comm'):
+            self.assertEqual('unavailable', sample[key], key)
+        self.assertEqual(_parse_container_sample(None), _parse_container_sample(b'bytes'))
+
+
+class _InProcessLauncher(FakeLauncher):
+    """Runs the reviewed child's own logic here; the worker still admits the result for real."""
+
+    def start(self, metadata, context, raw):
+        from kurafolio import source_v2
+        from kurafolio.data_sources import contract_v1 as source
+        from kurafolio.ingestion import runner_child
+        from kurafolio.ingestion.codec import decode
+        from kurafolio.source_builtin import import_registrations, registrations
+
+        value = decode(bytes(context), 'ParserChildContext', limit=1024 * 1024)
+        binding = source.decode(source_v2.ParseContext, value['parser_context'])
+        adapter = runner_child._fixed_adapter(registrations() + import_registrations(),
+                                              metadata['format_version'])
+        batch = adapter.normalize(bytes(raw), export_version=metadata['format_version'], context=binding)
+        self.payload = source_v2.canonical_json(batch).encode()
+        return super().start(metadata, context, raw)
+
+
+class _LogTap(logging.Handler):
+    """Collect every record of the kurafolio loggers, from any thread."""
+
+    def __init__(self):
+        super().__init__(logging.DEBUG)
+        self.records = []
+
+    def emit(self, record):
+        self.records.append(record)
+
+    def __enter__(self):
+        self.logger = logging.getLogger('kurafolio')
+        self.level = self.logger.level
+        self.logger.setLevel(logging.DEBUG)
+        self.logger.addHandler(self)
+        return self
+
+    def __exit__(self, *exc):
+        self.logger.removeHandler(self)
+        self.logger.setLevel(self.level)
+
+
+class _Recorder:
+    """Wrap a WorkerSQL: record each call and result, with one-shot hooks before and after."""
+
+    def __init__(self, inner):
+        self.inner = inner
+        self.calls = []
+        self.results = {}
+        self.pages = []
+        self.before = {}
+        self.after = None
+
+    def call(self, name, request, payload=None, *, token, not_after=None):
+        self.calls.append((name, request, payload, token))
+        hook = self.before.pop(name, None)
+        if hook is not None:
+            hook()
+        value = self.inner.call(name, request, payload, token=token, not_after=not_after)
+        self.results[name] = value
+        if name == 'read_plan_basis_v1':
+            self.pages.append(value)
+        if self.after is not None:
+            self.after(name, request, value)
+        return value
+
+
 @unittest.skipUnless(os.environ.get('KURAFOLIO_INGESTION_TEST') == '1',
                      'Opt-in isolated ingestion worker PostgreSQL acceptance')
 class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
@@ -189,6 +378,7 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
     def setUpClass(cls):
         from kurafolio.persistence import schema as foundation, identity_schema, source_schema
 
+        cls.failure_seen = True
         cls.directory = tempfile.TemporaryDirectory(prefix='wl-imp-007f-worker-pg-' + uuid.uuid4().hex[:8])
         cls.addClassCleanup(cls.directory.cleanup)
         secret = Path(cls.directory.name) / 'bootstrap.txt'
@@ -199,6 +389,7 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
         cls.owner = uuid.uuid4().hex
         cls.container = 'wl007f-worker-' + cls.owner[:12]
         cls.addClassCleanup(cls.remove_owned_container)
+        cls.addClassCleanup(cls.report_memory_diagnostics)
         requested = int(os.environ.get('KURAFOLIO_PORT_BASE', '54200'))
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
             try:
@@ -211,7 +402,7 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
             '--label', 'kurafolio.test=ingestion-worker',
             '--label', 'kurafolio.test-owner=' + cls.owner,
             '--publish', '127.0.0.1:' + str(port) + ':5432',
-            '--memory', '512m', '--cpus', '1', '--pids-limit', '128',
+            '--memory', cls.MEMORY, '--cpus', '1', '--pids-limit', '128',
             '--tmpfs', '/var/lib/postgresql:rw,nosuid,nodev,size=512m',
             '--mount', 'type=bind,source=' + str(secret) + ',target=/run/secrets/bootstrap,readonly',
             '-e', 'POSTGRES_PASSWORD_FILE=/run/secrets/bootstrap', cls.IMAGE])
@@ -243,6 +434,10 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
                 + '\n' + schema.CLAIM_PLAN_DDL + '\n' + schema.CLEANUP_SET_DDL
                 + '\n' + schema.read_plan_basis_ddl() + '\n' + schema.prepare_preview_ddl())
         cls.sql('CREATE TABLE wl_pg.alembic_version(version_num text PRIMARY KEY);')
+        settings = cls.sql("SELECT current_setting('server_version_num')||' '||current_setting('shared_buffers')"
+                           "||' '||current_setting('max_wal_size');")
+        cls.server_settings = settings if re.fullmatch(r'[0-9]+ [0-9A-Za-z]+ [0-9A-Za-z]+', settings or '') \
+            else 'unavailable'
         for trigger in schema.inventory()['triggers']:
             if trigger['function'] == '_immutable_v1':
                 cls.sql('CREATE TRIGGER ' + trigger['name'] + ' BEFORE INSERT OR UPDATE OR DELETE ON '
@@ -270,6 +465,7 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
         engine.dispose()
         cls.connection = {'host': '127.0.0.1', 'port': port, 'dbname': 'postgres',
                           'user': 'postgres', 'password': cls.secret, 'connect_timeout': 5}
+        cls.failure_seen = False
 
     @classmethod
     def drop_role(cls):
@@ -589,46 +785,58 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
         self.assertEqual((0, 2), (int(after[0]), int(after[1])))
         self.assertEqual(0, remaining)
 
+    EXAMPLES = {
+        'wealthsimple': {'format': 'wealthsimple-holdings-footer-v1', 'file': 'wealthsimple-holdings.csv',
+                         'identity_policy': 'snapshot_semantic', 'alias': None},
+        'bullbitcoin': {'format': 'bullbitcoin-orders-utc-v2', 'file': 'bull-orders.csv',
+                        'identity_policy': 'provider_scoped_stable', 'alias': 'synthetic-bull'},
+    }
+
     def _wealthsimple_member(self, name, child_image):
         """Rebuild a seeded member for the real Wealthsimple child."""
+        return self._example_member(name, 'wealthsimple', child_image.removeprefix('sha256:'))
+
+    def _example_member(self, name, provider, image_digest):
+        """Rebuild a seeded member for one public example file and its reviewed child."""
         from kurafolio import source_v2 as parser
-        from kurafolio.data_sources.compatibility_v1 import builtin_descriptors
+        from kurafolio.data_sources.compatibility_v1 import builtin_descriptors, import_descriptors
         from kurafolio.data_sources.contract_v1 import installation_id, primitive
         from kurafolio.ingestion.codec import digest, encode
-        from kurafolio.ingestion.launcher import Launcher
         from pathlib import Path
 
-        image_digest = child_image.removeprefix('sha256:')
-        descriptors = builtin_descriptors(package_distribution='kurafolio',
+        example = self.EXAMPLES[provider]
+        make = builtin_descriptors if provider == 'wealthsimple' else import_descriptors
+        descriptors = make(package_distribution='kurafolio',
             package_version='0.1.0', artifact_sha256='1' * 64,
             execution_image_digest=image_digest,
             entry_point_target='kurafolio.ingestion.runner_child:main')
-        descriptor = next(item for item in descriptors if item.provider_id == 'wealthsimple')
+        descriptor = next(item for item in descriptors if item.provider_id == provider)
         install = installation_id(descriptor)
         profile = {'version': 1, 'installation_id': install, 'image_digest': image_digest,
             'wrapper_sha256': '3' * 64, 'distribution': 'kurafolio',
             'entry_point': 'kurafolio.ingestion.runner_child:main',
             'projection': 'parser2-minimal-v1',
-            'format_versions': ['wealthsimple-holdings-footer-v1'],
-            'identity_policy': 'snapshot_semantic'}
+            'format_versions': [example['format']],
+            'identity_policy': example['identity_policy']}
         profile['profile_digest'] = digest(profile)
         plan, pin, catalog, _, old_context, member_id = self.seed(name)
         old = json.loads(old_context)
         binding = parser.ParseContext(
             datetime.fromisoformat('2026-02-02T13:00:00+00:00'),
-            '70000000-0000-4000-8000-000000000001', format_selection='wealthsimple-holdings-footer-v1')
+            '70000000-0000-4000-8000-000000000001', account_alias=example['alias'],
+            format_selection=example['format'])
         context = encode({'version': 1, 'job_id': old['job_id'], 'member_id': member_id,
             'fence': '1', 'installation_id': install, 'image_digest': image_digest,
             'wrapper_profile_digest': profile['profile_digest'],
-            'format_version': 'wealthsimple-holdings-footer-v1', 'payload_kind': 'parser_v2',
+            'format_version': example['format'], 'payload_kind': 'parser_v2',
             'parser_context': primitive(binding)})
-        raw = (Path(__file__).resolve().parents[1]
-               / 'examples/data/wealthsimple-holdings.csv').read_bytes()
+        raw = (Path(__file__).resolve().parents[1] / 'examples/data' / example['file']).read_bytes()
         wrappers = encode([profile])
         availability = encode({'availability': [{'availability_generation': '1',
             'installation_id': install, 'status': 'ACTIVE'}]})
         self.run_sql(name, "BEGIN;SET LOCAL session_replication_role=replica;"
             "INSERT INTO wl_sources.synthetic_worker_installation_ids VALUES('" + install + "');"
+            "INSERT INTO wl_sources.synthetic_installation_ids VALUES('" + install + "') ON CONFLICT DO NOTHING;"
             "UPDATE wl_sources.enablements SET installation_id='" + install + "';"
             "UPDATE wl_sources.connection_lifecycle SET installation_id='" + install + "';"
             "UPDATE wl_ingestion.instance_state SET wrapper_catalog_bytes=decode('" + wrappers.hex()
@@ -637,12 +845,13 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
             + "','hex'),digest='" + sha256(availability) + "';"
             "UPDATE wl_ingestion.members SET installation_id='" + install
             + "',wrapper_profile_digest='" + profile['profile_digest']
-            + "',format_version='wealthsimple-holdings-footer-v1',context_bytes=decode('"
+            + "',format_version='" + example['format'] + "',context_bytes=decode('"
             + context.hex() + "','hex'),context_digest='" + sha256(context)
             + "',raw_digest='" + sha256(raw) + "',raw_bytes=" + str(len(raw))
             + " WHERE id='" + member_id + "';"
             "SET LOCAL session_replication_role=origin;COMMIT;")
-        return plan, catalog, context, raw, member_id, profile, install, primitive(descriptor)
+        # The catalog digest the gateway functions compare is the one just written.
+        return plan, sha256(availability), context, raw, member_id, profile, install, primitive(descriptor)
 
     def test_ac_02_real_child_reaches_stage_admitted_through_the_worker(self):
         """AC-IMP-007F-02: real worker, launcher and child admit one member."""
@@ -1388,6 +1597,437 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
         self.assertEqual('no_work', claim()['outcome'])
         self.assertEqual(0, int(self.scalar(name,
             "SELECT reserved_bytes FROM wl_ingestion.quotas WHERE bucket='storage';")))
+
+    # ------------------------------------------------- IMP-007V prepare step
+
+    def _prepare_worker(self, database, directory, realm, launcher, profile, install, descriptor, *,
+                        clock=None):
+        """A worker whose WorkerSQL and loop share one clock; never started, driven by the test."""
+        kwargs = {} if clock is None else {'clock': clock}
+        config = _Config(directory, realm, self.INCARNATION)
+        instance = ImportWorker(config, sql=WorkerSQL(self.role_database(database.name), self.WORKER,
+                                                      **kwargs),
+                                launcher=launcher, profiles=[profile],
+                                descriptors=[(install, descriptor)], **kwargs)
+        instance._executor = _Inline()
+        return instance
+
+    def _normalized(self, provider='wealthsimple', *, clock=None):
+        """Seed one example set, normalize it in process and return what the tests need."""
+        database, name = self.fresh_database()
+        plan, catalog, context_bytes, raw, member_id, profile, install, descriptor = \
+            self._example_member(name, provider, '2' * 64)
+        realm = self.realm(name)
+        directory = tempfile.mkdtemp(prefix='wl-imp-007v-journal-')
+        os.chmod(directory, 0o700)
+        self.addCleanup(shutil.rmtree, directory, True)
+        metadata = _metadata(context_bytes, raw, 'ab' * 32, realm, plan['set_id'], member_id)
+        launcher = _InProcessLauncher(metadata)
+        worker = self._prepare_worker(database, directory, realm, launcher, profile, install,
+                                      descriptor, clock=clock)
+        worker.handoff(metadata, context_bytes, raw)
+        worker._executor.run()
+        return types.SimpleNamespace(database=database, name=name, plan=plan, catalog=catalog,
+                                     set_id=plan['set_id'], worker=worker, realm=realm, raw=raw,
+                                     context=context_bytes, member_id=member_id, profile=profile,
+                                     install=install, descriptor=descriptor)
+
+    def _wait(self, name, query, expected, label, timeout=30):
+        deadline = time.monotonic() + timeout
+        value = None
+        while time.monotonic() < deadline:
+            value = self.scalar(name, query)
+            if value == expected:
+                return
+            time.sleep(0.2)
+        self.fail('Timed out waiting for ' + label + ': ' + repr(value))
+
+    def _set_row(self, name, set_id):
+        return self.scalar(name, "SELECT pg_catalog.jsonb_build_array(state,revision::text)::text "
+                           "FROM wl_ingestion.sets WHERE id='" + set_id + "';")
+
+    def _preview_count(self, name, set_id):
+        return int(self.scalar(name, "SELECT count(*) FROM wl_ingestion.previews WHERE set_id='"
+                               + set_id + "';"))
+
+    def _stored_preview(self, name, set_id):
+        row = self.scalar(name, "SELECT pg_catalog.encode(review_bytes,'hex')||' '||"
+            "COALESCE(pg_catalog.encode(plan_bytes,'hex'),'-') FROM wl_ingestion.previews "
+            "WHERE set_id='" + set_id + "' ORDER BY created_at DESC LIMIT 1;")
+        review_hex, plan_hex = row.split()
+        review = json.loads(bytes.fromhex(review_hex))
+        return review, None if plan_hex == '-' else json.loads(bytes.fromhex(plan_hex))
+
+    def _decide_proposed(self, name, set_id, catalog, review, operation=None):
+        """Answer the review's questions as proposed_ready does: map every proposed candidate."""
+        candidates = [row['candidate'] for row in review['content']['rows']
+                      if row['type'] == 'target_candidate'
+                      and row['candidate']['target']['mode'] == 'proposed']
+        decisions = {'version': 1, 'operation_id': operation or str(uuid.uuid4()),
+                     'expected_set_revision': review['set_revision'],
+                     'mappings': [{k: c[k] for k in ('member_id', 'entity_kind', 'local_id', 'target')}
+                                  for c in candidates],
+                     'new_entities': [{'member_id': c['member_id'], 'kind': c['entity_kind'],
+                                       'local_id': c['local_id'], 'id': c['target']['id'],
+                                       'version': c['target']['version']} for c in candidates],
+                     'authorities': [], 'parents': []}
+        out = self.labelled_on(name, 'BEGIN;' + self.gateway_statement(
+            'decide_set_v1', 'decide', {'set_id': set_id, 'decisions': decisions}, catalog) + 'COMMIT;')
+        self.assertTrue(out['DECIDE']['ok'], out['DECIDE'])
+        return out['DECIDE']
+
+    def _force_lapse(self, name):
+        self.run_sql(name, "BEGIN;SET LOCAL session_replication_role=replica;"
+            "UPDATE wl_ingestion.leases SET created_at=created_at-interval '2 minutes',"
+            "expires_at=pg_catalog.clock_timestamp()-interval '1 second' "
+            "WHERE work_kind='prepare' AND state='active';"
+            "SET LOCAL session_replication_role=origin;COMMIT;")
+
+    def _assert_content_free(self, records, worker, minimal):
+        """AC-IMP-007V-07: only the three fixed formats, no basis value, nothing in the journal."""
+        lines = [record.getMessage() for record in records
+                 if record.name == 'kurafolio.ingestion.worker'
+                 and record.getMessage().startswith('prepare_')]
+        formats = (
+            r'prepare_finished function=prepare_preview_v1 request_id=[0-9a-f-]{36} '
+            r'set_id=[0-9a-f-]{36} code=(needs_mapping|conflict|ready)',
+            r'prepare_refused function=\S+ request_id=[0-9a-f-]{36} set_id=([0-9a-f-]{36}|none) code=[a-z_]+',
+            r'prepare_gave_up function=\S+ request_id=[0-9a-f-]{36} set_id=[0-9a-f-]{36} '
+            r'code=(lease_margin|stopping)')
+        for line in lines:
+            self.assertTrue(any(re.fullmatch(pattern, line) for pattern in formats), line)
+        scoped = [record for record in records
+                  if record.name in ('kurafolio.ingestion.worker', 'kurafolio.ingestion.worker_sql')
+                  and (record.name.endswith('worker_sql') or record.getMessage().startswith('prepare_'))]
+        for record in scoped:
+            if record.name.endswith('worker_sql'):
+                self.assertRegex(record.getMessage(), r'^worker_call function=\S+ request_id=\S+ code=[a-z_]+$')
+        text = '\n'.join(record.getMessage() for record in scoped)
+        self.assertIsNone(re.search(r'\b[0-9a-f]{64}\b', text))
+        self.assertIsNone(re.search(r'\d\.\d', text))
+        for account in minimal['accounts']:
+            for key in ('label', 'source_account_key'):
+                value = account.get(key)
+                if type(value) is str and len(value) > 3:
+                    self.assertNotIn(value, text)
+        self.assertEqual([], worker.journal.records())
+
+    def _drive_example(self, provider, name, database, worker, plan, catalog, context_bytes, raw,
+                       member_id, realm):
+        """AC-IMP-007V-01: upload to preview with no test step, decide, confirm and check the facts."""
+        set_id = plan['set_id']
+        metadata = _metadata(context_bytes, raw, 'ab' * 32, realm, set_id, member_id)
+        loop = threading.Thread(target=worker._prepare_loop, name='test-prepare', daemon=True)
+        try:
+            with _LogTap() as tap:
+                loop.start()
+                worker.handoff(metadata, context_bytes, raw)
+                worker._executor.run()
+                self._wait(name, "SELECT state FROM wl_ingestion.sets WHERE id='" + set_id + "';",
+                           'NEEDS_MAPPING', 'the first preview')
+                review, plan_bytes = self._stored_preview(name, set_id)
+                self.assertEqual(('NEEDS_MAPPING', None), (review['state'], plan_bytes))
+                self._decide_proposed(name, set_id, catalog, review)
+                self._wait(name, "SELECT state FROM wl_ingestion.sets WHERE id='" + set_id + "';",
+                           'READY', 'the READY preview')
+        finally:
+            worker._stop.set()
+            loop.join(timeout=15)
+        self.assertFalse(loop.is_alive())
+        review, stored_plan = self._stored_preview(name, set_id)
+        self.assertEqual('READY', review['state'])
+        minimal = json.loads(bytes.fromhex(self.scalar(name, "SELECT pg_catalog.encode(minimal_bytes,'hex') "
+            "FROM wl_ingestion.stages WHERE set_id='" + set_id + "';")))
+        self._assert_content_free(tap.records, worker, minimal)
+        accounts_before = int(self.scalar(name, 'SELECT count(*) FROM wl_pg.accounts;'))
+        sampler = _AcceptSampler(self.command, self.container)
+        sampler.start()
+        failed = True
+        try:
+            accepted = self.labelled_on(name, 'BEGIN;' + self.accept_statement('accept', {
+                'operation_id': str(uuid.uuid4()), 'preview_id': review['id'],
+                'preview_digest': digest_body(stored_plan)}, catalog) + 'COMMIT;')
+            failed = accepted['ACCEPT']['ok'] is not True
+        finally:
+            sampler.stop()
+            if failed:
+                print(sampler.line(provider, self.server_settings), file=sys.stderr)
+        self.assertTrue(accepted['ACCEPT']['ok'], accepted['ACCEPT'])
+        self.assertEqual('["COMMITTED"]', self.scalar(name, "SELECT pg_catalog.jsonb_build_array(state)::text "
+            "FROM wl_ingestion.sets WHERE id='" + set_id + "';"))
+        self.assertTrue(self.scalar(name, "SELECT receipt_id IS NOT NULL FROM wl_ingestion.sets "
+                                    "WHERE id='" + set_id + "';"))
+        accounts = int(self.scalar(name, 'SELECT count(*) FROM wl_pg.accounts;')) - accounts_before
+        revisions = [(row[0], row[1], row[2]) for row in self.query(database,
+            "SELECT collection, local_id, pg_catalog.convert_from(typed_bytes,'UTF8') "
+            "FROM wl_ingestion.source_revisions")]
+        self._assert_booked(provider, minimal, accounts, revisions,
+                            int(self.scalar(name, 'SELECT count(*) FROM wl_ingestion.snapshot_heads;')))
+
+    def _assert_booked(self, provider, minimal, accounts, revisions, snapshot_heads):
+        staged = {('records', row['local_id']): row for row in minimal['records']}
+        staged.update({('snapshots', row['local_id']): row for row in minimal['snapshots']})
+        staged.update({('coverage', row['local_id']): row for row in minimal['coverage']})
+        staged[('membership', '0')] = minimal['membership']
+        booked = {}
+        for collection, local_id, typed in revisions:
+            self.assertIn((collection, local_id), staged)
+            self.assertEqual(encode(staged[(collection, local_id)]).decode(), typed)
+            booked.setdefault(collection, []).append(json.loads(typed))
+        if provider == 'wealthsimple':
+            expected = ORACLE['builtin-inputs.json']['wealthsimple_expected']
+            self.assertEqual(expected['accounts'], accounts)
+            records = booked['records']
+            self.assertEqual(expected['positions'], len(records))
+            self.assertTrue(all(row['record_type'] == 'position' for row in records))
+            sums = {'CAD': Decimal(0), 'USD': Decimal(0)}
+            for row in records:
+                sums[row['market_value']['currency']] += Decimal(row['market_value']['amount'])
+            self.assertEqual(Decimal(expected['cad_native_positions_sum']), sums['CAD'])
+            self.assertEqual(Decimal(expected['usd_native_positions_sum']), sums['USD'])
+            self.assertEqual([expected['as_of']], [row['as_of']['token'] for row in booked['snapshots']])
+            self.assertTrue(all(row['status'] == expected['coverage'] for row in booked['coverage']))
+            self.assertEqual([expected['membership']], [row['status'] for row in booked['membership']])
+            return
+        expected = ORACLE['builtin-inputs.json']['bull_expected']
+        self.assertEqual(expected['accounts'], accounts)
+        records = booked['records']
+        completed = [row for row in records if row['status'] == 'completed']
+        self.assertEqual(expected['completed_orders'], len(completed))
+        buys = [row for row in completed if row['kind'] == 'BUY']
+        self.assertEqual(expected['completed_buys'], len(buys))
+        self.assertEqual({'BUY', 'FUNDING'}, {row['kind'] for row in records})
+        totals = {'BTC': Decimal(0), 'LBTC': Decimal(0)}
+        for row in buys:
+            for leg in row['legs']:
+                if leg['role'] == 'ACQUISITION':
+                    totals[minimal['assets'][int(leg['asset_local_id'])]['symbol']] += Decimal(leg['quantity'])
+        self.assertEqual(Decimal(expected['btc']), totals['BTC'])
+        self.assertEqual(Decimal(expected['lbtc']), totals['LBTC'])
+        self.assertEqual(Decimal(expected['purchase_cost_cad']),
+                         sum(Decimal(row['acquisition_cost_cad']['amount']) for row in buys))
+        funding = [row for row in records if row['kind'] == 'FUNDING']
+        self.assertEqual(Decimal(expected['funding_cad']),
+                         sum(Decimal(row['cash_flow']['cash_amount']['amount']) for row in funding))
+        self.assertTrue(all(row['cash_flow']['boundary'] == expected['contribution_boundary']
+                            and row['legs'] == [] for row in funding))
+        self.assertNotIn('snapshots', booked)
+        self.assertEqual(0, snapshot_heads)
+
+    def _example_in_process(self, provider):
+        database, name = self.fresh_database()
+        plan, catalog, context_bytes, raw, member_id, profile, install, descriptor = \
+            self._example_member(name, provider, '2' * 64)
+        realm = self.realm(name)
+        with tempfile.TemporaryDirectory(prefix='wl-imp-007v-journal-') as directory:
+            os.chmod(directory, 0o700)
+            metadata = _metadata(context_bytes, raw, 'ab' * 32, realm, plan['set_id'], member_id)
+            worker = self._prepare_worker(database, directory, realm, _InProcessLauncher(metadata),
+                                          profile, install, descriptor)
+            self._drive_example(provider, name, database, worker, plan, catalog, context_bytes, raw,
+                                member_id, realm)
+
+    def test_ac_01_wealthsimple_example_reaches_a_preview_and_books(self):
+        """AC-IMP-007V-01: the example holdings file reaches a preview and books its facts."""
+        self._example_in_process('wealthsimple')
+
+    def test_ac_01_bull_example_reaches_a_preview_and_books(self):
+        """AC-IMP-007V-01: the example orders file reaches a preview and books its facts."""
+        self._example_in_process('bullbitcoin')
+
+    def test_ac_01_examples_through_the_real_launcher_and_child(self):
+        """AC-IMP-007V-01: the same values through the real launcher and child container."""
+        import subprocess
+        from types import SimpleNamespace
+        from kurafolio.ingestion.launcher import Launcher
+
+        child_image = os.environ.get('KURAFOLIO_LAUNCHER_CHILD_IMAGE', '')
+        if not child_image:
+            self.skipTest('KURAFOLIO_LAUNCHER_CHILD_IMAGE is required')
+        for provider in ('wealthsimple', 'bullbitcoin'):
+            with self.subTest(provider=provider):
+                database, name = self.fresh_database()
+                plan, catalog, context_bytes, raw, member_id, profile, install, descriptor = \
+                    self._example_member(name, provider, child_image.removeprefix('sha256:'))
+                realm = self.realm(name)
+                with tempfile.TemporaryDirectory(prefix='wl-imp-007v-launcher-') as root, \
+                        tempfile.TemporaryDirectory(prefix='wl-imp-007v-worker-') as worker_dir:
+                    os.chmod(root, 0o700)
+                    os.chmod(worker_dir, 0o700)
+                    journal = Path(root) / 'journal'
+                    journal.mkdir(mode=0o700)
+                    profiles = Path(root) / 'profiles.json'
+                    profiles.write_text(json.dumps([profile]))
+                    os.chmod(profiles, 0o600)
+                    config = SimpleNamespace(instance_id=self.INCARNATION, credential_epoch='1',
+                        journal_directory=journal, image_repository='kurafolio-child',
+                        profiles_file=profiles, bind_address='127.0.0.1', bind_port=0,
+                        server_tls=None)
+                    launcher = Launcher(config, _MappedEngine(child_image, child_image))
+                    self.addCleanup(launcher.stop)
+                    worker = self._prepare_worker(database, worker_dir, realm, launcher, profile,
+                                                  install, descriptor)
+                    self._drive_example(provider, name, database, worker, plan, catalog,
+                                        context_bytes, raw, member_id, realm)
+                remaining = subprocess.run(['docker', 'ps', '--all', '--quiet', '--filter',
+                    'label=kurafolio.launcher.instance=' + self.INCARNATION],
+                    capture_output=True, text=True, check=True).stdout.strip()
+                self.assertEqual('', remaining)
+
+    def test_ac_02_a_stalled_worker_cannot_publish_after_expiry(self):
+        """AC-IMP-007V-02: the first worker's late publication is refused; one preview exists."""
+        for order in ('b_first', 'a_first'):
+            with self.subTest(order=order):
+                state = self._normalized()
+                a = state.worker
+                a.sql = _Recorder(a.sql)
+                journal_b = tempfile.mkdtemp(prefix='wl-imp-007v-journal-b-')
+                os.chmod(journal_b, 0o700)
+                self.addCleanup(shutil.rmtree, journal_b, True)
+                b = self._prepare_worker(state.database, journal_b, state.realm,
+                                         _InProcessLauncher(None), state.profile, state.install,
+                                         state.descriptor)
+                b.sql = _Recorder(b.sql)
+
+                def lapse_then_maybe_b():
+                    self._force_lapse(state.name)
+                    if order == 'b_first':
+                        self.assertEqual('prepared', b._prepare_once())
+
+                a.sql.before['prepare_preview_v1'] = lapse_then_maybe_b
+                with self.assertLogs('kurafolio.ingestion.worker', 'DEBUG') as logs:
+                    self.assertEqual('refused', a._prepare_once())
+                self.assertTrue(any('prepare_refused function=prepare_preview_v1' in line
+                                    and line.endswith('code=import_stale') for line in logs.output))
+                if order == 'a_first':
+                    self.assertEqual('prepared', b._prepare_once())
+                self.assertEqual(['prepare_preview_v1'], [n for n, *_ in a.sql.calls][-1:])
+                self.assertEqual(1, [n for n, *_ in a.sql.calls].count('prepare_preview_v1'))
+                lease_a = a.sql.results['claim_plan_v1']['lease']
+                lease_b = b.sql.results['claim_plan_v1']['lease']
+                self.assertEqual(int(lease_a['fence']) + 1, int(lease_b['fence']))
+                self.assertEqual(1, self._preview_count(state.name, state.set_id))
+                self.assertEqual(b.sql.results['prepare_preview_v1']['preview_id'],
+                                 self.scalar(state.name, "SELECT id::text FROM wl_ingestion.previews "
+                                             "WHERE set_id='" + state.set_id + "';"))
+
+    def test_ac_03_one_unrenewed_lease_then_a_fresh_basis(self):
+        """AC-IMP-007V-03: with 4.999 s left nothing more is sent; a later claim reads from inputs."""
+        late = {'at': None}
+
+        def clock():
+            return datetime.now(UTC) if late['at'] is None else late['at']
+
+        state = self._normalized(clock=clock)
+        worker = state.worker
+        worker.sql = _Recorder(worker.sql)
+
+        def after(name, request, value):
+            if name == 'read_plan_basis_v1' and request['resource'] == 'inputs':
+                expires = datetime.fromisoformat(
+                    worker.sql.results['claim_plan_v1']['lease']['expires_at']['token'])
+                late['at'] = expires - timedelta(seconds=4, milliseconds=999)
+
+        worker.sql.after = after
+        with _LogTap() as tap:
+            self.assertEqual('gave_up', worker._prepare_once())
+        self.assertEqual(['claim_plan_v1', 'read_plan_basis_v1'], [n for n, *_ in worker.sql.calls])
+        self.assertEqual(0, self._preview_count(state.name, state.set_id))
+        leases = self.query(state.database, "SELECT state, expires_at FROM wl_ingestion.leases "
+                            "WHERE work_kind='prepare'")
+        self.assertEqual(['active'], [row[0] for row in leases])
+        lease = worker.sql.results['claim_plan_v1']['lease']
+        self.assertEqual(datetime.fromisoformat(lease['expires_at']['token'].replace('Z', '+00:00')),
+                         leases[0][1])
+        self.assertTrue(any(line.getMessage().startswith('prepare_gave_up function=read_plan_basis_v1')
+                            for line in tap.records))
+        minimal = json.loads(bytes.fromhex(self.scalar(state.name, "SELECT pg_catalog.encode("
+            "minimal_bytes,'hex') FROM wl_ingestion.stages WHERE set_id='" + state.set_id + "';")))
+        self._assert_content_free(tap.records, worker, minimal)
+        late['at'] = None
+        worker.sql.after = None
+        self._force_lapse(state.name)
+        worker.sql.calls.clear()
+        self.assertEqual('prepared', worker._prepare_once())
+        fresh = worker.sql.results['claim_plan_v1']['lease']
+        self.assertEqual(int(lease['fence']) + 1, int(fresh['fence']))
+        reads = [request for n, request, *_ in worker.sql.calls if n == 'read_plan_basis_v1']
+        self.assertEqual(('inputs', None), (reads[0]['resource'], reads[0]['cursor']))
+        self.assertEqual(1, self._preview_count(state.name, state.set_id))
+
+    def test_ac_04_decisions_reconcile_and_the_worker_prepares_the_new_revision(self):
+        """AC-IMP-007V-04: the new revision is prepared; the earlier fence is refused."""
+        state = self._normalized()
+        worker = state.worker
+        worker.sql = _Recorder(worker.sql)
+        self.assertEqual('prepared', worker._prepare_once())
+        first = [(n, request, payload, token) for n, request, payload, token in worker.sql.calls]
+        publish = next(call for call in first if call[0] == 'prepare_preview_v1')
+        token = publish[3]
+        review, _ = self._stored_preview(state.name, state.set_id)
+        self.assertEqual('NEEDS_MAPPING', review['state'])
+        revision = int(review['set_revision'])
+        before = self.scalar(state.name, "SELECT control_generation::text FROM wl_ingestion.roots;")
+        self._decide_proposed(state.name, state.set_id, state.catalog, review)
+        self.assertEqual(['RECONCILING', str(revision + 1)], json.loads(self._set_row(state.name,
+                                                                                      state.set_id)))
+        self.assertEqual(int(before) + 1, int(self.scalar(state.name,
+            "SELECT control_generation FROM wl_ingestion.roots;")))
+        inner = worker.sql.inner
+        with self.assertRaises(WorkerCallError) as caught:
+            inner.call('prepare_preview_v1', publish[1], publish[2], token=token)
+        self.assertEqual('import_stale', caught.exception.code)
+        stale_read = dict(next(call[1] for call in first if call[0] == 'read_plan_basis_v1'),
+                          request_id=str(uuid.uuid4()))
+        with self.assertRaises(WorkerCallError) as caught:
+            inner.call('read_plan_basis_v1', stale_read, token=token)
+        self.assertEqual('import_stale', caught.exception.code)
+        worker.sql.calls.clear()
+        worker.sql.pages.clear()
+        self.assertEqual('prepared', worker._prepare_once())
+        lease = worker.sql.results['claim_plan_v1']['lease']
+        self.assertEqual(int(publish[1]['fence']) + 1, int(lease['fence']))
+        terminal = {page['resource'] for page in worker.sql.pages if page['next_cursor'] is None}
+        self.assertEqual(set(worker_module.BASIS_ORDER), terminal)
+        self.assertTrue(all(page['set_revision'] == str(revision + 1) for page in worker.sql.pages))
+        self.assertEqual(['READY', str(revision + 2)], json.loads(self._set_row(state.name, state.set_id)))
+        self.assertEqual('READY', self._stored_preview(state.name, state.set_id)[0]['state'])
+
+    def test_ac_05_refused_bundle_is_never_sent_and_the_set_is_claimed_again(self):
+        """AC-IMP-007V-05: a refusal leaves the set as it was; it is claimed again after the lapse."""
+        for label, target, function in (
+                ('builder', (worker_module.review_bundle, 'build_review_bundle'), 'build_review_bundle'),
+                ('check', (worker_module.approval, 'validate_review_bundle'), 'validate_review_bundle')):
+            with self.subTest(label=label):
+                state = self._normalized()
+                worker = state.worker
+                worker.sql = _Recorder(worker.sql)
+                generations = "SELECT pg_catalog.jsonb_build_array(accepted_generation,mapping_generation," \
+                              "control_generation)::text FROM wl_ingestion.roots;"
+                before = (self._set_row(state.name, state.set_id), self.scalar(state.name, generations))
+                minimal = json.loads(bytes.fromhex(self.scalar(state.name, "SELECT pg_catalog.encode("
+                    "minimal_bytes,'hex') FROM wl_ingestion.stages WHERE set_id='" + state.set_id + "';")))
+                with mock.patch.object(*target, side_effect=IngestionError('import_invalid', '$.basis.x')):
+                    with _LogTap() as tap:
+                        self.assertEqual('refused', worker._prepare_once())
+                        first = [r.getMessage() for r in tap.records
+                                 if r.getMessage().startswith('prepare_')]
+                        self.assertEqual(1, len(first))
+                        self.assertIn('function=' + function, first[0])
+                        self.assertTrue(first[0].endswith('code=import_invalid'))
+                        self.assertEqual('no_work', worker._prepare_once())
+                        self._force_lapse(state.name)
+                        self.assertEqual('refused', worker._prepare_once())
+                        second = [r.getMessage() for r in tap.records
+                                  if r.getMessage().startswith('prepare_')]
+                        self.assertEqual(2, len(second))
+                self.assertNotIn('prepare_preview_v1', [n for n, *_ in worker.sql.calls])
+                self.assertEqual(0, self._preview_count(state.name, state.set_id))
+                self.assertEqual(before, (self._set_row(state.name, state.set_id),
+                                          self.scalar(state.name, generations)))
+                fences = [int(r['fence']) for n, r, *_ in worker.sql.calls if n == 'read_plan_basis_v1']
+                self.assertEqual({1, 2}, set(fences))
+                self._assert_content_free(tap.records, worker, minimal)
 
 
 # Disable the inherited fragment cases: this class only runs its own real-driver

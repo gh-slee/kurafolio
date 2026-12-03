@@ -60,6 +60,6 @@ launcher are implemented with unit, opt-in PostgreSQL and Docker Desktop
 containment tests in [the worker guide](web-v2-import-worker.md); the worker runs
 parser2 members only and refuses native discovery with
 `import_evidence_unsupported`. The remaining stages are the upload route
-(IMP-007U), instance activation (IMP-007S), prepare work (IMP-007V) and native
-discovery in the child (IMP-007Z). No new financial booking, browser workflow or
+(IMP-007U), instance activation (IMP-007S) and native discovery in the child
+(IMP-007Z); the worker's prepare step builds the preview of a normalized set. No new financial booking, browser workflow or
 workspace migration is activated.

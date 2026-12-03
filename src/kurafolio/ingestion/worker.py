@@ -1,4 +1,4 @@
-"""The dedicated ingestion worker: fenced normalize and cleanup loops.
+"""The dedicated ingestion worker: fenced normalize, prepare and cleanup loops.
 
 Raw bytes live only in this process. The worker talks to PostgreSQL through the
 restricted worker functions and to one authenticated launcher, never to Docker.
@@ -18,7 +18,7 @@ import time
 import uuid
 
 from ..persistence.context import Database
-from . import discovery
+from . import approval, discovery, review_bundle
 from .codec import decode, digest, encode, sha256, validate
 from .contracts import MAX_CONTEXT, MAX_RAW, IngestionError
 from .handoff_server import HandoffServer
@@ -32,6 +32,9 @@ UTC = timezone.utc
 REQUEST_NAMESPACE = str(uuid.uuid5(uuid.NAMESPACE_DNS, 'kurafolio.ingestion.worker.request.v1'))
 RAW_SLACK = timedelta(seconds=5)
 MAX_ACTIVE = 4
+PREPARE_MARGIN = timedelta(seconds=5)
+BASIS_LIMIT = 50
+BASIS_ORDER = review_bundle.RESOURCES
 
 
 def _now():
@@ -160,7 +163,7 @@ class ImportWorker:
         self.sleep = sleep
         self.journal = journal if journal is not None else WorkerJournal(config.journal_directory)
         self.database = Database(config.database, schema_mode='sources') if sql is None else None
-        self.sql = sql if sql is not None else WorkerSQL(self.database, config.worker_id)
+        self.sql = sql if sql is not None else WorkerSQL(self.database, config.worker_id, clock=clock)
         self.launcher = launcher
         self._attempts = {}
         self._lock = threading.Lock()
@@ -172,6 +175,7 @@ class ImportWorker:
         self._server = None
         self._keeper = None
         self._cleanup = None
+        self._prepare = None
         if profiles is not None:
             self._profiles = list(profiles)
         else:
@@ -200,6 +204,8 @@ class ImportWorker:
         self._server.start()
         self._cleanup = threading.Thread(target=self._cleanup_loop, name='cleanup', daemon=True)
         self._cleanup.start()
+        self._prepare = threading.Thread(target=self._prepare_loop, name='prepare', daemon=True)
+        self._prepare.start()
         LOG.info('worker_started instance=%s worker=%s', self.config.instance_id, self.config.worker_id)
 
     def stop(self):
@@ -222,6 +228,9 @@ class ImportWorker:
         if self._cleanup is not None:
             self._cleanup.join(timeout=5)
             self._cleanup = None
+        if self._prepare is not None:
+            self._prepare.join(timeout=5)
+            self._prepare = None
         if self.database is not None:
             self.database.close()
         LOG.info('worker_stopped')
@@ -576,6 +585,143 @@ class ImportWorker:
             return validate(proof, 'CleanupProof')
         except IngestionError:
             return None
+
+    # prepare ----------------------------------------------------------------
+
+    def _prepare_loop(self):
+        while not self._stop.is_set():
+            try:
+                outcome = self._prepare_once()
+            except Exception:
+                LOG.warning('prepare_refused function=worker request_id=none set_id=none code=internal_error')
+                if self._stop.wait(2):
+                    return
+                continue
+            if outcome != 'prepared' and self._stop.wait(1 + secrets.randbelow(1000) / 1000):
+                return
+
+    def _prepare_once(self):
+        """Claim one prepare lease and run one step; return its outcome string.
+
+        Basis pages and the bundle live only in this frame. One lease covers the step and
+        is never renewed; nothing is written to the journal and only fixed codes are logged.
+        """
+        token = secrets.token_hex(32)
+        claim_id = str(uuid.uuid4())
+        config = self.config
+        set_id = None
+        pages, bundle, raw, stages = [], None, None, None
+        try:
+            try:
+                result = self.sql.call(
+                    'claim_plan_v1',
+                    {'version': 1, 'realm_digest': config.realm_digest,
+                     'credential_epoch': config.credential_epoch, 'work_kind': 'prepare',
+                     'claim_request_id': claim_id}, token=token)
+            except WorkerCallError as error:
+                return self._prepare_log('refused', 'claim_plan_v1', claim_id, None, error.code)
+            lease = result['lease']
+            if result['outcome'] == 'no_work' or lease is None:
+                return 'no_work'
+            set_id = lease['set_id']
+            if lease['work_kind'] != 'prepare' or lease['member_id'] is not None:
+                return self._prepare_log('refused', 'claim_plan_v1', claim_id, set_id, 'internal_error')
+            not_after = _time(lease['expires_at']) - PREPARE_MARGIN
+            base = {'version': 1, 'realm_digest': config.realm_digest,
+                    'credential_epoch': config.credential_epoch, 'job_id': lease['job_id'],
+                    'set_id': set_id, 'member_id': None, 'work_kind': 'prepare',
+                    'fence': lease['fence']}
+            pins = None
+            for resource in BASIS_ORDER:
+                cursor = None
+                while True:
+                    request_id = str(uuid.uuid4())
+                    gave_up = self._prepare_gate('read_plan_basis_v1', request_id, set_id, not_after)
+                    if gave_up is not None:
+                        return gave_up
+                    request = {**base, 'request_id': request_id, 'resource': resource,
+                               'cursor': cursor, 'limit': BASIS_LIMIT}
+                    try:
+                        page = self.sql.call('read_plan_basis_v1', request, token=token,
+                                             not_after=not_after)
+                    except WorkerCallError as error:
+                        return self._prepare_failed('read_plan_basis_v1', request_id, set_id, error.code)
+                    page_pins = tuple(page[k] for k in ('set_revision', 'accepted_generation',
+                                                        'mapping_generation', 'control_generation'))
+                    if pins is None:
+                        pins = page_pins
+                    if (page['resource'] != resource or page['job_id'] != lease['job_id']
+                            or page['fence'] != lease['fence'] or page_pins != pins):
+                        return self._prepare_log('refused', 'read_plan_basis_v1', request_id, set_id,
+                                                 'import_stale')
+                    pages.append(page)
+                    cursor = page['next_cursor']
+                    if cursor is None:
+                        break
+            preview_id = str(uuid.uuid4())
+            try:
+                bundle = review_bundle.build_review_bundle(
+                    pages, preview_id=preview_id, allocate_id=lambda slot: str(uuid.uuid4()))
+            except Exception as error:
+                return self._prepare_log('refused', 'build_review_bundle', claim_id, set_id,
+                                         self._code(error))
+            try:
+                raw = encode(bundle)
+                stages = {row['id']: encode(row['minimal']) for page in pages
+                          if page['resource'] == 'inputs' for row in page['rows']}
+                approval.validate_review_bundle(raw, stages=stages)
+            except Exception as error:
+                return self._prepare_log('refused', 'validate_review_bundle', claim_id, set_id,
+                                         self._code(error))
+            request_id = str(uuid.uuid4())
+            gave_up = self._prepare_gate('prepare_preview_v1', request_id, set_id, not_after)
+            if gave_up is not None:
+                return gave_up
+            request = {**base, 'request_id': request_id, 'bundle_digest': sha256(raw),
+                       'payload_bytes': len(raw), 'expected_set_revision': pins[0],
+                       'accepted_generation': pins[1], 'mapping_generation': pins[2],
+                       'control_generation': pins[3]}
+            try:
+                ack = self.sql.call('prepare_preview_v1', request, raw, token=token,
+                                    not_after=not_after)
+            except WorkerCallError as error:
+                return self._prepare_failed('prepare_preview_v1', request_id, set_id, error.code)
+            if (ack['job_id'] != lease['job_id'] or ack['fence'] != lease['fence']
+                    or ack['preview_id'] != preview_id):
+                return self._prepare_log('refused', 'prepare_preview_v1', request_id, set_id,
+                                         'internal_error')
+            LOG.info('prepare_finished function=prepare_preview_v1 request_id=%s set_id=%s code=%s',
+                     request_id, set_id, ack['state'].lower())
+            return 'prepared'
+        except Exception:
+            return self._prepare_log('refused', 'worker', claim_id, set_id, 'internal_error')
+        finally:
+            pages.clear()
+            bundle = raw = stages = None
+
+    @staticmethod
+    def _code(error):
+        return error.code if isinstance(error, IngestionError) and type(error.code) is str else 'internal_error'
+
+    def _prepare_gate(self, function, request_id, set_id, not_after):
+        """Return 'gave_up' (after logging) when the step must send nothing more."""
+        if self._stop.is_set():
+            return self._prepare_log('gave_up', function, request_id, set_id, 'stopping')
+        if self.clock() > not_after:
+            return self._prepare_log('gave_up', function, request_id, set_id, 'lease_margin')
+        return None
+
+    def _prepare_failed(self, function, request_id, set_id, code):
+        if code == 'lease_margin':
+            return self._prepare_log('gave_up', function, request_id, set_id, code)
+        return self._prepare_log('refused', function, request_id, set_id, code)
+
+    @staticmethod
+    def _prepare_log(outcome, function, request_id, set_id, code):
+        LOG.warning('prepare_%s function=%s request_id=%s set_id=%s code=%s',
+                    'gave_up' if outcome == 'gave_up' else 'refused', function, request_id,
+                    set_id if set_id is not None else 'none', code)
+        return outcome
 
     # cleanup ----------------------------------------------------------------
 
