@@ -20,6 +20,8 @@ import secrets
 import shutil
 import signal
 import socket
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -187,6 +189,120 @@ class _Config:
         self.worker_id = None
 
 
+SAMPLE_FIELDS = ('current', 'anon', 'shmem', 'file', 'kernel', 'wal_kb', 'base_kb', 'proc_anon_kb')
+SAMPLE_SCRIPT = (
+    'echo "CUR $(cat /sys/fs/cgroup/memory.current)";'
+    "grep -E '^(anon|shmem|file|kernel) ' /sys/fs/cgroup/memory.stat | sed 's/^/STAT /';"
+    'du -sk "$PGDATA/pg_wal" "$PGDATA/base" | sed \'s/^/DU /\';'
+    'for f in /proc/[0-9]*/status; do grep -E \'^(Name|RssAnon):\' "$f"; echo ENDPROC; done')
+
+
+def _parse_container_sample(stdout):
+    """Read only the fixed counters of one sample; anything else is ignored or unavailable."""
+    sample = {key: 'unavailable' for key in SAMPLE_FIELDS}
+    sample['proc_comm'] = 'unavailable'
+    if type(stdout) is not str:
+        return sample
+    best = None
+    name = None
+    for line in stdout.splitlines():
+        match = re.fullmatch(r'CUR (\d{1,15})', line)
+        if match:
+            sample['current'] = int(match.group(1))
+        match = re.fullmatch(r'STAT (anon|shmem|file|kernel) (\d{1,15})', line)
+        if match:
+            sample[match.group(1)] = int(match.group(2))
+        match = re.fullmatch(r'DU (\d{1,15})\s+\S*/(pg_wal|base)', line)
+        if match:
+            sample['wal_kb' if match.group(2) == 'pg_wal' else 'base_kb'] = int(match.group(1))
+        match = re.fullmatch(r'Name:\s+(\S{1,40})', line)
+        if match:
+            name = match.group(1)
+        match = re.fullmatch(r'RssAnon:\s+(\d{1,15}) kB', line)
+        if match and (best is None or int(match.group(1)) > best[0]):
+            best = (int(match.group(1)), name)
+    if best is not None:
+        sample['proc_anon_kb'] = best[0]
+        sample['proc_comm'] = best[1] if re.fullmatch(r'[a-z_-]{1,15}', best[1] or '') else 'other'
+    return sample
+
+
+def _container_sample(command, container):
+    """One bounded docker exec; every field is unavailable if it cannot run."""
+    try:
+        result = command(['docker', 'exec', container, 'sh', '-c', SAMPLE_SCRIPT], timeout=5)
+        if result.returncode:
+            return _parse_container_sample(None)
+        return _parse_container_sample(result.stdout.decode('utf-8', 'replace'))
+    except (OSError, subprocess.SubprocessError):
+        return _parse_container_sample(None)
+
+
+class _AcceptSampler:
+    """Sample the worker container every 0.2 s while one accept call runs."""
+
+    def __init__(self, command, container):
+        self._command = command
+        self._container = container
+        self._stop = threading.Event()
+        self.before = _container_sample(command, container)
+        self.maximum = {key: 'unavailable' for key in SAMPLE_FIELDS}
+        self.comm = 'unavailable'
+        self.samples = 0
+        self._thread = threading.Thread(target=self._run, name='accept-sampler', daemon=True)
+
+    def start(self):
+        self._thread.start()
+
+    def _run(self):
+        while not self._stop.is_set():
+            sample = _container_sample(self._command, self._container)
+            self.samples += 1
+            for key in SAMPLE_FIELDS:
+                value = sample[key]
+                if type(value) is int and (type(self.maximum[key]) is not int or value > self.maximum[key]):
+                    self.maximum[key] = value
+                    if key == 'proc_anon_kb':
+                        self.comm = sample['proc_comm']
+            self._stop.wait(0.2)
+
+    def stop(self):
+        self._stop.set()
+        self._thread.join(timeout=10)
+
+    def line(self, provider, server):
+        before, top = self.before, self.maximum
+        text = ('Synthetic accept memory: provider=%s server=%s samples=%s before_current=%s before_anon=%s '
+                'before_shmem=%s before_wal_kb=%s before_base_kb=%s max_current=%s max_anon=%s max_shmem=%s '
+                'max_file=%s max_kernel=%s max_wal_kb=%s max_base_kb=%s max_proc_anon_kb=%s max_proc_comm=%s'
+                % (provider, server, self.samples, before['current'], before['anon'], before['shmem'],
+                   before['wal_kb'], before['base_kb'], top['current'], top['anon'], top['shmem'],
+                   top['file'], top['kernel'], top['wal_kb'], top['base_kb'], top['proc_anon_kb'], self.comm))
+        return text[:1024]
+
+
+class ContainerSampleParseTests(unittest.TestCase):
+    """No Docker: the accept sampler reads only its fixed counters."""
+
+    OUTPUT = (
+        'CUR 1000\nSTAT anon 400\nSTAT file 300\nSTAT kernel 50\nSTAT shmem 7\nSTAT slab 9\n'
+        'DU 262144\t/var/lib/postgresql/data/pg_wal\nDU 2048\t/var/lib/postgresql/data/base\n'
+        'Name:\tpostgres\nRssAnon:\t   1024 kB\nENDPROC\n'
+        'Name:\tpsql\nRssAnon:\t   4096 kB\nENDPROC\nsurprise 12\n')
+
+    def test_parse_reads_only_the_fixed_counters(self):
+        self.assertEqual({'current': 1000, 'anon': 400, 'shmem': 7, 'file': 300, 'kernel': 50,
+                          'wal_kb': 262144, 'base_kb': 2048, 'proc_anon_kb': 4096, 'proc_comm': 'psql'},
+                         _parse_container_sample(self.OUTPUT))
+
+    def test_parse_marks_malformed_fields_unavailable(self):
+        sample = _parse_container_sample('CUR 5\nSTAT anon x\nDU 9\tpg_wal\nName:\tPostgres 9\n')
+        self.assertEqual(5, sample['current'])
+        for key in ('anon', 'shmem', 'file', 'kernel', 'wal_kb', 'base_kb', 'proc_anon_kb', 'proc_comm'):
+            self.assertEqual('unavailable', sample[key], key)
+        self.assertEqual(_parse_container_sample(None), _parse_container_sample(b'bytes'))
+
+
 class _InProcessLauncher(FakeLauncher):
     """Runs the reviewed child's own logic here; the worker still admits the result for real."""
 
@@ -318,6 +434,10 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
                 + '\n' + schema.CLAIM_PLAN_DDL + '\n' + schema.CLEANUP_SET_DDL
                 + '\n' + schema.read_plan_basis_ddl() + '\n' + schema.prepare_preview_ddl())
         cls.sql('CREATE TABLE wl_pg.alembic_version(version_num text PRIMARY KEY);')
+        settings = cls.sql("SELECT current_setting('server_version_num')||' '||current_setting('shared_buffers')"
+                           "||' '||current_setting('max_wal_size');")
+        cls.server_settings = settings if re.fullmatch(r'[0-9]+ [0-9A-Za-z]+ [0-9A-Za-z]+', settings or '') \
+            else 'unavailable'
         for trigger in schema.inventory()['triggers']:
             if trigger['function'] == '_immutable_v1':
                 cls.sql('CREATE TRIGGER ' + trigger['name'] + ' BEFORE INSERT OR UPDATE OR DELETE ON '
@@ -1620,9 +1740,18 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
             "FROM wl_ingestion.stages WHERE set_id='" + set_id + "';")))
         self._assert_content_free(tap.records, worker, minimal)
         accounts_before = int(self.scalar(name, 'SELECT count(*) FROM wl_pg.accounts;'))
-        accepted = self.labelled_on(name, 'BEGIN;' + self.accept_statement('accept', {
-            'operation_id': str(uuid.uuid4()), 'preview_id': review['id'],
-            'preview_digest': digest_body(stored_plan)}, catalog) + 'COMMIT;')
+        sampler = _AcceptSampler(self.command, self.container)
+        sampler.start()
+        failed = True
+        try:
+            accepted = self.labelled_on(name, 'BEGIN;' + self.accept_statement('accept', {
+                'operation_id': str(uuid.uuid4()), 'preview_id': review['id'],
+                'preview_digest': digest_body(stored_plan)}, catalog) + 'COMMIT;')
+            failed = accepted['ACCEPT']['ok'] is not True
+        finally:
+            sampler.stop()
+            if failed:
+                print(sampler.line(provider, self.server_settings), file=sys.stderr)
         self.assertTrue(accepted['ACCEPT']['ok'], accepted['ACCEPT'])
         self.assertEqual('["COMMITTED"]', self.scalar(name, "SELECT pg_catalog.jsonb_build_array(state)::text "
             "FROM wl_ingestion.sets WHERE id='" + set_id + "';"))
