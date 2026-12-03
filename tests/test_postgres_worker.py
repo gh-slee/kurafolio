@@ -262,6 +262,7 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
     def setUpClass(cls):
         from kurafolio.persistence import schema as foundation, identity_schema, source_schema
 
+        cls.failure_seen = True
         cls.directory = tempfile.TemporaryDirectory(prefix='wl-imp-007f-worker-pg-' + uuid.uuid4().hex[:8])
         cls.addClassCleanup(cls.directory.cleanup)
         secret = Path(cls.directory.name) / 'bootstrap.txt'
@@ -272,6 +273,7 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
         cls.owner = uuid.uuid4().hex
         cls.container = 'wl007f-worker-' + cls.owner[:12]
         cls.addClassCleanup(cls.remove_owned_container)
+        cls.addClassCleanup(cls.report_memory_diagnostics)
         requested = int(os.environ.get('KURAFOLIO_PORT_BASE', '54200'))
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
             try:
@@ -284,7 +286,7 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
             '--label', 'kurafolio.test=ingestion-worker',
             '--label', 'kurafolio.test-owner=' + cls.owner,
             '--publish', '127.0.0.1:' + str(port) + ':5432',
-            '--memory', '512m', '--cpus', '1', '--pids-limit', '128',
+            '--memory', cls.MEMORY, '--cpus', '1', '--pids-limit', '128',
             '--tmpfs', '/var/lib/postgresql:rw,nosuid,nodev,size=512m',
             '--mount', 'type=bind,source=' + str(secret) + ',target=/run/secrets/bootstrap,readonly',
             '-e', 'POSTGRES_PASSWORD_FILE=/run/secrets/bootstrap', cls.IMAGE])
@@ -343,6 +345,7 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
         engine.dispose()
         cls.connection = {'host': '127.0.0.1', 'port': port, 'dbname': 'postgres',
                           'user': 'postgres', 'password': cls.secret, 'connect_timeout': 5}
+        cls.failure_seen = False
 
     @classmethod
     def drop_role(cls):
@@ -713,6 +716,7 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
             'installation_id': install, 'status': 'ACTIVE'}]})
         self.run_sql(name, "BEGIN;SET LOCAL session_replication_role=replica;"
             "INSERT INTO wl_sources.synthetic_worker_installation_ids VALUES('" + install + "');"
+            "INSERT INTO wl_sources.synthetic_installation_ids VALUES('" + install + "') ON CONFLICT DO NOTHING;"
             "UPDATE wl_sources.enablements SET installation_id='" + install + "';"
             "UPDATE wl_sources.connection_lifecycle SET installation_id='" + install + "';"
             "UPDATE wl_ingestion.instance_state SET wrapper_catalog_bytes=decode('" + wrappers.hex()
