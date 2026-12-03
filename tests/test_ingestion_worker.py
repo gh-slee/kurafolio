@@ -1454,6 +1454,50 @@ class PrepareTests(unittest.TestCase):
                              r'^worker_call function=\S+ request_id=\S+ code=[a-z_]+$')
         self.assertNotIn('565', '\n'.join(logs.output))
 
+    def test_prepare_loop_waits_after_every_outcome_but_prepared(self):
+        """Review finding F1: a refused claim or step never spins; only a prepared set loops at once."""
+        class Stop:
+            def __init__(self, owner):
+                self.owner = owner
+                self.waits = []
+
+            def is_set(self):
+                return len(self.owner.calls) >= self.owner.limit
+
+            def wait(self, seconds):
+                self.waits.append(seconds)
+                return False
+
+        worker = self._worker(FakeSQL(self.clock.now))
+        worker.calls, worker.limit = [], 4
+        outcomes = iter(['refused', 'prepared', 'gave_up', 'no_work'])
+
+        def once():
+            worker.calls.append(1)
+            return next(outcomes)
+
+        worker._stop = Stop(worker)
+        worker._prepare_once = once
+        worker._prepare_loop()
+        self.assertEqual(4, len(worker.calls))
+        self.assertEqual(3, len(worker._stop.waits))
+        self.assertTrue(all(1 <= seconds < 2 for seconds in worker._stop.waits))
+
+        worker = self._worker(FakeSQL(self.clock.now))
+        worker.calls, worker.limit = [], 1
+
+        def failing():
+            worker.calls.append(1)
+            raise RuntimeError('Synthetic 565.00')
+
+        worker._stop = Stop(worker)
+        worker._prepare_once = failing
+        with self.assertLogs('kurafolio.ingestion.worker', 'DEBUG') as logs:
+            worker._prepare_loop()
+        self.assertEqual([2], worker._stop.waits)
+        self.assertEqual(['WARNING:kurafolio.ingestion.worker:prepare_refused function=worker '
+                          'request_id=none set_id=none code=internal_error'], logs.output)
+
     def test_ac_08_docs_say_sets_reach_a_preview(self):
         """AC-IMP-007V-08: the docs no longer say that sets stop after normalization."""
         names = ('web-v2-import-worker.md', 'web-v2-imports.md', 'capability-status.md')

@@ -597,7 +597,7 @@ class ImportWorker:
                 if self._stop.wait(2):
                     return
                 continue
-            if outcome == 'no_work' and self._stop.wait(1 + secrets.randbelow(1000) / 1000):
+            if outcome != 'prepared' and self._stop.wait(1 + secrets.randbelow(1000) / 1000):
                 return
 
     def _prepare_once(self):
