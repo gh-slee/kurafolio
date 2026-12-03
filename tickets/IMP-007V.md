@@ -45,6 +45,27 @@ After every file of an import set is normalized, and again after the user answer
 - Block of 2026-12-02 (Decisions needed item 3), found on the build PR #136. Both example sets reach a READY preview in CI job `postgres-ingestion`, and the AC-02 to AC-05 PostgreSQL tests pass. `accept_preview_v1` on the example sets did not book. Two causes, read from the code and CI logs:
   - **`import_conflict` is a test-seed defect.** `seed()` uses `create_seed()`, which uses `accept_seed()` (`tests/test_postgres_migration.py`, `accept_seed`). That points `accepted_inputs_installation_fk` at `wl_sources.synthetic_installation_ids`, and the table holds only the oracle pin's installation ID. The plan's `_example_member` moves the member to the example descriptor's `install`. It adds `install` only to `synthetic_worker_installation_ids`, which is the target of `members_installation_fk`. Accept then inserts `accepted_inputs.installation_id = pin->>'installation_id'` (`src/kurafolio/persistence/ingestion_schema.py`, `_effects_v1`, the `INSERT INTO wl_ingestion.accepted_inputs` near line 1603), and the plan's pin is the member's `install` (the recheck near line 1947 compares them). Accept runs `SET CONSTRAINTS ... accepted_inputs_installation_fk ... IMMEDIATE` near line 1974, and its handler maps `foreign_key_violation` to `import_conflict` near line 1983. `accepted_inputs_installation_fk` is the only foreign key in that list whose target is in `wl_sources`; the others point to `wl_pg` rows that the seed or accept itself writes. The accept SQL is correct; the fixture is wrong.
   - **The server crash is memory pressure in the test container, supported but not proven.** `WorkerPostgresTests.setUpClass` (`tests/test_postgres_worker.py`) starts PostgreSQL with `--memory 512m` and a 512 MB tmpfs data directory, whose pages count against the same limit. "terminating connection because of crash of another server process" is what PostgreSQL prints after a backend is killed. The crash site moved between runs: the real-launcher Wealthsimple test on 0b4843f, then the first Bull accept on c26a838, where it came before the deferred FK check could return `import_conflict`. In run 46937866942 for 3883b87, which tested the merge with `main` before #126, the unchanged `IngestionAppendOnlyPostgresTests` (512 MiB at that point) failed 13 cases with "server closed the connection unexpectedly". That is the pattern IMP-008 reproduced locally with OOM kills at 512 MiB, and PR #136 does not touch that file. IMP-008 (#126, merged at `3e0c571`) raised that class to 1 GiB and added failure-only memory diagnostics. `WorkerPostgresTests` overrides `setUpClass`, so it still uses 512 MiB and never registers `report_memory_diagnostics`, and its failures print no counters. On f44aae2 (PR #136 after merging `3e0c571`), job 143913743954 shows exactly that: the migration class passed all 173 tests at 1 GiB, the worker class failed 8 cases with the same crash at 512 MiB, and no diagnostics line was printed.
+- Block of 2026-12-03 (Decisions needed item 4, Amendment 1's "the crash persists at 1 GiB" stop). On d1d3ec2, which has A1-1 and A1-2, the worker class failed 8 cases in run 47009023127, job 143921793740. The failure-only diagnostics line printed:
+
+  ```text
+  status=running oom_killed=true memory.max=1073741824 memory.peak=1073741824 memory.current=262721536 memory.swap.max=1073741824 memory.swap.current=0 events.max=369 events.oom=15 events.oom_kill=10 backend_sigkill=5
+  ```
+
+  What the job shows:
+  - Five killed calls. `test_ac_01_bull_example_reaches_a_preview_and_books` is the first test of the class, and its accept died about 5 s after the class started. The real-launcher accepts for both providers and the in-process Wealthsimple accept died too. In AC-02 `a_first`, worker B's `read_plan_basis_v1` was killed, with no accept running. Five killed calls matches `backend_sigkill=5`.
+  - After each kill, the test's cleanup `DROP DATABASE` failed during crash recovery, so those databases stayed in the tmpfs.
+  - Later tests in the same container passed. Among them were the oracle-plan accept `test_ac_03_confirming_the_same_preview_twice_books_once` and AC-04, which prepares the real Wealthsimple set to READY. AC-04 runs `_references_v1` (with `_validate_plan_v1` and `_validate_minimal_v1` on the stored stage) through `prepare_preview_v1` (`ingestion_schema.py` near line 4240), and accept runs the same check again near line 1954 before `_effects_v1`.
+  - A1-1 is still unverified, because no accept returned.
+
+  The cause is not proven. Two readings fit, and the job kept nothing that separates them:
+  - **(a) Fixture pressure.** The cgroup counts the tmpfs data directory (data files and `pg_wal`), `shared_buffers` and every process started by `docker exec`. That includes the `psql` clients of `sql_on` (`tests/test_postgres_worker.py` near line 288). The OOM killer picks the largest process, which is not necessarily the one allocating, and killing it frees none of the tmpfs or shared memory.
+    - `events.oom_kill=10` against `backend_sigkill=5` means about two kills per event, which fits a cgroup full of memory that cannot be reclaimed.
+    - Each worker test copies the template database with `CREATE DATABASE ... TEMPLATE postgres` (`fresh_database`). On PostgreSQL 15 or later that writes the copy to WAL. Nothing checkpoints by time within a one-minute class run.
+    - IMP-008 measured a 837 MB peak for the migration class at 1 GiB. That class uses one database and rolls most work back.
+    - The AC-02 kill during a basis read also points to background pressure.
+  - **(b) Accept memory.** `accept_preview_v1`'s own body or `_effects_v1` may use a lot of private memory on a plan the IMP-007P builder made from real example data. No other test accepts such a plan. The oracle-plan accept passes in the same container.
+
+  Raising the limit again (c) is not justified by this evidence. A 3-order import should not need more than 1 GiB, and an unbounded allocation would hit any limit.
 - Review finding F1 (independent review of PR #136 on 0b4843f). After a refused claim, `_prepare_loop` loops at once, as the plan said. `WorkerSQL.call` turns a lost connection into `WorkerCallError('internal_error')` with no retry, because the SQLSTATE is not in `RETRY_SQLSTATES`. With PostgreSQL down, or under a persistent refusal such as `credentials_changed`, the loop writes a `worker_call` ERROR and a `prepare_refused` WARNING per iteration at connection-failure speed. `_cleanup_loop` waits 1 to 2 s after every pass.
 
 ## Requirements
@@ -73,7 +94,7 @@ After every file of an import set is normalized, and again after the user answer
 
 ## Build plan
 
-- Based on: `main` at `3ab27ab` (after #127 and #128). IMP-007F (#116), IMP-007P (#108) and IMP-007L (#46) are merged. Amendment 1 (below) is based on `main` at `3e0c571`, after IMP-008 (#126) merged, and overrides the text above where they differ.
+- Based on: `main` at `3ab27ab` (after #127 and #128). IMP-007F (#116), IMP-007P (#108) and IMP-007L (#46) are merged. Amendment 1 (below) is based on `main` at `3e0c571`, after IMP-008 (#126) merged, and overrides the text above where they differ. Amendment 2 is based on `main` at `1e338c1` and overrides both where they differ.
 - Tier: `frontier`, `risk: critical`, `review: independent`. The reviewer model's fresh-context QA review and a second Architect review are required before the owner's review (tickets/README.md, "Reviews").
 
 ### Before you claim
@@ -305,6 +326,61 @@ A clean run prints no line, and that is the expected result.
 
 **Rollback.** As above: revert the pull request. A1-1 and A1-2 are test-only, and A1-3 only changes how long an idle or refused worker waits.
 
+### Amendment 2 (2026-12-03): measure where the memory goes, then apply the matching fix
+
+This amendment answers Decisions needed item 4 (Context, "Block of 2026-12-03"). A1-1, A1-2 and A1-3 stay as built. It changes only `tests/test_postgres_worker.py` and, under rule R1 below, the worker container's PostgreSQL settings. It changes no SQL, grant, DTO, builder, check, gated text, `tests/test_postgres_migration.py` or the parent fixture.
+
+Keep these as they are: the 1 GiB limit, Docker's default swap, the 512m tmpfs, `--cpus 1` and `--pids-limit 128`.
+
+Merge `origin/main` into the build branch after this amendment's pull request merges. Resolve `tickets/IMP-007V.md` the same way as for Amendment 1.
+
+**A2-1. Accept memory sampler (test-only, prints only on failure; push it alone).** In `tests/test_postgres_worker.py`:
+
+- A module function `_container_sample(command, container)`.
+  - It makes exactly one call: `docker exec <container> sh -c '<script>'`, with a 5 s timeout.
+  - The fixed script prints:
+    - `memory.current`;
+    - the `anon`, `shmem`, `file` and `kernel` lines of `/sys/fs/cgroup/memory.stat`;
+    - `du -sk "$PGDATA/pg_wal" "$PGDATA/base"`. The image sets `PGDATA`, and `docker exec` inherits it.
+    - for every `/proc/[0-9]*/status`, the `Name:` and `RssAnon:` lines.
+  - It parses the output with fixed regexes into integers: `current`, `anon`, `shmem`, `file`, `kernel`, `wal_kb`, `base_kb` and `proc_anon_kb` (the largest `RssAnon`), plus `proc_comm`, the `Name:` of that process.
+  - `proc_comm` is kept only if it matches `[a-z_-]{1,15}`; otherwise it is `other`. Any field it cannot read is `unavailable`, and an `OSError`, `SubprocessError` or non-zero exit makes every field `unavailable`.
+  - It reads no command line and no SQL, and puts no database name in its output.
+- A module function `_parse_container_sample(stdout)` that does the parsing above, so it can be tested without Docker.
+- In `WorkerPostgresTests.setUpClass`, after the DDL succeeds, run one `SELECT current_setting('server_version_num')||' '||current_setting('shared_buffers')||' '||current_setting('max_wal_size');` through `cls.sql`. Keep it as `cls.server_settings` after checking it against `[0-9]+ [0-9A-Za-z]+ [0-9A-Za-z]+`; otherwise use `unavailable`.
+- In `_drive_example`, around the existing `labelled_on(... accept_statement ...)` call only:
+  - take one sample before it;
+  - start a daemon thread that samples every 0.2 s until the call returns or raises, and keeps the maximum of each integer field plus the `proc_comm` of the largest `proc_anon_kb`;
+  - stop and join the thread in a `finally`.
+- If the call raises, or `accepted['ACCEPT']['ok']` is not true, print one line to `sys.stderr`, cut to 1024 characters, before the existing assertion fails:
+
+  ```text
+  Synthetic accept memory: provider=<wealthsimple|bullbitcoin> server=<server_version_num shared_buffers max_wal_size> samples=<n> before_current=<..> before_anon=<..> before_shmem=<..> before_wal_kb=<..> before_base_kb=<..> max_current=<..> max_anon=<..> max_shmem=<..> max_file=<..> max_kernel=<..> max_wal_kb=<..> max_base_kb=<..> max_proc_anon_kb=<..> max_proc_comm=<..>
+  ```
+
+  Nothing else changes in the test. A passing accept prints nothing.
+- A no-Docker test class `ContainerSampleParseTests` in the same file, outside the gated class, so it runs in the default suite. `test_parse_reads_only_the_fixed_counters` feeds `_parse_container_sample` a synthetic output with two processes and an extra unknown line, and expects the exact dict. `test_parse_marks_malformed_fields_unavailable` feeds a truncated output. These add no PostgreSQL method, so the `--expect-skipped` counts stay as they are.
+
+Push A2-1 by itself and copy every `Synthetic accept memory` line and the `Synthetic PostgreSQL memory diagnostics` line into the Handoff and the PR description.
+
+**A2-2. Decision rule.** Read the first failing accept's line (the in-process Bull test runs first) and apply the first rule that matches:
+
+| Rule | Condition on that line | Builder action |
+|---|---|---|
+| R1 WAL in tmpfs | `max_wal_kb` ≥ 262144 (256 MiB) | Fixture fix, already approved by this plan: in the worker class's `docker run`, append `postgres -c max_wal_size=64MB -c min_wal_size=32MB` after `cls.IMAGE`. Push it alone. If every accept then books, continue with the open Plan items. If not, stop with the new lines |
+| R2 database files | `max_base_kb` ≥ 262144 | Stop with the lines. The planner decides on the database fan-out of `fresh_database` |
+| R3 one backend | `max_proc_anon_kb` ≥ 409600 (400 MiB) and `max_proc_comm` is `postgres` | Stop with the lines. The planner files a SQL ticket for accept memory on real example plans, and IMP-007V depends on it. Do not change the accept SQL here |
+| R4 a client | `max_proc_anon_kb` ≥ 409600 and `max_proc_comm` is `psql` | Stop with the lines. The test harness is at fault, and the planner amends it |
+| R5 none | none of the above | Stop with the lines |
+
+**Stop and ask (in addition to Amendment 1 and the main list):**
+
+- Once an accept returns, it returns `import_conflict`. A1-1 has not cleared the installation FK; stop as Amendment 1 says.
+- After R1, AC-02 `a_first` still fails. Record its first failing call and code; the AC-02 assertions do not change.
+- Any wish to raise the memory limit, add swap, or change the tmpfs size, `--cpus` or `--pids-limit`: these need an owner decision (IMP-008 D9 set 1 GiB).
+
+**Rollback.** As above. A2-1 is test-only. R1 changes only the disposable test container's PostgreSQL settings.
+
 ## Plan
 
 - [x] Owner answers Decision 1 (2026-11-21: (a)).
@@ -317,6 +393,10 @@ A clean run prints no line, and that is the expected result.
 - [ ] After the plan pull request merges, merge `origin/main` into the build branch and resolve `tickets/IMP-007V.md` as Amendment 1 says.
 - [ ] Amendment 1 steps A1-1 (seed row) and A1-2 (1 GiB worker fixture and diagnostics); push and record the `postgres-ingestion` result.
 - [ ] Amendment 1 step A1-3 (wait after every outcome but `'prepared'`) and its unit test; push, rerun the independent review on the new head and refresh the PR body.
+- [x] Planner answers Decisions needed item 4 with Build plan Amendment 2 (plan pull request; takes effect when merged).
+- [ ] After that plan pull request merges, merge `origin/main` into the build branch and resolve `tickets/IMP-007V.md` as Amendment 1 says.
+- [ ] Amendment 2 step A2-1 (accept memory sampler and its parse tests); push alone and record every diagnostics line.
+- [ ] Amendment 2 step A2-2: apply R1 and push alone, or stop as the rule says.
 
 ## Decisions needed
 
@@ -328,6 +408,8 @@ Only the owner answers. The planner recommends an option.
    **Resolved 2026-11-21.** Asked "Gate A, tickets rewritten with your decisions. Which do you approve exactly as written?" with this ticket listed at sha256:4b99ed6139aa7ea5e31268a7f185c93b2b57e28a6c808d107422763bc827ad6b, the owner selected "IMP-007Q,IMP-007R,IMP-007V" (Q32). `gate_approval` and `spec_approved` record it.
 3. Acceptance of the example sets fails against real PostgreSQL (builder, owner or planner answers; found 2026-12-02 in CI job `postgres-ingestion` of PR #136). Both sets reach a READY preview, but `accept_preview_v1` returned `import_conflict` (Bull, 0b4843f) or the PostgreSQL server crashed (real-launcher Wealthsimple on 0b4843f, Bull on c26a838 and 3883b87). Question: should a planner amend the plan (fix the seed, or file a SQL ticket for accept on real example data), or is a local server log needed first?
    **Answered 2026-12-02 by the planner: amend the Build plan (Amendment 1).** `import_conflict` is a test-seed defect: `_example_member` does not add the example installation ID to `wl_sources.synthetic_installation_ids`, the fixture target of `accepted_inputs_installation_fk` (Context). The crash matches the memory pressure IMP-008 reproduced at 512 MiB, and the worker fixture still runs at 512 MiB without diagnostics. Amendment 1 adds the seed row, the 1 GiB limit and the failure-only diagnostics. No SQL ticket is filed, and no local log is required first, because the diagnostics line in CI tells an OOM kill from another crash. If either failure survives the fixes, the builder stops and the planner decides again with that evidence. Review finding F1 is accepted in the same amendment (step A1-3). Goal, Requirements and Acceptance criteria are unchanged, so no Gate A is needed. The owner can still reject the 1 GiB worker fixture when reviewing the plan pull request.
+4. The crash persists at 1 GiB (builder, owner or planner answers; found 2026-12-03 on d1d3ec2, run 47009023127). With A1-1 and A1-2, the accept of every real example set, and one basis read in AC-02 `a_first`, is killed by the cgroup OOM killer (`events.oom_kill=10`, `backend_sigkill=5`, `memory.peak` = 1 GiB). Question: is this (a) a fixture or test-scope issue, (b) a memory problem in `accept_preview_v1` on real example data that needs its own SQL ticket, or (c) a reason to raise the limit above the owner-approved 1 GiB?
+   **Answered 2026-12-03 by the planner: not (c); measure first (Amendment 2).** The job kept no figure that tells (a) from (b) (Context, "Block of 2026-12-03"). Amendment 2 adds a failure-only sampler around the accept call that splits the cgroup into anonymous memory, shared memory and tmpfs, WAL and database file sizes, and the largest process. Its rule then sends the build one of three ways: R1 applies a pre-approved fixture fix (`max_wal_size=64MB` in the worker container); R3 stops for a SQL ticket; the other rules stop for the planner. Goal, Requirements and Acceptance criteria are unchanged, and no owner decision is needed unless the owner wants the limit raised, which the planner does not recommend.
 
 ## Handoff
 
@@ -344,3 +426,4 @@ Only the owner answers. The planner recommends an option.
 - 2026-11-21 claude-code/opus-5.5: recorded Gate A in plan pull request #95. Asked "Gate A, tickets rewritten with your decisions. Which do you approve exactly as written?" (Q32) with this ticket listed at sha256:4b99ed6139aa7ea5e31268a7f185c93b2b57e28a6c808d107422763bc827ad6b, the owner selected "IMP-007Q,IMP-007R,IMP-007V". `gate_approval` set to "owner 2026-11-21, Gate A on the text as written on PR #95's branch (Q32)"; `spec_approved` set to sha256:4b99ed6139aa7ea5e31268a7f185c93b2b57e28a6c808d107422763bc827ad6b, which `tickets.py spec` reports as the current hash; status backlog becomes ready. Decisions needed item 2 resolved. No Build plan yet; the planner writes it in a later pull request.
 - 2026-11-29 claude-code/opus-5.5: wrote the Build plan in plan pull request #132, from `main` at `3ab27ab` after IMP-007F (#116) and IMP-007P (#108) merged. Context corrected: `read_plan_basis_v1` and the builder use eight basis resources (`decisions` and `context` besides the six named before); the frozen r7 bundle still lists six and stays unchanged. Goal, Requirements and Acceptance criteria are unchanged; the spec hash still matches `spec_approved`. No new owner decision.
 - 2026-12-02 claude-code/opus-5.5: answered Decisions needed item 3 and review finding F1 in plan pull request #137 with Build plan Amendment 1, from `main` at `3e0c571`. `import_conflict` comes from the AC-01 seed (`_example_member` leaves the example installation ID out of the `accepted_inputs_installation_fk` fixture target); the server crash matches memory pressure in the 512 MiB worker fixture. The amendment adds the seed row, the 1 GiB worker fixture with the failure-only diagnostics from #126, and a 1 to 2 s wait after every prepare outcome except `prepared`. Goal, Requirements and Acceptance criteria are unchanged and the spec hash still matches `spec_approved`; no Gate A is needed. The claim, status and Handoff stay with the builder on PR #136.
+- 2026-12-03 claude-code/opus-5.5: answered Decisions needed item 4 in plan pull request #138 with Build plan Amendment 2, from `main` at `1e338c1`. The crash at 1 GiB on d1d3ec2 (run 47009023127) does not tell fixture pressure from accept memory, so the amendment adds a failure-only sampler around the accept call and a rule: a pre-approved `max_wal_size=64MB` fixture fix if WAL fills the tmpfs, otherwise stop for the planner (a SQL ticket if one backend holds the memory). The limit stays at 1 GiB. Goal, Requirements and Acceptance criteria are unchanged and the spec hash still matches `spec_approved`; no Gate A is needed. The claim, status and Handoff stay with the builder on PR #136.
