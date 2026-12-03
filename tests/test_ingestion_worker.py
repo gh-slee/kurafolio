@@ -1460,12 +1460,14 @@ class PrepareTests(unittest.TestCase):
             def __init__(self, owner):
                 self.owner = owner
                 self.waits = []
+                self.after = []
 
             def is_set(self):
                 return len(self.owner.calls) >= self.owner.limit
 
             def wait(self, seconds):
                 self.waits.append(seconds)
+                self.after.append(len(self.owner.calls))
                 return False
 
         worker = self._worker(FakeSQL(self.clock.now))
@@ -1480,7 +1482,7 @@ class PrepareTests(unittest.TestCase):
         worker._prepare_once = once
         worker._prepare_loop()
         self.assertEqual(4, len(worker.calls))
-        self.assertEqual(3, len(worker._stop.waits))
+        self.assertEqual([1, 3, 4], worker._stop.after)
         self.assertTrue(all(1 <= seconds < 2 for seconds in worker._stop.waits))
 
         worker = self._worker(FakeSQL(self.clock.now))

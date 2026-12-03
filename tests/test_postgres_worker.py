@@ -1965,6 +1965,7 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
         publish = next(call for call in first if call[0] == 'prepare_preview_v1')
         token = publish[3]
         review, _ = self._stored_preview(state.name, state.set_id)
+        self.assertEqual('NEEDS_MAPPING', review['state'])
         revision = int(review['set_revision'])
         before = self.scalar(state.name, "SELECT control_generation::text FROM wl_ingestion.roots;")
         self._decide_proposed(state.name, state.set_id, state.catalog, review)
