@@ -328,7 +328,7 @@ class FakeTLS:
 
 class WorkerSQLUnitTests(unittest.TestCase):
     def test_ac_06_calls_are_the_eight_worker_functions(self):
-        """AC-IMP-007F-01, AC-IMP-007V-06: the fixed inventory of eight functions."""
+        """AC-IMP-007F-01, AC-IMP-008-04, AC-IMP-007V-06: the fixed inventory of eight functions."""
         from kurafolio.persistence import ingestion_schema
         self.assertEqual(('claim_member_v1', 'renew_member_v1', 'admit_stage_v1',
                           'finish_member_v1', 'claim_plan_v1', 'cleanup_set_v1',
