@@ -92,26 +92,31 @@ Neither `serve` nor a subsequent readiness run removes those containers.
 List them with `docker ps --all --filter label=kurafolio.readiness.instance=<instance UUID>`
 and remove the leftover probe containers by exact ID.
 
+The Docker Desktop results below are from
+`test_ac_imp_108_01_04_05_production_probe_receipt` on 2026-12-03,
+with Docker engine 29.6.1 (Linux arm64). The test used a source-only candidate
+and the production child profile.
+
 | Control | How readiness verifies it | Docker Desktop, Apple Silicon | Native Linux CI |
 | --- | --- | --- | --- |
-| `network` | Checks interface state, route tables and a UDP route without sending a packet. | not tested | not tested |
-| `read_only_root` | Checks the read-only mount and denied writes to three fixed root paths, plus a successful write to scratch space. | not tested | not tested |
-| `user` | Checks real and effective user and group IDs, and supplementary groups. | not tested | not tested |
-| `capabilities` | Checks zero effective, permitted and bounding capability sets. | not tested | not tested |
-| `no_new_privileges` | Checks the running process status. | not tested | not tested |
-| `ipc` | Checks that `/dev/shm` is not mounted and shared-memory creation fails. | not tested | not tested |
-| `pids` | Checks the cgroup limit and attempts to create processes until refused. | not tested | not tested |
-| `memory` | Checks cgroup memory and swap values and requires an out-of-memory termination. | not tested | not tested |
-| `cpu_quota` | Measures how much CPU concurrent burners receive and checks cgroup throttling. | not tested | not tested |
-| `cpu_time` | Checks the process CPU-time limit and requires termination of a busy loop. | not tested | not tested |
-| `nofile` | Checks the descriptor limit and attempts to open descriptors until refused. | not tested | not tested |
-| `core` | Checks that both core dump limits are zero. | not tested | not tested |
-| `tmpfs` | Checks mount options, denied execution and a full scratch filesystem. | not tested | not tested |
-| `environment` | Checks the exact eight environment variables. | not tested | not tested |
-| `docker_socket` | Checks that the Docker and PostgreSQL socket paths are absent. | not tested | not tested |
-| `output_limits` | Requires the launcher to stop oversized stdout and stderr in separate runs. | not tested | not tested |
-| `wall_clock` | Requires the launcher to stop a sleeping process within the allowed elapsed time. | not tested | not tested |
-| `descendants` | Requires a wall-clock stop and confirms removal of the container with a sleeping descendant. | not tested | not tested |
+| `network` | Checks interface state, route tables and a UDP route without sending a packet. | verified | not tested |
+| `read_only_root` | Checks the read-only mount and denied writes to three fixed root paths, plus a successful write to scratch space. | verified | not tested |
+| `user` | Checks real and effective user and group IDs, and supplementary groups. | verified | not tested |
+| `capabilities` | Checks zero effective, permitted and bounding capability sets. | verified | not tested |
+| `no_new_privileges` | Checks the running process status. | verified | not tested |
+| `ipc` | Checks that `/dev/shm` is not mounted and shared-memory creation fails. | verified | not tested |
+| `pids` | Checks the cgroup limit and attempts to create processes until refused. | verified | not tested |
+| `memory` | Checks cgroup memory and swap values and requires an out-of-memory termination. | verified | not tested |
+| `cpu_quota` | Measures how much CPU concurrent burners receive and checks cgroup throttling. | verified | not tested |
+| `cpu_time` | Checks the process CPU-time limit and requires termination of a busy loop. | verified | not tested |
+| `nofile` | Checks the descriptor limit and attempts to open descriptors until refused. | verified | not tested |
+| `core` | Checks that both core dump limits are zero. | verified | not tested |
+| `tmpfs` | Checks mount options, denied execution and a full scratch filesystem. | verified | not tested |
+| `environment` | Checks the exact eight environment variables. | verified | not tested |
+| `docker_socket` | Checks that the Docker and PostgreSQL socket paths are absent. | verified | not tested |
+| `output_limits` | Requires the launcher to stop oversized stdout and stderr in separate runs. | verified | not tested |
+| `wall_clock` | Requires the launcher to stop a sleeping process within the allowed elapsed time. | verified | not tested |
+| `descendants` | Requires a wall-clock stop and confirms removal of the container with a sleeping descendant. | verified | not tested |
 
 The network check requires `lo`. Linux can also create fallback tunnel devices
 in a network namespace before any tunnel is configured. The probe allows only
@@ -217,10 +222,10 @@ registry `RepoDigests`; every other engine call is the production adapter.
 | User 10001:10001 | verified (2026-11-24, engine 29.6.1, `test_ac_02_effective_profile_and_environment`) | not tested |
 | Capabilities dropped | verified (2026-11-25, engine 29.6.1, `test_ac_02_effective_profile_and_environment`: `CapEff` 0) | not tested |
 | No-new-privileges | verified (2026-11-25, engine 29.6.1, `test_ac_02_effective_profile_and_environment`: `NoNewPrivs` 1) | not tested |
-| IPC none | not tested by the original containment suite; see `ipc` in Readiness probe | not tested |
+| IPC none | verified by readiness; see `ipc` in [Readiness probe](#readiness-probe) | not tested |
 | PIDs limit 16 | verified (2026-11-25, engine 29.6.1, `test_ac_02_effective_profile_and_environment`; `test_ac_06_pids_limit_stops_a_fork_bomb`) | not tested |
 | Memory and swap 256 MiB | verified (2026-11-24, engine 29.6.1, `test_ac_02_effective_profile_and_environment`; `test_ac_06_resource_and_output_limits`) | not tested |
-| CPU 1 quota | not tested by the original containment suite; see `cpu_quota` in Readiness probe | not tested |
+| CPU 1 quota | verified by readiness; see `cpu_quota` in [Readiness probe](#readiness-probe) | not tested |
 | RLIMIT_CPU 2 s | verified (2026-11-24, engine 29.6.1, `test_ac_02_effective_profile_and_environment`) | not tested |
 | nofile 64 | verified (2026-11-24, engine 29.6.1, `test_ac_02_effective_profile_and_environment`) | not tested |
 | core 0 | verified (2026-11-24, engine 29.6.1, `test_ac_02_effective_profile_and_environment`) | not tested |
