@@ -11,13 +11,13 @@ risk: high
 size: M
 agent_tier: frontier
 gate: owner
-gate_approval: "owner 2026-11-23, Gate A on the revised text as written on PR #109's branch"
+gate_approval: "owner 2026-12-03, Gate A on the revised read-rule bullet as written on PR #142's branch"
 review: independent
 branch:
 pr:
 spec: docs/specs/imp-007-r7/spec.md
-spec_approved: sha256:5336e27bdea018fe651206adce64c240f248aae1986e8a0c24a2c737eb813a90
-updated: 2026-11-21
+spec_approved: sha256:13ddca69d124bbb5abb675b7b69c11346338d3bd5dfb6399a2b4031269d988e3
+updated: 2026-12-03
 ---
 
 # IMP-007T: Ask "keep, or mark closed?" for an account missing from a newer holdings file and store the answer
@@ -70,7 +70,7 @@ When a newer holdings file from a source no longer lists an account that an earl
 - Replaying the same acceptance has no effect. Unknown stays unknown: a closure says the account is no longer held as of its closing time and nothing else (no sale price, no proceeds, no cash).
 - Migration (owner answer Q26, Decision 2): the new table, the changed functions and their grants go in a new revision, the next free one after `0005_invite_status` (APP-011I) and `0006_user_preferences` (APP-011E) when the Build plan is written. Revision `0004_ingestion` is not changed in place. The new revision has exact grants and inventory verification as `0004` has: an operator inventory check, and a runtime counterpart on the pattern of IMP-007W's `verify_runtime_inventory` so that an `ingestion` instance at the new revision still passes readiness.
 - Isolation and grants: the fact is stored under the same tenant and portfolio forced RLS as the other accepted facts. The financial reader role can `SELECT` it; no role gains any other privilege; the runtime role still cannot write accepted facts directly.
-- Read rule for the positions calculation, documented in `docs/web-v2-imports.md`: a holdings head whose latest snapshot revision is named by a closure, with no later head for that account, contributes no position, and the calculation names the closure (account and closing time) so the page can say why the account is gone. The new positions ticket implements this rule; this ticket does not change `src/kurafolio/projection/`.
+- Read rule for the positions calculation, documented in `docs/web-v2-imports.md`: a holdings head whose latest snapshot revision is named by a closure, with no later head for that account, contributes no position, and the calculation names the closure (account and closing time) so the page can say why the account is gone. The new positions ticket implements this rule; this ticket changes `src/kurafolio/projection/` only to add the new revision to `SUPPORTED_REVISIONS`; until the new positions ticket merges, the calculation does not read closures.
 - The contract change goes in the live artifacts, not the frozen bundle: the new decision entry and fact shape in the runtime codec schemas in `src/kurafolio/ingestion/contracts.py` (a new `Decisions` version if the shape changes), the prepare-basis addition that gives the review builder, for each current holdings head of the portfolio, its canonical account, that account's label, the connection of its latest snapshot revision, that revision and its time, and the account's position count in it, and the SQL additions in the `sql-inventory` key of `tests/fixtures/ingestion/oracle.json`. The r7 bundle files under `docs/specs/imp-007-r7/` and their index hash stay unchanged; `docs/web-v2-imports.md` records the amendment.
 
 ## Acceptance criteria
@@ -87,7 +87,7 @@ When a newer holdings file from a source no longer lists an account that an earl
 
 ## Build plan
 
-- Based on: `main` at `316f694`. Tier `frontier`: independent expected values, negative cases, rollback and stop points are below. The plan assumes Decisions needed item 9 is answered (a) and the revised text has a new Gate A; under (b) or (c), or before that Gate A, do not build.
+- Based on: `main` at `316f694`. Tier `frontier`: independent expected values, negative cases, rollback and stop points are below. Decisions needed item 9 is resolved (a) with Gate A on the revised text (2026-12-03), so the ticket can be claimed once this plan is on `main`.
 
 ### Design rules
 
@@ -339,7 +339,6 @@ Write the expected counts here from the fixture and cross-check them in the test
 
 ### Stop and ask if
 
-- Decisions needed item 9 is not answered (a); stop before adding the revision file.
 - IMP-007Q, IMP-007X or any other ticket has merged a change to a `0004` renderer or a contract definition after `316f694`: the inherited text and the frozen `0007` digests move. Rebase, re-render and re-freeze only if the change is outside the seven `REPLACED` functions; otherwise stop.
 - Any `0004`, `0005` or `0006` renderer, digest or verification result changes when the `closures` or `profile` keyword keeps its default.
 - The guarded literal count at `0006` is not 31, or a replaced function carries a revision literal.
@@ -356,7 +355,7 @@ Write the expected counts here from the fixture and cross-check them in the test
 - [x] Owner answers Decisions needed items 6 to 8 (2026-11-23: "Accept 6a, 7a, 8a").
 - [x] Owner Gate A on the revised Requirements and AC-03 (items 7 and 8), 2026-11-23.
 - [x] Planning session writes the Build plan from merged code and files the new positions ticket (Decision 4): ANL-112, 2026-12-03.
-- [ ] Owner answers Decisions needed item 9; under (a), Gate A on the revised Requirements text.
+- [x] Owner answers Decisions needed item 9 and gives Gate A on the revised Requirements text (2026-12-03: "(a) Add entry only (Recommended)").
 - [ ] Contract overlay (`contracts.py`, `codec.py`, `schemas.py`) and the `profile` keyword in the predicate compilers, with the r7 byte-identity tests.
 - [ ] `closure_schema.py`, `closure_migration.py`, revision `0007_account_closures`, `verify_functions`/`verify_grants` keywords, frozen digests, operator command, restore profile and readiness; AC-07 and AC-09 tests.
 - [ ] Closure SQL in the seven replaced functions; review builder and approval; AC-01 to AC-06 tests.
@@ -410,6 +409,7 @@ Write the expected counts here from the fixture and cross-check them in the test
    - (b) Keep the text. This ticket's revision then cannot merge: the guard test fails, and weakening it would let every positions read fail on an upgraded database.
    - (c) Move the reader change into this ticket (reverse Decision 4): it reads closures and adds the closure to the calculation's output. This changes the Non-goals, the read-rule bullet and the resources (`projection-policy`, `calculation-contract`), needs a new Gate A, and makes ANL-112 unnecessary.
    - Recommendation: (a). It is a one-line, read-compatible change that keeps Decision 4's split, and ANL-112 then reads the closures. The Build plan is written for (a).
+   - **Resolved 2026-12-03: (a)**, with Gate A on the revised read-rule bullet. Relayed by the coordinating session, the owner was asked "IMP-007T: the new 0007 revision must be listed in the positions reader's SUPPORTED_REVISIONS, but the approved Requirements say the ticket doesn't change src/kurafolio/projection/. Which way? Choosing (a) or (c) also gives Gate A on the revised wording." and answered "(a) Add entry only (Recommended)".
 
 ## Handoff
 
@@ -428,3 +428,4 @@ Write the expected counts here from the fixture and cross-check them in the test
 - 2026-11-23 claude-code/opus-5.5: recorded the owner's answers in plan pull request #109, relayed by the routing session as the owner's verbatim reply "Accept 6a, 7a, 8a". 6a: `depends_on` set to `[IMP-007P, APP-011E]` with that confirmation. 7a: the "Mark closed" bullet names each current holdings head of the account with its snapshot revision, "Reopening" says "the heads it names", and AC-03 says "names each of Q's current holdings heads with its snapshot revision". 8a: the contract-change bullet now names the prepare-basis addition. Gated text changed: spec hash sha256:66ca4f184ece07cda36d3d9228fb6d7479ea0abc36b888f325948e160d6b0f69 becomes sha256:5336e27bdea018fe651206adce64c240f248aae1986e8a0c24a2c737eb813a90. `spec_approved` and `gate_approval` are left as they were; the ticket cannot be claimed until the owner gives Gate A on the new hash. Still no Build plan.
 - 2026-11-23 claude-code/opus-5.5: recorded Gate A in plan pull request #109. The owner was shown the four gated-text changes (the "Mark closed", "Reopening" and contract-change bullets of Requirements, and AC-03) with sha256:5336e27bdea018fe651206adce64c240f248aae1986e8a0c24a2c737eb813a90, and replied "Approve Gate A" (relayed by the routing session as the owner's verbatim reply). `gate_approval` was "owner 2026-11-21, Gate A on the text as written on PR #95's branch (Q33)" and is now "owner 2026-11-23, Gate A on the revised text as written on PR #109's branch"; `spec_approved` was sha256:66ca4f184ece07cda36d3d9228fb6d7479ea0abc36b888f325948e160d6b0f69 and is now sha256:5336e27bdea018fe651206adce64c240f248aae1986e8a0c24a2c737eb813a90, which `tickets.py spec` reports as the current hash. Gated text unchanged in this step; status stays ready; still no Build plan, and the ticket waits on IMP-007P and APP-011E.
 - 2026-12-03 claude-code/opus-5.5: wrote the Build plan in plan pull request https://github.com/gh-slee/kurafolio/pull/142 from `main` at `316f694`, with IMP-007P, APP-011I and APP-011E merged. Revision `0007_account_closures`; the `0004` to `0006` catalogs stay byte-identical through an r7/live contract overlay and keyword-defaulted renderers. Added Decisions needed item 9 (`SUPPORTED_REVISIONS`): option (a) changes the read-rule bullet of Requirements and needs a new Gate A, and the plan is written for it. Filed ANL-112 for the positions reader (Decision 4). Gated sections unchanged; `spec` still MATCHES sha256:5336e27bdea018fe651206adce64c240f248aae1986e8a0c24a2c737eb813a90.
+- 2026-12-03 claude-code/opus-5.5: recorded Gate A in plan pull request https://github.com/gh-slee/kurafolio/pull/142. Relayed by the coordinating session, the owner was asked "IMP-007T: the new 0007 revision must be listed in the positions reader's SUPPORTED_REVISIONS, but the approved Requirements say the ticket doesn't change src/kurafolio/projection/. Which way? Choosing (a) or (c) also gives Gate A on the revised wording.", with option (a) shown as Gate A on the revised read-rule bullet, and answered "(a) Add entry only (Recommended)". Gated change: in the Requirements bullet "Read rule for the positions calculation", "this ticket does not change `src/kurafolio/projection/`" became "this ticket changes `src/kurafolio/projection/` only to add the new revision to `SUPPORTED_REVISIONS`; until the new positions ticket merges, the calculation does not read closures". `gate_approval` was "owner 2026-11-23, Gate A on the revised text as written on PR #109's branch" and `spec_approved` was sha256:5336e27bdea018fe651206adce64c240f248aae1986e8a0c24a2c737eb813a90; they are now "owner 2026-12-03, Gate A on the revised read-rule bullet as written on PR #142's branch" and sha256:13ddca69d124bbb5abb675b7b69c11346338d3bd5dfb6399a2b4031269d988e3, which `tickets.py spec` reports as the current hash. Decisions needed item 9 resolved (a); the Build plan was already written for (a). Status stays ready; ANL-112 stays backlog without Gate A.
