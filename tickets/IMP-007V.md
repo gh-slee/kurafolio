@@ -2,7 +2,7 @@
 id: IMP-007V
 title: Add the import worker's prepare step that brings a normalized set to a preview
 priority: P0
-status: in_review
+status: done
 type: feature
 parent: IMP-007
 depends_on: [IMP-007F, IMP-007P]
@@ -17,7 +17,7 @@ branch: ticket/imp-007v-add-the-import-worker-s-prepare-step-tha
 pr: https://github.com/gh-slee/kurafolio/pull/136
 spec: docs/specs/imp-007-r7/spec.md
 spec_approved: sha256:4b99ed6139aa7ea5e31268a7f185c93b2b57e28a6c808d107422763bc827ad6b
-updated: 2026-12-02
+updated: 2026-12-03
 ---
 
 # IMP-007V: Add the import worker's prepare step that brings a normalized set to a preview
@@ -388,15 +388,15 @@ Push A2-1 by itself and copy every `Synthetic accept memory` line and the `Synth
 - [x] `worker_sql.py`: the two new `CALLS` names and contracts, the `prepare` claim kind, the request guards and `not_after`; update the two AC-IMP-007F-01 unit tests (AC-06).
 - [x] `worker.py`: `_prepare_once` and `_prepare_loop`, the log formats and the 5 s margin; unit tests for AC-02, 03, 05, 07 and 08. Commit and push.
 - [x] Real-PostgreSQL tests for AC-01 (both files in-process, then the Docker variant through the real launcher and child), 02, 03, 04, 05 and 07; raise `postgres-foundation --expect-skipped`. Commit and push.
-- [ ] Docs (AC-08); full suite, `check_language.py`, publication guards and `check_pr_image.py`; pull request with the independent QA and Architect reviews.
+- [x] Docs (AC-08); full suite, `check_language.py`, publication guards and `check_pr_image.py`; pull request with the independent QA and Architect reviews.
 - [x] Planner answers Decisions needed item 3 and review finding F1 with Build plan Amendment 1 (plan pull request; takes effect when merged).
 - [x] After the plan pull request merges, merge `origin/main` into the build branch and resolve `tickets/IMP-007V.md` as Amendment 1 says.
 - [x] Amendment 1 steps A1-1 (seed row) and A1-2 (1 GiB worker fixture and diagnostics); push and record the `postgres-ingestion` result.
 - [x] Amendment 1 step A1-3 (wait after every outcome but `'prepared'`) and its unit test; push, rerun the independent review on the new head and refresh the PR body.
 - [x] Planner answers Decisions needed item 4 with Build plan Amendment 2 (plan pull request; takes effect when merged).
-- [ ] After that plan pull request merges, merge `origin/main` into the build branch and resolve `tickets/IMP-007V.md` as Amendment 1 says.
-- [ ] Amendment 2 step A2-1 (accept memory sampler and its parse tests); push alone and record every diagnostics line.
-- [ ] Amendment 2 step A2-2: apply R1 and push alone, or stop as the rule says.
+- [x] After that plan pull request merges, merge `origin/main` into the build branch and resolve `tickets/IMP-007V.md` as Amendment 1 says.
+- [x] Amendment 2 step A2-1 (accept memory sampler and its parse tests); push alone and record every diagnostics line.
+- [x] Amendment 2 step A2-2: apply R1 and push alone, or stop as the rule says (not needed: no accept failed on 3935089).
 
 ## Decisions needed
 
@@ -413,10 +413,10 @@ Only the owner answers. The planner recommends an option.
 
 ## Handoff
 
-- State: Amendments 1 and 2 are built. `main` is merged (681573b). A1-1 (seed row), A1-2 (1 GiB worker fixture with diagnostics), A1-3 (wait after every outcome but `prepared`) and A2-1 (accept memory sampler with parse tests) are pushed; head 3935089. CI on 3935089 (run 47027781795): `postgres-ingestion` (job 143984937248) passed, all 30 `WorkerPostgresTests` ran with 0 skipped, including every AC-IMP-007V test (AC-01 Wealthsimple, Bull and the real launcher and child, AC-02, AC-03, AC-04, AC-05); `postgres-foundation`, `postgres-identity`, `postgres-sources` and `docker-foundation` passed; the remaining jobs are recorded in the PR. No `Synthetic accept memory` line and no `Synthetic PostgreSQL memory diagnostics` line was printed, because both print only on failure, and A2-2's rules R1 to R5 were therefore not needed. The earlier crash on d1d3ec2 (`oom_killed=true`, `events.oom_kill=10`, `backend_sigkill=5` at 1 GiB) did not reproduce on 3935089; whether it is intermittent is not known.
-- Next step: independent review on the final head, repairs if any, final commit with `status: done` and the outcome line, `check_pr_image.py`, PR body refresh.
+- State: Done on the branch. All Plan items are ticked; Amendments 1 and 2 are built. `postgres-ingestion` passed on 3935089 (run 47027781795, job 143984937248; 30 `WorkerPostgresTests` run, 0 skipped, every AC-IMP-007V test ok). No `Synthetic accept memory` or `Synthetic PostgreSQL memory diagnostics` line was printed (they print only on failure), so A2-2's rules R1 to R5 were not needed. The earlier out-of-memory crash on d1d3ec2 (`oom_killed=true`, `events.oom_kill=10`, `backend_sigkill=5`, 1 GiB) did not reproduce and its cause is unproven. The independent review ran twice (0b4843f, 96f4996); round 2 had one must-fix test finding (F-1), repaired in e906938 along with F-3.
+- Next step: the owner's review. Recheck the CI on the final head.
 - Verify: `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v` and `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_postgres_*.py' -v`
-- Gotchas: The sandbox cannot bind a port, so the PostgreSQL tests only run in CI. A prepare lease never renews (D6).
+- Gotchas: The build sandbox cannot bind a port, so the PostgreSQL tests only ran in CI. A prepare lease never renews (D6). `_example_member` returns the catalog digest it wrote.
 - Open questions: none.
 
 ## Log
@@ -425,9 +425,10 @@ Only the owner answers. The planner recommends an option.
 - 2026-11-21 claude-code/opus-5.5: recorded the owner's answer of 2026-11-21 in plan pull request #95. Decision 1: asked "IMP-007V (prepare step): if the ReviewBundle builder refuses a set's basis ... What now?", the owner chose "Accept for MVP (Recommended)": the worker logs a fixed code each attempt; the docs say such a set waits for cancel or expiry; a SQL ticket is filed later only if it happens in practice. Gated changes: a new Requirements bullet states that rule (the worker logs the builder's or the check's fixed error code with the function name, `request_id` and set ID, sends nothing more and ends the step; the set is reclaimed after each lapse until cancel or expiry); AC-05 adds the log and the reclaim; AC-08 adds the docs sentence. Spec hash sha256:6daff94ac59979da4c3fc2e0b2a2abbc9dacac823c566afb651e91e2e22c49fe becomes sha256:4b99ed6139aa7ea5e31268a7f185c93b2b57e28a6c808d107422763bc827ad6b; still backlog, no Gate A.
 - 2026-11-21 claude-code/opus-5.5: recorded Gate A in plan pull request #95. Asked "Gate A, tickets rewritten with your decisions. Which do you approve exactly as written?" (Q32) with this ticket listed at sha256:4b99ed6139aa7ea5e31268a7f185c93b2b57e28a6c808d107422763bc827ad6b, the owner selected "IMP-007Q,IMP-007R,IMP-007V". `gate_approval` set to "owner 2026-11-21, Gate A on the text as written on PR #95's branch (Q32)"; `spec_approved` set to sha256:4b99ed6139aa7ea5e31268a7f185c93b2b57e28a6c808d107422763bc827ad6b, which `tickets.py spec` reports as the current hash; status backlog becomes ready. Decisions needed item 2 resolved. No Build plan yet; the planner writes it in a later pull request.
 - 2026-11-29 claude-code/opus-5.5: wrote the Build plan in plan pull request #132, from `main` at `3ab27ab` after IMP-007F (#116) and IMP-007P (#108) merged. Context corrected: `read_plan_basis_v1` and the builder use eight basis resources (`decisions` and `context` besides the six named before); the frozen r7 bundle still lists six and stays unchanged. Goal, Requirements and Acceptance criteria are unchanged; the spec hash still matches `spec_approved`. No new owner decision.
-- 2026-12-02 claude-code/opus-5.5: answered Decisions needed item 3 and review finding F1 in plan pull request #137 with Build plan Amendment 1, from `main` at `3e0c571`. `import_conflict` comes from the AC-01 seed (`_example_member` leaves the example installation ID out of the `accepted_inputs_installation_fk` fixture target); the server crash matches memory pressure in the 512 MiB worker fixture. The amendment adds the seed row, the 1 GiB worker fixture with the failure-only diagnostics from #126, and a 1 to 2 s wait after every prepare outcome except `prepared`. Goal, Requirements and Acceptance criteria are unchanged and the spec hash still matches `spec_approved`; no Gate A is needed. The claim, status and Handoff stay with the builder on PR #136.
-- 2026-12-03 claude-code/opus-5.5: answered Decisions needed item 4 in plan pull request #138 with Build plan Amendment 2, from `main` at `1e338c1`. The crash at 1 GiB on d1d3ec2 (run 47009023127) does not tell fixture pressure from accept memory, so the amendment adds a failure-only sampler around the accept call and a rule: a pre-approved `max_wal_size=64MB` fixture fix if WAL fills the tmpfs, otherwise stop for the planner (a SQL ticket if one backend holds the memory). The limit stays at 1 GiB. Goal, Requirements and Acceptance criteria are unchanged and the spec hash still matches `spec_approved`; no Gate A is needed. The claim, status and Handoff stay with the builder on PR #136.
 - 2026-12-01 claude-code/sonnet-5.5: claimed IMP-007V with `--worktree-path` (the sandbox cannot create worktrees); status ready becomes in_progress. No owner model override.
+- 2026-12-02 claude-code/opus-5.5: answered Decisions needed item 3 and review finding F1 in plan pull request #137 with Build plan Amendment 1, from `main` at `3e0c571`. `import_conflict` comes from the AC-01 seed (`_example_member` leaves the example installation ID out of the `accepted_inputs_installation_fk` fixture target); the server crash matches memory pressure in the 512 MiB worker fixture. The amendment adds the seed row, the 1 GiB worker fixture with the failure-only diagnostics from #126, and a 1 to 2 s wait after every prepare outcome except `prepared`. Goal, Requirements and Acceptance criteria are unchanged and the spec hash still matches `spec_approved`; no Gate A is needed. The claim, status and Handoff stay with the builder on PR #136.
 - 2026-12-02 claude-code/sonnet-5.5: set blocked. CI `postgres-ingestion` on 0b4843f and c26a838 shows the example sets reach READY but `accept_preview_v1` returns `import_conflict` (Bull) or crashes the PostgreSQL server (Wealthsimple real launcher on 0b4843f, Bull on c26a838); no server log is available. Question recorded under Decisions needed item 3.
+- 2026-12-03 claude-code/opus-5.5: answered Decisions needed item 4 in plan pull request #138 with Build plan Amendment 2, from `main` at `1e338c1`. The crash at 1 GiB on d1d3ec2 (run 47009023127) does not tell fixture pressure from accept memory, so the amendment adds a failure-only sampler around the accept call and a rule: a pre-approved `max_wal_size=64MB` fixture fix if WAL fills the tmpfs, otherwise stop for the planner (a SQL ticket if one backend holds the memory). The limit stays at 1 GiB. Goal, Requirements and Acceptance criteria are unchanged and the spec hash still matches `spec_approved`; no Gate A is needed. The claim, status and Handoff stay with the builder on PR #136.
 - 2026-12-03 claude-code/sonnet-5.5: set blocked again by Amendment 1's stop-and-ask rule. After A1-1 and A1-2 (head d1d3ec2) `postgres-ingestion` still crashes the PostgreSQL server in the example accept: `oom_killed=true memory.max=1073741824 memory.peak=1073741824 events.oom_kill=10 backend_sigkill=5`. Limit not raised, no SQL touched.
 - 2026-12-03 claude-code/sonnet-5.5: resumed after Amendment 2 (plan pull request #138). Merged `main`, built A2-1 and pushed it alone; `postgres-ingestion` passed on 3935089 with no failure line, so the A2-2 rules did not apply. Status in_review for the repeat independent review.
+- 2026-12-03 claude-code/sonnet-5.5: IMP-007V done on PR #136. Implemented by claude-code/sonnet-5.5, reviewed by claude-code/opus-5.5 (two independent review rounds), 2 review repair rounds (round 1: log scoping, loop wait and housekeeping; round 2: the loop test order and F-3). The Build plan failed to say: the example-set accept seed row and the worker container memory (Amendments 1 and 2), and the wait after a refused claim (F1, Amendment 1).
