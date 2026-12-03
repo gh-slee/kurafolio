@@ -9,10 +9,13 @@ from dataclasses import replace
 from datetime import datetime
 import errno
 import hashlib
+import importlib.util
 import io
 import json
 import os
 from pathlib import Path
+import socket
+import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -53,6 +56,8 @@ ENGINE = {'version': '29.6.1', 'os': 'linux', 'architecture': 'arm64'}
 REPOSITORY = 'synthetic/readiness'
 STAMP = '2026-11-29T12:00:00+00:00'
 CANARY = 'kurafolio-canary-7f3a'
+DESKTOP_INTERFACES = ('lo', 'tunl0', 'gre0', 'gretap0', 'erspan0', 'ip_vti0', 'ip6_vti0',
+                      'sit0', 'ip6tnl0', 'ip6gre0')
 FACTS = {
     'uid': 10001, 'gid': 10001, 'euid': 10001, 'egid': 10001, 'groups': [10001],
     'environment': {'PATH': '/usr/local/bin:/usr/bin:/bin', 'LANG': 'C.UTF-8',
@@ -63,7 +68,12 @@ FACTS = {
     'cap_eff': 0, 'cap_prm': 0, 'cap_bnd': 0, 'no_new_privs': 1, 'root_options': 'ro,relatime',
     'tmp_mount': {'fstype': 'tmpfs', 'options': 'rw,nosuid,nodev,noexec',
                   'super_options': 'rw,size=32768k,uid=10001,gid=10001'},
-    'shm_mounted': False, 'interfaces': ['lo'], 'ipv4_routes': 0, 'ipv6_non_lo_routes': 0,
+    'shm_mounted': False, 'interfaces': list(DESKTOP_INTERFACES),
+    'sysfs_interfaces': sorted(DESKTOP_INTERFACES),
+    'interface_state': {'lo': {'flags': 73, 'ipv4': 1, 'ipv6': 1}, **{
+        name: {'flags': 128, 'ipv4': 0, 'ipv6': 0} for name in DESKTOP_INTERFACES[1:]
+    }},
+    'ipv4_routes': 0, 'ipv6_non_lo_routes': 0,
     'udp_unreachable': True, 'write_errnos': [errno.EROFS] * 3, 'tmp_writable': True,
     'tmp_exec_denied': True, 'tmp_fill_bytes': 33554432, 'tmp_fill_enospc': True,
     'fd_count': 61, 'fd_emfile': True, 'fork_count': 15, 'fork_eagain': True,
@@ -292,6 +302,103 @@ class ReadinessTests(ConfigFixture, unittest.TestCase):
             with self.subTest(name=name, op=op, observation=observation):
                 result = readiness.classify(FACTS, {**good, op: observation})
                 self.assertEqual({name}, {key for key, passed in result.items() if not passed})
+
+    def test_ac_imp_108_02_network_interface_rule(self):
+        runs = {op: readiness.Observed(run, 10, True) for op, run in passing_runs().items()}
+        self.assertEqual(DESKTOP_INTERFACES[1:], readiness.FALLBACK_TUNNELS)
+        self.assertTrue(all(readiness.classify(FACTS, runs).values()))
+        only_lo = {**FACTS, 'interfaces': ['lo'], 'sysfs_interfaces': ['lo'],
+                   'interface_state': {'lo': FACTS['interface_state']['lo']}}
+        self.assertTrue(all(readiness.classify(only_lo, runs).values()))
+
+        def with_state(name, **change):
+            altered = deepcopy(FACTS)
+            altered['interface_state'][name].update(change)
+            return altered
+
+        unknown = deepcopy(FACTS)
+        unknown['interfaces'].append('eth0')
+        unknown['sysfs_interfaces'] = sorted(unknown['interfaces'])
+        unknown['interface_state']['eth0'] = {'flags': 4099, 'ipv4': 1, 'ipv6': 1}
+        missing_lo = deepcopy(FACTS)
+        missing_lo['interfaces'].remove('lo')
+        missing_lo['sysfs_interfaces'].remove('lo')
+        del missing_lo['interface_state']['lo']
+        no_ipv6 = deepcopy(FACTS)
+        for value in no_ipv6['interface_state'].values():
+            value['ipv6'] = None
+        no_erspan = deepcopy(FACTS)
+        del no_erspan['interface_state']['erspan0']
+        bad_cases = {
+            'unknown interface': unknown,
+            'up': with_state('gre0', flags=129),
+            'IPv4': with_state('tunl0', ipv4=1),
+            'IPv6': with_state('sit0', ipv6=1),
+            'unreadable flags': with_state('ip6tnl0', flags=None),
+            'unreadable IPv4': with_state('ip_vti0', ipv4=None),
+            'unreadable IPv6': no_ipv6,
+            'boolean flags': with_state('gre0', flags=True),
+            'boolean IPv4': with_state('gre0', ipv4=False),
+            'negative flags': with_state('gre0', flags=-1),
+            'invalid flag width': with_state('gre0', flags=0x100000000),
+            'negative IPv6': with_state('gre0', ipv6=-1),
+            'missing lo': missing_lo,
+            'duplicate interface': {**FACTS, 'interfaces': [*DESKTOP_INTERFACES, 'gre0']},
+            'missing sysfs device': {**FACTS, 'sysfs_interfaces': sorted(
+                name for name in DESKTOP_INTERFACES if name != 'sit0')},
+            'unreadable sysfs': {**FACTS, 'sysfs_interfaces': None},
+            'missing state key': no_erspan,
+            'extra state key': {**FACTS, 'interface_state': {
+                **FACTS['interface_state'], 'eth0': {'flags': 0, 'ipv4': 0, 'ipv6': 0}}},
+            'extra evidence': with_state('gre0', mac='synthetic'),
+            'unreadable interface state': {**FACTS, 'interface_state': None},
+        }
+        for label, facts in bad_cases.items():
+            with self.subTest(label=label):
+                self.assertEqual({'network'}, {name for name, passed in
+                                              readiness.classify(facts, runs).items() if not passed})
+
+    def test_ac_imp_108_02_bounded_interface_state_parsers(self):
+        source = Path(readiness.__file__).with_name('readiness_probe.py')
+        spec = importlib.util.spec_from_file_location('readiness_probe', source)
+        probe = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(probe)
+        indexes = {1: 'lo', 2: 'gre0'}
+
+        def header(length, kind, sequence=1, flags=0):
+            return struct.pack('=IHHII', length, kind, flags, sequence, 0)
+
+        def message(family=socket.AF_INET, index=2, sequence=1):
+            return header(24, 20, sequence) + struct.pack('=BBBBI', family, 0, 0, 0, index)
+
+        done = header(16, 3)
+        self.assertEqual({'lo': 0, 'gre0': 1}, probe._parse_addr_dump([message() + done], indexes))
+        self.assertEqual({'lo': 0, 'gre0': 1}, probe._parse_addr_dump(iter([message(), done]), indexes))
+        self.assertEqual({'lo': 0, 'gre0': 2},
+                         probe._parse_addr_dump([message() + message() + done], indexes))
+        for bad in ([header(16, 2)], [header(16, 99)], [header(8, 20)], [header(128, 20)],
+                    [message(sequence=2), done], [message(family=socket.AF_INET6), done],
+                    [message(index=9), done], [message()], [header(16, 3, flags=0x10)],
+                    [header(20, 3) + struct.pack('=i', -errno.EINTR)]):
+            with self.subTest(buffers=bad):
+                self.assertIsNone(probe._parse_addr_dump(bad, indexes))
+
+        valid = b'00000000000000000000000000000001 01 80 10 80 lo\n'
+        names = ['lo', 'sit0']
+        self.assertEqual({'lo': 1, 'sit0': 0}, probe._parse_if_inet6(valid, names))
+        self.assertEqual({'lo': 0, 'sit0': 0}, probe._parse_if_inet6(b'', names))
+        for invalid in (valid.replace(b' 80 lo', b' lo'), valid[1:],
+                        valid.replace(b' lo', b' eth0'), b'\xff', b'x' * 65537, None):
+            with self.subTest(invalid=None if invalid is None else invalid[:80]):
+                self.assertIsNone(probe._parse_if_inet6(invalid, names))
+
+        with TemporaryDirectory() as raw:
+            root = Path(raw)
+            (root / 'lo').mkdir()
+            (root / 'gre0').symlink_to(root / 'lo', target_is_directory=True)
+            (root / 'bonding_masters').write_bytes(b'')
+            self.assertEqual(['gre0', 'lo'], probe._sysfs_interfaces(root))
+            self.assertIsNone(probe._sysfs_interfaces(root / 'missing'))
 
     def test_ac_imp_108_02_failure_on_one_image_marks_receipt_failed(self):
         self._configure(('b' * 64, 'c' * 64))

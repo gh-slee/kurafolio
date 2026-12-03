@@ -6,9 +6,11 @@ import json
 from multiprocessing.shared_memory import SharedMemory
 import os
 from pathlib import Path
+import re
 import resource
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -17,6 +19,7 @@ _FORK_BUDGET = 2
 FORK_CEILING = 16
 FD_CEILING = 64
 MEMORY_CEILING_BLOCKS = 48
+NETLINK_RECV_CEILING = 64
 _MIB = 1024 * 1024
 _CGROUP = Path('/sys/fs/cgroup')
 _SOCKETS = ('/var/run/docker.sock', '/run/docker.sock', '/run/postgresql/.s.PGSQL.5432')
@@ -223,12 +226,121 @@ def _cpu_quota(affinity):
     return count, int(cpu_seconds / burn_seconds * 1000), delta
 
 
+def _sysfs_interfaces(root='/sys/class/net'):
+    try:
+        return sorted(name for name in os.listdir(root)
+                      if os.path.isdir(os.path.join(root, name)))
+    except OSError:
+        return None
+
+
+def _bounded_read(path, limit):
+    try:
+        with open(path, 'rb') as stream:
+            data = stream.read(limit + 1)
+    except OSError:
+        return None
+    return data if len(data) <= limit else None
+
+
+def _interface_flags(name):
+    raw = _bounded_read(Path('/sys/class/net') / name / 'flags', 32)
+    if raw is None:
+        return None
+    raw = raw.removesuffix(b'\n')
+    return int(raw, 16) if re.fullmatch(rb'0x[0-9a-f]{1,8}', raw) else None
+
+
+def _parse_addr_dump(buffers, index_to_name):
+    counts = dict.fromkeys(index_to_name.values(), 0)
+    header = struct.Struct('=IHHII')
+    address = struct.Struct('=BBBBI')
+    for buffer in buffers:
+        if not buffer:
+            return None
+        offset = 0
+        while offset < len(buffer):
+            if len(buffer) - offset < header.size:
+                return None
+            length, kind, flags, seq, _ = header.unpack_from(buffer, offset)
+            if (length < header.size or length > len(buffer) - offset or seq != 1
+                    or flags & 0x10):  # NLM_F_DUMP_INTR leaves the address inventory incomplete.
+                return None
+            if kind == 3:  # NLMSG_DONE
+                if length != header.size and (length < header.size + 4
+                                               or struct.unpack_from('=i', buffer,
+                                                                     offset + header.size)[0]):
+                    return None
+                return counts
+            if kind != 20 or length < header.size + address.size:  # RTM_NEWADDR
+                return None
+            family, _, _, _, index = address.unpack_from(buffer, offset + header.size)
+            if family != socket.AF_INET or index not in index_to_name:
+                return None
+            counts[index_to_name[index]] += 1
+            offset += (length + 3) & ~3
+            if offset > len(buffer):
+                return None
+    return None
+
+
+def _ipv4_addresses(index_to_name):
+    request = (struct.pack('=IHHII', 24, 22, 0x301, 1, 0)
+               + struct.pack('=BBBBI', socket.AF_INET, 0, 0, 0, 0))
+    try:
+        with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE) as connection:
+            connection.settimeout(1.0)
+            connection.bind((0, 0))
+            connection.send(request)
+            return _parse_addr_dump((connection.recv(65536) for _ in range(NETLINK_RECV_CEILING)),
+                                    index_to_name)
+    except OSError:
+        return None
+
+
+def _parse_if_inet6(data, names):
+    if data is None or len(data) > 65536:
+        return None
+    try:
+        lines = data.decode('ascii').splitlines()
+    except UnicodeDecodeError:
+        return None
+    counts = dict.fromkeys(names, 0)
+    for line in lines:
+        fields = line.split()
+        if (len(fields) != 6 or not re.fullmatch(r'[0-9a-f]{32}', fields[0])
+                or not re.fullmatch(r'[0-9a-f]+', fields[1]) or fields[5] not in counts):
+            return None
+        counts[fields[5]] += 1
+    return counts
+
+
+def _interface_state(index_to_name):
+    ipv4 = _ipv4_addresses(index_to_name) or {}
+    ipv6 = _parse_if_inet6(_bounded_read('/proc/net/if_inet6', 65536),
+                           index_to_name.values()) or {}
+    states = {}
+    for name in index_to_name.values():
+        valid = re.fullmatch(r'[A-Za-z0-9_.-]{1,15}', name) and name not in ('.', '..')
+        states[name] = (
+            {'flags': _interface_flags(name), 'ipv4': ipv4.get(name), 'ipv6': ipv6.get(name)}
+            if valid else dict.fromkeys(('flags', 'ipv4', 'ipv6'))
+        )
+    return states
+
+
 def _inspect():
     status = _fields(_read('/proc/self/status'), ':')
     mounts = _mounts()
     ipv4 = _read('/proc/net/route')
     ipv6 = _read('/proc/net/ipv6_route')
-    interfaces = [name for _, name in socket.if_nameindex()]
+    try:
+        indexed = socket.if_nameindex()
+    except OSError:
+        indexed = None
+    interfaces = [name for _, name in indexed] if indexed is not None else None
+    sysfs_interfaces = _sysfs_interfaces()
+    interface_state = _interface_state(dict(indexed)) if indexed is not None else None
     limits = {name: list(resource.getrlimit(limit)) for name, limit in (
         ('rlimit_cpu', resource.RLIMIT_CPU), ('rlimit_nofile', resource.RLIMIT_NOFILE),
         ('rlimit_core', resource.RLIMIT_CORE),
@@ -260,7 +372,8 @@ def _inspect():
         'root_options': (mounts or {}).get('/', {}).get('options'),
         'tmp_mount': (mounts or {}).get('/tmp'),
         'shm_mounted': '/dev/shm' in mounts if mounts is not None else None,
-        'interfaces': interfaces,
+        'interfaces': interfaces, 'sysfs_interfaces': sysfs_interfaces,
+        'interface_state': interface_state,
         'ipv4_routes': len(ipv4.splitlines()[1:]) if ipv4 is not None else None,
         'ipv6_non_lo_routes': (sum(line.split()[-1] != 'lo' for line in ipv6.splitlines() if line)
                               if ipv6 is not None else None),

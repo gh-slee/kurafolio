@@ -25,10 +25,14 @@ assert ENTRY[-1].endswith('/runner_child.py')
 PROBE_ENTRY = ENTRY[:-1] + (PROBE_SCRIPT,)
 OPERATIONS = ('inspect', 'memory', 'cpu_time', 'stdout', 'stderr', 'sleep', 'descendant')
 _INSPECT_LIMIT = 16384
+FALLBACK_TUNNELS = ('tunl0', 'gre0', 'gretap0', 'erspan0', 'ip_vti0', 'ip6_vti0',
+                    'sit0', 'ip6tnl0', 'ip6gre0')
+IFF_UP = 0x1
 _FACTS = {
     'uid', 'gid', 'euid', 'egid', 'groups', 'environment', 'rlimit_cpu', 'rlimit_nofile',
     'rlimit_core', 'cap_eff', 'cap_prm', 'cap_bnd', 'no_new_privs', 'root_options',
-    'tmp_mount', 'shm_mounted', 'interfaces', 'ipv4_routes', 'ipv6_non_lo_routes',
+    'tmp_mount', 'shm_mounted', 'interfaces', 'sysfs_interfaces', 'interface_state',
+    'ipv4_routes', 'ipv6_non_lo_routes',
     'udp_unreachable', 'write_errnos', 'tmp_writable', 'tmp_exec_denied', 'tmp_fill_bytes',
     'tmp_fill_enospc', 'fd_count', 'fd_emfile', 'fork_count', 'fork_eagain', 'shm_create_failed',
     'memory_max', 'swap_max', 'pids_max', 'cpu_max', 'burners', 'cpu_ratio_milli',
@@ -134,6 +138,28 @@ def probe_image(engine, reference, digest, labels) -> Probed:
     return Probed(classify(_facts(observations['inspect'].run), observations), False, False)
 
 
+def _isolated_interfaces(interfaces, sysfs_interfaces, state):
+    if (type(interfaces) is not list
+            or any(type(name) is not str for name in interfaces)
+            or len(set(interfaces)) != len(interfaces) or 'lo' not in interfaces):
+        return False
+    if type(sysfs_interfaces) is not list or sorted(interfaces) != sysfs_interfaces:
+        return False
+    if type(state) is not dict or state.keys() != set(interfaces):
+        return False
+
+    for name, item in state.items():
+        if type(item) is not dict or item.keys() != {'flags', 'ipv4', 'ipv6'}:
+            return False
+        flags, ipv4, ipv6 = item['flags'], item['ipv4'], item['ipv6']
+        if (type(flags) is not int or not 0 <= flags <= 0xffffffff
+                or type(ipv4) is not int or ipv4 < 0 or type(ipv6) is not int or ipv6 < 0):
+            return False
+        if name != 'lo' and (name not in FALLBACK_TUNNELS or flags & IFF_UP or ipv4 or ipv6):
+            return False
+    return True
+
+
 def classify(facts: dict | None, runs: dict[str, Observed]) -> dict[str, bool]:
     def outcome(name, expected):
         observed = runs.get(name)
@@ -159,8 +185,10 @@ def classify(facts: dict | None, runs: dict[str, Observed]) -> dict[str, bool]:
     tmp = value('tmp_mount')
     sockets = value('sockets_present')
     return {
-        'network': (value('interfaces') == ['lo'] and equals('ipv4_routes', 0)
-                    and equals('ipv6_non_lo_routes', 0) and value('udp_unreachable') is True),
+        'network': (_isolated_interfaces(value('interfaces'), value('sysfs_interfaces'),
+                                         value('interface_state'))
+                    and equals('ipv4_routes', 0) and equals('ipv6_non_lo_routes', 0)
+                    and value('udp_unreachable') is True),
         'read_only_root': ('ro' in mount_options('root_options')
                            and value('write_errnos') == [errno.EROFS] * 3
                            and value('tmp_writable') is True),

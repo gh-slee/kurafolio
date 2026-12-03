@@ -94,7 +94,7 @@ and remove the leftover probe containers by exact ID.
 
 | Control | How readiness verifies it | Docker Desktop, Apple Silicon | Native Linux CI |
 | --- | --- | --- | --- |
-| `network` | Checks loopback-only interfaces and routes, and tests a UDP route without sending a packet. | not tested | not tested |
+| `network` | Checks interface state, route tables and a UDP route without sending a packet. | not tested | not tested |
 | `read_only_root` | Checks the read-only mount and denied writes to three fixed root paths, plus a successful write to scratch space. | not tested | not tested |
 | `user` | Checks real and effective user and group IDs, and supplementary groups. | not tested | not tested |
 | `capabilities` | Checks zero effective, permitted and bounding capability sets. | not tested | not tested |
@@ -112,6 +112,15 @@ and remove the leftover probe containers by exact ID.
 | `output_limits` | Requires the launcher to stop oversized stdout and stderr in separate runs. | not tested | not tested |
 | `wall_clock` | Requires the launcher to stop a sleeping process within the allowed elapsed time. | not tested | not tested |
 | `descendants` | Requires a wall-clock stop and confirms removal of the container with a sleeping descendant. | not tested | not tested |
+
+The network check requires `lo`. Linux can also create fallback tunnel devices
+in a network namespace before any tunnel is configured. The probe allows only
+these nine additional names: `tunl0`, `gre0`, `gretap0`, `erspan0`, `ip_vti0`,
+`ip6_vti0`, `sit0`, `ip6tnl0` and `ip6gre0`. Every additional device must be
+administratively down and have no IPv4 or IPv6 address. The probe checks
+`/sys/class/net/<name>/flags`, a `NETLINK_ROUTE` address dump and
+`/proc/net/if_inet6`. An unknown device or unreadable interface state fails
+readiness, as does a usable non-loopback route.
 
 A one-CPU engine fails the CPU quota check because the probe cannot establish
 that the quota made a difference. A cgroup v1 host fails the cgroup-based
