@@ -697,7 +697,7 @@ def _weaken(args, control):
         modified[modified.index(old)] = new
     elif control == 'tmpfs':
         at = modified.index('--tmpfs') + 1
-        modified[at] = modified[at].replace('noexec,', '')
+        modified[at] = modified[at].replace('noexec,', 'exec,')
     elif control == 'environment':
         at = modified.index('/usr/bin/env')
         assert modified[at + 2] == '-i'
