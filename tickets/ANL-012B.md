@@ -6,7 +6,7 @@ status: ready
 type: feature
 parent: ANL-012
 depends_on: [ANL-012A, APP-011A]
-resources: [frontend-analysis, frontend-i18n]
+resources: [frontend-analysis, frontend-i18n, frontend-shell]
 risk: medium
 size: M
 agent_tier: standard
@@ -17,7 +17,7 @@ branch:
 pr:
 spec:
 spec_approved: sha256:2137e3a3e730ec66d9d0d535270c97df145f96206587aa559cfe02dcf56c53b4
-updated: 2026-11-18
+updated: 2026-12-03
 ---
 
 # ANL-012B: Build the V2 Stock/Bond page and the shared analysis toolbar
@@ -123,7 +123,7 @@ A V2 user who imported a holdings file wants to see their securities at current 
 ## Build plan
 
 - Based on: `main` at `6d2b794`. ANL-012A, APP-011A and APP-011E are merged; MKT-009B, RPT-013B and APP-011H are not.
-- Status: this plan is written for the recommended option of each item under Decisions needed. Do not claim the ticket until the owner has answered items 1 to 4 and the answers are on `main`. If the owner picks another option, the plan returns to the planner.
+- Status: on 2026-12-03 the owner chose the recommended option (a) of each of Decisions needed items 1 to 4, so this plan implements those options as decided rules. `frontend-shell` is in `resources`, with the owner's confirmation in the Log. The ticket can be claimed once this plan is on `main`.
 - Shape: one new page at `/app/investments` and one shared toolbar, built only from the merged `/api/v2/analysis/securities` and `/api/v2/me/preferences` routes. Pure modules hold every derivation, so the unit suite can test them without a DOM. No backend, contract or generated type changes.
 - Build order: Part A (pure modules and their unit tests), Part B (toolbar and page states), Part C (figures and tables), Part D (allocation and history), Part E (browser specs, captures and docs). One pull request.
 
@@ -421,7 +421,7 @@ useQuery({
 
 ## Plan
 
-- [ ] Owner answers Decisions needed items 1 to 4; the answers merge with this plan.
+- [x] Owner answers Decisions needed items 1 to 4 (2026-12-03, option (a) of each).
 - [ ] Part A: format, preference, toolbar and page models with unit tests.
 - [ ] Part B: toolbar, data hooks and page states; mount the route in the shell.
 - [ ] Part C: headline, key figures, holdings and cash tables.
@@ -435,18 +435,22 @@ useQuery({
    - (b) Add MKT-009B to `depends_on` and wait. This page then ships after a frontier ticket with a migration and a new process.
    - (c) Hide Refresh until MKT-009B. AC-05 cannot be met.
    - Recommendation: (a). It never imports data, shows only contract fields and keeps the V2 order. The owner confirms that (a) meets the Refresh line for now.
+   - Resolved 2026-12-03: (a). The owner answered "ANL-012B Refresh: the market refresh route (MKT-009B) isn't built yet. What should the toolbar's Refresh button do for now?" with "Refetch analysis (Recommended)" (relayed by the coordinating session).
 2. **Value history and AC-07 without a series.** On 2026-11-22 the owner chose ANL-012A item 2 (a), which adds no series until MKT-009D. The "chart plots import dates" line therefore waits.
    - (a) The section shows its empty state with no range buttons. AC-07 is verified by unit cases on the axis rule (`historyAxis`) and the `ValueHistory` chart with `categoryAxis`, which the page uses once MKT-009D supplies points. The page-level check of AC-07 moves to MKT-009D.
    - (b) Return a series contract to ANL-012A first. That reopens a merged frontier contract.
    - Recommendation: (a). The owner confirms this reading of AC-07 and of "value history from actual observations".
+   - Resolved 2026-12-03: (a). The owner answered "ANL-012B acceptance check AC-07 (value history axis labels): there's no value history data yet (MKT-009D). How should it be handled?" with "Empty state now (Recommended)" (relayed by the coordinating session).
 3. **The `frontend-shell` resource.** Mounting the page edits `frontend/src/v2/shell.tsx`. APP-011H holds `frontend-shell` and plans to edit the same file. This ticket lists only `frontend-analysis` and `frontend-i18n`.
    - (a) Add `frontend-shell` to `resources`, so `claim` serializes this ticket with APP-011H.
    - (b) Leave `resources` unchanged and accept a possible merge conflict.
    - Recommendation: (a). Changing `resources` of an approved ticket needs the owner's confirmation in the Log.
+   - Resolved 2026-12-03: (a). The owner answered "ANL-012B edits shell.tsx, which APP-011H also edits. Add the `frontend-shell` resource to ANL-012B so two builders can't change that file at the same time?" with "Add frontend-shell (Recommended)" (relayed by the coordinating session).
 4. **AC-06 before APP-011H.** "Given no securities source is enabled" needs the catalog's `asset_classes`, which APP-011H adds.
    - (a) Until APP-011H, offer "Enable a source" when the response has no page rows and no observations. APP-011H then adds the source check, so an enabled source with no import leads to Import instead.
    - (b) Wait for APP-011H.
    - Recommendation: (a). The AC-06 test mocks "no source and no data", which both rules answer the same way.
+   - Resolved 2026-12-03: (a). The owner answered "ANL-012B acceptance check AC-06 ("Enable a source"): the information about which sources are enabled comes from APP-011H, which isn't built yet. What should the page do for now?" with "No-data rule now (Recommended)" (relayed by the coordinating session).
 
 ### Choices for the owner (planner judgement; no answer needed unless you disagree)
 
@@ -474,3 +478,4 @@ useQuery({
 - 2026-11-18 claude-code/opus-5.5: ENG-113 migrated this ticket to the spec format without changing any wording: moved the "Nearest shipped page" bullet of Current behaviour, "Expected behaviour", "Scope", "Implementation notes" and "Visual direction" from Context into Requirements and numbered the acceptance criteria AC-ANL-012B-01 to 09. Spec hash sha256:2137e3a3e730ec66d9d0d535270c97df145f96206587aa559cfe02dcf56c53b4, awaiting the owner's confirmation.
 - 2026-11-18 claude-code/opus-5.5: the owner confirmed the migrated text of this ticket in conversation with "Confirm all 29", the batch listed in ENG-113 decision 3; `spec_approved` records sha256:2137e3a3e730ec66d9d0d535270c97df145f96206587aa559cfe02dcf56c53b4.
 - 2026-12-03 claude-code/opus-5.5: wrote the Build plan from `main` at `6d2b794` in plan pull request #141 (https://github.com/gh-slee/kurafolio/pull/141). It adds Context findings, replaces the Plan steps and opens Decisions needed items 1 to 4 (Refresh before MKT-009B, AC-07 without a value series, the `frontend-shell` resource, AC-06 before APP-011H). Gated sections and front matter are unchanged; the spec hash still matches. A build waits for the owner's answers.
+- 2026-12-03 claude-code/opus-5.5: recorded the owner's answers to Decisions needed items 1 to 4, given on 2026-12-03 in the coordinating conversation and relayed by it: "Refetch analysis (Recommended)", "Empty state now (Recommended)", "Add frontend-shell (Recommended)" and "No-data rule now (Recommended)". Option (a) of each is now a decided rule. With the owner's answer "Add frontend-shell (Recommended)" to "Add the `frontend-shell` resource to ANL-012B so two builders can't change that file at the same time?", `resources` now includes `frontend-shell`. Gated sections are unchanged; the spec hash still matches.
