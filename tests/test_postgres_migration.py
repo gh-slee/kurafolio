@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -29,6 +30,52 @@ BIND_KEYS = frozenset({'version', 'job_id', 'set_id', 'member_id', 'fence', 'raw
                        'context_sha256', 'context_bytes', 'realm_digest', 'expires_at', 'raw_deadline'})
 RESERVE_KEYS = frozenset({'action', 'set_id', 'member_id', 'lease_id', 'fence', 'raw_deadline',
                           'offer_expires_at'})
+
+
+# IMP-008: the edits to cleanup_set_v1 and _transition_v1, as
+# (current rendered text, text it replaced). Reverting them gives the
+# pre-IMP-008 bodies, so the IMP-007R pins below keep their digests. A later
+# ticket that changes these functions adds its own pairs or retires the
+# IMP-007R comparison; its plan decides which.
+IMP_008_CLEANUP = (
+    (" -- Owner decision: a never-bound attempt or a native pre-launch refusal without\n"
+     " -- a matching proof waits for the raw deadline. Otherwise every proof must show\n"
+     " -- no live child. Pending or failed proofs keep the slot held for a later cleanup.\n",
+     " -- Owner decision: a slot returns only for an attempt that was never bound (once\n"
+     " -- its raw deadline has passed), or whose proofs all show no live child. Pending or\n"
+     " -- failed proofs are recorded and the slot stays held for a later cleanup.\n"),
+    (",\n   " + schema._NATIVE_REFUSAL_SQL('l', 'm') + " AS native_refusal", ''),
+    ("  IF attempt.native_refusal AND proofs IS NULL THEN\n"
+     "   IF n<attempt.created_at+interval '120 seconds' THEN waiting:=waiting+1; CONTINUE; END IF;\n"
+     "   UPDATE wl_ingestion.leases SET raw_slot='released' WHERE tenant_id=tenant AND portfolio_id=portfolio AND\n"
+     "    id=attempt.id AND raw_slot='held';\n"
+     "   GET DIAGNOSTICS changed=ROW_COUNT;\n"
+     "   released:=released+changed;\n"
+     "   CONTINUE;\n"
+     "  END IF;\n", ''),
+)
+IMP_008_TRANSITION = (
+    ("  -- A raw slot returns once. An unbound attempt or a native pre-launch refusal\n"
+     "  -- waits until the 120-second raw deadline; otherwise all proofs for this fence\n"
+     "  -- must show no live child. A recorded proof can be replaced while held, never dropped.\n",
+     "  -- A raw slot is released once, only by a fenced attempt that was never bound\n"
+     "  -- (and whose fixed 120-second raw deadline from reserve has passed, so the API\n"
+     "  -- holds no raw buffer) or whose recorded proofs for this fence all show no\n"
+     "  -- live child. A\n"
+     "  -- recorded proof may be replaced while the slot is held but is never dropped.\n"),
+    ("\n     (" + schema._NATIVE_REFUSAL_SQL('OLD', 'member')
+     + " AND NEW.state='finished' AND NEW.cleanup_proof_bytes IS NULL AND\n"
+     "      n>=OLD.created_at+interval '120 seconds') OR", ''),
+)
+
+
+def pre_imp_008(ddl, pairs):
+    """Revert IMP-008's edits once each; the IMP-007R pins check the result."""
+    for current, previous in pairs:
+        if ddl.count(current) != 1:
+            raise AssertionError('IMP-008 edit is not unique')
+        ddl = ddl.replace(current, previous, 1)
+    return ddl
 
 
 def pre_sweep_bodies():
@@ -313,14 +360,19 @@ class IngestionStorageDDLTests(unittest.TestCase):
             self.assertLess(ddl.index(expression), ddl.index(end))
 
     def test_sweep_changes_only_claim_plan_and_the_stage_guard(self):
-        """AC-IMP-007R-01, AC-IMP-007R-07, AC-IMP-007R-11: insertion-only SQL."""
+        """AC-IMP-007R-01, AC-IMP-007R-07, AC-IMP-007R-11, AC-IMP-008-03: insertion-only SQL."""
         from kurafolio.persistence.ingestion_migration import function_ddl
         claim, transition = pre_sweep_bodies()
         h = lambda value: hashlib.sha256(value.encode()).hexdigest()
         self.assertEqual('0416dccbd8ac6bd8a83eda4873d1ca9c581f9fbab5ba89a7a90cb66677bdef1d', h(claim))
-        self.assertEqual('884071b8ab5f0af3e35fc9d3b573eda1ff03a26886b0832b77ec3486b3449d13', h(transition))
-        self.assertEqual('6066ad4131933d7ccb7da183c483d0b22920b104ae82943ffa4ed1aa460e88c8',
-                         h(function_ddl().replace(schema.CLAIM_PLAN_DDL, '').replace(schema.TRANSITION_DDL, '')))
+        self.assertEqual('884071b8ab5f0af3e35fc9d3b573eda1ff03a26886b0832b77ec3486b3449d13',
+                         h(pre_imp_008(transition, IMP_008_TRANSITION)))
+        current_ddl = function_ddl()
+        self.assertEqual(1, current_ddl.count(schema.CLEANUP_SET_DDL))
+        remaining = current_ddl.replace(schema.CLAIM_PLAN_DDL, '').replace(schema.TRANSITION_DDL, '')
+        remaining = remaining.replace(
+            schema.CLEANUP_SET_DDL, pre_imp_008(schema.CLEANUP_SET_DDL, IMP_008_CLEANUP))
+        self.assertEqual('6066ad4131933d7ccb7da183c483d0b22920b104ae82943ffa4ed1aa460e88c8', h(remaining))
         self.assertEqual(('claim_member_v1', 'renew_member_v1', 'admit_stage_v1', 'prepare_preview_v1',
                           'finish_member_v1', 'cleanup_set_v1', 'claim_plan_v1', 'read_plan_basis_v1'), schema.WORKER)
         self.assertEqual(32, len(schema.inventory()['functions']))
@@ -1375,11 +1427,266 @@ class IngestionProviderPostgresTests(unittest.TestCase):
                         restore_ingestion(failed, backup, receipt, roles, resume=True)
 
 
+MEMORY_DIAGNOSTICS_PREFIX = 'Synthetic PostgreSQL memory diagnostics: '
+MEMORY_DIAGNOSTICS_LIMIT = 1024
+_BACKEND_SIGKILL = re.compile(rb'\(PID [0-9]+\) was terminated by signal 9')
+
+
+def container_memory_diagnostics(command, container):
+    inspect_keys = ('status', 'oom_killed', 'exit_code', 'host_memory', 'host_memory_swap')
+    memory_keys = ('memory.max', 'memory.peak', 'memory.current',
+                   'memory.swap.max', 'memory.swap.current')
+    event_files = (
+        ('memory.events', 'events', ('high', 'max', 'oom', 'oom_kill', 'oom_group_kill')),
+        ('memory.swap.events', 'swap_events', ('high', 'max', 'fail')),
+    )
+    event_keys = tuple(prefix + '.' + key for _, prefix, keys in event_files for key in keys)
+    fields = dict.fromkeys((*inspect_keys, *memory_keys, *event_keys, 'backend_sigkill'),
+                           'unavailable')
+
+    def read(args, timeout):
+        try:
+            result = command(args, timeout=timeout)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return result if result.returncode == 0 else None
+
+    result = read(['docker', 'inspect', '--format',
+                   '{{.State.Status}} {{.State.OOMKilled}} {{.State.ExitCode}} '
+                   '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}', container], 10)
+    tokens = result.stdout.split() if result is not None else []
+    statuses = {b'created', b'running', b'paused', b'restarting', b'removing', b'exited', b'dead'}
+    if (len(tokens) == len(inspect_keys)
+            and tokens[0] in statuses and tokens[1] in {b'true', b'false'}
+            and all(re.fullmatch(rb'-?[0-9]+', token) for token in tokens[2:])):
+        fields.update(zip(inspect_keys, (token.decode('ascii') for token in tokens)))
+
+    def read_cgroup(name):
+        result = read(['docker', 'exec', container, 'cat', '/sys/fs/cgroup/' + name], 5)
+        return result.stdout[:4096] if result is not None else b''
+
+    if fields['status'] == 'running':
+        for key in memory_keys:
+            value = read_cgroup(key).strip()
+            if re.fullmatch(rb'[0-9]+|max', value):
+                fields[key] = value.decode('ascii')
+        for filename, prefix, keys in event_files:
+            for line in read_cgroup(filename).splitlines():
+                match = re.fullmatch(rb'([a-z_]+) ([0-9]+)', line)
+                if match and (key := match[1].decode('ascii')) in keys:
+                    fields[prefix + '.' + key] = match[2].decode('ascii')
+
+    result = read(['docker', 'logs', '--tail', '1000', container], 10)
+    if result is not None:
+        fields['backend_sigkill'] = str(sum(
+            1 for stream in (result.stdout, result.stderr) for _ in _BACKEND_SIGKILL.finditer(stream)
+        ))
+    line = MEMORY_DIAGNOSTICS_PREFIX + ' '.join(f'{key}={value}' for key, value in fields.items())
+    return line[:MEMORY_DIAGNOSTICS_LIMIT]
+
+
+class IngestionFixtureDiagnosticsTests(unittest.TestCase):
+    @staticmethod
+    def _stub(responses, sql_error=None):
+        class Stub(IngestionAppendOnlyPostgresTests):
+            __unittest_skip__ = False
+            calls = []
+
+            @classmethod
+            def command(cls, args, **kwargs):
+                cls.calls.append(args)
+                if args[:3] == ['docker', 'container', 'ls']:
+                    return subprocess.CompletedProcess(args, 0, f'{cls.container} {cls.owner}\n'.encode(), b'')
+                if args[1] == 'exec' and args[-1] == '/proc/1/comm':
+                    return subprocess.CompletedProcess(args, 0, b'postgres\n', b'')
+                if args[1] in {'run', 'rm'} or (args[1] == 'exec' and args[3] == 'pg_isready'):
+                    return subprocess.CompletedProcess(args, 0, b'', b'')
+                key = args[-1].removeprefix('/sys/fs/cgroup/') if args[1] == 'exec' else args[1]
+                value = responses.get(key, subprocess.CompletedProcess(args, 1, b'', b''))
+                if isinstance(value, Exception):
+                    raise value
+                return value
+
+            @classmethod
+            def sql(cls, statement):
+                if sql_error is not None:
+                    raise sql_error
+
+        return Stub
+
+    @staticmethod
+    def _capture():
+        import contextlib
+        import io
+        stderr = io.StringIO()
+        return stderr, contextlib.redirect_stderr(stderr)
+
+    def test_fixture_starts_with_1_gib_and_reports_before_removal(self):
+        stub = self._stub({})
+        stderr, capture = self._capture()
+        with capture:
+            try:
+                stub.setUpClass()
+                self.assertFalse(stub.failure_seen)
+                stub.failure_seen = True
+            finally:
+                stub.doClassCleanups()
+
+        run = next(args for args in stub.calls if args[:2] == ['docker', 'run'])
+        for option, value in (
+            ('--memory', '1g'), ('--network', 'none'), ('--cpus', '1'), ('--pids-limit', '128'),
+            ('--tmpfs', '/var/lib/postgresql:rw,nosuid,nodev,size=512m'), ('--pull', 'never'),
+        ):
+            self.assertEqual(run[run.index(option) + 1], value)
+        self.assertNotIn('--memory-swap', run)
+        self.assertEqual(run[-1], IngestionAppendOnlyPostgresTests.IMAGE)
+        verbs = [args[1] for args in stub.calls]
+        self.assertLess(verbs.index('inspect'), verbs.index('rm'))
+        self.assertEqual(len(stderr.getvalue().splitlines()), 1)
+        self.assertTrue(stderr.getvalue().startswith(MEMORY_DIAGNOSTICS_PREFIX))
+
+    def test_passing_fixture_collects_nothing(self):
+        stub = self._stub({})
+        stderr, capture = self._capture()
+        with capture:
+            try:
+                stub.setUpClass()
+            finally:
+                stub.doClassCleanups()
+
+        for args in stub.calls:
+            self.assertNotIn(args[1], {'inspect', 'logs'})
+            self.assertFalse(args[-1].startswith('/sys/fs/cgroup/'))
+        self.assertIn(['docker', 'rm', '-f', '-v', stub.container], stub.calls)
+        self.assertEqual(stderr.getvalue(), '')
+
+    def test_setup_failure_marks_the_fixture_and_still_removes_it(self):
+        error = AssertionError('Synthetic PostgreSQL fragment statement failed')
+        stub = self._stub({}, sql_error=error)
+        stderr, capture = self._capture()
+        with capture:
+            try:
+                with self.assertRaises(AssertionError) as caught:
+                    stub.setUpClass()
+                self.assertIs(caught.exception, error)
+                self.assertTrue(stub.failure_seen)
+            finally:
+                stub.doClassCleanups()
+
+        verbs = [args[1] for args in stub.calls]
+        self.assertLess(verbs.index('inspect'), verbs.index('rm'))
+        self.assertEqual(len(stderr.getvalue().splitlines()), 1)
+        self.assertTrue(stderr.getvalue().startswith(MEMORY_DIAGNOSTICS_PREFIX))
+
+    def test_a_failed_case_marks_the_fixture_and_a_passing_case_does_not(self):
+        def test_pass(case):
+            pass
+
+        def test_fail(case):
+            case.fail('synthetic failure')
+
+        def test_subtest_fail(case):
+            with case.subTest(label='synthetic subtest'):
+                case.fail('synthetic subtest failure')
+
+        for test, failures in ((test_pass, 0), (test_fail, 1), (test_subtest_fail, 1)):
+            with self.subTest(test=test.__name__):
+                stub = self._stub({})
+                setattr(stub, test.__name__, test)
+                result = unittest.TestResult()
+                self.assertIs(stub(test.__name__).run(result), result)
+                self.assertEqual(len(result.failures), failures)
+                self.assertEqual(stub.failure_seen, bool(failures))
+
+    def test_memory_diagnostics_report_only_allowlisted_counters(self):
+        outputs = {
+            'inspect': b'running false 0 1073741824 -1',
+            'memory.max': b'1073741824',
+            'memory.peak': b'1048576000',
+            'memory.current': b'524288000',
+            'memory.swap.max': b'0',
+            'memory.swap.current': b'0',
+            'memory.events': b'low 0\nhigh 0\nmax 41\noom 12\noom_kill 12\noom_group_kill 0\nprivate_key 7',
+            'memory.swap.events': b'high 0\nmax 0\nfail 0',
+        }
+        responses = {key: subprocess.CompletedProcess([], 0, value, b'') for key, value in outputs.items()}
+        responses['logs'] = subprocess.CompletedProcess([], 0, b'',
+            b'LOG: server process (PID 41) was terminated by signal 9: Killed\n'
+            b'LOG: client backend (PID 42) was terminated by signal 9: Killed\n'
+            b"DETAIL:  Failed process was running: SELECT 'synthetic-statement-text'\n")
+        stub = self._stub(responses)
+        line = container_memory_diagnostics(stub.command, 'synthetic-container')
+        self.assertEqual(line,
+            'Synthetic PostgreSQL memory diagnostics: status=running oom_killed=false exit_code=0 '
+            'host_memory=1073741824 host_memory_swap=-1 memory.max=1073741824 memory.peak=1048576000 '
+            'memory.current=524288000 memory.swap.max=0 memory.swap.current=0 '
+            'events.high=0 events.max=41 events.oom=12 events.oom_kill=12 events.oom_group_kill=0 '
+            'swap_events.high=0 swap_events.max=0 swap_events.fail=0 backend_sigkill=2')
+        self.assertNotIn('synthetic-statement-text', line)
+        self.assertNotIn('private_key', line)
+
+    def test_memory_diagnostics_mark_missing_and_malformed_counters_unavailable(self):
+        unavailable_cgroup = (
+            'memory.max', 'memory.peak', 'memory.current', 'memory.swap.max', 'memory.swap.current',
+            'events.high', 'events.max', 'events.oom', 'events.oom_kill', 'events.oom_group_kill',
+            'swap_events.high', 'swap_events.max', 'swap_events.fail',
+        )
+        for status, responses, expected, reads_cgroup in (
+            ('exited', {
+                'inspect': subprocess.CompletedProcess([], 0, b'exited true 137 1073741824 -1', b''),
+                'logs': subprocess.CompletedProcess([], 1, b'', b''),
+            }, dict.fromkeys((*unavailable_cgroup, 'backend_sigkill'), 'unavailable') | {
+                'status': 'exited', 'oom_killed': 'true', 'exit_code': '137',
+            }, False),
+            ('running', {
+                'inspect': subprocess.CompletedProcess([], 0, b'running false 0 1073741824 -1', b''),
+                'memory.peak': subprocess.CompletedProcess([], 1, b'524288000', b''),
+                'memory.events': subprocess.CompletedProcess([], 0, b'high 2\noom_kill x', b''),
+            }, {'status': 'running', 'memory.peak': 'unavailable', 'events.oom_kill': 'unavailable',
+                'events.high': '2'}, True),
+            ('timeout', {'inspect': subprocess.TimeoutExpired(['docker', 'inspect'], 10)},
+             dict.fromkeys(('status', 'oom_killed', 'exit_code', 'host_memory', 'host_memory_swap',
+                            *unavailable_cgroup), 'unavailable'), False),
+        ):
+            with self.subTest(status=status):
+                stub = self._stub(responses)
+                line = container_memory_diagnostics(stub.command, 'synthetic-container')
+                fields = dict(pair.split('=', 1) for pair in line.removeprefix(MEMORY_DIAGNOSTICS_PREFIX).split())
+                for key, value in expected.items():
+                    self.assertEqual(fields[key], value, key)
+                self.assertEqual(any(args[1] == 'exec' for args in stub.calls), reads_cgroup)
+
+    def test_a_diagnostics_error_keeps_cleanup_and_prints_one_line(self):
+        stub = self._stub({'inspect': RuntimeError('synthetic diagnostic failure')})
+        stderr, capture = self._capture()
+        with capture:
+            try:
+                stub.setUpClass()
+                stub.failure_seen = True
+            finally:
+                stub.doClassCleanups()
+
+        self.assertEqual(stderr.getvalue(), MEMORY_DIAGNOSTICS_PREFIX + 'unavailable (RuntimeError)\n')
+        self.assertIn(['docker', 'rm', '-f', '-v', stub.container], stub.calls)
+
+
 @unittest.skipUnless(os.environ.get('KURAFOLIO_INGESTION_TEST') == '1',
                      'Opt-in isolated ingestion PostgreSQL fragment acceptance')
 class IngestionAppendOnlyPostgresTests(unittest.TestCase):
     """Real SQL fragment checks; incomplete deferred-parent inserts roll back."""
     IMAGE = 'postgres@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6'
+
+    MEMORY = '1g'
+    failure_seen = False
+
+    def run(self, result=None):
+        if result is None:
+            return super().run(result)
+        failures = len(result.failures) + len(result.errors)
+        outcome = super().run(result)
+        if len(result.failures) + len(result.errors) > failures:
+            type(self).failure_seen = True
+        return outcome
 
     @classmethod
     def command(cls, args, **kwargs):
@@ -1394,13 +1701,17 @@ class IngestionAppendOnlyPostgresTests(unittest.TestCase):
         return result.stdout.decode().strip()
 
     @classmethod
-    def remove_owned_container(cls):
+    def _owned_container_rows(cls):
         listing = cls.command(['docker', 'container', 'ls', '-a', '--filter',
             'name=' + cls.container, '--format', '{{.Names}} {{.Label "kurafolio.test-owner"}}'])
         if listing.returncode:
             raise AssertionError('Owned synthetic PostgreSQL cleanup could not be verified')
-        exact = [line.split() for line in listing.stdout.decode().splitlines()
-                 if line.split() and line.split()[0] == cls.container]
+        return [line.split() for line in listing.stdout.decode().splitlines()
+                if line.split() and line.split()[0] == cls.container]
+
+    @classmethod
+    def remove_owned_container(cls):
+        exact = cls._owned_container_rows()
         if not exact:
             return
         if exact != [[cls.container, cls.owner]]:
@@ -1410,7 +1721,25 @@ class IngestionAppendOnlyPostgresTests(unittest.TestCase):
             raise AssertionError('Owned synthetic PostgreSQL cleanup failed')
 
     @classmethod
+    def report_memory_diagnostics(cls):
+        if not cls.failure_seen:
+            return
+        try:
+            if cls._owned_container_rows() == [[cls.container, cls.owner]]:
+                line = container_memory_diagnostics(cls.command, cls.container)
+            else:
+                line = MEMORY_DIAGNOSTICS_PREFIX + 'skipped (container not owned or missing)'
+        except Exception as error:
+            line = MEMORY_DIAGNOSTICS_PREFIX + 'unavailable (' + type(error).__name__ + ')'
+        try:
+            print(line[:MEMORY_DIAGNOSTICS_LIMIT], file=sys.stderr, flush=True)
+        except Exception:
+            # A diagnostic output failure must not affect the test or cleanup.
+            pass
+
+    @classmethod
     def setUpClass(cls):
+        cls.failure_seen = True
         from kurafolio.persistence import schema as foundation, identity_schema, source_schema
         cls.directory = tempfile.TemporaryDirectory(prefix='wl007-append-only-')
         cls.addClassCleanup(cls.directory.cleanup)
@@ -1421,10 +1750,11 @@ class IngestionAppendOnlyPostgresTests(unittest.TestCase):
         cls.owner = uuid.uuid4().hex
         cls.container = 'wl007-test-append-only-' + cls.owner[:12]
         cls.addClassCleanup(cls.remove_owned_container)
+        cls.addClassCleanup(cls.report_memory_diagnostics)
         result = cls.command(['docker', 'run', '-d', '--pull', 'never', '--name', cls.container,
             '--label', 'kurafolio.test=ingestion-append-only',
             '--label', 'kurafolio.test-owner=' + cls.owner, '--network', 'none',
-            '--memory', '512m', '--cpus', '1', '--pids-limit', '128',
+            '--memory', cls.MEMORY, '--cpus', '1', '--pids-limit', '128',
             '--tmpfs', '/var/lib/postgresql:rw,nosuid,nodev,size=512m',
             '--mount', 'type=bind,source=' + str(secret) + ',target=/run/secrets/bootstrap,readonly',
             '-e', 'POSTGRES_PASSWORD_FILE=/run/secrets/bootstrap', cls.IMAGE])
@@ -1462,6 +1792,7 @@ class IngestionAppendOnlyPostgresTests(unittest.TestCase):
                         'wl_ingestion._immutable_v1();')
         cls.sql('CREATE TRIGGER outbox_guard BEFORE INSERT OR UPDATE OR DELETE ON '
                 'wl_ingestion.outbox FOR EACH ROW EXECUTE FUNCTION wl_ingestion._outbox_guard_v1();')
+        cls.failure_seen = False
 
     def test_closed_minimal_shape_scalars_without_claiming_graph_admission(self):
         from copy import deepcopy
@@ -6153,6 +6484,7 @@ SELECT 'STAGE '||jsonb_build_array(octet_length(data),encode(sha256(data),'hex')
                 self.assertEqual(1, out['COUNT'][0])
 
     def test_cleanup_after_cancel_during_reception_releases_the_unbound_slot_once(self):
+        """AC-IMP-008-03: an unbound attempt waits for the raw deadline."""
         replica = 'SET LOCAL session_replication_role=replica;'
         origin = 'SET LOCAL session_replication_role=origin;'
         seed, catalog = self.cleanup_seed(bind=False)
@@ -6199,6 +6531,7 @@ SELECT 'STAGE '||jsonb_build_array(octet_length(data),encode(sha256(data),'hex')
         self.assertEqual(self.NO_WORK, out['AFTER'])
 
     def test_cleanup_holds_a_launched_attempt_until_its_proof_succeeds(self):
+        """AC-IMP-008-03: a launched attempt needs a successful proof."""
         seed, catalog = self.cleanup_seed()
         bound = "WHERE work_kind='normalize'"
         out = self.run_labelled(seed + self.cancel_call(catalog) + self.plan_claim('claim') +
@@ -6304,6 +6637,100 @@ SELECT 'STAGE '||jsonb_build_array(octet_length(data),encode(sha256(data),'hex')
                 self.assertEqual((['CANCELLED', 'complete'], final, [1, 0], 0, [0, 0]),
                                  (state['set'], state['attempts'], state['raw'], state['raw_instance'],
                                   state['storage']))
+
+    def test_cleanup_releases_a_native_refusal_once_after_its_raw_deadline(self):
+        """AC-IMP-008-01, AC-IMP-008-02: one release after the raw deadline."""
+        _, _, seed, _ = self.claim_seed(projection='domain1-minimal-v1')
+        release_sql = "UPDATE wl_ingestion.leases SET raw_slot='released' WHERE work_kind='normalize'"
+        age_normalize = ("SET LOCAL session_replication_role=replica;"
+                         "UPDATE wl_ingestion.leases SET created_at=created_at-interval '3 minutes',"
+                         "expires_at=expires_at-interval '3 minutes' WHERE work_kind='normalize';"
+                         "SET LOCAL session_replication_role=origin;")
+        out = self.run_labelled(
+            seed + self.lease_call('claim_member_v1', 'claim') +
+            self.finish_call('finish', outcome='rejected', error_code='import_evidence_unsupported', proofs=()) +
+            self.CLEANUP_STATE.replace("'CSTATE '", "'BEFORE '") +
+            self.plan_claim('early') + self.cleanup_call('waited', 'early') +
+            self.CLEANUP_STATE.replace("'CSTATE '", "'HELD '") + self.rejects(release_sql) +
+            age_normalize + self.age_cleanup_leases(120) +
+            self.plan_claim('second', request='c1000000-0000-4000-8000-000000000004') +
+            self.cleanup_call('clean', 'second', request='c1000000-0000-4000-8000-0000000000a4') +
+            self.CLEANUP_STATE +
+            self.cleanup_call('replay', 'second', request='c1000000-0000-4000-8000-0000000000a4') +
+            self.cleanup_call('fresh', 'second', request='c1000000-0000-4000-8000-0000000000a5') +
+            self.plan_claim('third', request='c1000000-0000-4000-8000-000000000006') +
+            self.CLEANUP_STATE.replace("'CSTATE '", "'FINAL '"))
+        self.assertTrue(out['CLAIM']['ok'], out['CLAIM'])
+        self.assertTrue(out['FINISH']['ok'], out['FINISH'])
+        finish = out['FINISH']['value']
+        self.assertEqual(('rejected', False), (finish['state'], finish['cleanup_complete']))
+
+        held_quota = ([['finished', 'held', None]], [1, 1], 1, [1, schema.SET_RESERVATION_BYTES])
+        for label, cleanup_state in (('BEFORE', 'pending'), ('HELD', 'failed')):
+            with self.subTest(label=label):
+                snapshot = out[label]
+                self.assertEqual(['REJECTED', cleanup_state], snapshot['set'])
+                self.assertEqual(held_quota, (snapshot['attempts'], snapshot['raw'], snapshot['raw_instance'],
+                                              snapshot['storage']))
+        early = self.assert_cleanup_lease(out['EARLY'], 'claimed', '1', out['BEFORE'])
+        self.assertEqual({'ok': True, 'value': self.cleanup_ack(early, 'cleanup_pending', False)}, out['WAITED'])
+        second = self.assert_cleanup_lease(out['SECOND'], 'claimed', '2', out['HELD'])
+        self.assertEqual({'ok': True, 'value': self.cleanup_ack(second, 'purged', True)}, out['CLEAN'])
+        cleaned = out['CSTATE']
+        self.assertEqual((['REJECTED', 'complete'], [['finished', 'released', None]], [1, 0], 0, [0, 0], 0),
+                         (cleaned['set'], cleaned['attempts'], cleaned['raw'], cleaned['raw_instance'],
+                          cleaned['storage'], cleaned['transient']))
+        self.assertEqual(out['CLEAN'], out['REPLAY'])
+        self.assertEqual({'ok': False, 'code': 'import_stale'}, out['FRESH'])
+        self.assertEqual(self.NO_WORK, out['THIRD'])
+        self.assertEqual(cleaned, out['FINAL'])
+
+    def test_cleanup_keeps_slots_that_are_not_a_native_refusal(self):
+        """AC-IMP-008-03: other attempts cannot release their slot without proof."""
+        age_normalize = ("SET LOCAL session_replication_role=replica;"
+                         "UPDATE wl_ingestion.leases SET created_at=created_at-interval '3 minutes',"
+                         "expires_at=expires_at-interval '3 minutes' WHERE work_kind='normalize';"
+                         "SET LOCAL session_replication_role=origin;")
+        release_sql = "UPDATE wl_ingestion.leases SET raw_slot='released' WHERE work_kind='normalize'"
+        cases = (
+            ('parser2-minimal-v1', 'rejected', 'import_evidence_unsupported', (), False, 'finished', 'REJECTED'),
+            ('domain1-minimal-v1', 'rejected', 'import_stale', (), False, 'finished', 'REJECTED'),
+            ('domain1-minimal-v1', 'rejected', 'import_evidence_unsupported', ('pending',), False, 'finished',
+             'REJECTED'),
+            ('domain1-minimal-v1', None, None, (), True, 'cancelled', 'CANCELLED'),
+            ('domain1-minimal-v1', 'reupload_required', 'import_runner_unavailable', (), True, 'finished',
+             'CANCELLED'),
+        )
+        for projection, outcome, error_code, proofs, cancel, lease_state, set_state in cases:
+            with self.subTest(projection=projection, outcome=outcome, error_code=error_code, proofs=proofs):
+                _, _, seed, catalog = self.claim_seed(projection=projection)
+                script = seed + self.lease_call('claim_member_v1', 'claim')
+                if outcome:
+                    script += self.finish_call('finish', outcome=outcome, error_code=error_code, proofs=proofs)
+                if cancel:
+                    script += self.cancel_call(catalog)
+                out = self.run_labelled(
+                    script + age_normalize + self.plan_claim('first') + self.cleanup_call('waited', 'first') +
+                    self.CLEANUP_STATE.replace("'CSTATE '", "'HELD '") + self.age_cleanup_leases(120) +
+                    self.plan_claim('second', request='c1000000-0000-4000-8000-000000000004') +
+                    self.cleanup_call('again', 'second', request='c1000000-0000-4000-8000-0000000000a4') +
+                    self.CLEANUP_STATE + self.rejects(release_sql))
+                self.assertTrue(out['CLAIM']['ok'], out['CLAIM'])
+                if outcome:
+                    self.assertTrue(out['FINISH']['ok'], out['FINISH'])
+                    self.assertEqual(outcome, out['FINISH']['value']['state'])
+                if cancel:
+                    self.assertTrue(out['CANCEL']['ok'], out['CANCEL'])
+                first = self.assert_cleanup_lease(out['FIRST'], 'claimed', '1', out['HELD'])
+                second = self.assert_cleanup_lease(out['SECOND'], 'claimed', '2', out['HELD'])
+                for lease, label in ((first, 'WAITED'), (second, 'AGAIN')):
+                    self.assertEqual({'ok': True, 'value': self.cleanup_ack(lease, 'cleanup_pending', False)},
+                                     out[label])
+                for snapshot in (out['HELD'], out['CSTATE']):
+                    self.assertEqual(([set_state, 'failed'], [[lease_state, 'held', list(proofs) or None]], [1, 1], 1,
+                                      [1, schema.SET_RESERVATION_BYTES]),
+                                     (snapshot['set'], snapshot['attempts'], snapshot['raw'], snapshot['raw_instance'],
+                                      snapshot['storage']))
 
     def test_cleanup_and_claim_refuse_without_changing_anything(self):
         replica = 'SET LOCAL session_replication_role=replica;'
