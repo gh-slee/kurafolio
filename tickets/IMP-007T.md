@@ -2,7 +2,7 @@
 id: IMP-007T
 title: Ask "keep, or mark closed?" for an account missing from a newer holdings file and store the answer
 priority: P0
-status: ready
+status: blocked
 type: feature
 parent: IMP-007
 depends_on: [IMP-007P, APP-011E]
@@ -13,11 +13,11 @@ agent_tier: frontier
 gate: owner
 gate_approval: "owner 2026-12-03, Gate A on the revised read-rule bullet as written on PR #142's branch"
 review: independent
-branch:
+branch: ticket/imp-007t-ask-keep-or-mark-closed-for-an-account-m
 pr:
 spec: docs/specs/imp-007-r7/spec.md
 spec_approved: sha256:13ddca69d124bbb5abb675b7b69c11346338d3bd5dfb6399a2b4031269d988e3
-updated: 2026-12-03
+updated: 2026-12-04
 ---
 
 # IMP-007T: Ask "keep, or mark closed?" for an account missing from a newer holdings file and store the answer
@@ -411,13 +411,15 @@ Write the expected counts here from the fixture and cross-check them in the test
    - Recommendation: (a). It is a one-line, read-compatible change that keeps Decision 4's split, and ANL-112 then reads the closures. The Build plan is written for (a).
    - **Resolved 2026-12-03: (a)**, with Gate A on the revised read-rule bullet. Relayed by the coordinating session, the owner was asked "IMP-007T: the new 0007 revision must be listed in the positions reader's SUPPORTED_REVISIONS, but the approved Requirements say the ticket doesn't change src/kurafolio/projection/. Which way? Choosing (a) or (c) also gives Gate A on the revised wording." and answered "(a) Add entry only (Recommended)".
 
+10. **Closure decisions with unresolved mappings.** When a valid version 2 decisions request contains an answer but the review builder cannot resolve a complete mapping, what state and rows should the builder emit and `prepare_preview_v1` accept? Design rule 11 calls for `CONFLICT` with `closure_refused`. The existing builder uses `NEEDS_MAPPING` for unresolved mappings, and the SQL plan excludes closure rows in that state. If `CONFLICT` is the final state, the planned SQL still computes absence for that state using the incomplete mappings. Specify whether and how to suppress that computation and which mapping candidates and fact rows the conflict should disclose.
+
 ## Handoff
 
-- State: Not started. Decisions 1 to 4 were resolved on 2026-11-21; backlog until the owner gives Gate A.
-- Next step: Owner Gate A; then a planning session writes the Build plan once IMP-007P is on `main`, and files the new positions ticket.
-- Verify: `python3 scripts/tickets.py check`; `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest tests.test_postgres_migration -v`; `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v`
-- Gotchas: ANL-008's reader accepts only the revisions in its `SUPPORTED_REVISIONS` list; a new revision here must be added to it, as ANL-008's reader rule 1 says.
-- Open questions: Gate A (Decisions needed item 5). `depends_on` (likely IMP-007P and APP-011E) is set by the Build plan.
+- State: Blocked before implementation. The merged Build plan and approved spec hash were verified against `origin/main` at `664b6b119df185c56ab62194ae408ce74a3134d6`.
+- Next step: Resolve Decisions needed item 10 in a planning session and merge the clarified Build plan before resuming this build.
+- Verify: `python3 scripts/tickets.py check` and `python3 scripts/tickets.py spec IMP-007T --base origin/main`. Run the Build plan's acceptance tests after implementation.
+- Gotchas: In `src/kurafolio/ingestion/review_bundle.py`, `_candidates` returns `None` for incomplete mappings and `build_review_bundle` uses that result to select `NEEDS_MAPPING` and skip fact classification. `decide_set_v1` accepts decisions for a set in `NEEDS_MAPPING` at the expected revision.
+- Open questions: Decisions needed item 10.
 
 ## Log
 
@@ -429,3 +431,5 @@ Write the expected counts here from the fixture and cross-check them in the test
 - 2026-11-23 claude-code/opus-5.5: recorded Gate A in plan pull request #109. The owner was shown the four gated-text changes (the "Mark closed", "Reopening" and contract-change bullets of Requirements, and AC-03) with sha256:5336e27bdea018fe651206adce64c240f248aae1986e8a0c24a2c737eb813a90, and replied "Approve Gate A" (relayed by the routing session as the owner's verbatim reply). `gate_approval` was "owner 2026-11-21, Gate A on the text as written on PR #95's branch (Q33)" and is now "owner 2026-11-23, Gate A on the revised text as written on PR #109's branch"; `spec_approved` was sha256:66ca4f184ece07cda36d3d9228fb6d7479ea0abc36b888f325948e160d6b0f69 and is now sha256:5336e27bdea018fe651206adce64c240f248aae1986e8a0c24a2c737eb813a90, which `tickets.py spec` reports as the current hash. Gated text unchanged in this step; status stays ready; still no Build plan, and the ticket waits on IMP-007P and APP-011E.
 - 2026-12-03 claude-code/opus-5.5: wrote the Build plan in plan pull request https://github.com/gh-slee/kurafolio/pull/142 from `main` at `316f694`, with IMP-007P, APP-011I and APP-011E merged. Revision `0007_account_closures`; the `0004` to `0006` catalogs stay byte-identical through an r7/live contract overlay and keyword-defaulted renderers. Added Decisions needed item 9 (`SUPPORTED_REVISIONS`): option (a) changes the read-rule bullet of Requirements and needs a new Gate A, and the plan is written for it. Filed ANL-112 for the positions reader (Decision 4). Gated sections unchanged; `spec` still MATCHES sha256:5336e27bdea018fe651206adce64c240f248aae1986e8a0c24a2c737eb813a90.
 - 2026-12-03 claude-code/opus-5.5: recorded Gate A in plan pull request https://github.com/gh-slee/kurafolio/pull/142. Relayed by the coordinating session, the owner was asked "IMP-007T: the new 0007 revision must be listed in the positions reader's SUPPORTED_REVISIONS, but the approved Requirements say the ticket doesn't change src/kurafolio/projection/. Which way? Choosing (a) or (c) also gives Gate A on the revised wording.", with option (a) shown as Gate A on the revised read-rule bullet, and answered "(a) Add entry only (Recommended)". Gated change: in the Requirements bullet "Read rule for the positions calculation", "this ticket does not change `src/kurafolio/projection/`" became "this ticket changes `src/kurafolio/projection/` only to add the new revision to `SUPPORTED_REVISIONS`; until the new positions ticket merges, the calculation does not read closures". `gate_approval` was "owner 2026-11-23, Gate A on the revised text as written on PR #109's branch" and `spec_approved` was sha256:5336e27bdea018fe651206adce64c240f248aae1986e8a0c24a2c737eb813a90; they are now "owner 2026-12-03, Gate A on the revised read-rule bullet as written on PR #142's branch" and sha256:13ddca69d124bbb5abb675b7b69c11346338d3bd5dfb6399a2b4031269d988e3, which `tickets.py spec` reports as the current hash. Decisions needed item 9 resolved (a); the Build plan was already written for (a). Status stays ready; ANL-112 stays backlog without Gate A.
+
+- 2026-12-04 codex/gpt-6.2-sol: Claimed the ticket, verified the approved spec and merged Build plan, and stopped before implementation pending the mapping and closure interaction in Decisions needed item 10.
