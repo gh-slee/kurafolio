@@ -2,7 +2,7 @@
 id: ANL-012B
 title: Build the V2 Stock/Bond page and the shared analysis toolbar
 priority: P0
-status: ready
+status: blocked
 type: feature
 parent: ANL-012
 depends_on: [ANL-012A, APP-011A]
@@ -13,11 +13,11 @@ agent_tier: standard
 gate: owner
 gate_approval: "owner 2026-11-10, V2 MVP scope as written in this ticket"
 review: independent
-branch:
+branch: ticket/anl-012b-build-the-v2-stock-bond-page-and-the-sha
 pr:
 spec:
 spec_approved: sha256:2137e3a3e730ec66d9d0d535270c97df145f96206587aa559cfe02dcf56c53b4
-updated: 2026-12-03
+updated: 2026-12-04
 ---
 
 # ANL-012B: Build the V2 Stock/Bond page and the shared analysis toolbar
@@ -452,6 +452,8 @@ useQuery({
    - Recommendation: (a). The AC-06 test mocks "no source and no data", which both rules answer the same way.
    - Resolved 2026-12-03: (a). The owner answered "ANL-012B acceptance check AC-06 ("Enable a source"): the information about which sources are enabled comes from APP-011H, which isn't built yet. What should the page do for now?" with "No-data rule now (Recommended)" (relayed by the coordinating session).
 
+5. **Account-count field in observations (open).** Part A names `account.id` for the account count across rows and observations. Rows have `account.id`, but the [generated contract](../frontend/src/v2/analysis-schema.d.ts) and [response builder](../src/kurafolio/web_v2/analysis.py) give observations only the flat `account_id` field. Can the ANL-012A contract owner confirm that these are the same account identity and the planner amend Part A to count the distinct union of `row.account.id` and `observation.account_id`? This uses the existing API and keeps accounts represented only by observations in the count.
+
 ### Choices for the owner (planner judgement; no answer needed unless you disagree)
 
 1. Currency list: the selector offers CAD, USD and TWD, the only codes the analysis API accepts. A stored EUR or other preference shows CAD with a note and is not overwritten unless the user picks a currency here.
@@ -462,11 +464,11 @@ useQuery({
 
 ## Handoff
 
-- State: Not started. Owner approved Gate A and released it on 2026-11-10. Waits only on ANL-012A, APP-011A (merged).
-- Next step: After ANL-012A and APP-011A merge, add the route to the V2 shell and build the toolbar against a mocked `/api/v2/analysis/securities`.
-- Verify: `npm --prefix frontend run build`; `npm --prefix frontend test`; `npm --prefix frontend run check:source`; `npm --prefix frontend run test:e2e`
-- Gotchas: The browser suite needs local port binding and a headless browser. If your sandbox has neither (see ENG-102), say so here and leave browser criteria unchecked.
-- Open questions: None.
+- State: Blocked before implementation on the account-count field named in Part A. The approved spec matches `origin/main` at `664b6b1`; no product code or gated text changed.
+- Next step: Resolve Decisions needed item 5 with the ANL-012A contract owner and merge the Build plan clarification. Recheck the approved spec and contract, then start Part A.
+- Verify: The OpenAPI fixture, generated TypeScript and response builder agree that rows use `account.id` and observations use `account_id`. Frontend tests, browser captures and independent review have not run.
+- Gotchas: The browser suite needs local port binding and a headless browser (ENG-102).
+- Open question: May Part A use the distinct union of the row and observation account IDs on the current contract?
 
 ## Log
 
@@ -479,3 +481,4 @@ useQuery({
 - 2026-11-18 claude-code/opus-5.5: the owner confirmed the migrated text of this ticket in conversation with "Confirm all 29", the batch listed in ENG-113 decision 3; `spec_approved` records sha256:2137e3a3e730ec66d9d0d535270c97df145f96206587aa559cfe02dcf56c53b4.
 - 2026-12-03 claude-code/opus-5.5: wrote the Build plan from `main` at `6d2b794` in plan pull request #141 (https://github.com/gh-slee/kurafolio/pull/141). It adds Context findings, replaces the Plan steps and opens Decisions needed items 1 to 4 (Refresh before MKT-009B, AC-07 without a value series, the `frontend-shell` resource, AC-06 before APP-011H). Gated sections and front matter are unchanged; the spec hash still matches. A build waits for the owner's answers.
 - 2026-12-03 claude-code/opus-5.5: recorded the owner's answers to Decisions needed items 1 to 4, given on 2026-12-03 in the coordinating conversation and relayed by it: "Refetch analysis (Recommended)", "Empty state now (Recommended)", "Add frontend-shell (Recommended)" and "No-data rule now (Recommended)". Option (a) of each is now a decided rule. With the owner's answer "Add frontend-shell (Recommended)" to "Add the `frontend-shell` resource to ANL-012B so two builders can't change that file at the same time?", `resources` now includes `frontend-shell`. Gated sections are unchanged; the spec hash still matches.
+- 2026-12-04 codex/gpt-6.2-sol: claimed ANL-012B and verified the approved spec against the merged plan. Blocked before implementation because observations have `account_id` and Part A names `account.id`. Recorded the contract question in Decisions needed item 5.
