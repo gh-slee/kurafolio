@@ -93,9 +93,11 @@ agents (any vendor or model) may work at once, one ticket each:
   [Reviews rule](tickets/README.md#rules-that-keep-the-board-consistent) says so)
   with only the ticket, the diff and the repository rules, post the findings on the
   PR, then fix or answer them. The reviewer runs on the reviewer model (the
-  `reviewer` agent in Claude Code). This is an explicit request for those subagents.
-  If your tool cannot start the reviewer model, open the PR with the review marked
-  NOT RUN and ask the owner to say "review <ID>" in Claude Code. A `frontier` ticket
+  `reviewer` agent in Claude Code or OpenCode). This is an explicit request for those
+  subagents. In OpenCode the orchestrator starts it, because builder children cannot
+  start subagents. If your tool cannot start the reviewer model, open the PR with the
+  review marked NOT RUN and ask the owner to say "review <ID>" to the OpenCode
+  orchestrator or in Claude Code. A `frontier` ticket
   goes to the owner's review only after that review. The owner reviews last.
 - Find work with `python3 scripts/tickets.py next`, which lists every tier; `--tier`
   only narrows the list. Claim with
@@ -114,8 +116,10 @@ agents (any vendor or model) may work at once, one ticket each:
 
 The owner chose these on 2026-11-17 (ENG-115), set the pinned efforts to medium
 on 2026-11-22, set OpenCode to high the same day and moved the Codex builder to
-GPT-6.2 Sol on 2026-11-24. One model plans and reviews every ticket; the builder
-models write all the code, for tickets of every tier.
+GPT-6.2 Sol on 2026-11-24. On 2026-12-03 (ENG-124) the owner made OpenCode the
+primary interface: one OpenCode routing session runs every role in child sessions,
+and the Claude Code and Codex files remain as fallbacks. One model plans and reviews
+every ticket; the builder models write all the code, for tickets of every tier.
 These are the defaults; the owner can name another model for one request, as
 [Owner model override](#owner-model-override) says.
 
@@ -124,8 +128,11 @@ These are the defaults; the owner can name another model for one request, as
 | Planner | Claude Code | Claude Opus 5.5 (`claude-opus-5-5`) | medium | `.claude/agents/planner.md` | `claude-code/opus-5.5` |
 | Builder | Claude Code | Claude Sonnet 5.5 (`claude-sonnet-5-5`) | medium | `.claude/agents/builder.md` | `claude-code/sonnet-5.5` |
 | Builder | Codex | GPT-6.2 Sol (`gpt-6.2-sol`) | medium | `.codex/agents/builder.toml` | `codex/gpt-6.2-sol` |
-| Builder | OpenCode | DeepSeek Flash | high | none; each user configures the model and effort | `opencode/deepseek-flash` |
 | Reviewer | Claude Code | Claude Opus 5.5 (`claude-opus-5-5`) | medium | `.claude/agents/reviewer.md` | `claude-code/opus-5.5` |
+| Planner | OpenCode | Claude Opus 5.5 (`claude-opus-5-5`) | medium | none; private `.opencode/` agent `planner` | `opencode/opus-5.5` |
+| Builder | OpenCode | GPT-6.2 Sol (`gpt-6.2-sol`) | medium | none; private `.opencode/` agent `sol-builder` | `opencode/gpt-6.2-sol` |
+| Builder | OpenCode | DeepSeek Flash | high | none; each user configures the model and effort | `opencode/deepseek-flash` |
+| Reviewer | OpenCode | Claude Opus 5.5 (`claude-opus-5-5`) | medium | none; private `.opencode/` agent `reviewer` | `opencode/opus-5.5` |
 
 - The planner role plans and reviews. It never builds: it does not claim a ticket
   for a build or write its code, and it hands the build to a builder.
@@ -186,10 +193,22 @@ Routing in each tool:
   so for an override the owner starts the Codex session on the requested model and
   effort; that session does the builder's work itself, following
   `.codex/agents/builder.toml`, only when it runs the requested model.
-- **OpenCode.** No agent file is published. The session builds only when it runs
-  DeepSeek Flash as its user configured it, or the model the owner named for the
-  request; on another model it stops. Given a ticket without a Build plan, it
-  reports that it needs planning and does not build it.
+- **OpenCode.** The primary interface. A session opened on the primary checkout
+  starts the `orchestrator` agent, which routes as the Claude Code session does and
+  does none of a role's work: `planner` and `reviewer` run as child sessions on
+  Claude Opus 5.5, and a build goes to one `sol-builder` (GPT-6.2 Sol) or
+  `flash-builder` (DeepSeek Flash) child session, chosen by tier, risk and how
+  concrete the Build plan is. Each child is a separate session with a fresh context,
+  so a `reviewer` child meets the Reviews rule. A ticket's plan and its build still
+  run in different orchestrator sessions, with the plan merged first. For an owner
+  override, the orchestrator starts the same child on the requested model. The agent
+  files stay private in the ignored `.opencode/` directory because they carry
+  provider-specific model IDs; [agent development](docs/agent-development.md#opencode-orchestration)
+  describes them. If a role agent or its model is missing, the session stops and
+  says so. An OpenCode session without this configuration is a builder only: it
+  builds only when it runs DeepSeek Flash as its user configured it, or the model
+  the owner named for the request; on another model it stops. Given a ticket
+  without a Build plan, it reports that it needs planning and does not build it.
 
 Personal settings can override the committed files, for example
 `CLAUDE_CODE_SUBAGENT_MODEL` with `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`,

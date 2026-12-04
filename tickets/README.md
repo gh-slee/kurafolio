@@ -321,9 +321,11 @@ Keep it current. Overwrite it at each checkpoint; the Log keeps history.
   4. The implementer fixes or answers every finding and reports the result under
      "Independent QA / Architecture Review" in the PR description. Open findings
      are listed there, not hidden.
-  5. If the tool cannot start a reviewer on the reviewer model (Codex and OpenCode
-     cannot), write "NOT RUN" with the reason in the PR and the Handoff, and ask the
-     owner to say "review <ID>" in Claude Code. A `frontier` ticket waits for that
+  5. If the tool cannot start a reviewer on the reviewer model (Codex cannot, nor can
+     an OpenCode session without the orchestrator configuration), write "NOT RUN"
+     with the reason in the PR and the Handoff, and ask the owner to say
+     "review <ID>" to the OpenCode orchestrator or in Claude Code. In OpenCode the
+     orchestrator, not the builder child, starts the reviewer. A `frontier` ticket waits for that
      review before the owner's. Never describe your own checks as independent review.
   The owner reviews last, on GitHub, and is the only one who merges.
 - **Squash merge:** every PR lands on `main` as one squashed commit, so a branch's

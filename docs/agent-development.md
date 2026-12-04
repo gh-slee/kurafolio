@@ -88,10 +88,11 @@ per role and tool, so routing does not depend on anyone's personal settings:
 | `.codex/agents/builder.toml` | Codex | Builder |
 
 Each file pins a full model ID and an effort level, never a floating alias, and
-holds only role rules that point back to AGENTS.md. OpenCode has no file: each user
-configures DeepSeek Flash at high effort with their own provider, and no tracked
-file carries a provider-specific model ID. Keep such configuration in the ignored
-`.opencode/` directory or in user-level settings.
+holds only role rules that point back to AGENTS.md. OpenCode has no tracked file:
+its agents name provider-specific model references, which depend on each user's
+providers, and no tracked file carries a provider-specific model ID. Keep such
+configuration in the ignored `.opencode/` directory or in user-level settings.
+[OpenCode orchestration](#opencode-orchestration) describes the expected layout.
 
 The pinned models are defaults. For one request the owner can name another model
 and effort, for example "build ENG-123 with opus high", under the rules in
@@ -106,8 +107,11 @@ and effort, for example "build ENG-123 with opus high", under the rules in
 - Codex: the agent file pins its model and no per-request override of a spawned
   agent is documented here, so the owner starts the Codex session on the requested
   model and effort, and that session does the builder's work itself.
-- OpenCode: the owner switches the session to the requested model in their own
-  configuration before giving the request.
+- OpenCode: the orchestrator starts the same child agent with the requested model
+  reference (`provider/model#variant`, looked up in the user's model catalog, never
+  guessed) and quotes the owner's words in the child's prompt. The child session's
+  stored model is the evidence. Without the orchestrator configuration, the owner
+  switches the session to the requested model before giving the request.
 
 Known limits:
 
@@ -136,6 +140,102 @@ To check a fresh Claude Code session, open it on a clone or worktree of the
 branch as the session's own folder, ask it to list the available agent types, and ask each role agent to state
 its model and effort and stop. Compare the answer with the subagent transcript.
 For Codex, start a session in a trusted checkout and ask the `builder` agent the same.
+
+## OpenCode orchestration
+
+Since ENG-124, OpenCode is the primary interface. One routing session, the
+`orchestrator`, runs every role of [Models and roles](../AGENTS.md#models-and-roles)
+in child sessions, so nobody has to carry specs, results and review findings between
+tools by hand. The workflow itself does not change: tickets, Gate A, the Build plan
+merged before a build, claims and worktrees, independent review, per-scope publication
+approval and the owner's merge all work as [tickets/README.md](../tickets/README.md)
+says.
+
+### Configuration
+
+The agent files live in the ignored `.opencode/` directory of the primary checkout,
+because they name provider-specific model references. OpenCode V2 finds that
+directory from the primary checkout and from any worktree under `work/worktrees/`.
+Each user writes their own copy with this layout:
+
+| Agent | Mode | Model | Role and permission guards |
+|---|---|---|---|
+| `orchestrator` | primary, the project's `default_agent` | Claude Opus 5.5, medium | Routing session. Edit tool limited to ignored scratch paths; may start only the four role agents and `explore`. |
+| `planner` | subagent | Claude Opus 5.5, medium | Planner. Edit tool limited to `tickets/*.md` and ignored PR-body drafts; cannot start subagents. |
+| `sol-builder` | subagent | GPT-6.2 Sol, medium | Builder for frontier, high-risk or hard tickets. Edit tool limited to `work/worktrees/`. |
+| `flash-builder` | subagent | DeepSeek Flash, high | Builder for routine, well-specified tickets. Same limits as `sol-builder`. |
+| `reviewer` | subagent | Claude Opus 5.5, medium | Independent reviewer. Edit tool denied; the literal forms of mutating Git, `gh` and claim commands are denied. |
+
+Project-wide rules in `.opencode/opencode.jsonc` ask the owner before the literal
+`git push`, `gh pr create`, `gh pr edit`, `gh pr comment` and `gh api` commands, and
+deny the literal forms of force-pushes, ref deletion, rebases, `gh pr merge` and
+releases. Find each model reference with
+`opencode models` and the variants with the model catalog; do not copy another
+user's provider names. Check the result with `opencode debug agents`.
+
+These permissions are best-effort safeguards against accidents, not a security
+boundary. OpenCode checks the edit, subagent and question rules on its own tools,
+and checks shell rules against the command text, so they stop an agent that uses
+the expected tool or the literal command. They do not stop a command written another
+way: in a test on OpenCode 2.4.4, a literal `git rebase` was denied, while
+`git -C . rebase`, `bash -c 'git rebase ...'` and the same command started from a
+Python subprocess ran. The same forms can push without asking. Shell commands run
+with the user's authority and credentials, so an edit restriction does not stop a
+shell command from writing a file anywhere the user can, and an agent with shell
+access can reach Git and the GitHub API by paths no pattern list covers. The
+repository `pre-push` hook runs the publication privacy guard, which is not an owner
+approval check. Owner approval of each publication scope therefore still rests on the
+agents following AGENTS.md and on the owner reviewing what was pushed. Everything else
+in the agent prompts, such as "never plan" or "send the reviewer no builder
+reasoning", is an instruction the model follows.
+
+### Daily use
+
+- **Start.** Run `opencode` in the primary checkout. The session opens on the
+  `orchestrator`; its first line states its model. Start sessions in the primary
+  checkout, not in a worktree, because the edit limits are relative to it.
+- **New ticket.** Describe the work. The orchestrator has the `planner` file a ticket
+  with proposed Goal, Requirements and Acceptance criteria and asks for Gate A.
+- **Plan only.** Say `plan <ID>` (or `plan` for the `next --plan` queue). The planner
+  prepares one planning branch and PR body and stops at `ready-to-push`.
+- **Approve and build.** Approve Gate A in the conversation, approve the push of the
+  planning branch, and merge the plan PR on GitHub. Then, in a new session, say
+  `pick up <ID>`. The orchestrator picks `flash-builder` or `sol-builder` from the
+  ticket's tier, risk and Build plan, the builder claims and builds in its worktree,
+  the orchestrator checks the evidence, asks you before each push, runs the `reviewer`
+  for an independent ticket and sends findings back to the builder.
+- **Resume.** Say `resume <ID>` in a new session. The orchestrator runs
+  `python3 scripts/tickets.py resume <ID>`, reads the Handoff and continues the same
+  role; a stale claim is taken over with `takeover`, a live one only with your consent.
+- **Inspect child results.** The orchestrator lists each child's session ID. Open a
+  child from the session list, or export it with `opencode session export <session-id>`;
+  the stored model and variant in the export are the evidence of what ran, not the
+  child's own model line.
+- **Override the model.** Name it in the request, for example
+  "build ENG-123 with gpt-6.2-sol high". The orchestrator starts the same child on
+  that model for that request only, as [Owner model override](../AGENTS.md#owner-model-override) says.
+- **Quota or provider failure.** The orchestrator never retries on another provider
+  or a paid API by itself. It checks that the ticket branch and Handoff hold the
+  state, reports the error and offers to wait, an override you name, or a fallback.
+- **Fallback.** The Claude Code and Codex agent files stay in place. Say
+  `pick up <ID>` in Claude Code, or start the Codex `builder`, exactly as before;
+  the ticket's Handoff is the shared resume point, and `takeover` moves a stale claim.
+- **Roll back.** Rename or delete `.opencode/` in the primary checkout. OpenCode then
+  falls back to the user's global configuration, and the Claude Code and Codex
+  routing above applies unchanged.
+
+### Known limits
+
+- OpenCode loads `AGENTS.md` files but not `AGENTS.override.md`. The orchestrator
+  reads a private override explicitly and passes children only the constraints they
+  need; children do not load it.
+- A builder child cannot start a subagent, so the orchestrator, not the builder,
+  starts the independent review.
+- A child's own model line is not proof. Some models omit it or answer "not stated";
+  the child session's stored model is the evidence.
+- Permissions are best-effort guards, not enforcement; see [Configuration](#configuration).
+- A permission that resolves to `ask` waits for the owner, so a builder told to push
+  without approval stops until someone answers.
 
 ## Fresh-session verification
 
