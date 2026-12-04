@@ -161,7 +161,7 @@ Each user writes their own copy with this layout:
 | Agent | Mode | Model | Role and permission guards |
 |---|---|---|---|
 | `orchestrator` | primary, the project's `default_agent` | Claude Opus 5.5, medium | Routing session. Edit tool limited to ignored scratch paths; may start only the four role agents and `explore`. |
-| `planner` | subagent | Claude Opus 5.5, medium | Planner. Edit tool limited to `tickets/*.md` and ignored PR-body drafts; cannot start subagents. |
+| `planner` | subagent | Claude Opus 5.5, medium | Planner. Edit tool limited to `tickets/*.md` and ignored PR-body drafts; configured without subagent access. |
 | `sol-builder` | subagent | GPT-6.2 Sol, medium | Builder for frontier, high-risk or hard tickets. Edit tool limited to `work/worktrees/`. |
 | `flash-builder` | subagent | DeepSeek Flash, high | Builder for routine, well-specified tickets. Same limits as `sol-builder`. |
 | `reviewer` | subagent | Claude Opus 5.5, medium | Independent reviewer. Edit tool denied; the literal forms of mutating Git, `gh` and claim commands are denied. |
@@ -229,8 +229,9 @@ reasoning", is an instruction the model follows.
 - OpenCode loads `AGENTS.md` files but not `AGENTS.override.md`. The orchestrator
   reads a private override explicitly and passes children only the constraints they
   need; children do not load it.
-- A builder child cannot start a subagent, so the orchestrator, not the builder,
-  starts the independent review.
+- Builder children are configured without subagent access (a best-effort guard, like
+  the other permissions), so the orchestrator, not the builder, starts the
+  independent review.
 - A child's own model line is not proof. Some models omit it or answer "not stated";
   the child session's stored model is the evidence.
 - Permissions are best-effort guards, not enforcement; see [Configuration](#configuration).

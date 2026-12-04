@@ -94,8 +94,8 @@ agents (any vendor or model) may work at once, one ticket each:
   with only the ticket, the diff and the repository rules, post the findings on the
   PR, then fix or answer them. The reviewer runs on the reviewer model (the
   `reviewer` agent in Claude Code or OpenCode). This is an explicit request for those
-  subagents. In OpenCode the orchestrator starts it, because builder children cannot
-  start subagents. If your tool cannot start the reviewer model, open the PR with the
+  subagents. In OpenCode the orchestrator starts it, because builder children are
+  configured without subagent access. If your tool cannot start the reviewer model, open the PR with the
   review marked NOT RUN and ask the owner to say "review <ID>" to the OpenCode
   orchestrator or in Claude Code. A `frontier` ticket
   goes to the owner's review only after that review. The owner reviews last.
@@ -199,7 +199,8 @@ Routing in each tool:
   Claude Opus 5.5, and a build goes to one `sol-builder` (GPT-6.2 Sol) or
   `flash-builder` (DeepSeek Flash) child session, chosen by tier, risk and how
   concrete the Build plan is. Each child is a separate session with a fresh context,
-  so a `reviewer` child meets the Reviews rule. A ticket's plan and its build still
+  so a `reviewer` child meets the Reviews rule when the orchestrator gives it only the
+  ticket, the diff and the rules. A ticket's plan and its build still
   run in different orchestrator sessions, with the plan merged first. For an owner
   override, the orchestrator starts the same child on the requested model. The agent
   files stay private in the ignored `.opencode/` directory because they carry
