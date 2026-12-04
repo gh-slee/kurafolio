@@ -26,22 +26,39 @@ CLAUDE_AGENTS = {
 CODEX_BUILDER = '.codex/agents/builder.toml'
 
 
-def role_table() -> dict[tuple[str, str], dict[str, str]]:
-    """Rows of the AGENTS.md "Models and roles" table, keyed by (role, tool)."""
+def role_rows() -> list[dict[str, str]]:
+    """Every row of the AGENTS.md "Models and roles" table, in order."""
     text = (ROOT / 'AGENTS.md').read_text(encoding='utf-8')
     section = text.split('## Models and roles', 1)[1].split('\n## ', 1)[0]
-    rows = {}
+    rows = []
     for line in section.splitlines():
         cells = [cell.strip() for cell in line.strip().strip('|').split('|')]
         if len(cells) == 6 and cells[0] in {'Planner', 'Builder', 'Reviewer'}:
             role, tool, model, effort, agent_file, board = cells
             model_id = re.search(r'`([^`]+)`', model)
-            rows[(role, tool)] = {
+            rows.append({
+                'role': role,
+                'tool': tool,
                 'model': model_id.group(1) if model_id else '',
                 'effort': effort,
                 'file': agent_file.strip('`') if agent_file.startswith('`') else '',
                 'board': board.strip('`'),
-            }
+            })
+    return rows
+
+
+def role_table() -> dict[tuple[str, str], dict[str, str]]:
+    """Claude Code and Codex rows, keyed by (role, tool); each pair appears once.
+
+    OpenCode has two builder rows (ENG-124), so its rows are read with role_rows().
+    """
+    rows = {}
+    for row in role_rows():
+        if row['tool'] != 'OpenCode':
+            key = (row['role'], row['tool'])
+            if key in rows:
+                raise AssertionError('Duplicate role table row: {}'.format(key))
+            rows[key] = row
     return rows
 
 
@@ -62,8 +79,7 @@ class AgentDefinitionTests(unittest.TestCase):
         """AC-ENG-115-01: the table holds the owner's roles, models and effort."""
         rows = role_table()
         self.assertEqual(set(rows), {('Planner', 'Claude Code'), ('Builder', 'Claude Code'),
-                                     ('Builder', 'Codex'), ('Builder', 'OpenCode'),
-                                     ('Reviewer', 'Claude Code')})
+                                     ('Builder', 'Codex'), ('Reviewer', 'Claude Code')})
         self.assertEqual(rows[('Planner', 'Claude Code')]['model'], 'claude-opus-5-5')
         self.assertEqual(rows[('Planner', 'Claude Code')]['effort'], 'medium')
         self.assertEqual(rows[('Builder', 'Claude Code')]['model'], 'claude-sonnet-5-5')
@@ -72,10 +88,38 @@ class AgentDefinitionTests(unittest.TestCase):
         self.assertEqual(rows[('Builder', 'Codex')]['effort'], 'medium')
         self.assertEqual(rows[('Reviewer', 'Claude Code')]['model'], 'claude-opus-5-5')
         self.assertEqual(rows[('Reviewer', 'Claude Code')]['effort'], 'medium')
-        # OpenCode is rule-only: no file and no provider-specific model ID.
-        self.assertEqual(rows[('Builder', 'OpenCode')]['file'], '')
-        self.assertEqual(rows[('Builder', 'OpenCode')]['model'], '')
-        self.assertEqual(rows[('Builder', 'OpenCode')]['effort'], 'high')
+
+    def test_role_table_routes_every_opencode_role(self):
+        """AC-ENG-124-01 and AC-ENG-124-06: OpenCode rows, with no tracked agent file."""
+        opencode = [(row['role'], row['model'], row['effort'], row['board'], row['file'])
+                    for row in role_rows() if row['tool'] == 'OpenCode']
+        self.assertEqual(opencode, [
+            ('Planner', 'claude-opus-5-5', 'medium', 'opencode/opus-5.5', ''),
+            ('Builder', 'gpt-6.2-sol', 'medium', 'opencode/gpt-6.2-sol', ''),
+            # DeepSeek Flash names no model ID: provider references stay private.
+            ('Builder', '', 'high', 'opencode/deepseek-flash', ''),
+            ('Reviewer', 'claude-opus-5-5', 'medium', 'opencode/opus-5.5', ''),
+        ])
+        self.assertEqual(len(role_rows()), 8)
+
+    def test_opencode_routing_keeps_the_gates(self):
+        """AC-ENG-124-02, AC-ENG-124-03 and AC-ENG-124-04: routing, Reviews rule, daily use."""
+        agents = self.flat(self.section((ROOT / 'AGENTS.md').read_text(encoding='utf-8'),
+                                        '## Models and roles'))
+        for phrase in ('starts the `orchestrator` agent', 'does none of a role\'s work',
+                       'fresh context', 'with the plan merged first',
+                       'If a role agent or its model is missing, the session stops'):
+            self.assertIn(phrase, agents)
+        reviews = self.flat((ROOT / 'tickets/README.md').read_text(encoding='utf-8'))
+        self.assertIn('the orchestrator, not the builder child, starts the reviewer', reviews)
+        self.assertIn('write "NOT RUN"', reviews)
+        guide = (ROOT / 'docs/agent-development.md').read_text(encoding='utf-8')
+        section = self.flat(guide.split('## OpenCode orchestration', 1)[1].split('\n## ', 1)[0])
+        for topic in ('**Start.**', '**New ticket.**', '**Plan only.**', '**Approve and build.**',
+                      '**Resume.**', '**Inspect child results.**', '**Override the model.**',
+                      '**Quota or provider failure.**', '**Fallback.**', '**Roll back.**',
+                      '### Known limits'):
+            self.assertIn(topic, section)
 
     def test_every_agent_accepts_the_owner_model_override(self):
         """Each agent checks against the owner's requested model when one is named."""
@@ -145,7 +189,7 @@ class AgentDefinitionTests(unittest.TestCase):
             self.assertTrue((ROOT / relative).is_file(), relative)
 
     def test_no_personal_provider_ids_or_paths(self):
-        """AC-ENG-115-09 (automated part): tracked files hold no provider-prefixed DeepSeek ID."""
+        """AC-ENG-115-09 and AC-ENG-124-05: tracked files hold no provider-prefixed DeepSeek ID."""
         listed = subprocess.run(['git', '-C', str(ROOT), 'ls-files', '-z'], capture_output=True)
         if listed.returncode:
             self.skipTest('not a Git checkout')
