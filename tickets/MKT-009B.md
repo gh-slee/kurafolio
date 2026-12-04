@@ -39,6 +39,20 @@ The owner wants the values on the analysis pages to follow the market: the app f
 - The V2 worker (IMP-007F) is dedicated to imports and started by a trusted launcher. It is not a general scheduler.
 - The Stock/Bond toolbar already has a Refresh button that expects "the market refresh route" (ANL-012B).
 
+### Planning check of 2026-12-03 (`main` at `b2482eb`)
+
+- Dependencies: MKT-009A (`src/kurafolio/market/`) and ANL-012A (`src/kurafolio/web_v2/analysis.py`, `src/kurafolio/projection/`) are `done` and merged; ANL-008 (`projection/accepted.py`, `projection/positions.py`) is `done`. OPS-021 (`ready`) and ANL-012B (`ready`) are not built: there is no V2 compose file and no toolbar on `main`, so the Current behaviour bullet about the toolbar describes ANL-012B's plan, not merged code.
+- Quote adapter (MKT-009A): `market/contract.py` gives `Listing(mic, symbol)`, `Quote` (Decimal price, currency, `as_of`, `fetched_at`, `source`, `DelayClass`, `evidence_sha256`), `NoData`, `ProviderError` and `QuoteProvider.fetch_latest`. `market/service.py` `QuoteService.latest` batches by `max_batch_size`, rate-limits upstream calls, coalesces concurrent callers and returns `QuoteResult` with `fresh`, `stale`, `unavailable` or `no_provider`. `market/config.py` `MarketSettings` and `build_quote_service` build it from the operator's JSON file (`provider: none` by default). `market/fake.py` `FakeQuoteProvider` records `latest_calls` and has the oracle listings `XTSE:VEQT` (CAD 41.27) and `ARCX:VTI` (USD 287.15). The contract has no split or corporate-action field.
+- Bitcoin: no adapter in `market/`. `projection/references.py` `LiveReferences._btc` fetches the Coinbase Exchange one-minute candle at request time, inside a 60-second snapshot cache, together with the Bank of Canada and CBC FX rates.
+- Calculator: `projection/model.py` `ValuationInputs` already has `security_quotes: Mapping[Listing, Quote]` (empty on `main`) and `crypto_quotes`. `projection/positions.py` looks up `Listing.of(instrument.mic, instrument.ticker)`, values a SECURITY at `quantity × price` with basis `quote`, falls back to the imported `market_value` with basis `source_reported` and the snapshot's time token, and otherwise records `value_unavailable`. `corporate_action_unresolved` is already a gap code and already removes a position's value. `calculation_id` hashes every injected quote, so a price change gives a new calculation with the same `fact_generation`.
+- Analysis service: `web_v2/analysis.py` `AnalysisService._read` reads the accepted state in one read-only REPEATABLE READ transaction, builds `ValuationInputs` from the reference snapshot and caches validated documents by a key that includes `calculation_id`. Its unit tests patch `read_accepted_state` and pass `connection=object()`.
+- Migrations: revisions `0004` to `0006` are merged. IMP-007T's Build plan is merged on `main` (#142, `d770c8c`) and reserves `0007_account_closures`; IMP-007T is `ready` and holds `migration-order` and `ingestion-schema-sql`. Every revision re-renders the guarded `wl_identity` and `wl_ingestion` functions, because each one compares `wl_pg.alembic_version` with its revision literal (`preferences_schema.guard_replacements`; 31 functions carry the literal at `0006`, and IMP-007T's plan keeps 31 at `0007`). A new revision therefore rewrites inherited function text, which is `ingestion-schema-sql` work, and must follow `0007`.
+- Per-revision checklist that `0005` to `0007` repeat: a schema module with `REVISION` and `PREDECESSOR`; guard re-render; an Alembic revision file that needs an operator attribute; `<name>_migration.py` with `grants`, frozen `EXPECTED_STRUCTURE_SHA256_*`, `verify_inventory`, `verify_runtime_inventory` and `migrate_*` under advisory lock `1950174004`; the `operator` command and its CLI flags; `persistence/context.py` profile revision; `web_v2/auth.py` runtime inventory import; `ingestion_restore.py` profile, `_inventory` and row evidence; `projection/accepted.py` `SUPPORTED_REVISIONS`; the `sql-inventory` entry in `tests/fixtures/ingestion/oracle.json`; CI `--expect-skipped` counts; and every test that pins the latest revision.
+- Namespaces and roles: `_verify_installed` compares an exact set of four namespaces, and `_structure_snapshot` hashes only `wl_pg`, `wl_identity`, `wl_sources` and `wl_ingestion`. `_checked_roles` accepts exactly three login roles (runtime, identity gateway, import worker) plus the operator. Restore loads with `--no-acl`.
+- Holdings across users: positions exist only as the Python reader's walk over `snapshot_heads`, `source_revisions`, `lineage`, the JSON `mappings` inside `accepted_plans` and `wl_pg.instruments`, under tenant RLS. No table lists the instruments users currently hold. Decisions needed, item 2.
+- Last sign-in: `wl_identity.sessions` has `kind`, `last_activity` and `revoked`; nothing outside the identity gateway reads it.
+- `Boundary` (`web_v2/api.py`) allows 8 requests in flight, requires `application/json` with a JSON object body on every unsafe method, and keeps analysis routes ingestion-only. The error-code enum is part of `tests/fixtures/web_v2/analysis-openapi.json`, so a new error code would change that contract.
+
 ## Requirements
 
 ### Expected behaviour
@@ -95,14 +109,602 @@ The operator can change each value in configuration. The intervals never go belo
 - HTTP contract tests in the style of `tests/test_web_v2_api.py`.
 - All tests use the fake provider; a test fails if a network connection is opened.
 
+## Build plan
+
+- Based on: `main` at `b2482eb`. MKT-009A, ANL-012A and ANL-008 are merged. IMP-007T (revision `0007`), ANL-012B (toolbar) and OPS-021 (V2 compose file) are planned but not built.
+- Tier: `frontier`, `risk: high`, `review: independent`. The reviewer model's fresh-context QA review and an Architect review are required before the owner's review (tickets/README.md, "Reviews").
+- Status: written for the recommended option of Decisions needed items 1 to 3. Items 1 and 3 change `depends_on` and `resources`, which needs the owner's confirmation in the Log; item 2 chooses a trust boundary. The ticket cannot be claimed until the owner answers and this plan is on `main`.
+- Shape: one pull request in seven parts. Part A adds revision `0008_market_prices` with its own schema `wl_market`, a new login role for the refresh process and the operator command. Part B changes the calculator for the split rule and adds the shared "held listings" function. Part C is the refresh process. Part D adds the two routes. Part E wires stored prices into the analysis service. Part F is documentation, CI and the compose service. Part G wires the ANL-012B toolbar to the new routes.
+
+### Before you claim
+
+1. `git fetch origin`, then `python3 scripts/tickets.py spec MKT-009B`. It must report `MATCHES` with sha256:53960af1621f336883b66c3411adc1efaa2d1e16fec49360ccce80d7afa78ea9. If it reports `CHANGED`, do not build; tell the owner.
+2. Check that `src/kurafolio/persistence/migrations/versions/0007_account_closures.py` and `src/kurafolio/persistence/closure_migration.py` are on `origin/main` and that ANL-012B's `frontend/src/v2/analysis-toolbar-model.ts` is there (Decisions needed items 1 and 3). If either is missing, do not claim.
+3. Check what moved since `b2482eb`: `git log b2482eb..origin/main -- src/kurafolio/persistence src/kurafolio/projection src/kurafolio/market src/kurafolio/web_v2 frontend/src/v2 compose*.yaml`. Line numbers below are from `b2482eb`; re-find them by name.
+
+### Design choices made in this plan
+
+Planner choices inside the approved text. The reviewer checks them; they need no owner decision.
+
+1. **Refresh runs as its own process.** `python -m kurafolio.web_v2 refresh-market`, not a job in the import worker. The ticket asked for this judgement in the PR. Reasons: it needs a different database role (it writes public market rows and must not hold the worker's import privileges), a different cadence (a timer, not a hand-off queue) and outbound HTTP to market providers, which the import worker should not gain. One runner at a time is enforced by a database lease, not by process count.
+2. **Own schema, own role.** The store lives in a new schema `wl_market`, outside the four namespaces that `_structure_snapshot` hashes, so the `0004` to `0007` structure digests stay byte-identical. The market structure gets its own frozen digest. The refresh process logs in as a new fourth login role (the "market role"), because the Requirements say the store is "writable only by the refresh process role" and the import worker role must not gain that right.
+3. **Writes only through functions.** No login role has INSERT, UPDATE or DELETE on a `wl_market` table. The market role writes through SECURITY DEFINER functions owned by the operator, as the gateway and worker functions do. The runtime role reads the tables and may call exactly one function, `request_refresh_v1`, which changes only the request fields of the runner row, never a price.
+4. **Only the user's own listings reach the calculation.** The analysis service injects stored quotes only for listings the signed-in user holds. Otherwise a price change on a listing user A holds would change user B's `calculation_id`, which leaks holdings across tenants.
+5. **Analysis contract unchanged.** A stored price uses the existing basis `quote` with the quote's `as_of`; the import fallback keeps `source_reported` with the import time; a split-consistent jump uses the existing gap `corporate_action_unresolved`. `contract_version` stays 1 and `tests/fixtures/web_v2/analysis-openapi.json` does not change. Staleness appears in `/market/status`, not in the analysis documents. No new error code is added, because the error enum is part of that fixture.
+6. **Stored Bitcoin takes precedence; request-time Bitcoin remains the fallback.** When the store has a Bitcoin price, the analysis uses it and `references.btc` shows it. When it has none (no refresh process yet, or `btc` turned off), the existing request-time fetch in `LiveReferences` is used as today. FX stays request-time (MKT-009C).
+7. **Refresh answers at once.** `POST /api/v2/market/refresh` never waits for upstream. It returns the manual round that answers the request and the time that round was accepted; the client polls `/market/status` until that round has completed. A server-side wait would hold one of `Boundary`'s 8 request slots per pressed button.
+8. **`SUPPORTED_REVISIONS` gains `0008_market_prices`.** ANL-008's reader rule 1 says to stop and ask when a revision changes the financial reader's grants. This revision gives the runtime role SELECT on four `wl_market` tables of public data and EXECUTE on one function. It leaves `READ_TABLES`, `wl_pg.accounts`, `wl_pg.instruments` and every grant the reader uses for them unchanged, and the Requirements do not keep this ticket out of `src/kurafolio/projection/`. The planner rules this addition acceptable; the reviewer checks the grants.
+9. **Licensed-delay floors.** Each provider `DelayClass` has a minimum timer interval: `real_time` 60 s, `delayed` 900 s, `end_of_day` 86400 s. A configured interval below the provider's floor refuses startup; a default below it is raised to it. Manual refresh is limited by `manual_min_seconds` only.
+10. **Last sign-in.** "No user has signed in for 24 hours" is read as the newest `last_activity` of an authenticated, unrevoked session in `wl_identity.sessions`. No session at all counts as idle.
+
+### Files
+
+Persistence (Part A):
+
+- `src/kurafolio/persistence/market_schema.py` (new): constants, DDL, function renderers, `inventory()`.
+- `src/kurafolio/persistence/market_migration.py` (new): `grants`, frozen digests, `verify_inventory`, `verify_runtime_inventory`, `migrate_market`.
+- `src/kurafolio/persistence/migrations/versions/0008_market_prices.py` (new).
+- `src/kurafolio/persistence/ingestion_migration.py`: `_checked_roles` and `verify_grants` take an optional market role (below). Every existing call keeps its result.
+- `src/kurafolio/persistence/ingestion_restore.py`: `PROFILE_0008`, `_inventory`, `relations(revision)` and the optional market role.
+- `src/kurafolio/persistence/context.py`: the `ingestion` profile revision becomes `"0008_market_prices"`.
+- `src/kurafolio/projection/accepted.py`: only `SUPPORTED_REVISIONS` gains `'0008_market_prices'` (design choice 8).
+- `src/kurafolio/web_v2/auth.py`: import `verify_runtime_inventory` from `market_migration` and pass the market role (below).
+- `src/kurafolio/web_v2/operator.py`, `src/kurafolio/web_v2/__main__.py`: operator operation `migrate-market`; `--market-role` on it, on `backup-ingestion` and `restore-ingestion`, and on `serve`.
+- `scripts/postgres.py`: `test-environment` creates the market login role and its conninfo file when it creates the worker role. Follow whatever creates the worker role at build time.
+
+Calculator and market (Parts B and C):
+
+- `src/kurafolio/projection/model.py`: `ValuationInputs.split_flags`; `calculation_id` hashes it only when non-empty.
+- `src/kurafolio/projection/positions.py`: the split rule; `btc_equivalent` becomes public (keep `_btc_equivalent` as an alias).
+- `src/kurafolio/projection/held.py` (new): `held_listings(state)` and `observed_before(time, instant)`.
+- `src/kurafolio/projection/references.py`: move the body of `LiveReferences._btc` into `btc_quote(fetch, now, timeout)`; `_btc` calls it. No behaviour change.
+- `src/kurafolio/market/sessions.py` (new): exchange sessions and due times.
+- `src/kurafolio/market/splits.py` (new): split detection.
+- `src/kurafolio/market/refresh_config.py` (new): `RefreshSettings`.
+- `src/kurafolio/market/store.py` (new): `MarketStore` (market role, writes) and `MarketReader` (runtime, reads).
+- `src/kurafolio/market/refresh.py` (new): `RefreshRunner`.
+
+Web and contract (Parts D and E):
+
+- `src/kurafolio/web_v2/market.py` (new): `MarketService` and `install_routes`.
+- `src/kurafolio/web_v2/schemas.py`: the market DTOs.
+- `src/kurafolio/web_v2/analysis.py`: `AnalysisService(..., market=None)`.
+- `src/kurafolio/web_v2/api.py`: `MARKET_ROUTES`, the `Boundary` branch, the services in `create_app`.
+- `src/kurafolio/web_v2/__main__.py`: the `refresh-market` command.
+- `scripts/export_web_v2_market_schema.py` (new) and `tests/fixtures/web_v2/market-openapi.json` (new), allowlisted in `scripts/check_publication.py` and `tests/test_publication.py` as `analysis-openapi.json` is.
+
+Frontend (Part G): `frontend/src/v2/market-schema.d.ts` (generated), `frontend/src/v2/market.ts` (new), `frontend/src/v2/analysis-toolbar-model.ts`, `frontend/src/v2/investments.tsx`, `frontend/package.json` (`format:check` excludes the generated file), `frontend/tests/v2-investments.test.ts`, `frontend/tests/browser/v2-investments.spec.ts`.
+
+Docs and CI (Part F): `docs/market-data.md`, `docs/web-v2-analysis.md`, `docs/postgres-foundation.md` (role and policy matrix), `docs/capability-status.md`, `docs/web-backups.md` if it lists backup relations, `docs/web-frontend.md` (schema generation command), `.github/workflows/ci.yml`, and the OPS-021 compose file only if it exists (Part F).
+
+Tests: listed under "Tests and expected values".
+
+### Part A: revision `0008_market_prices`
+
+Constants in `market_schema.py`:
+
+```python
+REVISION = "0008_market_prices"
+PREDECESSOR = closure_schema.REVISION          # "0007_account_closures"
+SCHEMA = "wl_market"
+TABLES = ("quotes", "checks", "split_flags", "runner")
+MARKET_FUNCTIONS = ("request_refresh_v1", "acquire_lease_v1", "release_lease_v1", "begin_round_v1",
+                    "finish_round_v1", "needed_listings_v1", "last_activity_v1")
+RUNTIME_FUNCTIONS = ("request_refresh_v1",)
+GUARDED = closure_schema.GUARDED + len(MARKET_FUNCTIONS)   # 31 + 7 = 38 if 0007 keeps 31
+```
+
+Guard re-render (`guard_replacements()`):
+
+- Build the text `0007` installs for each function that carries `'0007_account_closures'`: take `closure_schema.guard_replacements()` and then `closure_schema.function_ddl()`, turn each `CREATE FUNCTION` into `CREATE OR REPLACE FUNCTION`, and for each function name keep the last definition in that order (a later `CREATE OR REPLACE` is what `0007` leaves installed).
+- Require exactly `closure_schema.GUARDED` distinct definitions, each containing the old literal exactly once, and no other occurrence in the text. Replace it with `'0008_market_prices'` and check the count again. Raise `ValueError("Inherited guard provider changed")` on any mismatch, as `preferences_schema.guard_replacements` does.
+- Stop and ask if `0007`'s merged code does not give one unique definition per guarded name this way.
+
+Tables (`table_ddl()`), all `ENABLE` and `FORCE ROW LEVEL SECURITY`, owned by the operator, `REVOKE ALL ... FROM PUBLIC`:
+
+```sql
+CREATE SCHEMA wl_market;  REVOKE ALL ON SCHEMA wl_market FROM PUBLIC;
+
+CREATE TABLE wl_market.quotes(
+ listing_key text COLLATE "C" NOT NULL,      -- 'XTSE:VEQT' or 'CRYPTO:BTC-USD'
+ kind text NOT NULL CHECK(kind IN ('security','crypto')),
+ mic text COLLATE "C", symbol text COLLATE "C" NOT NULL,
+ price numeric NOT NULL CHECK(price>0), price_token text COLLATE "C" NOT NULL,
+ currency text COLLATE "C" NOT NULL CHECK(currency ~ '^[A-Z]{3}$'),
+ as_of timestamptz NOT NULL, fetched_at timestamptz NOT NULL,
+ source text COLLATE "C" NOT NULL CHECK(source ~ '^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$'),
+ delay_class text NOT NULL CHECK(delay_class IN ('real_time','delayed','end_of_day')),
+ evidence_sha256 text COLLATE "C" CHECK(evidence_sha256 ~ '^[0-9a-f]{64}$'),
+ round bigint NOT NULL CHECK(round>0), recorded_at timestamptz NOT NULL,
+ PRIMARY KEY(listing_key, as_of),
+ CHECK(isfinite(as_of) AND isfinite(fetched_at) AND isfinite(recorded_at)
+       AND as_of <= fetched_at + interval '2 minutes'),
+ CHECK(price_token ~ '^(0|[1-9][0-9]{0,37})(\.[0-9]{1,24})?$' AND price_token::numeric = price),
+ CHECK((kind='security' AND mic ~ '^[A-Z0-9]{4}$' AND symbol ~ '^[A-Z0-9][A-Z0-9.\-]{0,23}$'
+        AND listing_key = mic||':'||symbol)
+    OR (kind='crypto' AND mic IS NULL AND symbol ~ '^[A-Z0-9]{2,10}$'
+        AND listing_key = 'CRYPTO:'||symbol||'-'||currency))
+);
+CREATE TABLE wl_market.checks(
+ listing_key text COLLATE "C" PRIMARY KEY, kind text NOT NULL, mic text COLLATE "C", symbol text COLLATE "C" NOT NULL,
+ status text NOT NULL CHECK(status IN ('fresh','stale','unavailable')),
+ reason text COLLATE "C" CHECK(reason ~ '^[a-z][a-z0-9_]{0,47}$'),
+ last_checked_at timestamptz NOT NULL, stale_since timestamptz, round bigint NOT NULL CHECK(round>0),
+ CHECK((status='fresh') = (reason IS NULL)), CHECK((status='stale') = (stale_since IS NOT NULL))
+);
+CREATE TABLE wl_market.split_flags(
+ listing_key text COLLATE "C" NOT NULL, before_as_of timestamptz NOT NULL, after_as_of timestamptz NOT NULL,
+ factor_token text COLLATE "C" NOT NULL CHECK(factor_token ~ '^(0|[1-9][0-9]{0,37})(\.[0-9]{1,24})?$'),
+ detected_at timestamptz NOT NULL, PRIMARY KEY(listing_key, after_as_of), CHECK(before_as_of < after_as_of)
+);
+CREATE TABLE wl_market.runner(
+ id smallint PRIMARY KEY CHECK(id=1),
+ holder uuid, token bigint NOT NULL DEFAULT 0 CHECK(token>=0), lease_expires_at timestamptz,
+ settings jsonb,                                   -- published by the leader: {"manual_min_seconds": 60}
+ next_round bigint NOT NULL DEFAULT 1 CHECK(next_round>0),
+ running_round bigint, running_kind text CHECK(running_kind IN ('scheduled','manual')),
+ manual_round bigint, manual_accepted_at timestamptz, last_manual_round bigint,
+ completed_round bigint NOT NULL DEFAULT 0 CHECK(completed_round>=0),
+ CHECK((running_round IS NULL) = (running_kind IS NULL)),
+ CHECK((manual_round IS NULL) OR (manual_accepted_at IS NOT NULL))
+);
+INSERT INTO wl_market.runner(id) VALUES (1);
+```
+
+- Match the CHECK style of the existing schema modules (for example `pg_catalog.` prefixes and `COLLATE "C"`); the constraints above are the required meaning, not exact text.
+- No row holds a user, tenant or portfolio identifier.
+- Policies: `market_read` `FOR SELECT TO <runtime>, <market> USING (true)` on each table; an operator policy in the form the other schemas use. No INSERT, UPDATE or DELETE policy for a login role.
+
+Functions (`function_ddl()`): `LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp`, owned by the operator, `REVOKE ALL ... FROM PUBLIC`. Each starts with the same revision guard as the inherited functions (literal `'0008_market_prices'`) and refuses while `wl_pg.instance_state.ready` is not true, using the existing failure mechanism with code `restore_required`. All times come from the database clock.
+
+| Function | Caller | Behaviour |
+|---|---|---|
+| `request_refresh_v1() → jsonb` | runtime | Locks the runner row. If no live lease (`holder` null, `lease_expires_at <= now` or `settings` null): `{"outcome":"unavailable"}`. If `manual_round` is set: `joined` with that round and `manual_accepted_at`. Else if `manual_accepted_at + manual_min_seconds > now`: `recent` with `last_manual_round` and `manual_accepted_at`. Else: `manual_round := next_round`, `next_round += 1`, `manual_accepted_at := now`, `queued`. Every answer also carries `running` (`running_round` or `manual_round` set). |
+| `acquire_lease_v1(p_holder uuid, p_seconds int, p_settings jsonb) → jsonb` | market | Locks the runner row. `p_seconds` 15 to 300. `p_settings` must be exactly `{"manual_min_seconds": <int 30..3600>}`. If `holder = p_holder` and the lease is live, extend it. If the lease is free or expired, take it: `token += 1`, `running_round := null`, `running_kind := null` (a dead leader's round is abandoned; a pending `manual_round` stays). Otherwise `{"leader": false}`. Leader answer: `{"leader": true, "token": n, "now": t}`. |
+| `release_lease_v1(p_holder uuid, p_token bigint) → jsonb` | market | Clears `holder` and `lease_expires_at` only if both match. |
+| `begin_round_v1(p_holder, p_token) → jsonb` | market | Requires the live lease and token, else fails with `market_lease_lost`. Fails with `market_round_running` if `running_round` is set. If `manual_round` is set, runs it as `manual`; otherwise allocates `next_round` as `scheduled`. Returns `{"round", "kind", "now"}`. |
+| `finish_round_v1(p_holder, p_token, p_round bigint, p_results jsonb) → jsonb` | market | Requires the live lease, token and `running_round = p_round`, else `market_lease_lost`. Validates `p_results` (shape below, at most 5001 results and 1 MiB). In one transaction: insert quotes with `ON CONFLICT (listing_key, as_of) DO NOTHING`; upsert `checks` (below); insert `split_flags` with `ON CONFLICT DO NOTHING`; `completed_round := greatest(completed_round, p_round)`; clear `running_*`; if `manual_round = p_round`, set `last_manual_round := p_round` and clear `manual_round`. Returns counts only. |
+| `needed_listings_v1() → jsonb` | market | Decisions needed item 2 (a). Returns a sorted, distinct JSON array of `{"kind","mic","symbol"}`, at most 5000 items, with no tenant, portfolio, account, quantity or user data. |
+| `last_activity_v1() → timestamptz` | market | `max(last_activity)` over `wl_identity.sessions` where `kind='authenticated' AND NOT revoked`; null when none. |
+
+`p_results` item shapes:
+
+```json
+{"key": "XTSE:VEQT", "kind": "security", "mic": "XTSE", "symbol": "VEQT", "outcome": "quote",
+ "price": "41.27", "currency": "CAD", "as_of": "...Z", "fetched_at": "...Z", "source": "Synthetic fake",
+ "delay_class": "delayed", "evidence_sha256": null}
+{"key": "XTSE:VEQT", "kind": "security", "mic": "XTSE", "symbol": "VEQT", "outcome": "failure", "reason": "provider_error"}
+{"flag": {"key": "XNYS:SPLT", "before_as_of": "...Z", "after_as_of": "...Z", "factor": "2"}}
+```
+
+`checks` upsert, with `t` the database time inside `finish_round_v1`:
+
+- `quote`: `status='fresh'`, `reason=null`, `stale_since=null`, `last_checked_at=t`.
+- `failure` with any stored quote for the key: `status='stale'`, `reason`, `stale_since=coalesce(old stale_since, t)`, `last_checked_at=t`.
+- `failure` without a stored quote: `status='unavailable'`, `reason`, `stale_since=null`, `last_checked_at=t`.
+- A `quote` whose `(key, as_of)` already exists counts as `fresh`; the stored row is not changed.
+
+`needed_listings_v1` (item 2 (a)) ports the holdings part of `read_accepted_state` (`projection/accepted.py:_read`, the `snapshot_heads` loop) to PL/pgSQL, running as the operator over every portfolio:
+
+- For each `snapshot_heads` row with `fact_kind='holdings'`, whose account (`wl_pg.accounts` at `account_id`, `account_version`) does not have `role='funding'`: read the latest snapshot revision, each of its `position_local_ids`, the one `lineage` row per local id, the position revision, the accepted plan whose facts name that revision (first by `created_at, id`, skipping `action='duplicate'`), the plan mapping for `(member_id, 'instrument', asset_local_id)` and the `wl_pg.instruments` row it targets. Apply the same scope filter (`all`, `category`, `instruments`).
+- Emit `{"kind":"security","mic":upper(trim(mic)),"symbol":upper(trim(ticker))}` for `kind='SECURITY'` positions with empty `support.reasons`, when the values match the `Listing` patterns. Skip anything else silently: a head that fails to resolve is left out, never an error for the whole call.
+- Emit `{"kind":"crypto","mic":null,"symbol":"BTC"}` when any `wl_pg.instruments` row has `kind='CRYPTO'` and is Bitcoin-equivalent (`symbol='BTC' AND network='bitcoin'` or `symbol='LBTC' AND network='liquid'`). This is a superset of what the calculator needs, which is harmless for one pair.
+- The parity test in "Tests" is the oracle: the security part must equal the union of `held_listings(...)` over every portfolio of the fixture.
+
+Grants (`market_migration.grants(conn, runtime, gateway, worker, market)`): run `closure_migration.grants(conn, runtime, gateway, worker)`, then:
+
+- runtime: `USAGE ON SCHEMA wl_market`, `SELECT` on the four tables, `EXECUTE` on `request_refresh_v1`.
+- market: `USAGE ON SCHEMA wl_market`, `SELECT` on the four tables, `EXECUTE` on the other six functions. Nothing in any other schema.
+- gateway and worker: nothing in `wl_market`.
+
+Role checks:
+
+- `ingestion_migration._checked_roles(conn, roles, *, owner=None)` currently requires `len({owner, *roles}) == 4`. Change the rule to "all roles and the owner are distinct" (`len({owner, *roles}) == len(roles) + 1`) with `len(roles)` 3 or 4. Every existing call passes three roles and keeps its result.
+- `verify_grants(..., market_role=None)`: with `None`, unchanged. With a role, also expect the market grants above, and reject any privilege of the market role outside `wl_market`, and any `wl_market` privilege of the gateway or worker.
+
+`market_migration.py`, following `preferences_migration.py` and IMP-007T's `closure_migration.py`:
+
+- `EXPECTED_STRUCTURE_SHA256_0008` and `EXPECTED_RESTORED_STRUCTURE_SHA256_0008`: the ingestion digest from `ingestion_migration._structure_digest` after `0008`. It should differ from `0007`'s only by the re-rendered function text; freeze both values from a PG18 synthetic installation.
+- `EXPECTED_MARKET_STRUCTURE_SHA256` and its restored twin: a digest of `wl_market` only, from a new helper `market_structure_digest(conn, *, restored=False)` that runs the same catalog queries as `_structure_snapshot` with the namespace list `('wl_market',)`. Add a `namespaces=` keyword to `_structure_snapshot` defaulting to today's four, so no existing digest moves.
+- `_verify_installed(...)`: namespaces must be exactly the four plus `wl_market`, all owned by the operator; then IMP-007T's checks with the `0008` values; then the market digest, the seven market functions (body, owner, `SECURITY DEFINER`, `search_path`, ACL) compared with text rendered from `market_schema`, never from the catalog, and `verify_grants(..., market_role=market)`.
+- `verify_inventory(conn, *, runtime_role, gateway_role, worker_role, market_role, quarantined=False)` and `verify_runtime_inventory(conn, *, runtime_role, gateway_role, worker_role, market_role)` return `{"schema_revision": "0008_market_prices", "functions": <count>}`. The count is `closure_schema.FUNCTIONS` (71) plus the seven new functions if `verify_functions` counts every application namespace; otherwise 71, with the market functions checked separately. Stop and ask if neither fits.
+- `migrate_market(database, runtime, gateway, worker, market, key_digest, catalog, *, fault=None)`: a copy of `migrate_account_closures` under advisory lock `1950174004` (the lock every ingestion migration and backup takes, so a backup cannot run during the migration). It accepts `[PREDECESSOR]` or `[REVISION]`; on `PREDECESSOR` it runs `closure_migration.verify_inventory`, `command.upgrade`, `grants`, then `fault("after_grants")`. Fault points: `after_schema`, `after_tables`, `after_guards`, `after_functions`, `after_policies`, `after_grants`, `before_commit`. A second run only verifies.
+- `0008_market_prices.py`: `down_revision = "0007_account_closures"`; requires `context.config.attributes["market_operator"]`; executes `market_schema.ddl()` with `no_parameters`, calling `fault` after each phase; `downgrade()` raises `RuntimeError("Destructive market prices downgrade is not supported")`.
+
+Wiring:
+
+- `persistence/context.py`: the `ingestion` profile revision becomes `"0008_market_prices"`.
+- `web_v2/auth.py`: the runtime inventory check calls `market_migration.verify_runtime_inventory` with the market role. `Settings` gains `market_role: str | None` (same pattern as `worker_role`), required for the `ingestion` profile once this revision ships; `serve --market-role` passes it.
+- `operator migrate-market`: arguments of `migrate-account-closures` plus `--market-role`. `backup-ingestion` and `restore-ingestion` gain `--market-role`; it is required when the database or manifest is at `0008`, refused otherwise.
+- `ingestion_restore.py`: `PROFILE_0008 = dict(PROFILE_0007, revision="0008_market_prices", functions=<count>, structure_sha256=EXPECTED_STRUCTURE_SHA256_0008, market_structure_sha256=EXPECTED_MARKET_STRUCTURE_SHA256)`; `_inventory` dispatches `0008` to `market_migration.verify_inventory`; `relations("0008_market_prices")` adds the four `wl_market` tables to the row evidence. `0004` to `0007` manifests validate unchanged. The `roles` dict carries `market_role` only for `0008`.
+- Restore grants: restore loads with `--no-acl`. Wherever the merged restore path re-applies or checks grants for `0007`, add the market role for `0008`. Stop and ask if that path cannot take a fourth role without changing `0004` to `0007` behaviour.
+
+Rollback: `0008` has no downgrade. Before `migrate-market`, the operator takes `backup-ingestion`; to go back, restore that `0007` backup into a new empty database. Market rows written after the backup are lost, which is harmless (they are refetched). A failure inside `migrate_market` rolls back the single operator transaction and leaves `0007` intact (fault-point tests). Reverting the code needs that restore too.
+
+### Part B: calculator, held listings and the split rule
+
+`projection/held.py`:
+
+```python
+@dataclass(frozen=True, slots=True)
+class HeldListings:
+    securities: frozenset[Listing]               # valid listings of SECURITY positions
+    unlisted: tuple[tuple[str | None, str | None], ...]   # (mic, ticker) that do not form a Listing, sorted
+    btc: bool                                    # the calculator will ask for crypto_quotes['BTC']
+
+def held_listings(state: AcceptedState) -> HeldListings: ...
+def observed_before(time: dict, instant: datetime) -> bool: ...
+```
+
+- `held_listings` walks `state.holdings` exactly as `_calculate` does: skip heads of `funding` accounts, skip `CRYPTO` positions in `crypto`-role accounts, take `SECURITY` positions without `unsupported_reasons`, and call `Listing.of(instrument.mic, instrument.ticker)`. `btc` is true when any eligible holdings position or any `counted_activities(state)` item is Bitcoin-equivalent.
+- `observed_before(time, instant)` says whether a holding's source time is before `instant` (UTC):
+  - `instant` tag: parse the token with `datetime.fromisoformat`; it must be offset-aware. Result: `parsed < instant`.
+  - `date_only` tag: the date `D` counts as after only when `D > instant.astimezone(UTC).date()`; otherwise before.
+  - `legacy_datetime`, any other tag or an unparsable token: before (conservative).
+
+`projection/model.py`: `ValuationInputs` gains `split_flags: Mapping[Listing, datetime] = field(default_factory=dict)` as its last field. In `calculation_id`, add `'split_flags': [{'key': l.key(), 'after_as_of': t.isoformat()} for l, t in sorted(...)]` to `canonical` only when the mapping is non-empty, so every existing calculation ID is unchanged.
+
+`projection/positions.py`, SECURITY branch, after the `Listing.of` lookup and before the quote is used:
+
+```python
+flag = inputs.split_flags.get(listing) if listing is not None else None
+if flag is not None and observed_before(fact.observed_at, flag):
+    gap('corporate_action_unresolved', account.id, instrument.id)   # value stays None
+elif quote is not None: ...            # unchanged
+elif fact.market_value is not None: ... # unchanged
+```
+
+The imported market value is not used either: the quantity predates the jump, so the holding "needs a newer import". The existing `corporate_actions` check stays first.
+
+`market/splits.py`:
+
+```python
+TOLERANCE = Decimal("0.03")
+FACTORS = range(2, 11)          # 2-for-1 to 10-for-1, forward and reverse
+
+def split_factor(previous: Decimal, new: Decimal) -> Decimal | None:
+    """previous/new when it is within 3% of n or 1/n for an n in FACTORS, else None."""
+
+def previous_close(rows, new_as_of, zone) -> tuple[Decimal, datetime] | None:
+    """The newest stored quote whose as_of falls on an earlier local date (exchange zone; UTC for an unknown exchange)."""
+```
+
+- Forward: `abs(f / n - 1) <= TOLERANCE`. Reverse: `abs((1 / f) / n - 1) <= TOLERANCE`. Compute under `projection.positions.ARITHMETIC`.
+- The refresh process checks each new security quote against `previous_close` and adds a flag item to `finish_round_v1` with `factor` = `f` as a plain decimal string (`format(f.normalize(), 'f')`, at most 24 fractional digits after quantizing with `ROUND_HALF_EVEN`).
+- Crypto is never checked.
+
+### Part C: the refresh process
+
+`market/refresh_config.py`:
+
+```python
+@dataclass(frozen=True, slots=True)
+class RefreshSettings:
+    btc: bool = True
+    btc_interval_seconds: int = 300           # 60..86400
+    securities_interval_seconds: int = 900    # floor(provider)..86400
+    manual_min_seconds: int = 60              # 30..3600
+    idle_after_seconds: int = 86400           # 3600..604800
+    idle_interval_seconds: int = 86400        # 3600..604800
+    max_listings: int = 500                   # 1..5000
+    lease_seconds: int = 60                   # 15..300
+    poll_seconds: int = 2                     # 1..30
+    @classmethod
+    def from_file(cls, path, *, delay_class) -> "RefreshSettings": ...
+```
+
+- Same reading rules as `MarketSettings.from_file`: at most 4096 bytes, JSON object, unknown keys refused, `int` and `bool` exactly.
+- `FLOORS = {REAL_TIME: 60, DELAYED: 900, END_OF_DAY: 86400}`. An explicit `securities_interval_seconds` below `FLOORS[delay_class]` raises `ValueError`; the default is raised to the floor. `btc_interval_seconds` is checked against `FLOORS[REAL_TIME]`.
+- With `provider: none`, securities are never fetched and their checks record `no_provider`.
+
+`market/sessions.py`:
+
+| MIC | Zone | Session |
+|---|---|---|
+| `XTSE`, `XTSX` | `America/Toronto` | Mon to Fri 09:30 to 16:00 |
+| `XNYS`, `XNAS`, `ARCX`, `BATS`, `XASE` | `America/New_York` | Mon to Fri 09:30 to 16:00 |
+
+- These are the exchanges the built-in sources and the Yahoo adapter's `SUFFIXES` produce. Holidays are not modelled: on a holiday the listing is fetched on the interval and the provider returns the last close.
+- `due(listing, last_checked, now, settings, idle) -> bool`:
+  - Never checked: due.
+  - `idle`: due when `now >= last_checked + idle_interval_seconds`, for every listing.
+  - Crypto: due when `now >= last_checked + btc_interval_seconds`.
+  - Unknown exchange: due when `now >= last_checked + securities_interval_seconds`, at any time.
+  - Known exchange while open (`open <= local now < close` on a weekday): due when `now >= last_checked + securities_interval_seconds`.
+  - Known exchange outside the session: due once after the last close, when `now >= close + securities_interval_seconds` and `last_checked < close + securities_interval_seconds`; otherwise not due until the next open.
+- Compute local times with `zoneinfo`, so DST is handled by the zone.
+
+`market/store.py`, `MarketStore` (connection as the market role; each call is its own short transaction; never an HTTP call inside one): `acquire(holder, settings)`, `release(holder, token)`, `begin(holder, token)`, `finish(holder, token, round, results)`, `needed()`, `last_activity()`, `checks()` (all rows), `recent_quotes(keys)` (for `previous_close`: per key, quotes of the last 10 days by `as_of`).
+
+`market/refresh.py`:
+
+```python
+class RefreshRunner:
+    def __init__(self, store, quotes: QuoteService, settings: RefreshSettings, *, btc_fetch, holder=None,
+                 logger=LOGGER): ...
+    def tick(self) -> dict: ...   # one lease check and at most one round; returns counts only
+    def run(self, stop: threading.Event) -> None: ...   # tick every poll_seconds until stop; release on exit
+```
+
+`tick()`:
+
+1. `acquire(holder, {"manual_min_seconds": ...})`. Not leader: return `{"leader": false}`.
+2. `begin(...)`. If it fails with `market_round_running`, return.
+3. With `now` from `begin`: `idle = last_activity() is None or now - last_activity() > idle_after_seconds`. `needed()`, sorted, capped at `max_listings`; any listing past the cap gets a `failure` with reason `listing_limit`. A crypto listing with `btc` off gets reason `btc_disabled`.
+4. Manual round: every needed listing. Scheduled round: the listings `due(...)` says.
+5. Fetch outside any transaction. Securities: `QuoteService.latest(listings)`. Map `fresh` to `quote` (from `result.quote`), and `stale`, `unavailable` and `no_provider` to `failure` with `result.reason`. A `stale` result's in-memory quote is never written. Bitcoin: `btc_quote(...)` from `projection/references.py` with the same `fetch` as `LiveReferences`, mapped to `kind: crypto`, `symbol: BTC`, `currency: USD`, `source: "Coinbase Exchange"`, `delay_class: real_time`, `evidence_sha256` = SHA-256 of the response bytes; any exception becomes `failure` with `provider_error`.
+6. Renew the lease (`acquire` again) between provider batches, so a long round keeps it.
+7. Split flags (Part B) for each security quote.
+8. `finish(...)`. On `market_lease_lost`, log the fixed code and drop the results; never retry them under another token.
+
+- Logging: fixed codes, provider name, listing key and counts only, as MKT-009A does. Never prices, users, URLs or response bodies.
+- An empty needed set still completes the round (so a manual request completes).
+
+`refresh-market` command (`web_v2/__main__.py`):
+
+```
+python -m kurafolio.web_v2 refresh-market --market-file <private conninfo> --market-config <MarketSettings JSON>
+    [--refresh-config <RefreshSettings JSON>] [--once]
+```
+
+- `--market-file` is read with `PostgresConfig.from_secret_file`, the same private-file rules as `serve`; any `PG*` environment variable refuses startup, as `Settings` does.
+- Startup checks `market_migration.verify_runtime_inventory`-style readiness for the market role: the revision is `0008_market_prices` and the instance is ready; otherwise exit with `schema_unsupported` or `restore_required`.
+- `--once` runs one `tick()`, prints the counts as JSON and exits 0, or 3 when not leader. Without it, `run()` until SIGTERM or SIGINT, then release the lease and exit 0.
+- Errors print only codes from the existing permitted set plus `market_lease_lost`.
+
+### Part D: the routes
+
+DTOs in `schemas.py` (closed models, as the analysis models are):
+
+```python
+MarketReason = Annotated[str, Field(pattern=r'^[a-z][a-z0-9_]{0,47}$')]
+
+class MarketRefreshRequest(Closed):
+    pass                                   # the body must be exactly {}
+
+class MarketRefresh(Closed):
+    outcome: Literal['queued', 'joined', 'recent', 'unavailable']
+    round: Counter | None                  # the manual round that answers this request
+    checked_at: Timestamp | None           # when that round was accepted
+    running: bool
+
+class MarketListing(Closed):
+    key: Text | None                       # None when mic and symbol do not form a listing
+    kind: Literal['security', 'crypto']
+    mic: Text | None
+    symbol: Text | None
+    status: Literal['fresh', 'stale', 'unavailable', 'not_checked']
+    price: Amount | None                   # the last valid stored price
+    as_of: Timestamp | None
+    checked_at: Timestamp | None
+    reason: MarketReason | None
+    needs_newer_import: bool
+
+class MarketStatus(Closed):
+    as_of: Timestamp | None                # newest as_of over the user's listings with a price
+    last_checked_at: Timestamp | None      # newest checked_at over the user's listings
+    running: bool
+    refresh_available: bool                # a live lease with published settings
+    completed_round: Counter
+    listings: list[MarketListing]          # sorted by key, then mic and symbol
+```
+
+- `status` and `reason`:
+  - `fresh`: `checks.status='fresh'`, `reason` null.
+  - `stale`: a stored price and `checks.status` `stale`, `reason` from `checks`.
+  - `unavailable`: no stored price and a check; `reason` from `checks`.
+  - `not_checked`: no check row yet; `reason` is `not_checked`.
+  - A holding in `held.unlisted` appears with `key` null, its own `mic` and `symbol`, `status` `unavailable` and `reason` `listing_unsupported`.
+- `needs_newer_import` is true when a split flag on the key applies to one of the user's holdings of that listing (`observed_before`). The listing then also has `reason` `corporate_action_unresolved` when its status is `fresh`.
+- Timestamps use `analysis._timestamp`. Prices use `Amount` with the exact stored token.
+
+`web_v2/market.py`:
+
+```python
+class MarketService:
+    def __init__(self, database_of, reader: MarketReader): ...
+    def status(self, principal) -> dict: ...
+    def refresh(self, principal) -> tuple[int, dict]: ...   # (202 or 200, MarketRefresh)
+
+def install_routes(app, service_of, errors) -> None: ...
+```
+
+- `status`: one read-only REPEATABLE READ transaction through `RequestDatabase`, as `AnalysisService._read` does: `read_accepted_state`, `held_listings`, then `MarketReader.status(connection, held, state)` and the runner row. Map errors exactly as `AnalysisService.read` does.
+- `refresh`: a short read-write transaction calling `SELECT wl_market.request_refresh_v1()` only. HTTP 202 for `queued` and `joined`, 200 for `recent` and `unavailable`. It does not read the user's holdings.
+- `MarketReader.read(connection, held) -> StoredPrices` (used by Part E) and `MarketReader.status(...)`: `SELECT DISTINCT ON (listing_key) ... ORDER BY listing_key, as_of DESC WHERE listing_key = ANY(:keys)` for the latest stored quote; `checks` and `split_flags` (latest `after_as_of` per key) for the same keys. Build `Quote` from rows with `Decimal(price_token)`; BTC as `CryptoQuote('BTC', price, 'USD', as_of, source)`.
+
+`web_v2/api.py`:
+
+- `MARKET_ROUTES = {'/api/v2/market/refresh': ('POST',), '/api/v2/market/status': ('GET',)}`, looked up only when `schema_profile == 'ingestion'`, after the analysis lookup. Other profiles keep 404 without calling `Auth`.
+- Both take no query parameters (422 `invalid_input`). The POST keeps the existing origin, CSRF, media-type and JSON-object checks; the route model refuses any key (422). No `admit` call, as for analysis.
+- `create_app`: `app.state.market = MarketService(lambda: auth.financial, MarketReader())`, and `AnalysisService(..., market=MarketReader())`.
+
+Contract file: `scripts/export_web_v2_market_schema.py` exports only the two market routes, the way the analysis export does, to `tests/fixtures/web_v2/market-openapi.json`. A test compares the live app's market paths with it.
+
+### Part E: analysis wiring
+
+`AnalysisService.__init__(self, database_of, references, *, market=None, cache_entries=64)`. With `market=None` nothing changes, so the existing unit tests keep passing without a store.
+
+In `_read`, inside the existing transaction, after `read_accepted_state` and `read_current_entities`:
+
+```python
+held = held_listings(state)
+stored = self._market.read(unit.connection, held) if self._market is not None else None
+```
+
+After the transaction:
+
+```python
+if stored is not None and stored.btc is not None:
+    snapshot = replace(snapshot, btc=stored.btc)          # design choice 6
+inputs = snapshot.inputs(currency)
+if stored is not None:
+    inputs = replace(inputs, security_quotes=stored.securities, split_flags=stored.splits)
+```
+
+- Pass the replaced `snapshot` to `build_document`, so `references.btc` shows the price used.
+- `stored.securities` and `stored.splits` hold only keys in `held.securities` (design choice 4).
+- The cache key already contains `calculation_id`, so a new price gives a new entry and a failed fetch (same price) reuses the old one.
+
+### Part F: docs, CI and compose
+
+- `docs/market-data.md`, new section "Scheduled and on-demand refresh (V2)" (AC-10):
+  - The command with every flag, and that it runs as its own process with its own role.
+  - Provisioning the market login role (same attributes the other roles need: LOGIN, no superuser, no BYPASSRLS, no membership) and `operator migrate-market` after a `backup-ingestion`.
+  - A table of every `RefreshSettings` key with its default and bounds, the four owner-approved defaults named as such, and the licensed-delay floors.
+  - Exchange sessions, the idle rule, stale behaviour, the split rule and its tolerance, the two routes, and what is out of scope (FX, history).
+- `docs/web-v2-analysis.md`: stored prices take precedence; fallback to the import value with its date and to request-time Bitcoin; the split gap.
+- `docs/postgres-foundation.md`: role and policy matrix rows for `wl_market` and the market role.
+- `docs/capability-status.md`: the market row names the store and the refresh process.
+- `docs/web-frontend.md`: the `openapi-typescript` command for `market-schema.d.ts`.
+- `.github/workflows/ci.yml`: add the new default-suite modules; add the PostgreSQL modules to the ingestion job with `--expect-skipped 0`, and raise the default job's `--expect-skipped` by the number of new gated methods, as IMP-007U's plan does.
+- Compose: if OPS-021's V2 compose file is on `main` at claim time, add a `market` service (same image and hardening as its worker, command `refresh-market`, the market secret file mounted read-only, no published port) and its first-run lines. If it is not, change no compose file; say in the Handoff and the PR that OPS-021, or a follow-up ticket, adds the service. Stop and ask if the file exists but a third service would change its tested contract.
+
+### Part G: toolbar wiring (Decisions needed item 3 (a))
+
+- `frontend/src/v2/market.ts`:
+
+```ts
+export const marketStatusKey = (userId: string) => ["v2", userId, "market", "status"] as const;
+export function readMarketStatus(signal?: AbortSignal): Promise<MarketStatus>;   // GET /market/status
+export function requestMarketRefresh(): Promise<MarketRefresh>;                   // POST /market/refresh with {}
+```
+
+  Use the existing V2 transport in `frontend/src/v2/api.ts` (CSRF and 401 handling).
+- `analysis-toolbar-model.ts`: `ToolbarInput` gains `marketAsOf: string | null` and `marketChecked: string | null`. `asOf = marketAsOf ?? newestSourceTime(sourceTimes)`; `lastChecked = marketChecked ?? valuationTime`. The `ToolbarState` kinds do not change.
+- `investments.tsx`:
+  - A status query with `marketStatusKey`, `staleTime: 60_000`, `retry: false`. Its failure never blocks the page.
+  - `onRefresh`: if the status query failed or `refresh_available` is false, call `analysis.refetch()` only (today's behaviour). Otherwise call `requestMarketRefresh()`:
+    - `recent` or `unavailable`: refetch analysis and status.
+    - `queued` or `joined`: show `updating`; poll status every 2 s for at most 60 s until `completed_round >= round`, then refetch analysis and status.
+    - A failed request, a failed poll or the 60-second limit: the `stale` state with Retry, previous values kept.
+  - Refresh never calls an import route.
+- No new catalog keys: the toolbar's existing "Updating…", "Prices and rates checked" and failure texts cover these states. Stop and ask if a new string is needed (it would need `frontend-i18n`).
+- Generate `market-schema.d.ts` from the fixture with the documented command and exclude it from `format:check`.
+- If the visible toolbar changes, refresh `assets/readme/web-v2-investments.png` with synthetic data (AGENTS.md).
+
+### Interfaces summary
+
+```python
+# persistence/market_migration.py
+EXPECTED_STRUCTURE_SHA256_0008: str; EXPECTED_RESTORED_STRUCTURE_SHA256_0008: str
+EXPECTED_MARKET_STRUCTURE_SHA256: str; EXPECTED_RESTORED_MARKET_STRUCTURE_SHA256: str
+def grants(conn, runtime_role, gateway_role, worker_role, market_role) -> None: ...
+def verify_inventory(conn, *, runtime_role, gateway_role, worker_role, market_role, quarantined=False) -> dict: ...
+def verify_runtime_inventory(conn, *, runtime_role, gateway_role, worker_role, market_role) -> dict: ...
+def migrate_market(database, runtime_role, gateway_role, worker_role, market_role, key_digest, catalog, *, fault=None) -> dict: ...
+# projection/held.py
+def held_listings(state) -> HeldListings: ...
+def observed_before(time: dict, instant: datetime) -> bool: ...
+# projection/references.py
+def btc_quote(fetch, now: datetime, timeout: float) -> tuple[CryptoQuote, bytes]: ...
+# market/splits.py
+def split_factor(previous: Decimal, new: Decimal) -> Decimal | None: ...
+# market/store.py
+class MarketReader:
+    def read(self, connection, held: HeldListings) -> StoredPrices: ...
+    def status(self, connection, held: HeldListings, state) -> dict: ...
+@dataclass(frozen=True, slots=True)
+class StoredPrices:
+    securities: Mapping[Listing, Quote]; btc: CryptoQuote | None; splits: Mapping[Listing, datetime]
+```
+
+### Tests and expected values
+
+Every test is offline: patch socket connect and DNS as the MKT-009A tests do, and fail if a connection opens. Use the fake provider and a fake `fetch` for Bitcoin, generated UUIDs and synthetic data only. Compare money as `Decimal`; the API keeps full precision, so compare decimal strings with `Decimal(...)` equality, as ANL-012A's literal-keyed rule does.
+
+PostgreSQL fixture M, used by every PostgreSQL case unless a row says otherwise: a synthetic instance migrated `migrate_ingestion` → `migrate_invite_status` → `migrate_preferences` → `migrate_account_closures` → `migrate_market`, with a market login role created by the test setup the way the worker role is. Users are registered and holdings accepted through the real gateway and worker path with `KURAFOLIO_INGESTION_TEST=1`, as `tests/test_web_v2_analysis_postgres.py` does. FX for every analysis case is `FixedReferences` with 1 USD = 1.4 CAD = 32 TWD and no request-time Bitcoin.
+
+| AC | File | Case | Expected |
+|---|---|---|---|
+| 01 | `tests/test_market_postgres.py` | M; user U holds 100 `XTSE:VEQT` and 10 `ARCX:VTI`; `FakeQuoteProvider()`; one `tick()` | `wl_market.quotes` has exactly two rows: `XTSE:VEQT` 41.27 CAD and `ARCX:VTI` 287.15 USD, each `as_of` 2026-11-06T20:45:00Z, `fetched_at` 2026-11-06T21:00:00Z, `source` "Synthetic fake", `delay_class` `delayed`, `round` 1. Two `checks` rows `fresh`. No column holds U's IDs. |
+| 02 | `tests/test_market_postgres.py` | M; users U and V each hold `ARCX:VTI`; one `tick()` | `ARCX:VTI` appears in exactly one tuple of `provider.latest_calls`, once. One quote row. |
+| 03 | `tests/test_web_v2_market_postgres.py` | M; G07: U holds 10 `XNYS:AAA` (USD), the CAD 800 asset of ANL-012A's G07 fixture, and G05 BTC purchases 0.010 + 0.020; store has AAA USD 100 and BTC USD 60000; `GET /api/v2/analysis/crypto` and `/total` in CAD, USD, TWD; then a round stores BTC USD 61000 at a later `as_of`; read again | Before: crypto CAD 2520, USD 1800, TWD 57600; total CAD 4720. After: crypto CAD 2562, USD 1830, TWD 58560; total CAD 4762 (+42). Quantity `0.030` and `fact_generation` equal; `calculation_id` differs; `references.btc.price` USD 61000 with the stored `as_of` and source. |
+| 03 | `tests/test_web_v2_analysis.py` (no DB) | Stub reader returns a new price for a listing U does not hold | U's `calculation_id` and document are unchanged (design choice 4). |
+| 04 | `tests/test_market_postgres.py` and `tests/test_web_v2_market_postgres.py` | M; U holds 100 `XTSE:VEQT`; round 1 fresh; round 2 with `provider.fail_with = "provider_error"` | Round 2 stores no quote. `checks` `stale`, reason `provider_error`, `stale_since` = round 2's check time. Securities analysis row value CAD 4127, basis `quote`, `value_as_of` `2026-11-06T20:45:00+00:00`, same `calculation_id` as after round 1. `/market/status` lists `XTSE:VEQT` `stale`, reason `provider_error`, `price` 41.27 CAD, `checked_at` = round 2's time. No zero anywhere. |
+| 04 | same | A listing that never had a price fails (`no_data`) | `checks` `unavailable`; status `unavailable`, reason `no_data`, `price` null. |
+| 05 | `tests/test_web_v2_market_postgres.py` | M; U holds 100 `XTSE:VEQT` with imported market value CAD 4100.00, date-only `2026-11-05`; store empty | Row value CAD 4100.00, basis `source_reported`, `value_as_of` `2026-11-05`, code `source_reported_value`. |
+| 05 | same | G09: G07 with no stored price and no imported value for the CAD 800 asset (make it a SECURITY `XTSE:BBB`), AAA USD 100 and BTC USD 60000 stored | Total CAD: `known_subtotal` 3920, `complete_total` null, `counted_count` 2, `position_count` 3, reasons include `value_unavailable`. No row has value 0. |
+| 06 | `tests/test_web_v2_market_postgres.py` | M with a leader that has published `manual_min_seconds: 60` but not ticked; three POSTs | Outcomes `queued`, `joined`, `joined`; the same `round` and `checked_at` in all three; HTTP 202. Then one `tick()`: one upstream round (`len(provider.latest_calls)` grows by the batch count of one round). A fourth POST: `recent`, same `round` and `checked_at`, HTTP 200. After setting the runner's `manual_accepted_at` back by 61 s (operator connection): `queued` with a new, higher `round`. |
+| 06 | same | No live lease | `unavailable`, HTTP 200, `round` and `checked_at` null; status `refresh_available` false. |
+| 07 | `tests/test_market_postgres.py` | M; two runners with different holders start `tick()` together behind a `threading.Barrier` | Exactly one returns a round; the other `{"leader": false}`. One round of provider calls. |
+| 07 | same | Leader A's lease expires (set `lease_expires_at` in the past with the operator connection) between `begin` and `finish`; runner B acquires | A's `finish` fails `market_lease_lost`; no row from A is stored; B's token is A's + 1; a pending manual round is still pending for B. |
+| 08 | `tests/test_projection_positions.py` and `tests/test_web_v2_market_postgres.py` | G19: U holds 10 `XNYS:SPLT`, imported value USD 1000.00, date-only `2026-11-05`; stored USD 100 at 2026-11-05T21:00:00Z; a round stores USD 50 at 2026-11-06T21:00:00Z | A split flag with factor `2`. The row has `value` null and gap `corporate_action_unresolved`; securities `complete_total` null and `known_subtotal` leaves it out; no document contains USD 500 for it. Status: `needs_newer_import` true. |
+| 08 | same | A newer import: 20 `XNYS:SPLT`, date-only `2026-11-07` | Valued USD 1000 (20 × 50), basis `quote`; `needs_newer_import` false. |
+| 08 | `tests/test_market_refresh.py` | `split_factor` | 100→50: `2`; 100→51: flagged (1.9608…); 100→33.5: flagged (n = 3); 100→1000: flagged (reverse 10); 100→48: None (4.2% off); 100→60: None. |
+| 08 | `tests/test_market_refresh.py` | `observed_before` with flag 2026-11-06T21:00:00Z | instant `2026-11-06T20:00:00-05:00` (01:00Z next day): false; instant `2026-11-06T15:00:00-05:00`: true; date-only `2026-11-06`: true; date-only `2026-11-07`: false; legacy: true. |
+| 09 | `tests/test_web_v2_market_postgres.py` | M; U holds `XTSE:VEQT`, V holds `ARCX:VTI`; both priced | U's status lists only `XTSE:VEQT`; V's only `ARCX:VTI`. A price change on VTI leaves U's `calculation_id` unchanged. |
+| 10 | `tests/test_market_docs.py` (new, no DB) | Read `docs/market-data.md` | It names `refresh-market`, `--market-file`, `--market-config`, `--refresh-config`, `--once`, `migrate-market`, and every `RefreshSettings` field with its default from the dataclass. |
+
+More cases, each naming the AC it supports where one applies:
+
+- Migration (`tests/test_market_postgres.py`): `0007` → `0008` returns `{"schema_revision": "0008_market_prices", "functions": <count>, "ready": ...}`; a second run only verifies; `verify_inventory` and `verify_runtime_inventory` pass; each fault point leaves `0007` intact and verifiable. `GRANT INSERT ON wl_market.quotes TO <runtime>`, `GRANT SELECT ON wl_market.quotes TO <worker>`, `GRANT USAGE ON SCHEMA wl_ingestion TO <market>` each make both checks raise `migration_target_invalid`.
+- RLS and privileges: the runtime role cannot INSERT, UPDATE or DELETE any `wl_market` row or call a market-role function; the market role cannot read `wl_ingestion`, `wl_identity` or `wl_pg` tables; gateway and worker cannot read `wl_market`.
+- `needed_listings_v1` parity: three portfolios (one with a funding account holding a SECURITY, one with a partial scope, one with an unlisted ticker); the security part equals the union of `held_listings(read_accepted_state(...)).securities` over the three; BTC present when a portfolio has a Bitcoin instrument.
+- `last_activity_v1`: none → null; an anonymous and a revoked session are ignored.
+- Backup and restore of an `0008` instance with quotes: the manifest has `PROFILE_0008` and row evidence for the four `wl_market` tables; the restore verifies with `market_migration.verify_inventory(quarantined=True)`; an `0007` manifest still validates unchanged.
+- Sessions (`tests/test_market_refresh.py`): `XNYS` at 2026-10-30T13:31Z open (EDT); at 2026-11-02T14:00Z closed and at 14:31Z open (EST); Saturday 2026-10-31 closed; after the 2026-11-02 close (21:00Z) a listing last checked at 20:50Z is due at 21:15Z and not again until the next open; `XTSE` follows `America/Toronto`; an unknown MIC is due every interval at 03:00Z. Idle: last activity 25 h ago gives one check per 24 h.
+- Settings: defaults; `securities_interval_seconds: 600` with a `delayed` provider refused; the default raised to 86400 for `end_of_day`; unknown key refused; `manual_min_seconds: 10` refused.
+- `btc_quote` gives the same `CryptoQuote` as `LiveReferences._btc` did for a recorded synthetic response (existing references tests still pass).
+- `calculation_id` is unchanged for every existing projection and analysis test (empty `split_flags`).
+- HTTP contract (`tests/test_web_v2_market.py`, no DB, in the style of `tests/test_web_v2_api.py`): 404 on `identity` and `sources` profiles; 405 with `Allow`; a query parameter 422; POST without origin 403, without CSRF 403, wrong media type 415, body `{"x":1}` 422; no session 401; response bodies validate against the DTOs; the market OpenAPI equals the fixture.
+- Revision pins: update every test that pins the ingestion revision or the `0007` result, as IMP-007T's plan lists for `0006`.
+
+### Do not touch
+
+- The `0004` to `0007` revision modules, their `EXPECTED_*` digests and their rendered text (except through the `0008` re-render).
+- `MarketSettings`, `QuoteService` and the provider contract (`market/contract.py`, `config.py`, `service.py`, `unofficial_yahoo.py`).
+- The analysis contract, `contract_version` and `tests/fixtures/web_v2/analysis-openapi.json`; the error-code enum.
+- FX sources, the currency list (MKT-009C), history and the daily curve (MKT-009D), the import worker and its hand-off.
+- `LiveReferences` behaviour, other than moving the Bitcoin body into `btc_quote`.
+- Any real instance: never run `refresh-market` or `migrate-market` against one.
+
+### Stop and ask if
+
+- `spec` reports `CHANGED`, or `0007_account_closures` is not on `main` at claim time (Decisions needed item 1).
+- The `0007` guard text does not give exactly `closure_schema.GUARDED` unique definitions with one literal each, or IMP-007Q or another ticket has changed a `0004` renderer since `b2482eb` in a way that moves the guarded text (re-render and re-freeze only if the count check still passes).
+- `verify_functions`, `verify_grants` or the restore path cannot take the market role or the `wl_market` namespace through a keyword that defaults to today's behaviour.
+- The owner chose option (b) or (c) of Decisions needed item 2: the plan for `needed_listings_v1` and the role grants changes.
+- Part G needs a new catalog string, or ANL-012B's merged toolbar differs from its plan (`ToolbarInput`, `ToolbarState`, `onRefresh`).
+- Any change would add an error code or touch the analysis contract fixture.
+- The OPS-021 compose file exists but cannot take a third service without changing its tested contract.
+
+### Verify
+
+- `PYTHONPATH=src .venv/bin/python -m unittest tests.test_market_refresh tests.test_market_docs tests.test_web_v2_market tests.test_projection_positions tests.test_web_v2_analysis -v`
+- `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_market_*.py' -v`
+- `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest tests.test_market_postgres tests.test_web_v2_market_postgres tests.test_postgres_migration tests.test_account_closures_postgres -v` on an isolated environment (`scripts/postgres.py test-environment --output work/pg-tests-<isolation_id>`).
+- `npm --prefix frontend test`, `npm --prefix frontend run check:source`, `npm --prefix frontend run test:e2e` with `KURAFOLIO_E2E_PORT` from the claim.
+- The full suite, `scripts/check_language.py`, `scripts/check_publication.py --worktree`, `scripts/check_pr_image.py`.
+
 ## Plan
 
 - [x] Owner Gate A, including the defaults table.
-- [ ] Migration and store.
-- [ ] Refresh process with lease and exchange hours.
-- [ ] Routes with coalescing and the manual limit.
-- [ ] Analysis wiring and the generation change.
-- [ ] Operator documentation.
+- [ ] Owner answers Decisions needed items 1 to 3; this Build plan merges.
+- [ ] Part A: revision `0008_market_prices`, `wl_market`, the market role, `migrate-market`, restore profile; migration, grant and RLS tests.
+- [ ] Part B: `held_listings`, `observed_before`, split detection and the calculator rule; AC-08 unit cases.
+- [ ] Part C: settings, exchange sessions, `MarketStore`, `RefreshRunner` and `refresh-market`; AC-01, 02, 04 and 07.
+- [ ] Part D: the two routes, DTOs and market contract file; AC-06 and 09.
+- [ ] Part E: analysis wiring; AC-03, 05 and 08 end to end.
+- [ ] Part F: operator documentation, CI and the compose service if OPS-021 is merged; AC-10.
+- [ ] Part G: toolbar wiring.
+- [ ] Independent review before the owner's review.
+
+## Decisions needed
+
+1. **Migration order and resources.** IMP-007T's merged Build plan reserves `0007_account_closures`, and every revision re-renders the guarded `wl_identity` and `wl_ingestion` functions (Context, "Planning check of 2026-12-03"). This ticket's revision therefore must follow `0007` and rewrites inherited function text. It also changes the calculator (`projection/model.py`, `projection/positions.py`). Its `resources` hold only `market-contract` and `postgres-schema`.
+   - (a) Add IMP-007T to `depends_on`, and add `migration-order`, `ingestion-schema-sql` and `calculation-contract` to `resources`. The revision is `0008_market_prices`. MKT-009B then builds after IMP-007T and never at the same time as IMP-007Q, ETF-010B or MKT-009D.
+   - (b) Keep the front matter. Whichever of IMP-007T and MKT-009B builds first takes `0007`, and the other ticket's Build plan is rewritten. Two frontier tickets could then build against the same guarded functions at once.
+   - Recommendation: (a). The plan is written for it.
+2. **How the refresh process learns which listings users hold.** Positions exist only as the Python reader's walk over tenant-scoped tables under row-level security; no table lists the instruments users hold (Context).
+   - (a) An operator-owned SQL function, `wl_market.needed_listings_v1()`, ports the reader's holdings walk and returns only distinct listing identities across all portfolios. The refresh role can call it and sees no tenant, account or quantity data. Cost: the walk exists twice (Python and SQL); a parity test against the Python reader guards against drift.
+   - (b) The refresh process runs the Python reader for every portfolio. Exact reuse, but the process that makes outbound HTTP calls to market providers also holds a credential that reads every user's financial rows.
+   - (c) The API records the listings a user holds each time it reads their positions (analysis, status, refresh), with a last-seen time and an expiry. No cross-tenant read and no duplicated walk, but a new import is not refreshed until its owner opens a page, and AC-01's "when the refresh process runs once" then needs a page read first.
+   - Recommendation: (a). It meets AC-01 as written and keeps the refresh role away from financial data. The plan is written for it.
+3. **Wiring the Stock/Bond toolbar to the market routes.** ANL-012B's Decisions needed item 1 was resolved on 2026-12-03 with option (a): Refresh refetches the analysis until MKT-009B lands, and "MKT-009B then wires its `POST /api/v2/market/refresh` and `GET /api/v2/market/status` into the toolbar's `onRefresh` and `ToolbarState`, as part of the page change ANL-012B 'already expects'". ANL-012B is `ready` and not built, so the toolbar code is not on `main`.
+   - (a) Add ANL-012B to `depends_on` and `frontend-analysis` to `resources`; this ticket wires the toolbar in Part G.
+   - (b) Build only the backend here and file a small follow-up ticket for the toolbar wiring. Refresh keeps refetching the analysis until that ticket merges.
+   - Recommendation: (a). It does what the owner chose for ANL-012B, and ANL-012B, a `standard` ticket with no migration, is likely to merge first anyway. The plan is written for it; under (b) Part G moves to the new ticket.
 
 ## Handoff
 
