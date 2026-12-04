@@ -464,11 +464,11 @@ useQuery({
 
 ## Handoff
 
-- State: Blocked before implementation on the account-count field named in Part A. The approved spec matches `origin/main` at `664b6b1`; no product code or gated text changed.
-- Next step: Resolve Decisions needed item 5 with the ANL-012A contract owner and merge the Build plan clarification. Recheck the approved spec and contract, then start Part A.
+- State: The owner confirmed the account-count rule in item 5 on 2026-12-04. Implementation is blocked until the Build plan records it on `main`. The approved spec matches `origin/main` at `664b6b1`.
+- Next step: The planner updates Part A to count distinct IDs from `row.account.id` and `observation.account_id`, using the current API. After that clarification merges to `main`, recheck the approved spec and contract and start Part A.
 - Verify: The OpenAPI fixture, generated TypeScript and response builder agree that rows use `account.id` and observations use `account_id`. Frontend tests, browser captures and independent review have not run.
 - Gotchas: The browser suite needs local port binding and a headless browser (ENG-102).
-- Open question: May Part A use the distinct union of the row and observation account IDs on the current contract?
+- Pending: The planner amendment to Part A. The account-count decision is settled.
 
 ## Log
 
@@ -482,3 +482,4 @@ useQuery({
 - 2026-12-03 claude-code/opus-5.5: wrote the Build plan from `main` at `6d2b794` in plan pull request #141 (https://github.com/gh-slee/kurafolio/pull/141). It adds Context findings, replaces the Plan steps and opens Decisions needed items 1 to 4 (Refresh before MKT-009B, AC-07 without a value series, the `frontend-shell` resource, AC-06 before APP-011H). Gated sections and front matter are unchanged; the spec hash still matches. A build waits for the owner's answers.
 - 2026-12-03 claude-code/opus-5.5: recorded the owner's answers to Decisions needed items 1 to 4, given on 2026-12-03 in the coordinating conversation and relayed by it: "Refetch analysis (Recommended)", "Empty state now (Recommended)", "Add frontend-shell (Recommended)" and "No-data rule now (Recommended)". Option (a) of each is now a decided rule. With the owner's answer "Add frontend-shell (Recommended)" to "Add the `frontend-shell` resource to ANL-012B so two builders can't change that file at the same time?", `resources` now includes `frontend-shell`. Gated sections are unchanged; the spec hash still matches.
 - 2026-12-04 codex/gpt-6.2-sol: claimed ANL-012B and verified the approved spec against the merged plan. Blocked before implementation because observations have `account_id` and Part A names `account.id`. Recorded the contract question in Decisions needed item 5.
+- 2026-12-04 codex/gpt-6.2-sol: the owner confirmed item 5. Count the distinct union of `row.account.id` and `observation.account_id` using the existing API. Implementation is blocked until the planner amendment merges to `main`.
