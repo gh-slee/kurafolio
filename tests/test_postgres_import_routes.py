@@ -244,7 +244,7 @@ class ImportRoutesPostgresTests(unittest.TestCase):
                                          'request_id': request_id}})
 
     def test_ac_u03_cross_tenant_and_changed_credentials(self):
-        """AC-IMP-007U-03/05: cross-tenant and revoked authority do not read or mutate."""
+        """AC-IMP-007U-03, AC-IMP-007U-05."""
         from fastapi.testclient import TestClient
         result = self.create_set().json()
         before = self.upload_member_state(result)
@@ -264,7 +264,7 @@ class ImportRoutesPostgresTests(unittest.TestCase):
             self.assertEqual(self.upload_member_state(result), before)
 
     def test_ac_u03_cancelled_set_refused(self):
-        """AC-IMP-007U-03/05: a cancelled set cannot reserve an attempt."""
+        """AC-IMP-007U-03, AC-IMP-007U-05."""
         result = self.create_set().json()
         response = self.client.post(f"/api/v2/import-sets/{result['id']}/cancel",
                                     json={'operation_id': str(uuid.uuid4()), 'expected_set_revision': result['revision']},

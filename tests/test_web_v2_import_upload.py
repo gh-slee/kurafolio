@@ -300,7 +300,7 @@ class UploadHttpTests(unittest.TestCase):
             self.assertEqual(app.state.auth.calls, [])
 
     def test_ac_02_04_06_07_success(self):
-        """AC-IMP-007U-02/04/06/07: scoped calls, original receive and one verified handoff."""
+        """AC-IMP-007U-02, AC-IMP-007U-04, AC-IMP-007U-06, AC-IMP-007U-07."""
         with self.worker(upload_ack) as (settings, seen):
             app = self.app(settings)
             from starlette.requests import Request
@@ -334,7 +334,7 @@ class UploadHttpTests(unittest.TestCase):
                 self.assertNotIn(forbidden, source)
 
     def test_ac_03_05_auth_and_reservation_precede_receive(self):
-        """AC-IMP-007U-03/05/06: don't pull a byte on authentication or reservation refusal."""
+        """AC-IMP-007U-03, AC-IMP-007U-05, AC-IMP-007U-06."""
         from kurafolio.web_v2.auth import RequestError
         settings = self.settings(32801)
         for removed, replacement, status, code in (
@@ -370,7 +370,7 @@ class UploadHttpTests(unittest.TestCase):
         self.refusal(self.request(app, path=RAW.format(set='invalid', member=MEMBER)), 422, 'invalid_input')
 
     def test_ac_04_header_bounds_and_encodings(self):
-        """AC-IMP-007U-04/05/06: reject malformed framing before authentication."""
+        """AC-IMP-007U-04, AC-IMP-007U-05, AC-IMP-007U-06."""
         app = self.app()
         for remove, additions, status, code in (
             (b'content-length', [(b'content-length', b'10485761')], 413, 'import_limit'),
@@ -391,7 +391,7 @@ class UploadHttpTests(unittest.TestCase):
                 self.assertEqual(app.state.auth.calls, [])
 
     def test_ac_04_short_long_disconnected_and_timed_out_bodies(self):
-        """AC-IMP-007U-04/06: reject incomplete or slow bodies without binding."""
+        """AC-IMP-007U-04, AC-IMP-007U-06."""
         from kurafolio.web_v2 import api, handoff
         self.assertEqual((api.UPLOAD_TOTAL_SECONDS, api.UPLOAD_IDLE_SECONDS,
                           handoff.TOTAL_SECONDS, handoff.MAX_RESPONSE), (30.0, 5.0, 20.0, 16384))
@@ -422,7 +422,7 @@ class UploadHttpTests(unittest.TestCase):
                 handoff.assert_not_called()
 
     def test_ac_07_failed_read_after_handoff_does_not_resend(self):
-        """AC-IMP-007U-06/07: return the final read error after one accepted handoff."""
+        """AC-IMP-007U-06, AC-IMP-007U-07."""
         from kurafolio.web_v2.auth import RequestError
         with self.worker(upload_ack) as (settings, seen):
             app = self.app(settings)
@@ -438,7 +438,7 @@ class UploadHttpTests(unittest.TestCase):
             self.assertEqual(len(seen), 1)
 
     def test_ac_07_worker_acknowledgements_and_refusals(self):
-        """AC-IMP-007U-06/07: finite worker mapping, exactly one attempt per upload."""
+        """AC-IMP-007U-06, AC-IMP-007U-07."""
         def refuse(code):
             if code == 'internal_error':
                 raise RuntimeError(MARKER.decode())
@@ -524,7 +524,7 @@ class UploadHttpTests(unittest.TestCase):
                 self.assertEqual(errors, [])
 
     def test_ac_07_malformed_and_unmapped_worker_responses(self):
-        """AC-IMP-007U-06/07: the raw TLS response is bounded and never forwarded."""
+        """AC-IMP-007U-06, AC-IMP-007U-07."""
         def response(status, body, lengths=None):
             header = f'HTTP/1.1 {status} Synthetic\r\n'.encode()
             for length in [len(body)] if lengths is None else lengths:
@@ -548,7 +548,7 @@ class UploadHttpTests(unittest.TestCase):
                                  503, 'import_runner_unavailable', reads=1)
 
     def test_ac_07_connection_peer_and_timeout_failures(self):
-        """AC-IMP-007U-06/07: no resend or data transfer to an unverified peer."""
+        """AC-IMP-007U-06, AC-IMP-007U-07."""
         from kurafolio.web_v2 import handoff
 
         with socket.socket() as sock:

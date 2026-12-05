@@ -358,14 +358,15 @@ Verify:
 
 ## Handoff
 
-- State: All parts implemented. The first completed HTTP run passed 28 tests, and the isolated PostgreSQL route suite passed 17 tests with no skips, including seven upload tests. Added upload operator and client docs and expanded the final-read test.
-- Next step: Run final focused and full self-tests, publication and language guards, and candidate-image verification; validate the draft PR body. Do not publish without owner approval.
+- State: All parts implemented. The focused import suite passed 30 tests; the isolated PostgreSQL route suite passed 17 tests with no skips, including seven upload tests. All eight acceptance IDs are named in tests. The full suite and committed candidate-image check are the final local gates.
+- Next step: Confirm the full-suite and candidate-image results and validate the exact PR draft. Do not publish without owner approval. The orchestrator arranges fresh-context QA and Architecture review; record the PR URL and review outcome before requesting the owner's review.
 - Verify: Use the Build plan commands. PostgreSQL: `KURAFOLIO_INGESTION_TEST=1 KURAFOLIO_TEST_ISOLATION=wl-imp-007u-9f30 KURAFOLIO_TEST_PORT=32800` with the locked Web/PG test venv.
 - Gotchas: The bind result's `context_bytes` key is the length; the bytes are under IMP-007O's private key, which must not reach `Handoff` validation.
 - Open questions: None recorded at claim.
 
 ## Log
 
+- 2026-12-05 opencode/gpt-6.2-sol: completed focused HTTP and PostgreSQL self-tests (30 and 17 passing respectively); final local gates precede any publication request.
 - 2026-12-05 opencode/gpt-6.2-sol: isolated PostgreSQL passed 17 tests with no skips, including a real worker-role claim using the route's one-use token; completed the operator and client docs.
 - 2026-12-05 opencode/gpt-6.2-sol: added the binary route, OpenAPI and bounded mTLS handoff; HTTP self-tests passed. Added seven gated PostgreSQL upload cases and adjusted the CI skip count.
 - 2026-12-05 opencode/gpt-6.2-sol: added optional ingestion-only handoff settings and all-or-none CLI flags; confirmed the isolated PostgreSQL route baseline.
