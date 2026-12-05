@@ -108,15 +108,15 @@ A V2 user who imported a holdings file wants to see their securities at current 
 
 ## Acceptance criteria
 
-- [ ] AC-ANL-012B-01: Given only a Wealthsimple import, when the page loads, then the known securities value and holdings match the mocked contract and no Bitcoin or edition wording appears.
-- [ ] AC-ANL-012B-02: Given cash in two accounts, then cash is listed separately without cost or profit columns.
-- [ ] AC-ANL-012B-03: Given the user selects USD, then every amount, chart axis and table header follows it and the choice survives a reload.
-- [ ] AC-ANL-012B-04: Given a partial response (`complete_total` null), then the known subtotal is shown with a "partial" marker and a reason; no total is fabricated.
-- [ ] AC-ANL-012B-05: Given a refresh in progress, then previous values stay visible with "updating"; on failure they stay with an error and retry.
-- [ ] AC-ANL-012B-06: Given no securities source is enabled, then the page offers "Enable a source" instead of zero values.
-- [ ] AC-ANL-012B-07: Given a value history with one, two or many points, then each axis label appears once and in order (the shipped chart repeats labels with one point; see ANL-111).
-- [ ] AC-ANL-012B-08: No internal identifier or error code is shown as the only explanation of a status, and no heading is immediately repeated as a table caption (see APP-107, RPT-103).
-- [ ] AC-ANL-012B-09: Keyboard reachable with visible focus, one `h1`, labelled controls, chart data available as a table, no colour-only meaning; en-CA, zh-TW, zh-CN; light and dark; 375 px and 1024 px.
+- [x] AC-ANL-012B-01: Given only a Wealthsimple import, when the page loads, then the known securities value and holdings match the mocked contract and no Bitcoin or edition wording appears.
+- [x] AC-ANL-012B-02: Given cash in two accounts, then cash is listed separately without cost or profit columns.
+- [x] AC-ANL-012B-03: Given the user selects USD, then every amount, chart axis and table header follows it and the choice survives a reload.
+- [x] AC-ANL-012B-04: Given a partial response (`complete_total` null), then the known subtotal is shown with a "partial" marker and a reason; no total is fabricated.
+- [x] AC-ANL-012B-05: Given a refresh in progress, then previous values stay visible with "updating"; on failure they stay with an error and retry.
+- [x] AC-ANL-012B-06: Given no securities source is enabled, then the page offers "Enable a source" instead of zero values.
+- [x] AC-ANL-012B-07: Given a value history with one, two or many points, then each axis label appears once and in order (the shipped chart repeats labels with one point; see ANL-111).
+- [x] AC-ANL-012B-08: No internal identifier or error code is shown as the only explanation of a status, and no heading is immediately repeated as a table caption (see APP-107, RPT-103).
+- [x] AC-ANL-012B-09: Keyboard reachable with visible focus, one `h1`, labelled controls, chart data available as a table, no colour-only meaning; en-CA, zh-TW, zh-CN; light and dark; 375 px and 1024 px.
 
 ### Tests
 
@@ -433,7 +433,7 @@ useQuery({
 - [x] Part B: toolbar, data hooks and page states; mount the route in the shell.
 - [x] Part C: headline, key figures, holdings and cash tables.
 - [x] Part D: allocation and the value history empty state.
-- [ ] Part E: browser spec, shell spec, captures, screenshots and docs.
+- [x] Part E: browser spec, shell spec, captures, screenshots and docs.
 
 ## Decisions needed
 
@@ -472,11 +472,11 @@ useQuery({
 
 ## Handoff
 
-- State: Parts A to D are implemented. The focused unit suite passed 14 tests and the production frontend build passed.
-- Next step: Complete Part E browser coverage, screenshots and developer docs, then verify the committed package.
-- Verify: Use the approved spec hash and Part E verification commands.
-- Gotchas: Observations are not scoped by the securities route. Follow Decisions needed item 5 and planner note 6. Browser verification needs local port binding and Chromium.
-- Open questions: None.
+- State: Implementation and developer acceptance are complete. This branch needs candidate image verification, publication approval and independent review.
+- Next step: Verify the final committed candidate, then prepare a PR for independent review after publication approval.
+- Verify: Production frontend build, format check and source check passed. Vitest passed 60 tests and Chromium Playwright passed 19 investment and shell tests. The two desktop screenshots were reviewed at full size. The capture recorded no browser errors or external requests.
+- Gotchas: Observations are not scoped by the securities route. Follow Decisions needed item 5 and planner note 6. AC-07 exercises the ordered, distinct labels in a unit test and the empty history in the browser. A populated panel waits for MKT-009D.
+- Independent review: NOT RUN.
 
 ## Log
 
@@ -494,3 +494,4 @@ useQuery({
 - 2026-12-04 claude-code/opus-5.5: amended the Build plan in plan pull request #149 (https://github.com/gh-slee/kurafolio/pull/149) after a builder blocked on the account-count field. Part A now counts the distinct union of `row.account.id` and `observation.account_id`, recorded as Decisions needed item 5, with two unit cases. Added the Context finding that `observations` on the securities route is not scoped (planner note 6, non-blocking). Rechecked against `main` at `664b6b1`. Gated sections and front matter are unchanged; the spec hash still matches.
 - 2026-12-04 codex/gpt-6.2-sol: resumed implementation on the merged plan amendment.
 - 2026-12-04 codex/gpt-6.2-sol: implemented the investments model, toolbar, page, tables, allocation and history placeholder. Focused unit tests and the production frontend build passed. Browser verification is pending.
+- 2026-12-04 codex/gpt-6.2-sol: verified the browser acceptance cases, including currency persistence and retry, partial figures, keyboard access, all three locales and both themes. Added reviewed synthetic desktop captures and updated the Stock/Bond documentation.

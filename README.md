@@ -367,9 +367,13 @@ reports and saved PNG charts keep their publication styling.
 
 The V2 application is in development and not yet the default. Its shell has eight
 destinations, with Exposures under Stock/Bond. On a phone, one compact bar opens a
-menu with every destination. These pages are placeholders: the screenshots contain
-no finance data. Stock/Bond, Exposures and Crypto always offer to enable a source until
-the positions read contract (ANL-008) lets the shell detect holdings.
+menu with every destination. Stock/Bond offers to enable a source when there are
+no holdings or observations. Exposures and Crypto are still placeholders.
+
+<img src="assets/readme/web-v2-investments.png" width="1200" alt="V2 Stock/Bond page with invented securities and cash holdings, a reporting currency selector, freshness dates and allocation charts">
+
+Stock/Bond shows securities value, cost and unrealized gain when available.
+Cash is listed separately by account. The screenshot uses invented holdings.
 The same bundle opens this shell only when the server is a V2 instance. Signing in,
 first setup, invitation registration and the administrator's invitation list on
 Profile are browser pages too, so a new user needs no terminal.
