@@ -132,11 +132,37 @@ class ImportHttpTests(unittest.TestCase):
         wire['$defs'].update({k: json.loads(v) for k, v in _AMENDED_WIRE.items()})
         codec['$defs'].update({k: json.loads(v) for k, v in _AMENDED_CORE.items()})
 
-        def rewrite(value):
-            if isinstance(value,list): return [rewrite(x) for x in value]
-            if not isinstance(value,dict): return value
-            return {k: '#/components/schemas/'+v.split('#/$defs/')[1] if k=='$ref' else rewrite(v)
-                    for k,v in value.items()}
+        definitions = {
+            'wire-contracts.json': wire['$defs'],
+            'codec-schema.json': codec['$defs'],
+            'frozen-shapes.json': json.loads((root/'frozen-shapes.json').read_text())['$defs'],
+        }
+        visited = set()
+
+        def check_definition(name, schema_file):
+            reference = (schema_file, name)
+            if reference in visited:
+                return
+            visited.add(reference)
+            with self.subTest(schema_file=schema_file, component=name):
+                expected = rewrite(definitions[schema_file][name], schema_file)
+                self.assertEqual(doc['components']['schemas'][name], expected)
+
+        def rewrite(value, schema_file):
+            if isinstance(value, list):
+                return [rewrite(item, schema_file) for item in value]
+            if not isinstance(value, dict):
+                return value
+            result = {}
+            for key, item in value.items():
+                if key == '$ref':
+                    target_file, target_name = item.split('#/$defs/', 1)
+                    check_definition(target_name, target_file or schema_file)
+                    result[key] = '#/components/schemas/' + target_name
+                else:
+                    result[key] = rewrite(item, schema_file)
+            return result
+
         routes = [r for r in wire['routes'] if r['request'] != 'RAW_BINARY']
         self.assertEqual(len(routes),8)
         for route in routes:
@@ -164,11 +190,7 @@ class ImportHttpTests(unittest.TestCase):
             self.assertEqual(operation['responses'][str(route['success_status'])]['content']['application/json']['schema'],
                              {'$ref':'#/components/schemas/'+route['response']})
             for name in names:
-                self.assertEqual(doc['components']['schemas'][name], rewrite(wire['$defs'][name]))
-        for name, schema in doc['components']['schemas'].items():
-            for definitions in (codec['$defs'], wire['$defs']):
-                if name in definitions:
-                    self.assertEqual(schema, rewrite(definitions[name]))
+                check_definition(name, 'wire-contracts.json')
 
     def test_account_closures_openapi_overlay_names(self):
         """AC-IMP-007T-08."""

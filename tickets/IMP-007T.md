@@ -432,8 +432,8 @@ Write the expected counts here from the fixture and cross-check them in the test
 ## Handoff
 
 - State: Blocked on Decisions needed item 11. Work in progress contains the initial live contract overlay and focused tests. The SQL closure behavior, migration, readiness and acceptance tests are pending.
-- Next step: Resolve item 11 in a planning session and merge the clarified Build plan. Then finish the overlay test assertions and continue the Build plan.
-- Verify: `python3 scripts/tickets.py check` and `python3 scripts/tickets.py spec IMP-007T --base origin/main`. The initial contract and import HTTP test run had 51 passes and one OpenAPI comparison failure. The comparison also picked up the unrelated shared Error component. Candidate image and PostgreSQL acceptance were not run for this checkpoint.
+- Next step: Resolve item 11 in a planning session and merge the clarified Build plan. Then continue the Build plan.
+- Verify: `python3 scripts/tickets.py check` and `python3 scripts/tickets.py spec IMP-007T --base origin/main`. The contract and import HTTP modules pass all 52 tests. The OpenAPI comparison follows the contract references reachable from the import request and success response schemas. Candidate image and PostgreSQL acceptance were not run for this checkpoint.
 - Gotchas: The positions reader gets only the supported revision entry. ANL-112 implements the closed-head read rule.
 - Open questions: Decisions needed item 11.
 
@@ -451,3 +451,4 @@ Write the expected counts here from the fixture and cross-check them in the test
 - 2026-12-04 claude-code/opus-5.5: recorded the owner's answer to Decisions needed item 10 in follow-up pull request https://github.com/gh-slee/kurafolio/pull/151. The owner answered while plan pull request #150 was open, but #150 merged (at `e788dd6`) before the answer was pushed, so this pull request records it. Relayed by the coordinating session, the owner was asked "Which answer for IMP-007T item 10?" with options (a) mapping first (recommended), (b) refuse at decide time and (c) rule 11 as written, and answered "Option (a)". Item 10 resolved (a); the Plan step is ticked. The Build plan was already written for (a) and was checked again against it (rules 6 and 11, the `prepare_preview_v1` mapping guard, the review builder and approval checks, the three AC-06 rows). Gated sections unchanged; `spec` still MATCHES sha256:13ddca69d124bbb5abb675b7b69c11346338d3bd5dfb6399a2b4031269d988e3.
 - 2026-12-04 codex/gpt-6.2-sol: Resumed the original claim after PR #151 recorded the mapping-first decision on main. The approved spec still matches.
 - 2026-12-04 codex/gpt-6.2-sol: Blocked after verifying that the planned 8,192-byte storage limit cannot hold every canonical head-pin array admitted by the planned shape. Preserved the partial contract overlay and recorded the question in Decisions needed item 11.
+- 2026-12-04 codex/gpt-6.2-sol: Scoped the OpenAPI comparison to import contract references and reran both affected modules. All 52 tests passed. The head-pin storage question remains open.
