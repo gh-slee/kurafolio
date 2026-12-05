@@ -1,10 +1,13 @@
 """Opt-in identity API, isolated from legacy routes and workspaces; serves only the built browser bundle."""
 from __future__ import annotations
 import asyncio
+import base64
 from contextlib import asynccontextmanager
+import hashlib
 import hmac
 import json
 import re
+import secrets
 import time
 from urllib.parse import parse_qsl
 import uuid
@@ -40,13 +43,23 @@ SOURCE_ROUTES = {'/api/v2/sources':('GET',),'/api/v2/source-connections':('GET',
 SOURCE_DYNAMIC = ((re.compile(r'/api/v2/sources/[^/]+/capabilities/[^/]+\Z'),('PUT',)),
                   (re.compile(r'/api/v2/source-connections/[^/]+\Z'),('GET','PUT')))
 IMPORT_ROUTES = {'/api/v2/import-sets': ('GET', 'POST')}
+RAW = '/api/v2/import-sets/{set}/members/{member}/raw'
+UPLOAD = re.compile(r'/api/v2/import-sets/[^/]+/members/[^/]+/raw\Z')
 IMPORT_DYNAMIC = (
     (re.compile(r'/api/v2/import-sets/[^/]+\Z'), ('GET',)),
     (re.compile(r'/api/v2/import-sets/[^/]+/decisions\Z'), ('PUT',)),
     (re.compile(r'/api/v2/import-sets/[^/]+/cancel\Z'), ('POST',)),
     (re.compile(r'/api/v2/import-previews/[^/]+\Z'), ('GET',)),
     (re.compile(r'/api/v2/import-previews/[^/]+/confirm\Z'), ('POST',)),
-    (re.compile(r'/api/v2/import-receipts/[^/]+\Z'), ('GET',)))
+    (re.compile(r'/api/v2/import-receipts/[^/]+\Z'), ('GET',)),
+    (UPLOAD, ('PUT',)))
+UPLOAD_TOTAL_SECONDS = 30.0
+UPLOAD_IDLE_SECONDS = 5.0
+RESERVE_KEYS = frozenset({'action', 'set_id', 'member_id', 'lease_id', 'fence',
+                          'raw_deadline', 'offer_expires_at'})
+BIND_KEYS = frozenset({'version', 'job_id', 'set_id', 'member_id', 'fence', 'raw_sha256',
+                       'raw_bytes', 'context_sha256', 'context_bytes', 'realm_digest',
+                       'expires_at', 'raw_deadline'})
 INVITATION_STATUS = '/api/v2/auth/invitation-status'
 PREFERENCES = '/api/v2/me/preferences'
 ANALYSIS_ROUTES = {f'/api/v2/analysis/{scope}': ('GET',) for scope in SCOPES}
@@ -98,6 +111,14 @@ def query(scope):
         return dict(pairs)
     except Exception:
         raise RequestError('invalid_input',422) from None
+
+
+def upload_error(error):
+    from kurafolio.ingestion.contracts import ERROR_STATUS
+
+    if error.code in ERROR_STATUS:
+        return RequestError(error.code, ERROR_STATUS[error.code])
+    return RequestError('internal_error', 500)
 
 
 class Boundary:
@@ -221,6 +242,18 @@ class Boundary:
             response=error_response(RequestError('method_not_allowed',405),request_id,self.settings)
             response.headers['Allow']=', '.join(methods)
             return await response(scope,receive,send)
+        upload_request = import_request and UPLOAD.fullmatch(path) is not None
+        if upload_request:
+            from kurafolio.ingestion.contracts import IngestionError
+            from .imports import upload_length
+
+            try:
+                upload_length(scope['headers'])
+                if lengths[0].startswith('0'):
+                    # r7 requires a canonical positive ASCII length.
+                    raise IngestionError('invalid_length')
+            except IngestionError as error:
+                raise upload_error(error) from None
         if path=='/healthz':
             if query(scope):
                 raise RequestError('invalid_input',422)
@@ -276,7 +309,8 @@ class Boundary:
                 {'cursor','limit'} if method == 'GET' and path.startswith('/api/v2/import-previews/') else set())
             if not set(params) <= allowed:
                 raise RequestError('invalid_input',422)
-            await asyncio.to_thread(self.auth.imports.admit, principal, 'control' if unsafe else 'read')
+            if not upload_request:
+                await asyncio.to_thread(self.auth.imports.admit, principal, 'control' if unsafe else 'read')
         elif analysis_request:
             if set(params) != {'currency'}:
                 raise RequestError('invalid_input',422)
@@ -287,7 +321,9 @@ class Boundary:
                                              peer=scope.get('client',('unknown',0))[0],query=params,language=scope.get('identity_language','en-CA'),
                                              source_request=source_request,import_request=import_request,
                                              analysis_request=analysis_request,source_deadline=entered+20)
-        if unsafe:
+        if upload_request:
+            scope['state'].update(entered=entered, upload_request=True)
+        elif unsafe:
             content_types=headers.get(b'content-type',[])
             if len(content_types)!=1 or not re.fullmatch(r'application/json(?:\s*;\s*charset=utf-8)?',content_types[0],re.I):
                 raise RequestError('unsupported_media_type',415)
@@ -530,11 +566,12 @@ def create_app(settings, *, frontend_root=None, references=None):
             return source_result(request,'update_source_connection_v1',body.model_dump()|{'connection_id':checked_uuid(record_id)})
 
     if getattr(settings,'schema_profile','identity') == 'ingestion':
-        from kurafolio.ingestion import codec, cursors
+        from kurafolio.ingestion import codec, cursors, runner_client
         from kurafolio.ingestion.contracts import ROUTES as IMPORT_CONTRACTS, IngestionError
+        from .handoff import post_handoff
         from .import_wire import preview_page, set_list
-        route_contracts = [r for r in IMPORT_CONTRACTS if r['request'] != 'RAW_BINARY']
-        contracts = {(r['method'], r['path']): r for r in route_contracts}
+        from .imports import receive_raw
+        contracts = {(r['method'], r['path']): r for r in IMPORT_CONTRACTS}
 
         def extra(method, path):
             return s.import_openapi_extra(contracts[method, path])
@@ -589,6 +626,66 @@ def create_app(settings, *, frontend_root=None, references=None):
         def import_set(set: str, request: Request):
             return imported(request, 'read_set_v1', {'set_id': checked_uuid(set)}, 'SetResult')
 
+        @app.put(RAW, status_code=202, responses=errors | {411: {'model': s.Error}},
+                 openapi_extra=extra('PUT', RAW))
+        async def import_upload(set: str, member: str, request: Request):
+            set_id, member_id = checked_uuid(set), checked_uuid(member)
+            if settings.handoff is None:
+                raise RequestError('import_runner_unavailable', 503)
+
+            def call(name, payload):
+                return auth.imports.call(name, request.state.principal, payload,
+                                         deadline=time.monotonic() + 20)
+
+            async def read_set():
+                value = await asyncio.to_thread(call, 'read_set_v1', {'set_id': set_id})
+                try:
+                    return codec.validate(value, 'SetResult')
+                except IngestionError:
+                    raise RequestError('internal_error', 500) from None
+
+            current = await read_set()
+            ids = {'set_id': set_id, 'member_id': member_id}
+            reserve = await asyncio.to_thread(call, 'reserve_member_v1', ids | {
+                'action': 'reserve', 'expected_set_revision': current['revision']})
+            if (type(reserve) is not dict or reserve.keys() != RESERVE_KEYS or reserve['action'] != 'reserve'
+                    or any(reserve[key] != value for key, value in ids.items())):
+                raise RequestError('internal_error', 500)
+
+            raw = frame = context = encoded = token = metadata = bound = None
+            try:
+                try:
+                    raw = await receive_raw(request.receive, request.scope['headers'],
+                                            entered=request.state.entered,
+                                            total_seconds=UPLOAD_TOTAL_SECONDS,
+                                            idle_seconds=UPLOAD_IDLE_SECONDS)
+                except IngestionError as error:
+                    raise upload_error(error) from None
+                token = secrets.token_bytes(32).hex()
+                token_digest = hashlib.sha256(bytes.fromhex(token)).hexdigest()
+                raw_fields = ids | {'fence': reserve['fence'], 'raw_sha256': hashlib.sha256(raw).hexdigest(),
+                                    'raw_bytes': len(raw)}
+                bound = await asyncio.to_thread(call, 'reserve_member_v1', raw_fields | {
+                    'action': 'bind', 'handoff_token_digest': token_digest})
+                try:
+                    if type(bound) is not dict:
+                        raise ValueError()
+                    encoded = bound.pop('context_unpadded_base64', None)
+                    if (type(encoded) is not str or not re.fullmatch(r'[A-Za-z0-9+/]+', encoded)
+                            or len(encoded) % 4 == 1):
+                        raise ValueError()
+                    context = base64.b64decode(encoded + '=' * (-len(encoded) % 4), validate=True)
+                    if bound.keys() != BIND_KEYS or any(bound[key] != value for key, value in raw_fields.items()):
+                        raise ValueError()
+                    metadata = bound | {'handoff_token': token}
+                    frame = runner_client.pack_input(metadata, context, raw, schema='Handoff')
+                except ValueError:
+                    raise RequestError('internal_error', 500) from None
+                await asyncio.to_thread(post_handoff, settings.handoff, metadata, frame)
+            finally:
+                del raw, frame, context, encoded, token, metadata, bound
+            return await read_set()
+
         @app.put('/api/v2/import-sets/{set}/decisions', status_code=202, responses=errors,
                  openapi_extra=extra('PUT','/api/v2/import-sets/{set}/decisions'))
         def import_decide(set: str, request: Request):
@@ -626,7 +723,7 @@ def create_app(settings, *, frontend_root=None, references=None):
         app.state.analysis = AnalysisService(lambda: auth.financial,
                                              references if references is not None else LiveReferences())
         install_routes(app, lambda request: request.app.state.analysis, errors)
-        s.install_import_openapi(app, route_contracts)
+        s.install_import_openapi(app, IMPORT_CONTRACTS)
 
     @app.get('/api/v2/openapi.json',responses=errors)
     def openapi():return app.openapi()

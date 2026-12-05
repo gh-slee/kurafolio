@@ -1,4 +1,6 @@
 """Opt-in AC-IMP-007E HTTP acceptance on fully migrated synthetic PostgreSQL."""
+import asyncio
+from contextlib import contextmanager
 import copy
 from dataclasses import replace
 import datetime
@@ -45,7 +47,7 @@ class ImportRoutesPostgresTests(unittest.TestCase):
         cls.admin = dict(options,user='postgres',password=(cls.path/'bootstrap.secret').read_text())
         cls.worker_role = 'synthetic_ingestion_worker'
         with psycopg.connect(**cls.admin,autocommit=True) as conn:
-            conn.execute(sql.SQL('CREATE ROLE {} LOGIN').format(sql.Identifier(cls.worker_role)))
+            conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD 'example-worker-only'").format(sql.Identifier(cls.worker_role)))
             conn.execute('CREATE ROLE synthetic_ungranted LOGIN')
         cls.key = (cls.path/'identity.key').read_bytes()
         cls.oracle = json.loads((cls.root/'tests/fixtures/ingestion/oracle.json').read_text())
@@ -105,6 +107,7 @@ class ImportRoutesPostgresTests(unittest.TestCase):
         self.profile_digest = plan['pinned_sources'][0]['wrapper_profile_digest']
         wrappers = canonical([dict(installation_id=self.installation,profile_digest=self.profile_digest,
                                    projection='parser2-minimal-v1',format_versions=['synthetic-csv-v1'],image_digest='b'*64)])
+        self.worker_id = str(uuid.uuid4())
         # Test-only metadata activation. It does not execute or attest an installed parser.
         # Keep every schema object, function, grant and constraint from the real migrations.
         with self.owner.engine.begin() as conn:
@@ -114,7 +117,7 @@ class ImportRoutesPostgresTests(unittest.TestCase):
                     d=catalog_digest(self.catalog),b=canonical(primitive(self.catalog)))
             execute(conn,'INSERT INTO wl_ingestion.instance_state VALUES(1,:b,:d,:p,false)',
                     b=wrappers,d=hashlib.sha256(wrappers).hexdigest(),p='c'*64)
-            execute(conn,"INSERT INTO wl_ingestion.workers VALUES(:id,:role,'synthetic-peer',true,1)",id=str(uuid.uuid4()),role=self.worker_role)
+            execute(conn,"INSERT INTO wl_ingestion.workers VALUES(:id,:role,'synthetic-peer',true,1)",id=self.worker_id,role=self.worker_role)
             for bucket in ('read','control','raw','storage'):
                 execute(conn,'INSERT INTO wl_ingestion.instance_budgets VALUES(:b,clock_timestamp(),0,0,0,0)',b=bucket)
             execute(conn,'UPDATE wl_ingestion.instance_state SET ready=true WHERE id=1')
@@ -159,6 +162,236 @@ class ImportRoutesPostgresTests(unittest.TestCase):
         response = self.client.post('/api/v2/import-sets',json=self.create_body,headers=self.headers)
         self.assertEqual(response.status_code,201,response.text)
         return response
+
+    def add_upload_user(self):
+        user, portfolio = str(uuid.uuid4()), str(uuid.uuid4())
+        with self.owner.engine.begin() as conn:
+            self.execute(conn, 'INSERT INTO wl_pg.tenant_roots VALUES(:t,:p)', t=user, p=portfolio)
+            self.execute(conn, 'INSERT INTO wl_pg.portfolios(tenant_id,portfolio_id) VALUES(:t,:p)', t=user, p=portfolio)
+            self.execute(conn, """INSERT INTO wl_identity.users(id,portfolio_id,username,username_key,argon_hash,
+                credential_incarnation,credential_epoch,created_at) SELECT :t,:p,'SyntheticUploader','syntheticuploader',:h,
+                incarnation,restore_epoch,clock_timestamp() FROM wl_pg.instance_state WHERE id=1""",
+                         t=user, p=portfolio, h=self.encoded)
+
+    def create_other_upload_set(self, client):
+        realm = client.get('/api/v2/sources').json()['realm']
+        common = dict(operation_id=str(uuid.uuid4()), expected_revision='0', expected_realm=realm)
+        capability = client.put('/api/v2/sources/synthetic.qa/capabilities/FILE_IMPORT',
+                                json=common | {'enabled': True, 'installation_id': self.installation},
+                                headers=self.headers)
+        self.assertEqual(capability.status_code, 200, capability.text)
+        conn = client.post('/api/v2/source-connections', json=common | dict(operation_id=str(uuid.uuid4()),
+            plugin_id='synthetic.qa', capability='FILE_IMPORT', installation_id=self.installation,
+            display_label='Synthetic uploader', parser_source_alias=None), headers=self.headers)
+        self.assertEqual(conn.status_code, 201, conn.text)
+        response = client.post('/api/v2/import-sets', json=dict(operation_id=str(uuid.uuid4()),
+            members=[self.create_body['members'][0] | {'connection_id': conn.json()['resource']['id']}]),
+            headers=self.headers)
+        self.assertEqual(response.status_code, 201, response.text)
+        return response.json()
+
+    @contextmanager
+    def upload_worker(self, handler=None):
+        from kurafolio.ingestion.handoff_server import HandoffServer
+        from kurafolio.ingestion.runner_client import PeerTLS
+        from kurafolio.web_v2.api import create_app
+        from kurafolio.web_v2.config import HandoffSettings
+        from test_ingestion_worker import INSTANCE, make_peers
+        from test_web_v2_import_upload import upload_ack
+
+        with tempfile.TemporaryDirectory(dir=self.path, prefix='upload-') as directory:
+            peers = make_peers(directory, ('api', 'worker'))
+            ca, cert, key, dns = peers['worker']
+            tls = PeerTLS(ca, cert, key, peers['api'][3], INSTANCE, 'api')
+            server = HandoffServer(tls, '127.0.0.1', 0, handler or (lambda *_: self.fail('Unexpected handoff')))
+            try:
+                _, port = server.start()
+                ca, cert, key, _ = peers['api']
+                settings = HandoffSettings(f'https://127.0.0.1:{port}', dns, INSTANCE, ca, cert, key)
+                app = create_app(replace(self.settings, handoff=settings))
+                try:
+                    yield app, upload_ack
+                finally:
+                    app.state.auth.close()
+            finally:
+                server.stop()
+
+    def upload(self, app, set_result, *, client=None, body=None, length=None):
+        from test_web_v2_import_upload import RAW, chunk, raw_asgi
+
+        if client is None:
+            client = self.client
+        token = client.cookies.get(self.settings.cookie_name)
+        headers = [(b'host', b'localhost'), (b'origin', b'http://localhost'),
+                   (b'cookie', f'{self.settings.cookie_name}={token}'.encode()),
+                   (b'x-csrf-token', app.state.auth.csrf(token).encode()),
+                   (b'content-type', b'application/octet-stream'),
+                   (b'content-length', str(length if length is not None else len(body) if body else 1).encode())]
+        path = RAW.format(set=set_result['id'], member=set_result['members'][0]['id'])
+        return asyncio.run(raw_asgi(app, path, headers, chunks=[chunk(body)] if body is not None else None))
+
+    def upload_member_state(self, set_result):
+        with self.owner.engine.begin() as conn:
+            return self.execute(conn, """SELECT s.revision, m.state, m.fence, m.raw_digest,
+                (SELECT count(*) FROM wl_ingestion.leases WHERE set_id=s.id) FROM wl_ingestion.sets s
+                JOIN wl_ingestion.members m ON m.set_id=s.id WHERE s.id=:s AND m.id=:m""",
+                                s=set_result['id'], m=set_result['members'][0]['id']).one()
+
+    def assert_upload_busy(self, result):
+        status, _, body, reads = result
+        self.assertEqual((status, reads), (429, 0))
+        request_id = body['error']['request_id']
+        self.assertRegex(request_id, '^[0-9a-f]{32}$')
+        self.assertEqual(body, {'error': {'code': 'import_busy', 'message': 'Request could not be completed.',
+                                         'request_id': request_id}})
+
+    def test_ac_u03_cross_tenant_and_changed_credentials(self):
+        """AC-IMP-007U-03/05: cross-tenant and revoked authority do not read or mutate."""
+        from fastapi.testclient import TestClient
+        result = self.create_set().json()
+        before = self.upload_member_state(result)
+        self.add_upload_user()
+        with self.upload_worker() as (app, _), TestClient(self.app, base_url='http://localhost') as other:
+            self.login_client(other, 'syntheticuploader')
+            status, _, body, reads = self.upload(app, result, client=other)
+            self.assertEqual((status, body['error']['code'], reads), (404, 'not_found', 0))
+            self.assertEqual(self.upload_member_state(result), before)
+            with self.owner.engine.begin() as conn:
+                self.execute(conn, "UPDATE wl_identity.users SET credential_version=credential_version+1 "
+                                   "WHERE username_key='syntheticuploader'")
+            source = other.get('/api/v2/sources')
+            status, _, body, reads = self.upload(app, result, client=other)
+            self.assertEqual((status, body['error']['code'], reads),
+                             (source.status_code, source.json()['error']['code'], 0))
+            self.assertEqual(self.upload_member_state(result), before)
+
+    def test_ac_u03_cancelled_set_refused(self):
+        """AC-IMP-007U-03/05: a cancelled set cannot reserve an attempt."""
+        result = self.create_set().json()
+        response = self.client.post(f"/api/v2/import-sets/{result['id']}/cancel",
+                                    json={'operation_id': str(uuid.uuid4()), 'expected_set_revision': result['revision']},
+                                    headers=self.headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        before = self.upload_member_state(result)
+        with self.upload_worker() as (app, _):
+            status, _, body, reads = self.upload(app, result)
+        self.assertEqual((status, body['error']['code'], reads), (409, 'import_stale', 0))
+        self.assertEqual(self.upload_member_state(result), before)
+
+    def test_ac_u04_maximum_upload(self):
+        """AC-IMP-007U-04: the exact 10 MiB cap reaches the worker once."""
+        from test_web_v2_import_upload import upload_ack
+        result = self.create_set().json()
+        raw = b'1234567\n' * 1_310_720
+        seen = []
+
+        def handler(meta, context, body):
+            seen.append((meta['raw_bytes'], meta['raw_sha256'], body))
+            return upload_ack(meta)
+
+        with self.upload_worker(handler) as (app, _):
+            status, _, body, reads = self.upload(app, result, body=raw)
+        self.assertEqual((status, reads, body['id'], body['revision']), (202, 1, result['id'], result['revision']))
+        self.assertEqual(len(seen), 1)
+        length, digest, received = seen[0]
+        self.assertEqual((length, digest), (10_485_760, hashlib.sha256(raw).hexdigest()))
+        self.assertTrue(received == raw)
+
+    def test_ac_u04_no_raw_persistence(self):
+        """AC-IMP-007U-04: accepted handoff stores only digest and size; failure stores no raw bytes."""
+        from fastapi.testclient import TestClient
+        import psycopg
+        from psycopg import sql
+        from test_web_v2_import_upload import upload_ack
+        marker = secrets.token_hex(64).encode()
+        result = self.create_set().json()
+        self.add_upload_user()
+        with self.upload_worker(lambda m, *_: upload_ack(m)) as (app, _):
+            self.assertEqual(self.upload(app, result, body=marker)[0], 202)
+            with TestClient(self.app, base_url='http://localhost') as other:
+                self.login_client(other, 'syntheticuploader')
+                other_set = self.create_other_upload_set(other)
+                status, _, body, reads = self.upload(app, other_set, client=other, body=marker, length=len(marker)+1)
+                self.assertEqual((status, body['error']['code'], reads), (400, 'invalid_length', 1))
+        self.assertEqual(self.upload_member_state(result)[3], hashlib.sha256(marker).hexdigest())
+        self.assertIsNone(self.upload_member_state(other_set)[3])
+        with psycopg.connect(**self.admin_target) as owner:
+            columns = owner.execute("""SELECT c.table_schema, c.table_name, c.column_name, c.data_type
+                FROM information_schema.columns c
+                JOIN information_schema.tables t USING (table_catalog, table_schema, table_name)
+                WHERE t.table_type='BASE TABLE' AND c.table_schema IN ('wl_ingestion','wl_sources','wl_identity','wl_pg')
+                  AND c.data_type IN ('text','jsonb','bytea')""").fetchall()
+            self.assertTrue(columns)
+            for schema, table, column, typ in columns:
+                col = sql.Identifier(column)
+                query = sql.SQL('SELECT EXISTS (SELECT 1 FROM {} WHERE position(%s in {})>0)').format(
+                    sql.Identifier(schema, table), col if typ == 'bytea' else sql.SQL('{}::text').format(col))
+                self.assertFalse(owner.execute(query, (marker if typ == 'bytea' else marker.decode(),)).fetchone()[0],
+                                 f'Raw bytes stored in {schema}.{table}.{column}')
+
+    def test_ac_u07_worker_claims_real_token(self):
+        """AC-IMP-007U-07: real worker SQL accepts the API's handoff token and context."""
+        from psycopg.conninfo import make_conninfo
+        from kurafolio.ingestion.worker import REQUEST_NAMESPACE
+        from kurafolio.ingestion.worker_sql import WorkerSQL
+        from kurafolio.persistence.config import PostgresConfig
+        from kurafolio.persistence.context import Database
+        from test_web_v2_import_upload import upload_ack
+
+        result = self.create_set().json()
+        db = Database(PostgresConfig(make_conninfo(**(self.admin_target | {
+            'user': self.worker_role, 'password': 'example-worker-only'})), pool_size=1), schema_mode='ingestion')
+        self.addCleanup(db.close)
+        worker = WorkerSQL(db, self.worker_id)
+        seen = []
+
+        def handler(meta, context, raw):
+            request = {k: meta[k] for k in ('version', 'realm_digest', 'job_id', 'set_id', 'member_id', 'fence')}
+            request |= {'credential_epoch': '1', 'work_kind': 'normalize',
+                        'request_id': str(uuid.uuid5(uuid.UUID(REQUEST_NAMESPACE), meta['job_id'] + ':' + meta['fence'])),
+                        'raw_digest': hashlib.sha256(raw).hexdigest(), 'context_digest': hashlib.sha256(context).hexdigest()}
+            token = meta['handoff_token']
+            ack = worker.call('claim_member_v1', request, token=token)
+            seen.append((ack['outcome'], hashlib.sha256(bytes.fromhex(token)).hexdigest(), context))
+            return upload_ack(meta)
+
+        with self.upload_worker(handler) as (app, _):
+            status, _, body, _ = self.upload(app, result, body=b'synthetic,raw\n')
+        self.assertEqual((status, body.get('id')), (202, result['id']))
+        self.assertEqual(len(seen), 1)
+        outcome, digest, context = seen[0]
+        self.assertEqual(outcome, 'claimed')
+        with self.owner.engine.begin() as conn:
+            stored = self.execute(conn, """SELECT l.token_digest, m.context_bytes
+                FROM wl_ingestion.leases l JOIN wl_ingestion.members m ON m.id=l.member_id
+                WHERE l.set_id=:s AND l.member_id=:m""", s=result['id'], m=result['members'][0]['id']).one()
+        self.assertEqual(stored, (digest, context))
+
+    def test_ac_u07_busy_raw_window(self):
+        """AC-IMP-007U-07: exhausted raw rate window returns generic import_busy."""
+        import psycopg
+
+        result = self.create_set().json()
+        with psycopg.connect(**self.admin_target) as conn:
+            conn.execute('SET LOCAL session_replication_role=replica')
+            conn.execute("""INSERT INTO wl_ingestion.quotas(tenant_id,portfolio_id,bucket,window_start,used_count,
+                reserved_bytes,lease_count,outstanding_sets) VALUES(%s,%s,'raw',clock_timestamp(),10,0,0,0)
+                ON CONFLICT (tenant_id,portfolio_id,bucket) DO UPDATE SET used_count=10,window_start=clock_timestamp()""",
+                         (self.tenant, self.portfolio))
+        with self.upload_worker() as (app, _):
+            self.assert_upload_busy(self.upload(app, result))
+        self.assertEqual(self.upload_member_state(result)[1], 'waiting')
+
+    def test_ac_u07_busy_held_slot(self):
+        """AC-IMP-007U-07: the same envelope covers a held slot across sets."""
+        from test_web_v2_import_upload import upload_ack
+        first = self.create_set().json()
+        self.create_body['operation_id'] = str(uuid.uuid4())
+        second = self.create_set().json()
+        with self.upload_worker(lambda m, *_: upload_ack(m)) as (app, _):
+            self.assertEqual(self.upload(app, first, body=b'synthetic,raw\n')[0], 202)
+            self.assert_upload_busy(self.upload(app, second))
+        self.assertEqual(self.upload_member_state(second)[1], 'waiting')
 
     def seed_preview(self, *, rows=False, unique=False):
         import psycopg
