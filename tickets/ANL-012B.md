@@ -429,10 +429,10 @@ useQuery({
 
 - [x] Owner answers Decisions needed items 1 to 4 (2026-12-03, option (a) of each).
 - [x] Part A account count names `observation.account_id` (Decisions needed, item 5, 2026-12-04).
-- [ ] Part A: format, preference, toolbar and page models with unit tests.
-- [ ] Part B: toolbar, data hooks and page states; mount the route in the shell.
-- [ ] Part C: headline, key figures, holdings and cash tables.
-- [ ] Part D: allocation and the value history empty state.
+- [x] Part A: format, preference, toolbar and page models with unit tests.
+- [x] Part B: toolbar, data hooks and page states; mount the route in the shell.
+- [x] Part C: headline, key figures, holdings and cash tables.
+- [x] Part D: allocation and the value history empty state.
 - [ ] Part E: browser spec, shell spec, captures, screenshots and docs.
 
 ## Decisions needed
@@ -472,8 +472,8 @@ useQuery({
 
 ## Handoff
 
-- State: In progress. Plan amendment #149 merged at `f00ac24` and resolved the account-count field.
-- Next step: Implement Part A and its unit cases, then mount the investments page and toolbar.
+- State: Parts A to D are implemented. The focused unit suite passed 14 tests and the production frontend build passed.
+- Next step: Complete Part E browser coverage, screenshots and developer docs, then verify the committed package.
 - Verify: Use the approved spec hash and Part E verification commands.
 - Gotchas: Observations are not scoped by the securities route. Follow Decisions needed item 5 and planner note 6. Browser verification needs local port binding and Chromium.
 - Open questions: None.
@@ -493,3 +493,4 @@ useQuery({
 - 2026-12-04 codex/gpt-6.2-sol: the owner confirmed item 5. Count the distinct union of `row.account.id` and `observation.account_id` using the existing API. Implementation is blocked until the planner amendment merges to `main`.
 - 2026-12-04 claude-code/opus-5.5: amended the Build plan in plan pull request #149 (https://github.com/gh-slee/kurafolio/pull/149) after a builder blocked on the account-count field. Part A now counts the distinct union of `row.account.id` and `observation.account_id`, recorded as Decisions needed item 5, with two unit cases. Added the Context finding that `observations` on the securities route is not scoped (planner note 6, non-blocking). Rechecked against `main` at `664b6b1`. Gated sections and front matter are unchanged; the spec hash still matches.
 - 2026-12-04 codex/gpt-6.2-sol: resumed implementation on the merged plan amendment.
+- 2026-12-04 codex/gpt-6.2-sol: implemented the investments model, toolbar, page, tables, allocation and history placeholder. Focused unit tests and the production frontend build passed. Browser verification is pending.

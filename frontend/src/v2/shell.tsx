@@ -43,6 +43,7 @@ import {
   type Me,
 } from "./api";
 import { CredentialsPage, LoginPage, type LoginNotice } from "./auth-pages";
+import { InvestmentsPage } from "./investments";
 import { InvitationManager } from "./invitations";
 import { Language } from "./language";
 import { PageEmpty, PageError, PageLoading } from "./page-state";
@@ -296,6 +297,11 @@ function ShellLayout({ me, onSignOut, signingOut }: { me: Me } & SignOut) {
                       <h1 tabIndex={-1}>{t(page.label)}</h1>
                       <SourceStore userId={me.user.id} />
                     </>
+                  ) : page.path === "/app/investments" ? (
+                    <InvestmentsPage
+                      key={`${me.user.id}:${me.portfolio.id}`}
+                      me={me}
+                    />
                   ) : (
                     placeholder(page.label, "sourceLed" in page)
                   )
