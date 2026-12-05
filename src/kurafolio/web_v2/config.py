@@ -49,12 +49,13 @@ class HandoffSettings:
         from kurafolio.ingestion import codec
 
         try:
-            if (not isinstance(self.url, str) or not self.url.startswith('https://')
+            if (not isinstance(self.url, str)
                     or any(c.isspace() or ord(c) < 32 or 127 <= ord(c) <= 159 for c in self.url)
                     or '?' in self.url or '#' in self.url):
                 raise ValueError()
             url = urlsplit(self.url)
-            if (not url.hostname or url.port is None or not 1 <= url.port <= 65535
+            if (url.scheme != 'https' or not url.hostname or url.port is None or not 1 <= url.port <= 65535
+                    or not re.fullmatch(r'(?:\[[^\[\]]+\]|[^:\[\]\\]+):[0-9]+', url.netloc)
                     or url.username is not None or url.password is not None or url.path):
                 raise ValueError()
             if not isinstance(self.peer_dns, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.-]{0,252}', self.peer_dns):

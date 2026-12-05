@@ -48,7 +48,8 @@ class HandoffConfigTests(unittest.TestCase):
             'url': ('http://example.test:12', 'https://example.test', 'https://example.test:0',
                     'https://example.test:65536', 'https://example.test:12/',
                     'https://example.test:12?', 'https://example.test:12#',
-                    'https://@example.test:12', 'https://example.test:12\n'),
+                    'https://@example.test:12', 'https://example.test:12\n',
+                    'https://[::1]invalid:12'),
             'peer_dns': ('*', 'a\n', ''),
             'instance_id': ('not-a-uuid', '00000000-0000-0000-0000-000000000000'),
             'key_file': (str(self.key), Path(self.key.parent / 'missing.key')),
@@ -73,6 +74,35 @@ class HandoffConfigTests(unittest.TestCase):
                     main(base + ['--schema-profile', profile] + args)
                 self.assertEqual(exited.exception.code, 2)
                 self.assertIn('All six --handoff flags', stderr.getvalue())
+
+
+class UploadDocsTests(unittest.TestCase):
+    def test_ac_08_upload_operator_and_client_contract(self):
+        """AC-IMP-007U-08: docs describe the route, error map, worker setup and client recovery."""
+        doc = (ROOT / 'docs/web-v2-imports.md').read_text().split('## Upload a member file\n', 1)[1]
+        doc = doc.split('\n## ', 1)[0]
+        for text in (
+            'PUT /api/v2/import-sets/{set}/members/{member}/raw',
+            'urn:wealth-ledger:instance:<instance_id>:peer:api',
+            'Raw rate window used up:', 'Raw slot held:',
+            '--handoff-url', '--handoff-peer-dns', '--handoff-instance-id',
+            '--handoff-ca-file', '--handoff-cert-file', '--handoff-key-file',
+        ):
+            self.assertIn(text, doc)
+        for status, codes in {
+            400: ('invalid_host', 'invalid_headers', 'invalid_length'), 401: ('authentication_required',),
+            403: ('origin_rejected', 'csrf_rejected'), 404: ('not_found',), 405: ('method_not_allowed',),
+            408: ('request_timeout',),
+            409: ('credentials_changed', 'session_changed', 'source_unavailable', 'import_conflict',
+                  'import_expired', 'import_reupload_required', 'import_stale'),
+            411: ('length_required',), 413: ('import_limit',), 415: ('unsupported_media_type',),
+            422: ('invalid_input', 'import_invalid'), 429: ('authentication_busy', 'import_busy'),
+            500: ('internal_error',), 503: ('import_commit_uncertain', 'import_runner_unavailable',
+                                           'instance_not_ready', 'source_catalog_unavailable'),
+        }.items():
+            rows = [line for line in doc.splitlines() if line.endswith(f'| {status} |')]
+            for code in codes:
+                self.assertIn(f'`{code}`', '\n'.join(rows))
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -318,7 +348,9 @@ class UploadHttpTests(unittest.TestCase):
                     headers.append((removed, replacement))
                 app = self.app(settings)
                 self.refusal(self.request(app, headers=headers), status, code)
-                self.assertFalse(any(name != 'resolve' for name, _ in app.state.auth.calls))
+                expected = {'origin_rejected': [], 'authentication_required': [('resolve', None)],
+                            'csrf_rejected': [('resolve', 'x' * 43)]}
+                self.assertEqual(app.state.auth.calls, expected[code])
         app = self.app()
         self.refusal(self.request(app), 503, 'import_runner_unavailable')
         self.assertEqual(app.state.auth.calls, [('resolve', 'x' * 43)])
@@ -388,6 +420,22 @@ class UploadHttpTests(unittest.TestCase):
                 app.state.auth.bind_changes = changes
                 self.refusal(self.request(app, chunks=[chunk(MARKER)]), 500, 'internal_error', reads=1)
                 handoff.assert_not_called()
+
+    def test_ac_07_failed_read_after_handoff_does_not_resend(self):
+        """AC-IMP-007U-06/07: return the final read error after one accepted handoff."""
+        from kurafolio.web_v2.auth import RequestError
+        with self.worker(upload_ack) as (settings, seen):
+            app = self.app(settings)
+            call = app.state.auth.call
+
+            def fail_final_read(name, principal, payload, *, deadline):
+                if name == 'read_set_v1' and seen:
+                    raise RequestError('instance_not_ready', 503)
+                return call(name, principal, payload, deadline=deadline)
+
+            with patch.object(app.state.auth, 'call', side_effect=fail_final_read):
+                self.refusal(self.request(app, chunks=[chunk(MARKER)]), 503, 'instance_not_ready', reads=1)
+            self.assertEqual(len(seen), 1)
 
     def test_ac_07_worker_acknowledgements_and_refusals(self):
         """AC-IMP-007U-06/07: finite worker mapping, exactly one attempt per upload."""

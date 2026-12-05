@@ -358,14 +358,15 @@ Verify:
 
 ## Handoff
 
-- State: Parts A–E implemented. The HTTP suite passes 28 tests, including real loopback mTLS against scripted workers. Seven real PostgreSQL upload tests are written; execution is next. The unchanged PostgreSQL route baseline passed all 10 tests.
-- Next step: Run the isolated PostgreSQL suite, finish operator/client docs and the docs test, then run final checks.
-- Verify: `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_web_v2_*.py' -v`
+- State: All parts implemented. The first completed HTTP run passed 28 tests, and the isolated PostgreSQL route suite passed 17 tests with no skips, including seven upload tests. Added upload operator and client docs and expanded the final-read test.
+- Next step: Run final focused and full self-tests, publication and language guards, and candidate-image verification; validate the draft PR body. Do not publish without owner approval.
+- Verify: Use the Build plan commands. PostgreSQL: `KURAFOLIO_INGESTION_TEST=1 KURAFOLIO_TEST_ISOLATION=wl-imp-007u-9f30 KURAFOLIO_TEST_PORT=32800` with the locked Web/PG test venv.
 - Gotchas: The bind result's `context_bytes` key is the length; the bytes are under IMP-007O's private key, which must not reach `Handoff` validation.
 - Open questions: None recorded at claim.
 
 ## Log
 
+- 2026-12-05 opencode/gpt-6.2-sol: isolated PostgreSQL passed 17 tests with no skips, including a real worker-role claim using the route's one-use token; completed the operator and client docs.
 - 2026-12-05 opencode/gpt-6.2-sol: added the binary route, OpenAPI and bounded mTLS handoff; HTTP self-tests passed. Added seven gated PostgreSQL upload cases and adjusted the CI skip count.
 - 2026-12-05 opencode/gpt-6.2-sol: added optional ingestion-only handoff settings and all-or-none CLI flags; confirmed the isolated PostgreSQL route baseline.
 - 2026-12-05 opencode/gpt-6.2-sol: claimed the build with isolated resources `wl-imp-007u-9f30`, port base `32800`.

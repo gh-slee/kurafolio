@@ -197,8 +197,6 @@ class ImportRoutesPostgresTests(unittest.TestCase):
         from kurafolio.web_v2.api import create_app
         from kurafolio.web_v2.config import HandoffSettings
         from test_ingestion_worker import INSTANCE, make_peers
-        from test_web_v2_import_upload import upload_ack
-
         with tempfile.TemporaryDirectory(dir=self.path, prefix='upload-') as directory:
             peers = make_peers(directory, ('api', 'worker'))
             ca, cert, key, dns = peers['worker']
@@ -210,7 +208,7 @@ class ImportRoutesPostgresTests(unittest.TestCase):
                 settings = HandoffSettings(f'https://127.0.0.1:{port}', dns, INSTANCE, ca, cert, key)
                 app = create_app(replace(self.settings, handoff=settings))
                 try:
-                    yield app, upload_ack
+                    yield app
                 finally:
                     app.state.auth.close()
             finally:
@@ -251,7 +249,7 @@ class ImportRoutesPostgresTests(unittest.TestCase):
         result = self.create_set().json()
         before = self.upload_member_state(result)
         self.add_upload_user()
-        with self.upload_worker() as (app, _), TestClient(self.app, base_url='http://localhost') as other:
+        with self.upload_worker() as app, TestClient(self.app, base_url='http://localhost') as other:
             self.login_client(other, 'syntheticuploader')
             status, _, body, reads = self.upload(app, result, client=other)
             self.assertEqual((status, body['error']['code'], reads), (404, 'not_found', 0))
@@ -273,7 +271,7 @@ class ImportRoutesPostgresTests(unittest.TestCase):
                                     headers=self.headers)
         self.assertEqual(response.status_code, 200, response.text)
         before = self.upload_member_state(result)
-        with self.upload_worker() as (app, _):
+        with self.upload_worker() as app:
             status, _, body, reads = self.upload(app, result)
         self.assertEqual((status, body['error']['code'], reads), (409, 'import_stale', 0))
         self.assertEqual(self.upload_member_state(result), before)
@@ -289,7 +287,7 @@ class ImportRoutesPostgresTests(unittest.TestCase):
             seen.append((meta['raw_bytes'], meta['raw_sha256'], body))
             return upload_ack(meta)
 
-        with self.upload_worker(handler) as (app, _):
+        with self.upload_worker(handler) as app:
             status, _, body, reads = self.upload(app, result, body=raw)
         self.assertEqual((status, reads, body['id'], body['revision']), (202, 1, result['id'], result['revision']))
         self.assertEqual(len(seen), 1)
@@ -306,7 +304,7 @@ class ImportRoutesPostgresTests(unittest.TestCase):
         marker = secrets.token_hex(64).encode()
         result = self.create_set().json()
         self.add_upload_user()
-        with self.upload_worker(lambda m, *_: upload_ack(m)) as (app, _):
+        with self.upload_worker(lambda m, *_: upload_ack(m)) as app:
             self.assertEqual(self.upload(app, result, body=marker)[0], 202)
             with TestClient(self.app, base_url='http://localhost') as other:
                 self.login_client(other, 'syntheticuploader')
@@ -355,7 +353,7 @@ class ImportRoutesPostgresTests(unittest.TestCase):
             seen.append((ack['outcome'], hashlib.sha256(bytes.fromhex(token)).hexdigest(), context))
             return upload_ack(meta)
 
-        with self.upload_worker(handler) as (app, _):
+        with self.upload_worker(handler) as app:
             status, _, body, _ = self.upload(app, result, body=b'synthetic,raw\n')
         self.assertEqual((status, body.get('id')), (202, result['id']))
         self.assertEqual(len(seen), 1)
@@ -378,7 +376,7 @@ class ImportRoutesPostgresTests(unittest.TestCase):
                 reserved_bytes,lease_count,outstanding_sets) VALUES(%s,%s,'raw',clock_timestamp(),10,0,0,0)
                 ON CONFLICT (tenant_id,portfolio_id,bucket) DO UPDATE SET used_count=10,window_start=clock_timestamp()""",
                          (self.tenant, self.portfolio))
-        with self.upload_worker() as (app, _):
+        with self.upload_worker() as app:
             self.assert_upload_busy(self.upload(app, result))
         self.assertEqual(self.upload_member_state(result)[1], 'waiting')
 
@@ -388,7 +386,7 @@ class ImportRoutesPostgresTests(unittest.TestCase):
         first = self.create_set().json()
         self.create_body['operation_id'] = str(uuid.uuid4())
         second = self.create_set().json()
-        with self.upload_worker(lambda m, *_: upload_ack(m)) as (app, _):
+        with self.upload_worker(lambda m, *_: upload_ack(m)) as app:
             self.assertEqual(self.upload(app, first, body=b'synthetic,raw\n')[0], 202)
             self.assert_upload_busy(self.upload(app, second))
         self.assertEqual(self.upload_member_state(second)[1], 'waiting')
