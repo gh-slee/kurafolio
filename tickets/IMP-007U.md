@@ -2,7 +2,7 @@
 id: IMP-007U
 title: Add the authenticated V2 upload route
 priority: P0
-status: ready
+status: in_progress
 type: feature
 parent: IMP-007
 depends_on: [IMP-007E, IMP-007O]
@@ -13,11 +13,11 @@ agent_tier: frontier
 gate: owner
 gate_approval: "owner 2026-11-21, Gate A on the text as written on PR #95's branch (Q31)"
 review: independent
-branch: 
+branch: ticket/imp-007u-add-the-authenticated-v2-upload-route
 pr: 
 spec: docs/specs/imp-007-r7/spec.md
 spec_approved: sha256:7c71ffd934cd5c7ea24177c16d437fd19beec5b34b22bd55c5c1cf8acd958e90
-updated: 2026-11-21
+updated: 2026-12-05
 ---
 
 # IMP-007U: Add the authenticated V2 upload route
@@ -358,13 +358,15 @@ Verify:
 
 ## Handoff
 
-- State: Filed on 2026-11-20; backlog, waiting for IMP-007E and IMP-007O, the owner's Gate A and a Build plan.
-- Next step: The planner reads the merged IMP-007E and IMP-007O code and the earlier Part E design (PR #87, commit `95762ce`) and writes the Build plan.
+- State: Claimed from `origin/main` at `c7ed9dc`; approved spec matches and the pre-claim path log is empty.
+- Next step: Check the planned upload and worker interfaces against the merged code.
 - Verify: `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_web_v2_*.py' -v`
 - Gotchas: The bind result's `context_bytes` key is the length; the bytes are under IMP-007O's private key, which must not reach `Handoff` validation.
-- Open questions: Gate A.
+- Open questions: None recorded at claim.
 
 ## Log
+
+- 2026-12-05 opencode/gpt-6.2-sol: claimed the build with isolated resources `wl-imp-007u-9f30`, port base `32800`.
 
 - 2026-11-20 claude-code/opus-5.5: filed in plan pull request #87 from the owner's decision of 2026-11-20 on IMP-007E. The owner chose "Move upload out (Recommended)": "Upload route and its ACs move to a new ticket that depends on IMP-007O. IMP-007E (profile + 8 routes) can be built now and finishes sooner, unblocking APP-011I and APP-011E." The owner's "Accept both (Recommended)" for IMP-007E D3 (read the revision with `read_set_v1` before reserve, no wire change) and D5 (keep a single `import_busy` code and have the docs list both causes) is in Requirements. The context bytes come from IMP-007O ("New SQL ticket (Recommended)"). Status backlog; no Gate A yet.
 - 2026-11-21 claude-code/opus-5.5: recorded Gate A in plan pull request #95. Asked "Gate A, tickets whose text is unchanged since filing (full text on PR #95's branch). Which do you approve exactly as written?" (Q31) with this ticket listed at sha256:7c71ffd934cd5c7ea24177c16d437fd19beec5b34b22bd55c5c1cf8acd958e90, the owner selected "IMP-007O,IMP-007P,IMP-007U,IMP-007S". `gate_approval` set to "owner 2026-11-21, Gate A on the text as written on PR #95's branch (Q31)"; `spec_approved` set to sha256:7c71ffd934cd5c7ea24177c16d437fd19beec5b34b22bd55c5c1cf8acd958e90, which `tickets.py spec` reports as the current hash; status backlog becomes ready. Decisions needed item resolved. No Build plan yet; the planner writes it in a later pull request.
