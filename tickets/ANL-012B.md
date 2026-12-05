@@ -2,7 +2,7 @@
 id: ANL-012B
 title: Build the V2 Stock/Bond page and the shared analysis toolbar
 priority: P0
-status: blocked
+status: in_progress
 type: feature
 parent: ANL-012
 depends_on: [ANL-012A, APP-011A]
@@ -47,6 +47,9 @@ A V2 user who imported a holdings file wants to see their securities at current 
   - Each row has a native `value` and `cost` (`{amount, currency}`, in any currency) and the converted `value_converted`, `cost_converted` and `unrealized_gain_converted` (decimal strings in `report_currency`). The row also carries `value_basis`, `value_as_of`, `codes` and `gaps`. No price field exists.
   - `valuation_time` is the server's reference snapshot time. The server refreshes Bitcoin and FX after 60 seconds and caches each response in memory.
   - The response also carries `references.btc`, which this page does not use.
+- Account IDs in the document (found 2026-12-04 at `664b6b1`):
+  - A row names its account as `account.id` (`AnalysisAccount`); an observation names it as the flat `account_id` (`Observation` in `analysis-schema.d.ts`). Both come from the same holdings-head account ID: `ObservationResult(head.account.id, ...)` at `projection/positions.py:145`, and the row's `account` is the entity `_shown_entity(item.account_id, ...)` returns (`web_v2/analysis.py:112`).
+  - `observations` is not filtered by scope. The route calls `calculate(state, inputs)` for the whole portfolio (`analysis.py:362`), and `build_document` copies every observation (`:301`). `calculate` skips only `funding` heads (`positions.py:143`). So a holdings head on a crypto-role account also appears in the securities document. An observation carries no role, so the page cannot tell it apart.
 - No value series exists. ANL-012A Decisions needed, item 2, was resolved as (a) on 2026-11-22 ("Accept all recommended"). The daily series is MKT-009D's, and the "chart plots import dates" line of this ticket waits for it. `observations` gives each account's `observed_at`, coverage and position count, but no value.
 - Source time tokens (`observed_at`, `value_as_of`) are the stored token unchanged. A token is one of three kinds: a date only (`YYYY-MM-DD`), an instant with an offset, or a legacy free-text token of up to 64 characters (`ingestion/contracts.py:45,61,67`).
 - Preferences (APP-011E):
@@ -123,6 +126,7 @@ A V2 user who imported a holdings file wants to see their securities at current 
 ## Build plan
 
 - Based on: `main` at `6d2b794`. ANL-012A, APP-011A and APP-011E are merged; MKT-009B, RPT-013B and APP-011H are not.
+- Rechecked against `main` at `664b6b1` on 2026-12-04: nothing under `frontend/`, `src/` or the analysis docs changed since `6d2b794`. The only plan change is the account count in Part A (Decisions needed, item 5).
 - Status: on 2026-12-03 the owner chose the recommended option (a) of each of Decisions needed items 1 to 4, so this plan implements those options as decided rules. `frontend-shell` is in `resources`, with the owner's confirmation in the Log. The ticket can be claimed once this plan is on `main`.
 - Shape: one new page at `/app/investments` and one shared toolbar, built only from the merged `/api/v2/analysis/securities` and `/api/v2/me/preferences` routes. Pure modules hold every derivation, so the unit suite can test them without a DOM. No backend, contract or generated type changes.
 - Build order: Part A (pure modules and their unit tests), Part B (toolbar and page states), Part C (figures and tables), Part D (allocation and history), Part E (browser specs, captures and docs). One pull request.
@@ -231,7 +235,7 @@ export function toolbarState(input: ToolbarInput): ToolbarState;
   - The gain percent is `share(gain.complete_total, cost.complete_total)` only when both Figures are `available`; otherwise it is null.
 - `keyFigures(doc)`:
   - Book cost and unrealized gain, each by the same Figure rule. A partial figure carries "{counted} of {position} holdings".
-  - Number of accounts: distinct `account.id` over the page rows and `observations`.
+  - Number of accounts: the size of the distinct union of `row.account.id` over the page rows and `observation.account_id` over `observations`. An account that has only an observation still counts. Both fields carry the same account ID (Decisions needed, item 5).
   - Last source date: `newestSourceTime` over `observations`.
   - The headline value plus these four are the five KPIs. Choices for the owner, item 3.
 - `holdingRows(doc)`:
@@ -389,6 +393,8 @@ useQuery({
 | AC-03 `analysisCurrency` | USD gives USD and no note. EUR gives CAD and `unsupported`. Failure gives CAD and `unavailable`. |
 | AC-03 `saveReportingCurrency` 409 | One re-read, then one PUT with the new revision. If the re-read already holds USD, no second PUT. A second 409 throws. |
 | AC-01 `allocation` on G (CAD) | By account: 3325.00 (50.38%) and 3275.00 (49.62%). By class: securities 6325.00 (95.83%) and cash 275.00 (4.17%). By currency: CAD 3350.00 (50.76%) and USD 3250.00 (49.24%). |
+| AC-01 `keyFigures` accounts on G | 2: A1 and A2 appear in both rows and observations and are not counted twice. |
+| AC-01 `keyFigures` accounts on G plus an observation for A3 with no rows | 3. |
 | AC-04 `headline` on P | `{ amount: "6325.00", partial: true, reasons: ["value_unavailable"] }` |
 | AC-07 `historyAxis` | One point gives one label. Two points out of order give two labels in date order. Five points with a repeated date give four distinct labels in order. |
 | AC-08 `reasonMessage` | Every code of the three unions maps to a key present in all three catalogs, and no message contains `_`. |
@@ -422,6 +428,7 @@ useQuery({
 ## Plan
 
 - [x] Owner answers Decisions needed items 1 to 4 (2026-12-03, option (a) of each).
+- [x] Part A account count names `observation.account_id` (Decisions needed, item 5, 2026-12-04).
 - [ ] Part A: format, preference, toolbar and page models with unit tests.
 - [ ] Part B: toolbar, data hooks and page states; mount the route in the shell.
 - [ ] Part C: headline, key figures, holdings and cash tables.
@@ -451,8 +458,8 @@ useQuery({
    - (b) Wait for APP-011H.
    - Recommendation: (a). The AC-06 test mocks "no source and no data", which both rules answer the same way.
    - Resolved 2026-12-03: (a). The owner answered "ANL-012B acceptance check AC-06 ("Enable a source"): the information about which sources are enabled comes from APP-011H, which isn't built yet. What should the page do for now?" with "No-data rule now (Recommended)" (relayed by the coordinating session).
-
-5. **Account-count field in observations (open).** Part A names `account.id` for the account count across rows and observations. Rows have `account.id`, but the [generated contract](../frontend/src/v2/analysis-schema.d.ts) and [response builder](../src/kurafolio/web_v2/analysis.py) give observations only the flat `account_id` field. Can the ANL-012A contract owner confirm that these are the same account identity and the planner amend Part A to count the distinct union of `row.account.id` and `observation.account_id`? This uses the existing API and keeps accounts represented only by observations in the count.
+5. **Account-count field in observations.** Part A named `account.id` for the account count over rows and observations, but observations carry only the flat `account_id`. A builder blocked on this on 2026-12-04.
+   - Resolved 2026-12-04: count the distinct union of `row.account.id` and `observation.account_id`, using the existing API. Both fields hold the same account ID (Context, "Account IDs in the document"), so this corrects the field name in the plan and changes no rule. The builder's Log on its unmerged branch reports that the owner confirmed this rule on 2026-12-04; merging this plan change records it on `main`.
 
 ### Choices for the owner (planner judgement; no answer needed unless you disagree)
 
@@ -461,14 +468,15 @@ useQuery({
 3. KPIs: the five are value, book cost, unrealized gain, accounts and last source date, following Expected behaviour. Cash is its own section with its total, not a sixth KPI, although Visual direction lists cash among the key figures.
 4. No price column: the contract has no price, and value ÷ quantity would look like a quote. Prices arrive with MKT-009B.
 5. Instants show in the preference `time_zone` with the zone name. Date-only tokens show as written.
+6. Unscoped observations: `observations` on the securities route also lists crypto-role holdings heads (Context, "Account IDs in the document"). Until the contract scopes it, such an account adds to the account count and can set "as of" and the last source date. With only such a head and no rows, `pageState` gives `noHoldings` ("Import a file") instead of "Enable a source". The page cannot filter these, because an observation carries no role. The AC-06 test (no rows and no observations) is unaffected. Scoping `observations` by route is a contract question for ANL-012A, or for APP-011H with the source-aware rule. It does not block this build.
 
 ## Handoff
 
-- State: The owner confirmed the account-count rule in item 5 on 2026-12-04. Implementation is blocked until the Build plan records it on `main`. The approved spec matches `origin/main` at `664b6b1`.
-- Next step: The planner updates Part A to count distinct IDs from `row.account.id` and `observation.account_id`, using the current API. After that clarification merges to `main`, recheck the approved spec and contract and start Part A.
-- Verify: The OpenAPI fixture, generated TypeScript and response builder agree that rows use `account.id` and observations use `account_id`. Frontend tests, browser captures and independent review have not run.
-- Gotchas: The browser suite needs local port binding and a headless browser (ENG-102).
-- Pending: The planner amendment to Part A. The account-count decision is settled.
+- State: In progress. Plan amendment #149 merged at `f00ac24` and resolved the account-count field.
+- Next step: Implement Part A and its unit cases, then mount the investments page and toolbar.
+- Verify: Use the approved spec hash and Part E verification commands.
+- Gotchas: Observations are not scoped by the securities route. Follow Decisions needed item 5 and planner note 6. Browser verification needs local port binding and Chromium.
+- Open questions: None.
 
 ## Log
 
@@ -483,3 +491,5 @@ useQuery({
 - 2026-12-03 claude-code/opus-5.5: recorded the owner's answers to Decisions needed items 1 to 4, given on 2026-12-03 in the coordinating conversation and relayed by it: "Refetch analysis (Recommended)", "Empty state now (Recommended)", "Add frontend-shell (Recommended)" and "No-data rule now (Recommended)". Option (a) of each is now a decided rule. With the owner's answer "Add frontend-shell (Recommended)" to "Add the `frontend-shell` resource to ANL-012B so two builders can't change that file at the same time?", `resources` now includes `frontend-shell`. Gated sections are unchanged; the spec hash still matches.
 - 2026-12-04 codex/gpt-6.2-sol: claimed ANL-012B and verified the approved spec against the merged plan. Blocked before implementation because observations have `account_id` and Part A names `account.id`. Recorded the contract question in Decisions needed item 5.
 - 2026-12-04 codex/gpt-6.2-sol: the owner confirmed item 5. Count the distinct union of `row.account.id` and `observation.account_id` using the existing API. Implementation is blocked until the planner amendment merges to `main`.
+- 2026-12-04 claude-code/opus-5.5: amended the Build plan in plan pull request #149 (https://github.com/gh-slee/kurafolio/pull/149) after a builder blocked on the account-count field. Part A now counts the distinct union of `row.account.id` and `observation.account_id`, recorded as Decisions needed item 5, with two unit cases. Added the Context finding that `observations` on the securities route is not scoped (planner note 6, non-blocking). Rechecked against `main` at `664b6b1`. Gated sections and front matter are unchanged; the spec hash still matches.
+- 2026-12-04 codex/gpt-6.2-sol: resumed implementation on the merged plan amendment.
