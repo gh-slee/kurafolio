@@ -25,6 +25,7 @@ export function Chart({
   labels,
   values,
   line = false,
+  categoryAxis = false,
   currency = "CAD",
   scrollable = false,
 }: {
@@ -32,6 +33,7 @@ export function Chart({
   labels: string[];
   values: (string | null | undefined)[];
   line?: boolean;
+  categoryAxis?: boolean;
   currency?: Currency;
   scrollable?: boolean;
 }) {
@@ -99,32 +101,40 @@ export function Chart({
           };
           const index = item?.dataIndex;
           if (index == null || index < 0 || index >= labels.length) return "";
-          return `${line ? date(labels[index], locale) : labels[index]}\n${amount(values[index], currency, locale)}`;
+          return `${line && !categoryAxis ? date(labels[index], locale) : labels[index]}\n${amount(values[index], currency, locale)}`;
         },
       },
-      xAxis: line
-        ? {
-            type: "time",
-            axisLabel: {
-              color: color("--muted"),
-              hideOverlap: true,
-              formatter: (value: number | string) =>
-                new Intl.DateTimeFormat(locale, {
-                  month: "short",
-                  day: "numeric",
-                  timeZone: "America/Toronto",
-                }).format(new Date(Number(value))),
-            },
-            axisLine: { lineStyle: { color: color("--border") } },
-          }
-        : {
-            type: "value",
-            axisLabel: {
-              color: color("--muted"),
-              ...(complete ? { hideOverlap: true } : {}),
-            },
-            splitLine: { lineStyle: { color: color("--border") } },
-          },
+      xAxis:
+        line && categoryAxis
+          ? {
+              type: "category",
+              data: labels,
+              axisLabel: { color: color("--muted"), interval: 0 },
+              axisLine: { lineStyle: { color: color("--border") } },
+            }
+          : line
+            ? {
+                type: "time",
+                axisLabel: {
+                  color: color("--muted"),
+                  hideOverlap: true,
+                  formatter: (value: number | string) =>
+                    new Intl.DateTimeFormat(locale, {
+                      month: "short",
+                      day: "numeric",
+                      timeZone: "America/Toronto",
+                    }).format(new Date(Number(value))),
+                },
+                axisLine: { lineStyle: { color: color("--border") } },
+              }
+            : {
+                type: "value",
+                axisLabel: {
+                  color: color("--muted"),
+                  ...(complete ? { hideOverlap: true } : {}),
+                },
+                splitLine: { lineStyle: { color: color("--border") } },
+              },
       yAxis: line
         ? {
             type: "value",
@@ -151,10 +161,12 @@ export function Chart({
         line
           ? {
               type: "line",
-              data: values.map((value, index) => [
-                labels[index],
-                chartNumber(value),
-              ]),
+              data: categoryAxis
+                ? values.map(chartNumber)
+                : values.map((value, index) => [
+                    labels[index],
+                    chartNumber(value),
+                  ]),
               connectNulls: false,
               showSymbol: true,
               symbolSize: 7,
@@ -188,7 +200,17 @@ export function Chart({
       observer.disconnect();
       chart.dispose();
     };
-  }, [title, labels, values, line, locale, currency, resolved, complete]);
+  }, [
+    title,
+    labels,
+    values,
+    line,
+    categoryAxis,
+    locale,
+    currency,
+    resolved,
+    complete,
+  ]);
   if (complete) {
     if (!labels.length) return <p role="status">{t("emptyRows")}</p>;
     return (

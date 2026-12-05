@@ -1,0 +1,195 @@
+.investments-page {
+  min-width: 0;
+  display: grid;
+  gap: 1.25rem;
+}
+
+.analysis-toolbar {
+  min-width: 0;
+  display: grid;
+  gap: 0.625rem;
+  padding-block: 0.875rem;
+  border-block: 1px solid var(--border);
+}
+
+.analysis-controls,
+.analysis-freshness,
+.analysis-feedback,
+.analysis-headline-value,
+.analysis-headline-gain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+}
+
+.analysis-controls {
+  align-items: end;
+}
+
+.analysis-controls label {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.analysis-controls :is(input, select) {
+  max-width: 100%;
+}
+
+.analysis-freshness,
+.analysis-headline-gain,
+.analysis-note {
+  color: var(--muted);
+}
+
+.analysis-freshness {
+  font-size: 0.9rem;
+}
+
+.analysis-feedback {
+  color: var(--error-ink);
+}
+
+.analysis-headline {
+  padding-block: 0.25rem 0.625rem;
+}
+
+.analysis-headline > p {
+  color: var(--muted);
+}
+
+.analysis-number {
+  color: var(--navy);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.analysis-headline-value > .analysis-number {
+  font-family: "IBM Plex Sans Condensed", system-ui, sans-serif;
+  font-size: 3rem;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.analysis-headline-gain {
+  margin-block: 0.45rem 0;
+}
+
+.analysis-section {
+  min-width: 0;
+  padding: 1rem;
+  background: var(--paper);
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+}
+
+.analysis-section > h2 {
+  margin-bottom: 0.625rem;
+}
+
+.analysis-placeholder,
+.analysis-history-empty {
+  min-height: 5rem;
+  background: var(--soft);
+  border-radius: 0.375rem;
+}
+
+.analysis-history-empty {
+  display: grid;
+  align-content: center;
+  color: var(--muted);
+  padding: 1rem;
+}
+
+.analysis-placeholder-value {
+  max-width: 24rem;
+  min-height: 4rem;
+}
+
+.analysis-key-figures {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.875rem 1rem;
+  margin: 0;
+}
+
+.analysis-key-figures dt {
+  color: var(--muted);
+}
+
+.analysis-key-figures dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  margin: 0.2rem 0 0;
+  gap: 0.35rem 0.5rem;
+  font-size: 1.125rem;
+  overflow-wrap: anywhere;
+}
+
+.analysis-key-figures small {
+  flex-basis: 100%;
+  color: var(--muted);
+}
+
+.analysis-status {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.analysis-status summary {
+  cursor: pointer;
+  inline-size: fit-content;
+}
+
+.analysis-status p,
+.analysis-status ul {
+  margin-block: 0.4rem 0;
+}
+
+.analysis-status ul {
+  max-width: 36ch;
+}
+
+.analysis-allocation-group + .analysis-allocation-group {
+  margin-block-start: 0.85rem;
+  border-block-start: 1px solid var(--border);
+  padding-block-start: 0.85rem;
+}
+
+.analysis-chart-table {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 0.5rem 1rem;
+}
+
+.analysis-chart-table > .chart {
+  height: 8.5rem;
+  min-width: 0;
+}
+
+.analysis-chart-table .table-scroll {
+  grid-column: 2;
+  margin: 0;
+}
+
+.analysis-holding-filters > label:first-child {
+  flex: 1 1 13rem;
+}
+
+@media (max-width: 820px) {
+  .analysis-key-figures {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .analysis-chart-table {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .analysis-chart-table .table-scroll {
+    grid-column: 1;
+  }
+}
