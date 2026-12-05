@@ -474,7 +474,7 @@ useQuery({
 
 - State: Implementation and developer acceptance are complete. This branch needs candidate image verification, publication approval and independent review.
 - Next step: Verify the final committed candidate, then prepare a PR for independent review after publication approval.
-- Verify: Production frontend build, format check and source check passed. Vitest passed 60 tests and Chromium Playwright passed 19 investment and shell tests. The two desktop screenshots were reviewed at full size. The capture recorded no browser errors or external requests.
+- Verify: Production frontend build, format check and source check passed. Vitest passed 61 tests and Chromium Playwright passed 19 investment and shell tests. The two desktop screenshots were reviewed at full size. The capture recorded no browser errors or external requests.
 - Gotchas: Observations are not scoped by the securities route. Follow Decisions needed item 5 and planner note 6. AC-07 exercises the ordered, distinct labels in a unit test and the empty history in the browser. A populated panel waits for MKT-009D.
 - Independent review: NOT RUN.
 
@@ -495,3 +495,4 @@ useQuery({
 - 2026-12-04 codex/gpt-6.2-sol: resumed implementation on the merged plan amendment.
 - 2026-12-04 codex/gpt-6.2-sol: implemented the investments model, toolbar, page, tables, allocation and history placeholder. Focused unit tests and the production frontend build passed. Browser verification is pending.
 - 2026-12-04 codex/gpt-6.2-sol: verified the browser acceptance cases, including currency persistence and retry, partial figures, keyboard access, all three locales and both themes. Added reviewed synthetic desktop captures and updated the Stock/Bond documentation.
+- 2026-12-04 codex/gpt-6.2-sol: tightened source-time detection so invalid timestamps retained as legacy text stay unchanged. Added a formatting regression test.

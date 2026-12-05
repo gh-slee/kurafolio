@@ -51,7 +51,7 @@ export type SourceTime =
 
 const civilDate = /^\d{4}-\d{2}-\d{2}$/;
 const instant =
-  /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?)(Z|[+-]\d{2}:\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?$/;
+  /^(\d{4}-\d{2}-\d{2})[T ]((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?)(?:Z|([+-](?:[01]\d|2[0-3]):[0-5]\d)(?::([0-5]\d)(?:\.(\d{1,6}))?)?)$/;
 
 export function sourceTime(token: string): SourceTime {
   const match = instant.exec(token);
@@ -63,7 +63,8 @@ export function sourceTime(token: string): SourceTime {
       day.toISOString().slice(0, 10) === date
     ) {
       if (!match) return { kind: "date", token, sortKey: day.valueOf() };
-      const [, , time, offset, seconds, fraction] = match;
+      const [, , time, signedOffset, seconds, fraction] = match;
+      const offset = signedOffset ?? "Z";
       const parsed = Date.parse(`${date}T${time}${offset}`);
       if (Number.isFinite(parsed)) {
         const offsetTail = seconds

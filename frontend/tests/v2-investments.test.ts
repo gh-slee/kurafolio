@@ -320,3 +320,15 @@ it("format keeps calendar dates, native currency and decimal shares", () => {
   );
   expect(share("1", "3")).toBe("33.33");
 });
+
+it("format does not turn legacy text with an invalid instant into a timestamp", () => {
+  const legacy = [
+    "2026-11-01T01:00:00Z:30",
+    "2026-11-01T24:00:00Z",
+    "2026-11-01T01:00:00+01:00:60",
+  ];
+  for (const token of legacy) {
+    expect(formatSourceTime(token, "en-CA", "America/Toronto")).toBe(token);
+  }
+  expect(newestSourceTime(["2026-11-01", ...legacy])).toBe("2026-11-01");
+});
