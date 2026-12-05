@@ -358,14 +358,15 @@ Verify:
 
 ## Handoff
 
-- State: Claimed from `origin/main` at `c7ed9dc`; approved spec matches and the pre-claim path log is empty.
-- Next step: Check the planned upload and worker interfaces against the merged code.
+- State: Part A implemented; two configuration tests pass. The current real PostgreSQL route baseline passes all 10 tests on the isolated port with the worktree's locked Web and PostgreSQL test dependencies.
+- Next step: Implement the verified handoff client, then the raw Boundary branch, route, and OpenAPI.
 - Verify: `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_web_v2_*.py' -v`
 - Gotchas: The bind result's `context_bytes` key is the length; the bytes are under IMP-007O's private key, which must not reach `Handoff` validation.
 - Open questions: None recorded at claim.
 
 ## Log
 
+- 2026-12-05 opencode/gpt-6.2-sol: added optional ingestion-only handoff settings and all-or-none CLI flags; confirmed the isolated PostgreSQL route baseline.
 - 2026-12-05 opencode/gpt-6.2-sol: claimed the build with isolated resources `wl-imp-007u-9f30`, port base `32800`.
 
 - 2026-11-20 claude-code/opus-5.5: filed in plan pull request #87 from the owner's decision of 2026-11-20 on IMP-007E. The owner chose "Move upload out (Recommended)": "Upload route and its ACs move to a new ticket that depends on IMP-007O. IMP-007E (profile + 8 routes) can be built now and finishes sooner, unblocking APP-011I and APP-011E." The owner's "Accept both (Recommended)" for IMP-007E D3 (read the revision with `read_set_v1` before reserve, no wire change) and D5 (keep a single `import_busy` code and have the docs list both causes) is in Requirements. The context bytes come from IMP-007O ("New SQL ticket (Recommended)"). Status backlog; no Gate A yet.
