@@ -5,8 +5,8 @@ priority: P0
 status: ready
 type: feature
 parent: MKT-009
-depends_on: [MKT-009A, ANL-012A]
-resources: [market-contract, postgres-schema]
+depends_on: [MKT-009A, ANL-012A, IMP-007T, ANL-012B]
+resources: [market-contract, postgres-schema, migration-order, ingestion-schema-sql, calculation-contract, projection-policy, identity-api, frontend-analysis]
 risk: high
 size: L
 agent_tier: frontier
@@ -17,7 +17,7 @@ branch:
 pr:
 spec:
 spec_approved: sha256:53960af1621f336883b66c3411adc1efaa2d1e16fec49360ccce80d7afa78ea9
-updated: 2026-11-18
+updated: 2026-12-04
 ---
 
 # MKT-009B: Store market prices in PostgreSQL and refresh them on a schedule and on demand
@@ -113,7 +113,7 @@ The operator can change each value in configuration. The intervals never go belo
 
 - Based on: `main` at `b2482eb`. MKT-009A, ANL-012A and ANL-008 are merged. IMP-007T (revision `0007`), ANL-012B (toolbar) and OPS-021 (V2 compose file) are planned but not built.
 - Tier: `frontier`, `risk: high`, `review: independent`. The reviewer model's fresh-context QA review and an Architect review are required before the owner's review (tickets/README.md, "Reviews").
-- Status: written for the recommended option of Decisions needed items 1 to 3. Items 1 and 3 change `depends_on` and `resources`, which needs the owner's confirmation in the Log; item 2 chooses a trust boundary. The ticket cannot be claimed until the owner answers and this plan is on `main`.
+- Status: on 2026-12-04 the owner chose option (a) of each of Decisions needed items 1 to 3, so this plan implements those options as decided rules. `depends_on` gains IMP-007T and ANL-012B, and `resources` gains `migration-order`, `ingestion-schema-sql`, `calculation-contract`, `projection-policy`, `identity-api` and `frontend-analysis`, with the owner's confirmation in the Log. The ticket can be claimed once this plan is on `main` and IMP-007T and ANL-012B have merged.
 - Shape: one pull request in seven parts. Part A adds revision `0008_market_prices` with its own schema `wl_market`, a new login role for the refresh process and the operator command. Part B changes the calculator for the split rule and adds the shared "held listings" function. Part C is the refresh process. Part D adds the two routes. Part E wires stored prices into the analysis service. Part F is documentation, CI and the compose service. Part G wires the ANL-012B toolbar to the new routes.
 
 ### Before you claim
@@ -665,7 +665,6 @@ More cases, each naming the AC it supports where one applies:
 - `spec` reports `CHANGED`, or `0007_account_closures` is not on `main` at claim time (Decisions needed item 1).
 - The `0007` guard text does not give exactly `closure_schema.GUARDED` unique definitions with one literal each, or IMP-007Q or another ticket has changed a `0004` renderer since `b2482eb` in a way that moves the guarded text (re-render and re-freeze only if the count check still passes).
 - `verify_functions`, `verify_grants` or the restore path cannot take the market role or the `wl_market` namespace through a keyword that defaults to today's behaviour.
-- The owner chose option (b) or (c) of Decisions needed item 2: the plan for `needed_listings_v1` and the role grants changes.
 - Part G needs a new catalog string, or ANL-012B's merged toolbar differs from its plan (`ToolbarInput`, `ToolbarState`, `onRefresh`).
 - Any change would add an error code or touch the analysis contract fixture.
 - The OPS-021 compose file exists but cannot take a third service without changing its tested contract.
@@ -681,7 +680,8 @@ More cases, each naming the AC it supports where one applies:
 ## Plan
 
 - [x] Owner Gate A, including the defaults table.
-- [ ] Owner answers Decisions needed items 1 to 3; this Build plan merges.
+- [x] Owner answers Decisions needed items 1 to 3 (2026-12-04, option (a) of each).
+- [ ] This Build plan merges.
 - [ ] Part A: revision `0008_market_prices`, `wl_market`, the market role, `migrate-market`, restore profile; migration, grant and RLS tests.
 - [ ] Part B: `held_listings`, `observed_before`, split detection and the calculator rule; AC-08 unit cases.
 - [ ] Part C: settings, exchange sessions, `MarketStore`, `RefreshRunner` and `refresh-market`; AC-01, 02, 04 and 07.
@@ -697,15 +697,18 @@ More cases, each naming the AC it supports where one applies:
    - (a) Add IMP-007T to `depends_on`, and add `migration-order`, `ingestion-schema-sql`, `calculation-contract`, `projection-policy` and `identity-api` to `resources`. The revision is `0008_market_prices`. MKT-009B then builds after IMP-007T and never at the same time as IMP-007Q, IMP-007U, ETF-010B, MKT-009D or ANL-112.
    - (b) Keep the front matter. Whichever of IMP-007T and MKT-009B builds first takes `0007`, and the other ticket's Build plan is rewritten. Two frontier tickets could then build against the same guarded functions at once.
    - Recommendation: (a). The plan is written for it.
+   - **Resolved 2026-12-04: (a).** Relayed by the coordinating session, the owner was asked "MKT-009B: IMP-007T already reserves migration 0007, and both tickets change the same guarded SQL functions. How should the two be ordered?" and answered "(a) After IMP-007T (Recommended)", with the shown description "MKT-009B depends on IMP-007T, takes 0008_market_prices, and adds the resources migration-order, ingestion-schema-sql, calculation-contract, projection-policy and identity-api. It then never builds at the same time as IMP-007Q, IMP-007U, ETF-010B, MKT-009D or ANL-112."
 2. **How the refresh process learns which listings users hold.** Positions exist only as the Python reader's walk over tenant-scoped tables under row-level security; no table lists the instruments users hold (Context).
    - (a) An operator-owned SQL function, `wl_market.needed_listings_v1()`, ports the reader's holdings walk and returns only distinct listing identities across all portfolios. The refresh role can call it and sees no tenant, account or quantity data. Cost: the walk exists twice (Python and SQL); a parity test against the Python reader guards against drift.
    - (b) The refresh process runs the Python reader for every portfolio. Exact reuse, but the process that makes outbound HTTP calls to market providers also holds a credential that reads every user's financial rows.
    - (c) The API records the listings a user holds each time it reads their positions (analysis, status, refresh), with a last-seen time and an expiry. No cross-tenant read and no duplicated walk, but a new import is not refreshed until its owner opens a page, and AC-01's "when the refresh process runs once" then needs a page read first.
    - Recommendation: (a). It meets AC-01 as written and keeps the refresh role away from financial data. The plan is written for it.
+   - **Resolved 2026-12-04: (a).** Relayed by the coordinating session, the owner was asked "MKT-009B: how should the refresh process find out which listings users hold?" and answered "(a) SQL function (Recommended)", with the shown description "A new database function returns only the distinct listings held across all portfolios, so the refresh role never sees tenant, account or quantity data. The holdings logic then exists in both Python and SQL, with a test that keeps them in step."
 3. **Wiring the Stock/Bond toolbar to the market routes.** ANL-012B's Decisions needed item 1 was resolved on 2026-12-03 with option (a): Refresh refetches the analysis until MKT-009B lands, and "MKT-009B then wires its `POST /api/v2/market/refresh` and `GET /api/v2/market/status` into the toolbar's `onRefresh` and `ToolbarState`, as part of the page change ANL-012B 'already expects'". ANL-012B is `ready` and not built, so the toolbar code is not on `main`.
    - (a) Add ANL-012B to `depends_on` and `frontend-analysis` to `resources`; this ticket wires the toolbar in Part G.
    - (b) Build only the backend here and file a small follow-up ticket for the toolbar wiring. Refresh keeps refetching the analysis until that ticket merges.
    - Recommendation: (a). It does what the owner chose for ANL-012B, and ANL-012B, a `standard` ticket with no migration, is likely to merge first anyway. The plan is written for it; under (b) Part G moves to the new ticket.
+   - **Resolved 2026-12-04: (a).** Relayed by the coordinating session, the owner was asked "MKT-009B: who connects the Stock/Bond toolbar to the new refresh and status routes?" and answered "(a) This ticket (Recommended)", with the shown description "Add ANL-012B to depends_on and frontend-analysis to resources. This ticket wires up the toolbar (Part G)."
 
 ## Handoff
 
@@ -722,3 +725,4 @@ More cases, each naming the AC it supports where one applies:
 - 2026-11-18 claude-code/opus-5.5: ENG-113 migrated this ticket to the spec format without changing any wording: moved "Expected behaviour", "Defaults approved by the owner on 2026-11-11", "Scope" and "Implementation notes" from Context into Requirements and numbered the acceptance criteria AC-MKT-009B-01 to 10. Spec hash sha256:53960af1621f336883b66c3411adc1efaa2d1e16fec49360ccce80d7afa78ea9, awaiting the owner's confirmation.
 - 2026-11-18 claude-code/opus-5.5: the owner confirmed the migrated text of this ticket in conversation with "Confirm all 29", the batch listed in ENG-113 decision 3; `spec_approved` records sha256:53960af1621f336883b66c3411adc1efaa2d1e16fec49360ccce80d7afa78ea9.
 - 2026-12-03 claude-code/opus-5.5: wrote the Build plan from `main` at `b2482eb` in plan pull request #145 (https://github.com/gh-slee/kurafolio/pull/145), at the owner's request to plan MKT-009B. Added the Context planning check, the Build plan (revision `0008_market_prices`, `wl_market` and a market login role, the `refresh-market` process run as its own process, the two routes, the analysis wiring with the split rule, the toolbar wiring), new Plan steps and Decisions needed items 1 to 3: `depends_on` and `resources` after IMP-007T's `0007`, including `identity-api` and `projection-policy` (needs the owner's confirmation), how the refresh process learns held listings, and the toolbar wiring with ANL-012B (needs the owner's confirmation). The plan is written for the recommended option of each. Gated sections and front matter are unchanged; `spec` still MATCHES sha256:53960af1621f336883b66c3411adc1efaa2d1e16fec49360ccce80d7afa78ea9. A build waits for the owner's answers.
+- 2026-12-04 claude-code/opus-5.5: recorded the owner's answers to Decisions needed items 1 to 3 in plan pull request #145, relayed by the coordinating session of this planning conversation. Item 1: asked "MKT-009B: IMP-007T already reserves migration 0007, and both tickets change the same guarded SQL functions. How should the two be ordered?", the owner answered "(a) After IMP-007T (Recommended)". Item 2: asked "MKT-009B: how should the refresh process find out which listings users hold?", the owner answered "(a) SQL function (Recommended)". Item 3: asked "MKT-009B: who connects the Stock/Bond toolbar to the new refresh and status routes?", the owner answered "(a) This ticket (Recommended)". With the item 1 and item 3 answers the owner confirmed the front-matter change: `depends_on` was `[MKT-009A, ANL-012A]` and is now `[MKT-009A, ANL-012A, IMP-007T, ANL-012B]`; `resources` was `[market-contract, postgres-schema]` and is now `[market-contract, postgres-schema, migration-order, ingestion-schema-sql, calculation-contract, projection-policy, identity-api, frontend-analysis]`. Build plan Status and Plan steps updated. Gated sections, `gate_approval` and `spec_approved` are unchanged; `spec` still MATCHES sha256:53960af1621f336883b66c3411adc1efaa2d1e16fec49360ccce80d7afa78ea9.
