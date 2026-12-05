@@ -75,6 +75,31 @@ class HandoffConfigTests(unittest.TestCase):
                 self.assertEqual(exited.exception.code, 2)
                 self.assertIn('All six --handoff flags', stderr.getvalue())
 
+    @unittest.skipUnless(importlib.util.find_spec('psycopg'), 'Optional PostgreSQL configuration dependency required')
+    def test_ac_01_settings_handoff_requires_ingestion_and_typed_config(self):
+        """AC-IMP-007U-01: direct Settings construction enforces the handoff boundary."""
+        from kurafolio.data_sources.contract_v1 import CatalogSnapshot
+        from kurafolio.persistence.config import PostgresConfig
+        from kurafolio.web_v2.config import Settings
+
+        configs = [
+            PostgresConfig(f'host=127.0.0.1 port=32800 dbname=synthetic user={role} password=synthetic sslmode=disable')
+            for role in ('gateway', 'runtime')
+        ]
+        common = (*configs, b'x' * 32, 'http://localhost')
+        catalog = CatalogSnapshot(1, '0', (), (), ())
+        handoff = HandoffSettings('https://127.0.0.1:32801', 'worker.ingestion.test',
+                                  INSTANCE, self.ca, self.cert, self.key)
+        identity = Settings(*common)
+        sources = Settings(*common, schema_profile='sources', source_catalog=catalog)
+        ingestion = Settings(*common, schema_profile='ingestion', source_catalog=catalog,
+                             worker_role='worker', handoff=handoff)
+        self.assertIs(ingestion.handoff, handoff)
+        for settings, rejected in ((identity, handoff), (sources, handoff), (ingestion, object())):
+            with self.subTest(profile=settings.schema_profile):
+                with self.assertRaisesRegex(ValueError, '^Invalid explicit identity configuration$'):
+                    replace(settings, handoff=rejected)
+
 
 class UploadDocsTests(unittest.TestCase):
     def test_ac_08_upload_operator_and_client_contract(self):

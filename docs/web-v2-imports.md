@@ -741,6 +741,20 @@ sending another upload. A member still `receiving` can return `import_conflict`
 until the sweep marks it `reupload_required`, or `import_busy` while the raw
 slot is held. A failed response does not prove the worker lacks the file.
 
+An upload that finishes near the 30-second reception limit can still receive
+`409 import_reupload_required` at bind: the reservation's offer expires 30
+seconds after reserve, and it must still be live when bind checks it. Read
+the set and retry after the worker's sweep marks the member `reupload_required`
+and releases the unbound slot.
+
+After bind, each blocking socket step of the handoff has at most 5 seconds
+within the 20-second handoff budget. This includes connecting, sending the
+whole frame, and waiting for the worker to start its answer. Sending a 10 MiB
+file within 5 seconds alone takes roughly 17 Mbit/s, before framing and TLS
+overhead. A slow link or a slow worker claim can therefore cause
+`503 import_runner_unavailable` after bind. The worker may already own the
+input even if the API did not receive its answer. Read the set before retrying.
+
 To enable handoff, give `serve` all six flags on `--schema-profile ingestion`:
 
 | Flag | Value |
@@ -760,9 +774,10 @@ activation (IMP-007S) is still needed before uploads can succeed on a real insta
 
 ## Remaining acceptance
 
-Instance activation (IMP-007S) remains unfinished. End-to-end acceptance must exercise
-atomic effects, replay, shared capacity, races, cleanup, effective Linux
-containment and receipt history after authorized activation.
+Instance activation (IMP-007S) and native discovery in the contained parser
+child (IMP-007Z) remain unfinished. End-to-end acceptance must exercise atomic
+effects, replay, shared capacity, races, cleanup, effective Linux containment
+and receipt history after authorized activation.
 
 The new backend does not yet calculate portfolio balances, quotes or reports.
 Frontend delivery, report parity and existing-workspace adoption are separate

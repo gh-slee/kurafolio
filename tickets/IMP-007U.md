@@ -358,8 +358,8 @@ Verify:
 
 ## Handoff
 
-- State: All parts implemented. The focused import suite passed 30 tests, and the isolated PostgreSQL route suite passed 17 tests with no skips, including seven upload tests. All eight acceptance IDs are named in tests. The full suite completed 1,782 tests with no failures or errors and 373 opt-in skips. The language and publication guards passed, and the candidate image passed all four smoke checks on the previous commit. This handoff-only commit requires the same candidate-image check on the new HEAD.
-- Next step: Use the candidate-image receipt and validated PR draft for the exact branch HEAD when seeking publication approval. Do not publish without owner approval. The orchestrator arranges fresh-context QA and Architecture review; record the PR URL and review outcome before requesting the owner's review.
+- State: Implementation verified before independent QA and Architecture review. The full suite completed 1,782 tests with no failures or errors and 373 opt-in skips; isolated PostgreSQL passed 17 tests with no skips. Repair round 1 changes only tests and docs: direct `Settings` refusal coverage, existing handoff timing and bind expiry guidance, and the pending native discovery stage. Handoff timeout behavior is unchanged.
+- Next step: Rerun the focused checks and candidate image for the repair commit. Use the receipt and validated PR draft for the exact branch HEAD when seeking publication approval. Record the PR URL and review outcome before requesting the owner's review.
 - Verify: Use the Build plan commands. PostgreSQL: `KURAFOLIO_INGESTION_TEST=1 KURAFOLIO_TEST_ISOLATION=wl-imp-007u-9f30 KURAFOLIO_TEST_PORT=32800` with the locked Web/PG test venv.
 - Gotchas: The bind result's `context_bytes` key is the length; the bytes are under IMP-007O's private key, which must not reach `Handoff` validation.
 - Open questions: None recorded at claim.
@@ -375,3 +375,4 @@ Verify:
 - 2026-12-05 opencode/gpt-6.2-sol: isolated PostgreSQL passed 17 tests with no skips, including a real worker-role claim using the route's one-use token; completed the operator and client docs.
 - 2026-12-05 opencode/gpt-6.2-sol: completed focused HTTP and PostgreSQL self-tests (30 and 17 passing respectively); final local gates precede any publication request.
 - 2026-12-05 opencode/gpt-6.2-sol: confirmed the successful full suite (1,782 total, 373 opt-in skips), clean publication scan, and candidate image smoke checks; publication and independent review remain pending.
+- 2026-12-05 opencode/gpt-6.2-sol: addressed R1–R4 in independent QA and Architecture repair round 1. Added direct settings refusal tests and documented the existing handoff cap, bind expiry and IMP-007Z. The owner deferred the 5-second cap behavior to a separate planner ticket.
