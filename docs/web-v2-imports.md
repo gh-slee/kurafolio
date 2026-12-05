@@ -732,7 +732,9 @@ generic message for both causes:
   the handoff was lost holds its slot until the set is cancelled or expires and
   cleanup runs. Poll the set. If the slot stays held, cancel that set or wait for
   expiry and cleanup, then start a new set. The held slot affects every upload
-  by that user. IMP-007Q is planned to free proved slots sooner.
+  by that user. The same code also covers the instance's four shared raw slots
+  filling up; if your set isn't holding a slot, wait and try again. IMP-007Q is
+  planned to free proved slots sooner.
 
 After any 5xx response or `import_reupload_required`, read the set before
 sending another upload. A member still `receiving` can return `import_conflict`
