@@ -2,7 +2,7 @@
 id: IMP-007T
 title: Ask "keep, or mark closed?" for an account missing from a newer holdings file and store the answer
 priority: P0
-status: in_progress
+status: blocked
 type: feature
 parent: IMP-007
 depends_on: [IMP-007P, APP-011E]
@@ -427,13 +427,15 @@ Write the expected counts here from the fixture and cross-check them in the test
     - Recommendation: (a). It matches how the builder already treats `authorities` and `parents`, removes the contradiction without a new state or error code, and keeps the Requirements' refusal of a non-absent account: that refusal happens at the first prepare that can compute absence, and a `NEEDS_MAPPING` set has no Plan, so it cannot be confirmed in between. No gated section changes and the spec hash stays `sha256:13ddca69d124bbb5abb675b7b69c11346338d3bd5dfb6399a2b4031269d988e3`. The Build plan (rules 6 and 11, the `prepare_preview_v1` bullet, the review builder section and three AC-06 test rows) is written for (a).
     - **Resolved 2026-12-04: (a).** Relayed by the coordinating session, the owner was shown options (a) mapping first (recommended), (b) refuse at decide time and (c) rule 11 as written, was asked "Which answer for IMP-007T item 10?" and answered "Option (a)" while plan pull request #150 was open. #150 merged before the answer was pushed, so the answer is recorded in a follow-up pull request. No gated section changes, so no new Gate A is needed; the Build plan was already written for (a).
 
+11. **Canonical head pins exceed the storage limit.** The Build plan allows up to 64 `HeadPin` entries in both `PlanClosure` and `absent_account`, and requires `heads_bytes` to contain the exact canonical JSON array within 8,192 bytes. The live codec admits the synthetic arrays tested here. The canonical arrays with 60, 61 and 64 pins are 8,101, 8,236 and 8,641 bytes, respectively. A close for an account with 61 to 64 current heads can therefore pass the planned shape and fail at storage. What limit should the schema and storage share, and what is the required behavior when an account's current heads exceed the supported limit?
+
 ## Handoff
 
-- State: Implementation resumed from the merged mapping-first plan and decision in PRs #150 and #151.
-- Next step: Implement the live contract overlay and verify that the earlier schemas and renderers remain byte-identical.
-- Verify: `python3 scripts/tickets.py check` and `python3 scripts/tickets.py spec IMP-007T --base origin/main`. Run the Build plan's acceptance tests after implementation.
+- State: Blocked on Decisions needed item 11. Work in progress contains the initial live contract overlay and focused tests. The SQL closure behavior, migration, readiness and acceptance tests are pending.
+- Next step: Resolve item 11 in a planning session and merge the clarified Build plan. Then finish the overlay test assertions and continue the Build plan.
+- Verify: `python3 scripts/tickets.py check` and `python3 scripts/tickets.py spec IMP-007T --base origin/main`. The initial contract and import HTTP test run had 51 passes and one OpenAPI comparison failure. The comparison also picked up the unrelated shared Error component. Candidate image and PostgreSQL acceptance were not run for this checkpoint.
 - Gotchas: The positions reader gets only the supported revision entry. ANL-112 implements the closed-head read rule.
-- Open questions: None.
+- Open questions: Decisions needed item 11.
 
 ## Log
 
@@ -448,3 +450,4 @@ Write the expected counts here from the fixture and cross-check them in the test
 - 2026-12-04 claude-code/opus-5.5: planned Decisions needed item 10 in plan pull request https://github.com/gh-slee/kurafolio/pull/150. The builder (`codex/gpt-6.2-sol`) stopped before implementation on 2026-12-04 because design rule 11 made a closure entry in a `NEEDS_MAPPING` review `CONFLICT`, while rule 6 and the `prepare_preview_v1` bullet kept closure rows out of `NEEDS_MAPPING`; its question was recorded only on its local claim branch, so item 10 quotes it here. Item 10 gives options (a) mapping first, (b) refuse at decide time and (c) rule 11 as written, recommending (a); the owner has not answered. Build plan rewritten for (a): rules 6 and 11, the `prepare_preview_v1` bullet with a mapping guard, the review builder section and three AC-06 test rows, rechecked against `main` at `664b6b1`. Gated sections unchanged; `spec` still MATCHES sha256:13ddca69d124bbb5abb675b7b69c11346338d3bd5dfb6399a2b4031269d988e3.
 - 2026-12-04 claude-code/opus-5.5: recorded the owner's answer to Decisions needed item 10 in follow-up pull request https://github.com/gh-slee/kurafolio/pull/151. The owner answered while plan pull request #150 was open, but #150 merged (at `e788dd6`) before the answer was pushed, so this pull request records it. Relayed by the coordinating session, the owner was asked "Which answer for IMP-007T item 10?" with options (a) mapping first (recommended), (b) refuse at decide time and (c) rule 11 as written, and answered "Option (a)". Item 10 resolved (a); the Plan step is ticked. The Build plan was already written for (a) and was checked again against it (rules 6 and 11, the `prepare_preview_v1` mapping guard, the review builder and approval checks, the three AC-06 rows). Gated sections unchanged; `spec` still MATCHES sha256:13ddca69d124bbb5abb675b7b69c11346338d3bd5dfb6399a2b4031269d988e3.
 - 2026-12-04 codex/gpt-6.2-sol: Resumed the original claim after PR #151 recorded the mapping-first decision on main. The approved spec still matches.
+- 2026-12-04 codex/gpt-6.2-sol: Blocked after verifying that the planned 8,192-byte storage limit cannot hold every canonical head-pin array admitted by the planned shape. Preserved the partial contract overlay and recorded the question in Decisions needed item 11.

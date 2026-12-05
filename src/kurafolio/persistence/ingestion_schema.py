@@ -232,8 +232,9 @@ def signature(name):
 # check shape/scalars, not local graph, current authority or acceptance effects.
 # No SQL function is installed or granted by this renderer.
 class _SchemaPredicate:
-    def __init__(self):
+    def __init__(self, *, profile='r7'):
         self.ordinal = 0
+        self.profile = profile
 
     @staticmethod
     def literal(value):
@@ -241,7 +242,7 @@ class _SchemaPredicate:
 
     def compile(self, value='payload', schema=None, namespace='core', trail=()):
         from ..ingestion.contracts import definition
-        schema = definition('Minimal') if schema is None else schema
+        schema = definition('Minimal', profile=self.profile) if schema is None else schema
         allowed = {'$ref', 'additionalProperties', 'anyOf', 'enum', 'items', 'maxItems',
                    'maxLength', 'maximum', 'minItems', 'minimum', 'pattern', 'properties', 'required', 'type'}
         if schema.keys() - allowed:
@@ -252,7 +253,7 @@ class _SchemaPredicate:
                 'wire-contracts.json': 'wire', 'frozen-shapes.json': 'frozen'}[prefix]
             if (name, namespace) in trail:
                 raise ValueError('Recursive source schema')
-            return self.compile(value, definition(name, namespace), namespace,
+            return self.compile(value, definition(name, namespace, profile=self.profile), namespace,
                                 (*trail, (name, namespace)))
         if 'anyOf' in schema:
             return '(COALESCE((' + ' OR '.join(self.compile(value, x, namespace, trail)
@@ -445,12 +446,12 @@ class _MinimalErrorPredicate(_MinimalScalarPredicate):
 
     def status(self, value='payload', schema=None, namespace='core', trail=()):
         from ..ingestion.contracts import definition
-        schema = definition('Minimal') if schema is None else schema
+        schema = definition('Minimal', profile=self.profile) if schema is None else schema
         self.compile(value, schema, namespace, trail)
         if '$ref' in schema:
             prefix, name = schema['$ref'].split('#/$defs/', 1)
             namespace = namespace if not prefix else {'codec-schema.json': 'core', 'wire-contracts.json': 'wire', 'frozen-shapes.json': 'frozen'}[prefix]
-            state = self.status(value, definition(name, namespace), namespace, (*trail, (name, namespace)))
+            state = self.status(value, definition(name, namespace, profile=self.profile), namespace, (*trail, (name, namespace)))
             extra = self.scalar(name, value) if namespace == 'core' else None
             if extra is None:
                 return state

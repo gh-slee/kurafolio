@@ -121,12 +121,17 @@ class ImportHttpTests(unittest.TestCase):
                 self.assertEqual((response.status_code,response.json()['error']['code']), (409,'source_unavailable'))
 
     def test_ac_01_openapi_frozen_schema_equality(self):
-        """AC-IMP-007E-01."""
+        """AC-IMP-007E-01, AC-IMP-007T-08."""
+        from kurafolio.ingestion.contracts import _AMENDED_CORE, _AMENDED_WIRE
+
         client, _, _ = self.client()
         doc = client.get('/api/v2/openapi.json').json()
         root = Path(__file__).resolve().parents[1]/'docs/specs/imp-007-r7'
         wire = json.loads((root/'wire-contracts.json').read_text())
         codec = json.loads((root/'codec-schema.json').read_text())
+        wire['$defs'].update({k: json.loads(v) for k, v in _AMENDED_WIRE.items()})
+        codec['$defs'].update({k: json.loads(v) for k, v in _AMENDED_CORE.items()})
+
         def rewrite(value):
             if isinstance(value,list): return [rewrite(x) for x in value]
             if not isinstance(value,dict): return value
@@ -161,7 +166,16 @@ class ImportHttpTests(unittest.TestCase):
             for name in names:
                 self.assertEqual(doc['components']['schemas'][name], rewrite(wire['$defs'][name]))
         for name, schema in doc['components']['schemas'].items():
-            if name in codec['$defs']: self.assertEqual(schema,rewrite(codec['$defs'][name]))
+            for definitions in (codec['$defs'], wire['$defs']):
+                if name in definitions:
+                    self.assertEqual(schema, rewrite(definitions[name]))
+
+    def test_account_closures_openapi_overlay_names(self):
+        """AC-IMP-007T-08."""
+        from kurafolio.ingestion.contracts import _AMENDED_CORE, _AMENDED_WIRE
+
+        self.assertEqual(set(_AMENDED_CORE), {'Decisions', 'Plan', 'ClosureDecision', 'HeadPin', 'PlanClosure'})
+        self.assertEqual(set(_AMENDED_WIRE), {'BasisRow', 'PreviewRow'})
 
     def test_ac_03_auth_origin_csrf_query_and_stale_typed_refusals(self):
         """AC-IMP-007E-03."""

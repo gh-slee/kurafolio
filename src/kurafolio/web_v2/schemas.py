@@ -374,8 +374,8 @@ def import_openapi_extra(route):
 
 
 def install_import_openapi(app, routes):
-    """Install only the frozen definitions reachable from the supplied routes."""
-    from kurafolio.ingestion.contracts import definition, CORE_NAMES
+    """Install the live definitions reachable from the supplied routes."""
+    from kurafolio.ingestion.contracts import CORE_NAMES_LIVE, DEFINITION_NAMES_LIVE, definition
     original = app.openapi
 
     def openapi():
@@ -390,7 +390,7 @@ def install_import_openapi(app, routes):
             if key in visited:
                 return
             visited.add(key)
-            definitions[name] = rewrite(definition(name, namespace), namespace)
+            definitions[name] = rewrite(definition(name, namespace, profile='live'), namespace)
 
         def rewrite(value, namespace):
             if type(value) is list:
@@ -412,7 +412,9 @@ def install_import_openapi(app, routes):
         for route in routes:
             for name in (route['request'], route['response']):
                 if name and not name.startswith(('QUERY_', 'RAW_')):
-                    add(name, 'core' if name in CORE_NAMES else 'wire')
+                    if name not in DEFINITION_NAMES_LIVE:
+                        raise ValueError(f'Unknown import contract: {name}')
+                    add(name, 'core' if name in CORE_NAMES_LIVE else 'wire')
         app.openapi_schema = document
         return document
 

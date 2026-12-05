@@ -39,6 +39,22 @@ class IngestionContractTests(unittest.TestCase):
                     altered.clear()
                     self.assertEqual(expected, definition(name, namespace))
 
+    def test_closure_decisions_and_plan_version_are_closed(self):
+        """AC-IMP-007T-03, AC-IMP-007T-04, AC-IMP-007T-06."""
+        decisions = fixture('decisions-first-use.json')
+        account = next(row for row in decisions['mappings'] if row['entity_kind'] == 'account')
+        answer = {'account_id': account['target']['id'], 'choice': 'close'}
+        version_two = dict(decisions, version=2, closures=[answer])
+        self.assertEqual(version_two, validate(version_two, 'Decisions'))
+        # The closed shape admits entries individually; decide_set_v1 checks uniqueness.
+        duplicate = dict(version_two, closures=[answer, answer])
+        self.assertEqual(duplicate, validate(duplicate, 'Decisions'))
+        self.assert_blocked(dict(version_two, closures=[dict(answer, choice='closed')]),
+                            name='Decisions', code='import_invalid')
+        self.assert_blocked(dict(decisions, closures=[answer]), name='Decisions', code='import_invalid')
+        self.assert_blocked(dict(fixture('plan-first-use.json'), version=2, closures=[]),
+                            name='Plan', code='import_invalid')
+
     def test_decisions_basis_rows_keep_collection_types_and_positive_revision(self):
         decisions = fixture('decisions-first-use.json')
         header = {'kind': 'decisions_header', 'decision_revision': '1', 'digest': digest(decisions),
