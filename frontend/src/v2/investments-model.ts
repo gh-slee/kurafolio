@@ -239,6 +239,6 @@ export function historyAxis(
   locale: Locale,
 ): string[] {
   return [...new Set(points.map((point) => point.date))]
-    .sort()
+    .sort((a, b) => a.localeCompare(b))
     .map((date) => formatSourceTime(date, locale, "UTC"));
 }

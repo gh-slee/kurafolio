@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import {
   keepPreviousData,
   useMutation,
@@ -100,7 +100,17 @@ export function InvestmentsPage({ me }: { me: Me }) {
     retry: false,
   });
 
-  const doc = analysis.data;
+  // placeholderData only covers a pending request, so a failed switch to a new
+  // currency would otherwise drop the values the user was reading. Keep the last
+  // good document for this user and portfolio and show it with the stale alert.
+  const scope = `${me.user.id}:${me.portfolio.id}`;
+  const lastGood = useRef<{ scope: string; doc: SecuritiesAnalysis } | null>(
+    null,
+  );
+  if (analysis.data) lastGood.current = { scope, doc: analysis.data };
+  const doc =
+    analysis.data ??
+    (lastGood.current?.scope === scope ? lastGood.current.doc : undefined);
   const date: SourceDate = (token) =>
     token == null
       ? "—"

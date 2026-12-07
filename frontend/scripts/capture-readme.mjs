@@ -148,7 +148,8 @@ try {
     files.push(filename);
   }
   // The fixture is a SQLite instance. The V2 shell is selected by its startup
-  // probe, so a synthetic probe answer is the only V2 response it needs; the
+  // probe, so a synthetic probe answer selects it. The Stock/Bond capture also
+  // mocks the preferences read and invented analysis documents; the other
   // placeholder pages request no finance data.
   // ANL-012B fixture G consists only of invented holdings and prices.
   function investmentsCapture(filled) {

@@ -2,7 +2,7 @@
 id: ANL-012B
 title: Build the V2 Stock/Bond page and the shared analysis toolbar
 priority: P0
-status: in_progress
+status: done
 type: feature
 parent: ANL-012
 depends_on: [ANL-012A, APP-011A]
@@ -14,10 +14,10 @@ gate: owner
 gate_approval: "owner 2026-11-10, V2 MVP scope as written in this ticket"
 review: independent
 branch: ticket/anl-012b-build-the-v2-stock-bond-page-and-the-sha
-pr:
+pr: https://github.com/gh-slee/kurafolio/pull/152
 spec:
 spec_approved: sha256:2137e3a3e730ec66d9d0d535270c97df145f96206587aa559cfe02dcf56c53b4
-updated: 2026-12-04
+updated: 2026-12-07
 ---
 
 # ANL-012B: Build the V2 Stock/Bond page and the shared analysis toolbar
@@ -472,11 +472,11 @@ useQuery({
 
 ## Handoff
 
-- State: Implementation and developer acceptance are complete. This branch needs candidate image verification, publication approval and independent review.
-- Next step: Verify the final committed candidate, then prepare a PR for independent review after publication approval.
-- Verify: Production frontend build, format check and source check passed. Vitest passed 61 tests and Chromium Playwright passed 19 investment and shell tests. The two desktop screenshots were reviewed at full size. The capture recorded no browser errors or external requests.
-- Gotchas: Observations are not scoped by the securities route. Follow Decisions needed item 5 and planner note 6. AC-07 exercises the ordered, distinct labels in a unit test and the empty history in the browser. A populated panel waits for MKT-009D.
-- Independent review: NOT RUN.
+- State: Implementation, developer acceptance and review repairs are complete. PR #152 is open and awaiting the owner's review.
+- Next step: The owner reviews PR #152. Candidate image verification and the CI re-run (the first `python-312-linux` run was cancelled on timeout) are in the PR body.
+- Verify: Production frontend build, format check, source check and Vitest pass on the repaired head. The browser specs were not run in the repair session (no Chromium or port binding); the earlier Chromium run (19 tests) is developer evidence only.
+- Gotchas: Observations are not scoped by the securities route. Follow Decisions needed item 5 and planner note 6. AC-07 exercises the ordered, distinct labels in a unit test and the empty history in the browser. A populated panel waits for MKT-009D. Open question for the planner: the gated Requirements say a partial state offers one next action, but the Build plan gives a partial figure only its reason text and the shared Refresh. The builder did not invent one.
+- Independent review: RUN on head 065f39a (comment https://github.com/gh-slee/kurafolio/pull/152#issuecomment-7470739330). The code passed; findings 2, 4 to 5, 7 to 10 were fixed or answered in the repair round and finding 3 awaits a planner decision.
 
 ## Log
 
@@ -496,3 +496,7 @@ useQuery({
 - 2026-12-04 codex/gpt-6.2-sol: implemented the investments model, toolbar, page, tables, allocation and history placeholder. Focused unit tests and the production frontend build passed. Browser verification is pending.
 - 2026-12-04 codex/gpt-6.2-sol: verified the browser acceptance cases, including currency persistence and retry, partial figures, keyboard access, all three locales and both themes. Added reviewed synthetic desktop captures and updated the Stock/Bond documentation.
 - 2026-12-04 codex/gpt-6.2-sol: tightened source-time detection so invalid timestamps retained as legacy text stay unchanged. Added a formatting regression test.
+- 2026-12-07 claude-code/sonnet-5.5: took over the stale claim after the independent review (the owner said "continue") to repair PR #152.
+- 2026-12-07 claude-code/opus-5.5: independent review of head 065f39a: code passes; CI `python-312-linux` cancelled on timeout and re-run by the owner; non-blocking findings 2 to 10 posted on PR #152 (https://github.com/gh-slee/kurafolio/pull/152#issuecomment-7470739330).
+- 2026-12-07 claude-code/sonnet-5.5: repaired the review findings: kept the last good analysis when a currency switch fails, kept `role="status"` on the freshness line, used one date comparator in `historyAxis`, added a zh-TW and zh-CN 375 px overflow check, refreshed the stale capture documentation. Answered the UTC axis (the plan's `historyAxis` has no zone argument) and the partial-figure next action (plan silent; left as a planner question).
+- 2026-12-07 claude-code/sonnet-5.5: outcome: implemented by codex/gpt-6.2-sol, reviewed by claude-code/opus-5.5, 1 review repair round, spec silent on the next action of a partial figure.

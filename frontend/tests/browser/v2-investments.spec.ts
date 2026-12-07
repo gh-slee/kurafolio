@@ -776,5 +776,12 @@ test("AC-ANL-012B-09 has keyboard focus, accessible charts, locales and responsi
         }),
       ).toBeVisible();
     }
+    await page.setViewportSize({ width: 375, height: 812 });
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+    await page.setViewportSize({ width: 1024, height: 768 });
   }
 });

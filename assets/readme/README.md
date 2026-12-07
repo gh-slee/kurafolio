@@ -92,9 +92,10 @@ Use `node frontend/scripts/capture-readme.mjs --imports-only` for only
 `web-imports.png`, with receipt `work/readme-capture/imports-provenance.json`.
 Use `node frontend/scripts/capture-readme.mjs --v2-shell-only` for the two
 `web-v2-shell*.png` images and `web-v2-investments.png`, with receipt `work/readme-capture/v2-shell-provenance.json`.
-The fixture is a SQLite instance, so this mode answers only the V2 startup probe with
-a synthetic token and the session read with a synthetic member; the placeholder
-pages request no finance data.
+The fixture is a SQLite instance, so this mode answers the V2 startup probe with
+a synthetic token and the session read with a synthetic member. The Stock/Bond
+capture also answers the preferences read and the securities analysis with invented
+synthetic documents; the other placeholder pages request no finance data.
 
 The four selective modes are mutually exclusive; no URL, portfolio or source-file
 arguments are accepted. None of these modes submits financial input. The first-run mode never creates financial records in

@@ -55,10 +55,7 @@ export function AnalysisToolbar({
         {download}
       </div>
       {state.kind !== "loading" && (
-        <div
-          className="analysis-freshness"
-          role={state.kind === "updating" ? "status" : undefined}
-        >
+        <div className="analysis-freshness" role="status">
           {state.asOf && (
             <span>{t("anl012b.asOf").replace("{time}", state.asOf)}</span>
           )}
