@@ -105,7 +105,7 @@ class ImportHttpTests(unittest.TestCase):
             for word in ('INSERT ', 'UPDATE ', 'DELETE ', 'TRUNCATE '): self.assertNotIn(word, source)
 
     def test_ac_01_unregistered_profiles_upload_and_source_routes(self):
-        """AC-IMP-007E-01."""
+        """AC-IMP-007E-01, AC-IMP-007U-01."""
         for profile in ('identity', 'sources', 'ingestion'):
             client, auth, _ = self.client(profile)
             if profile != 'ingestion':
@@ -114,8 +114,11 @@ class ImportHttpTests(unittest.TestCase):
                     self.assertEqual((response.status_code,response.json()['error']['code']), (404,'not_found'))
                 self.assertEqual(auth.calls, [])
                 self.assertFalse(any('/import-' in p for p in client.get('/api/v2/openapi.json').json()['paths']))
+            before_upload = list(auth.calls)
             response = client.put('/api/v2/import-sets/'+ID+'/members/'+ID+'/raw', content=b'ignored')
-            self.assertEqual(response.status_code, 404)
+            self.assertEqual((response.status_code, response.json()['error']['code']),
+                             (415, 'unsupported_media_type') if profile == 'ingestion' else (404, 'not_found'))
+            self.assertEqual(auth.calls, before_upload)
             if profile in ('sources','ingestion'):
                 response = client.get('/api/v2/sources')
                 self.assertEqual((response.status_code,response.json()['error']['code']), (409,'source_unavailable'))
@@ -202,7 +205,7 @@ class ImportHttpTests(unittest.TestCase):
         self.assertEqual(response.json()['error']['code'],'import_invalid')
 
     def test_ac_05_admission_and_404_never_read_body(self):
-        """AC-IMP-007E-05."""
+        """AC-IMP-007E-05, AC-IMP-007U-01."""
         from kurafolio.web_v2.auth import RequestError
         _, auth, app = self.client()
         auth.admit_failure = RequestError('import_busy',429)
@@ -218,7 +221,7 @@ class ImportHttpTests(unittest.TestCase):
                            (b'content-type',b'application/json'),(b'content-length',b'1')]},receive,send)
             return messages[0]['status']
         self.assertEqual(asyncio.run(run('/api/v2/import-sets')),429)
-        self.assertEqual(asyncio.run(run('/api/v2/import-sets/'+ID+'/members/'+ID+'/raw')),404)
+        self.assertEqual(asyncio.run(run('/api/v2/import-sets/'+ID+'/members/'+ID+'/raw')),405)
 
     def test_ac_09_contract_error_map(self):
         """AC-IMP-007E-09."""

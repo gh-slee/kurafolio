@@ -309,13 +309,14 @@ for tracking and reports. Existing Web/CLI workspaces remain on SQLite.
   to 60 seconds within the raw deadline. It returns the handoff metadata and,
   under `context_unpadded_base64`, the member's stored context bytes as unpadded
   standard base64 without line breaks. Both are for the trusted API only and never
-  belong in a public response. The planned upload route (IMP-007U) adds its own
+  belong in a public response. The upload route adds its own
   plaintext token, decodes the context for the worker frame and removes that key
   before it validates `Handoff`. Opt-in PostgreSQL tests cover
   replay, a reused operation, quota exhaustion, each unavailable-source case, the
   native namespace, cancel-then-purge release, reservation rollback on every
   refusal, missing or ambiguous workers, re-upload fencing and the returned context
-  bytes at 1 byte and 1 MiB. No upload route or raw transport calls them yet.
+  bytes at 1 byte and 1 MiB. The upload route calls `reserve_member_v1` before
+  pulling raw bytes, then calls it again to bind the received file.
   The SQL worker functions `claim_member_v1` and `renew_member_v1` handle normalize
   leases; the prepare and cleanup kinds return `import_invalid` here. Both take no bytes and call `_guard_worker_v1` first.
   Scope comes only from the stored set row, and locks follow the reserve order.
@@ -610,15 +611,16 @@ exact installed inventory and all three roles without operator privileges.
 
 An unactivated `ingestion` instance can pass `/readyz`: readiness checks the schema,
 grants, identity realm and catalog. Import routes return `instance_not_ready` (503)
-until IMP-007S activates the instance. Completing an import also needs the worker
-(IMP-007F) and upload route (IMP-007U). These routes do not start a parser or launch
-work themselves. The source routes are also available on `ingestion`.
+until IMP-007S activates the instance. Completing an import also needs the
+dedicated worker and the separately configured upload route below. The JSON
+routes do not start a parser or launch work themselves. The source routes are
+also available on `ingestion`.
 
 All eight routes require an authenticated session; unsafe methods require the
 existing Origin and CSRF checks. JSON bodies retain the 16,384-byte limit and
 10-second receive deadline. On `identity` and `sources` these routes return 404
-without reading a body or accessing the database. The raw upload route remains
-404 on every profile until IMP-007U implements it.
+without reading a body or accessing the database. The binary upload route is
+also exclusive to `ingestion`.
 
 | Method and path | Request | Success body / status |
 |---|---|---|
@@ -682,14 +684,100 @@ logs. The frozen import error-status map is:
 | `session_changed` | 409 |
 | `unsupported_media_type` | 415 |
 
-`length_required` is reserved for IMP-007U; these JSON routes do not return it.
+`length_required` applies to binary uploads; these JSON routes do not return it.
+
+## Upload a member file
+
+Use `PUT /api/v2/import-sets/{set}/members/{member}/raw` to send one CSV as
+`application/octet-stream`. Send exactly one `Content-Length` from 1 to 10,485,760
+bytes, with no query parameters, multipart, `Content-Encoding`,
+`Transfer-Encoding` or `Expect`. Reception allows 30 seconds total from API
+entry and at most 5 seconds without progress. A successful handoff returns
+202 with a `SetResult`. Poll `GET /api/v2/import-sets/{set}` for progress.
+
+The API checks the route, method and headers first, then the origin, session
+and CSRF token. It reads the current set revision and reserves the member
+through PostgreSQL before pulling any body bytes. A refusal at any of these
+checks does not read the body. An upload that fails during reception does not
+send partial bytes to the worker.
+
+| Code | HTTP status |
+|---|---|
+| `invalid_host`, `invalid_headers`, `invalid_length` | 400 |
+| `authentication_required` | 401 |
+| `origin_rejected`, `csrf_rejected` | 403 |
+| `not_found` | 404 |
+| `method_not_allowed` | 405 |
+| `request_timeout` | 408 |
+| `credentials_changed`, `session_changed`, `source_unavailable` | 409 |
+| `import_conflict`, `import_expired`, `import_reupload_required`, `import_stale` | 409 |
+| `length_required` | 411 |
+| `import_limit` | 413 |
+| `unsupported_media_type` | 415 |
+| `invalid_input`, `import_invalid` | 422 |
+| `authentication_busy`, `import_busy` | 429 |
+| `internal_error` | 500 |
+| `import_commit_uncertain`, `import_runner_unavailable`, `instance_not_ready`, `source_catalog_unavailable` | 503 |
+
+`authentication_busy` (429) means the API is already serving eight requests at
+once; retry shortly. It is separate from `import_busy`, which uses the same
+generic message for both causes:
+
+- Raw rate window used up: 10 upload attempts by the user or 60 across the
+  instance in 300 seconds. Wait for the rate window to pass, then retry.
+- Raw slot held: the user's one upload slot is occupied, either by an upload
+  in progress or by an earlier attempt whose release was not proved. An
+  attempt that failed before bind frees its slot about 120 seconds after it
+  started, once the worker sweeps it. An attempt that failed after bind because
+  the handoff was lost holds its slot until the set is cancelled or expires and
+  cleanup runs. Poll the set. If the slot stays held, cancel that set or wait for
+  expiry and cleanup, then start a new set. The held slot affects every upload
+  by that user. The same code also covers the instance's four shared raw slots
+  filling up; if your set isn't holding a slot, wait and try again. IMP-007Q is
+  planned to free proved slots sooner.
+
+After any 5xx response or `import_reupload_required`, read the set before
+sending another upload. A member still `receiving` can return `import_conflict`
+until the sweep marks it `reupload_required`, or `import_busy` while the raw
+slot is held. A failed response does not prove the worker lacks the file.
+
+An upload that finishes near the 30-second reception limit can still receive
+`409 import_reupload_required` at bind: the reservation's offer expires 30
+seconds after reserve, and it must still be live when bind checks it. Read
+the set and retry after the worker's sweep marks the member `reupload_required`
+and releases the unbound slot.
+
+After bind, each blocking socket step of the handoff has at most 5 seconds
+within the 20-second handoff budget. This includes connecting, sending the
+whole frame, and waiting for the worker to start its answer. Sending a 10 MiB
+file within 5 seconds alone takes roughly 17 Mbit/s, before framing and TLS
+overhead. A slow link or a slow worker claim can therefore cause
+`503 import_runner_unavailable` after bind. The worker may already own the
+input even if the API did not receive its answer. Read the set before retrying.
+
+To enable handoff, give `serve` all six flags on `--schema-profile ingestion`:
+
+| Flag | Value |
+|---|---|
+| `--handoff-url` | Worker address as `https://host:port`, with an explicit port and no path, query or fragment. |
+| `--handoff-peer-dns` | The exact DNS name on the worker certificate, used for TLS even if the URL uses an IP address. |
+| `--handoff-instance-id` | Canonical UUID of the shared instance. |
+| `--handoff-ca-file` | CA certificate file used to verify the worker. |
+| `--handoff-cert-file` | API client certificate file. |
+| `--handoff-key-file` | API client private key file, owned by the API process user with no group or other permissions. |
+
+Issue the API certificate with exactly one DNS name matching the worker's
+`api_tls.peer_dns` and one URI, `urn:wealth-ledger:instance:<instance_id>:peer:api`.
+Sign it with the CA the worker trusts. Without the six flags, authorized uploads
+return `import_runner_unavailable` before reservation or body read. Instance
+activation (IMP-007S) is still needed before uploads can succeed on a real instance.
 
 ## Remaining acceptance
 
-The upload route (IMP-007U), instance activation (IMP-007S), dedicated worker
-(IMP-007F) and trusted launcher remain unfinished. End-to-end acceptance must exercise
-atomic effects, replay, shared capacity, races, cleanup, effective Linux
-containment and receipt history after authorized activation.
+Instance activation (IMP-007S) and native discovery in the contained parser
+child (IMP-007Z) remain unfinished. End-to-end acceptance must exercise atomic
+effects, replay, shared capacity, races, cleanup, effective Linux containment
+and receipt history after authorized activation.
 
 The new backend does not yet calculate portfolio balances, quotes or reports.
 Frontend delivery, report parity and existing-workspace adoption are separate
