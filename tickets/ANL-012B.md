@@ -472,8 +472,8 @@ useQuery({
 
 ## Handoff
 
-- State: Implementation, developer acceptance and review repairs are complete. PR #152 is open and awaiting the owner's review.
-- Next step: The owner reviews PR #152. Candidate image verification and the CI re-run (the first `python-312-linux` run was cancelled on timeout) are in the PR body.
+- State: Repair round 1 is on draft PR #152 at `fb29ce9`. OpenCode has taken over with the owner's approval to verify that revision locally.
+- Next step: Run frontend checks and focused Chromium specs on the repair, then regenerate and review the synthetic README captures.
 - Verify: Production frontend build, format check, source check and Vitest pass on the repaired head. The browser specs were not run in the repair session (no Chromium or port binding); the earlier Chromium run (19 tests) is developer evidence only.
 - Gotchas: Observations are not scoped by the securities route. Follow Decisions needed item 5 and planner note 6. AC-07 exercises the ordered, distinct labels in a unit test and the empty history in the browser. A populated panel waits for MKT-009D. Open question for the planner: the gated Requirements say a partial state offers one next action, but the Build plan gives a partial figure only its reason text and the shared Refresh. The builder did not invent one.
 - Independent review: RUN on head 065f39a (comment https://github.com/gh-slee/kurafolio/pull/152#issuecomment-7470739330). The code passed; findings 2, 4 to 5, 7 to 10 were fixed or answered in the repair round and finding 3 awaits a planner decision.
@@ -500,3 +500,4 @@ useQuery({
 - 2026-12-07 claude-code/opus-5.5: independent review of head 065f39a: code passes; CI `python-312-linux` cancelled on timeout and re-run by the owner; non-blocking findings 2 to 10 posted on PR #152 (https://github.com/gh-slee/kurafolio/pull/152#issuecomment-7470739330).
 - 2026-12-07 claude-code/sonnet-5.5: repaired the review findings: kept the last good analysis when a currency switch fails, kept `role="status"` on the freshness line, used one date comparator in `historyAxis`, added a zh-TW and zh-CN 375 px overflow check, refreshed the stale capture documentation. Answered the UTC axis (the plan's `historyAxis` has no zone argument) and the partial-figure next action (plan silent; left as a planner question).
 - 2026-12-07 claude-code/sonnet-5.5: outcome: implemented by codex/gpt-6.2-sol, reviewed by claude-code/opus-5.5, 1 review repair round, spec silent on the next action of a partial figure.
+- 2026-12-07 opencode/gpt-6.2-sol: took over after the owner confirmed the Claude Code session had stopped. Fast-forwarded the ticket worktree to `fb29ce9`; the approved spec matches `origin/main`.
