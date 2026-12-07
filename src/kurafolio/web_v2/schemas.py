@@ -356,6 +356,9 @@ def import_openapi_extra(route):
     if route['request'] in {'Create', 'Decide', 'Confirm', 'Cancel'}:
         result['requestBody'] = {'required': True, 'content': {'application/json': {
             'schema': {'$ref': '#/components/schemas/' + route['request']}}}}
+    elif route['request'] == 'RAW_BINARY':
+        result['requestBody'] = {'required': True, 'content': {'application/octet-stream': {
+            'schema': {'type': 'string', 'format': 'binary'}}}}
     if route['method'] == 'GET' and route['response'] in {'SetList', 'PreviewPage'}:
         from kurafolio.ingestion.cursors import MAX_TOKEN, STATES
 

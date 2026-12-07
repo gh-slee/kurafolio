@@ -2,7 +2,7 @@
 id: IMP-007U
 title: Add the authenticated V2 upload route
 priority: P0
-status: ready
+status: done
 type: feature
 parent: IMP-007
 depends_on: [IMP-007E, IMP-007O]
@@ -13,11 +13,11 @@ agent_tier: frontier
 gate: owner
 gate_approval: "owner 2026-11-21, Gate A on the text as written on PR #95's branch (Q31)"
 review: independent
-branch: 
-pr: 
+branch: ticket/imp-007u-add-the-authenticated-v2-upload-route
+pr: https://github.com/gh-slee/kurafolio/pull/154
 spec: docs/specs/imp-007-r7/spec.md
 spec_approved: sha256:7c71ffd934cd5c7ea24177c16d437fd19beec5b34b22bd55c5c1cf8acd958e90
-updated: 2026-11-21
+updated: 2026-12-06
 ---
 
 # IMP-007U: Add the authenticated V2 upload route
@@ -346,10 +346,10 @@ Verify:
 
 ## Plan
 
-- [ ] Part A: `HandoffSettings`, `Settings.handoff` and the six `serve` flags, with config tests.
-- [ ] Part B: `web_v2/handoff.py` and its tests against `HandoffServer` and the raw TLS server.
-- [ ] Parts C to E: `Boundary` upload branch, the upload route and OpenAPI, with the database-free tests and the two IMP-007E test updates.
-- [ ] Real-PostgreSQL tests in `tests/test_postgres_import_routes.py`, the CI skip count, then Part F docs and the docs test.
+- [x] Part A: `HandoffSettings`, `Settings.handoff` and the six `serve` flags, with config tests.
+- [x] Part B: `web_v2/handoff.py` and its tests against `HandoffServer` and the raw TLS server.
+- [x] Parts C to E: `Boundary` upload branch, the upload route and OpenAPI, with the database-free tests and the two IMP-007E test updates.
+- [x] Real-PostgreSQL tests in `tests/test_postgres_import_routes.py`, the CI skip count, then Part F docs and the docs test.
 
 ## Decisions needed
 
@@ -358,14 +358,24 @@ Verify:
 
 ## Handoff
 
-- State: Filed on 2026-11-20; backlog, waiting for IMP-007E and IMP-007O, the owner's Gate A and a Build plan.
-- Next step: The planner reads the merged IMP-007E and IMP-007O code and the earlier Part E design (PR #87, commit `95762ce`) and writes the Build plan.
-- Verify: `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_web_v2_*.py' -v`
+- State: [PR #154](https://github.com/gh-slee/kurafolio/pull/154) merged implementation head `cc72322` as `a439684` on `main`. Fresh-context QA and Architecture passed with findings on `de8d731`; QA rechecked `cc72322` and confirmed R1–R4 closed with no new findings. The five-second handoff step cap is unchanged; IMP-112 tracks the follow-up ([PR #155](https://github.com/gh-slee/kurafolio/pull/155)).
+- Next step: Publish and merge the separate ticket-only completion record with owner approval. Keep the claim until the owner directs release. No implementation work is outstanding on IMP-007U.
+- Verify: The implementation full suite completed 1,782 tests with no failures or errors and 373 opt-in skips; isolated PostgreSQL passed 17 tests without skips. The repair passed 31 focused import tests and four configuration tests without skips. For this completion record, verify the ticket, publication, and ticket-only candidate-image gate.
 - Gotchas: The bind result's `context_bytes` key is the length; the bytes are under IMP-007O's private key, which must not reach `Handoff` validation.
-- Open questions: Gate A.
+- Open questions: None for IMP-007U.
 
 ## Log
 
 - 2026-11-20 claude-code/opus-5.5: filed in plan pull request #87 from the owner's decision of 2026-11-20 on IMP-007E. The owner chose "Move upload out (Recommended)": "Upload route and its ACs move to a new ticket that depends on IMP-007O. IMP-007E (profile + 8 routes) can be built now and finishes sooner, unblocking APP-011I and APP-011E." The owner's "Accept both (Recommended)" for IMP-007E D3 (read the revision with `read_set_v1` before reserve, no wire change) and D5 (keep a single `import_busy` code and have the docs list both causes) is in Requirements. The context bytes come from IMP-007O ("New SQL ticket (Recommended)"). Status backlog; no Gate A yet.
 - 2026-11-21 claude-code/opus-5.5: recorded Gate A in plan pull request #95. Asked "Gate A, tickets whose text is unchanged since filing (full text on PR #95's branch). Which do you approve exactly as written?" (Q31) with this ticket listed at sha256:7c71ffd934cd5c7ea24177c16d437fd19beec5b34b22bd55c5c1cf8acd958e90, the owner selected "IMP-007O,IMP-007P,IMP-007U,IMP-007S". `gate_approval` set to "owner 2026-11-21, Gate A on the text as written on PR #95's branch (Q31)"; `spec_approved` set to sha256:7c71ffd934cd5c7ea24177c16d437fd19beec5b34b22bd55c5c1cf8acd958e90, which `tickets.py spec` reports as the current hash; status backlog becomes ready. Decisions needed item resolved. No Build plan yet; the planner writes it in a later pull request.
 - 2026-12-03 claude-code/opus-5.5: wrote the Build plan in plan pull request #140 from `main` at `1e954d9`, after IMP-007E (#115), IMP-007O (#103) and IMP-007F (#116) merged. Rechecked the earlier Part E design (PR #87, `95762ce`) against the merged code and recorded the differences in Context. Gated sections unchanged (`spec` reports MATCHES); no owner decision open. Status stays ready; a builder picks it up after the owner merges the plan.
+- 2026-12-05 opencode/gpt-6.2-sol: claimed the build with isolated resources `wl-imp-007u-9f30`, port base `32800`.
+- 2026-12-05 opencode/gpt-6.2-sol: added optional ingestion-only handoff settings and all-or-none CLI flags; confirmed the isolated PostgreSQL route baseline.
+- 2026-12-05 opencode/gpt-6.2-sol: added the binary route, OpenAPI and bounded mTLS handoff; HTTP self-tests passed. Added seven gated PostgreSQL upload cases and adjusted the CI skip count.
+- 2026-12-05 opencode/gpt-6.2-sol: isolated PostgreSQL passed 17 tests with no skips, including a real worker-role claim using the route's one-use token; completed the operator and client docs.
+- 2026-12-05 opencode/gpt-6.2-sol: completed focused HTTP and PostgreSQL self-tests (30 and 17 passing respectively); final local gates precede any publication request.
+- 2026-12-05 opencode/gpt-6.2-sol: confirmed the successful full suite (1,782 total, 373 opt-in skips), clean publication scan, and candidate image smoke checks; publication and independent review remain pending.
+- 2026-12-05 opencode/gpt-6.2-sol: addressed R1–R4 in independent QA and Architecture repair round 1. Added direct settings refusal tests and documented the existing handoff cap, bind expiry and IMP-007Z. The owner deferred the 5-second cap behavior to a separate planner ticket.
+- 2026-12-06 opencode/gpt-6.2-sol: recorded the independent QA and Architecture findings, repair dispositions, and QA recheck in [PR #154](https://github.com/gh-slee/kurafolio/pull/154#issuecomment-7470362386). The five-second handoff step cap remains unchanged; IMP-112 tracks the follow-up.
+- 2026-12-06 opencode/gpt-6.2-sol: the owner merged PR #154 at `cc72322` as `a439684` on `main`. This ticket-only completion record records the review and merge without changing the implementation.
+- 2026-12-06 opencode/gpt-6.2-sol: Outcome: implemented by opencode/gpt-6.2-sol and reviewed by opencode/opus-5.5 in fresh QA and Architecture sessions; one repair round. Independent QA confirmed R1–R4 closed with no new findings. No unresolved spec or Build plan gap; the documented timing limitation is deferred to IMP-112.

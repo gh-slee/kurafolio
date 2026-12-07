@@ -4,6 +4,8 @@ import json
 import sys
 from pathlib import Path
 
+HANDOFF_FLAGS = ('url', 'peer-dns', 'instance-id', 'ca-file', 'cert-file', 'key-file')
+
 
 def parser():
     root=argparse.ArgumentParser(description=__doc__)
@@ -22,6 +24,8 @@ def parser():
     serve.add_argument('--source-catalog-file',type=Path)
     serve.add_argument('--worker-role')
     serve.add_argument('--no-reference-fetch', action='store_true')
+    for name in HANDOFF_FLAGS:
+        serve.add_argument('--handoff-' + name, type=Path if name.endswith('-file') else str)
     for action,operations in [('operator',['migrate-identity','migrate-sources','migrate-ingestion','migrate-invite-status','migrate-preferences','backup-ingestion','restore-ingestion']),('identity',['status','finalize-restore']),
                                ('sources',['status','catalog-apply','finalize-restore']),
                                ('setup',['arm','revoke']),('invite',['issue','revoke']),
@@ -62,16 +66,21 @@ def parser():
 def main(argv=None):
     arguments=parser()
     args=arguments.parse_args(argv)
-    if (args.action=='serve' and args.no_reference_fetch and
-            args.schema_profile != 'ingestion'):
-        arguments.error('--no-reference-fetch requires --schema-profile ingestion')
+    if args.action == 'serve':
+        if args.no_reference_fetch and args.schema_profile != 'ingestion':
+            arguments.error('--no-reference-fetch requires --schema-profile ingestion')
+        handoff_values = tuple(getattr(args, 'handoff_' + name.replace('-', '_')) for name in HANDOFF_FLAGS)
+        has_handoff = any(value is not None for value in handoff_values)
+        if has_handoff and (None in handoff_values or args.schema_profile != 'ingestion'):
+            arguments.error('All six --handoff flags and --schema-profile ingestion are required for uploads')
     try:
         if args.action=='serve':
             if not 1<=args.port<=65535:raise ValueError()
-            from .config import Settings
+            from .config import HandoffSettings, Settings
             from .api import create_app
             import uvicorn
-            settings=Settings.from_files(args.identity_file,args.financial_file,args.key_file,args.origin,schema_profile=args.schema_profile,source_catalog_file=args.source_catalog_file,worker_role=args.worker_role)
+            handoff = HandoffSettings(*handoff_values) if has_handoff else None
+            settings=Settings.from_files(args.identity_file,args.financial_file,args.key_file,args.origin,schema_profile=args.schema_profile,source_catalog_file=args.source_catalog_file,worker_role=args.worker_role,handoff=handoff)
             import ipaddress
             import ssl
             bind='127.0.0.1' if args.host=='localhost' else args.host
