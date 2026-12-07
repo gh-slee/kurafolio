@@ -2,7 +2,7 @@
 id: IMP-007T
 title: Ask "keep, or mark closed?" for an account missing from a newer holdings file and store the answer
 priority: P0
-status: in_progress
+status: blocked
 type: feature
 parent: IMP-007
 depends_on: [IMP-007P, APP-011E]
@@ -458,16 +458,19 @@ Write the expected counts here from the fixture and cross-check them in the test
     - Recommendation: (a). The account is still shown, the user can always confirm with "keep", which is today's behaviour, and the refusal uses the existing `closure_refused` path with no new state or error code. The Build plan (rules 7, 11, 13 and 14, the shapes, the table CHECK, the `prepare_preview_v1`, `_validate_plan_v1`, builder and approval bullets, and the item 11 test rows) is written for (a). When the plan was written, gated sections were not edited and `spec` matched `sha256:13ddca69d124bbb5abb675b7b69c11346338d3bd5dfb6399a2b4031269d988e3`.
     - **Resolved 2026-12-05: (a), with Gate A.** Relayed by the coordinating session, the owner was shown options (a) to (d) with (a) recommended and the proposed gated wording, and answered "Approve (a) + Gate A" while plan pull request #153 was open. The two insertions above are now in the "Reopening" bullet of Requirements and in AC-06, word for word. The spec hash changed from `sha256:13ddca69d124bbb5abb675b7b69c11346338d3bd5dfb6399a2b4031269d988e3` to `sha256:10648e1dcd22e04a9f2e245850dda5b8e6652cc6856fc265adeebecdf1f87aeb`, which `spec_approved` records.
 
+12. **Fixture S cannot be accepted by the existing holdings contract.** F1 gives Q two `SECURITY` positions and one `CASH` position, but Q has only `category SECURITY` holdings coverage. The existing `Minimal` codec requires each position to be in applicable holdings coverage for its source account, and its snapshot must reference coverage that includes it (`codec.py`, record and snapshot coverage checks). A synthetic CASH position validates under `all` and fails with `import_invalid` at `$.records[].coverage` under `category SECURITY`. Omitting the position from the snapshot also fails: every position must appear in a snapshot. Adding CASH holdings coverage for Q would change the expected one-head fixture, so the real gateway/worker/reader test cannot use the fixture as written. What admissible F1 fixture and expected head and position counts should AC-01 and the dependent cases use, and where should the reader's scope filter be tested?
+
 ## Handoff
 
-- State: Stale claim transferred. Merged `origin/main` and retained its approved spec and Build plan, including the mapping-first and 64-head decisions. The prior builder's contract overlay and OpenAPI check remain partial.
-- Next step: Re-verify the inherited overlay against the updated plan before implementing the revision.
+- State: Blocked on Decisions needed item 12. Merged `origin/main` and retained its approved spec and Build plan, including the mapping-first and 64-head decisions. The prior builder's contract overlay and OpenAPI check remain partial; no closure migration or closure SQL is implemented.
+- Next step: Get an admissible approved fixture and independent expected counts, then continue the Build plan. Do not relax the existing coverage checks to admit the fixture.
 - Verify: `python3 scripts/tickets.py check`; `python3 scripts/tickets.py spec IMP-007T --base origin/main`; `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest tests.test_postgres_migration -v`; `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v`; `python3 scripts/check_publication.py --worktree`.
 - Gotchas: Isolation `wl-imp-007t-2c5a`, port range 30400–30499. ANL-112 implements the position-reading rule.
-- Open questions: None carried forward from the old claim; items 10 and 11 are resolved on `origin/main`.
+- Open questions: Item 12. Items 10 and 11 are resolved on `origin/main`.
 
 ## Log
 
+- 2026-12-07 opencode/gpt-6.2-sol: Blocked on Fixture S after reproducing the codec refusal for a CASH position with SECURITY-only holdings coverage. Recorded Decisions needed item 12 without editing the gated sections or Build plan.
 - 2026-12-07 opencode/gpt-6.2-sol: Took over the stale claim from `codex/gpt-6.2-sol` after items 10 and 11 were resolved on `origin/main`. Merged the approved ticket and kept the prior implementation commits in branch history.
 - 2026-11-20 claude-code/opus-5.5: filed from ANL-008 Decision 9. The owner, asked "Accept all 11 recommendations?" for ANL-008, answered "Accept all (Recommended)", which includes filing an IMP-007 child for the preview question and the canonical fact. Priority P0 because the approved MVP ticket APP-011D already promises the question in its import review step. Filed in https://github.com/gh-slee/kurafolio/pull/83; Gate A not given.
 - 2026-11-21 claude-code/opus-5.5: recorded the owner's answers of 2026-11-21 in plan pull request #95. Asked "IMP-007T ... has four decisions. Recommendations: (1) new append-only accepted fact table with RLS and a reader grant; (2) the next free migration revision after 0005/0006, not an in-place 0004 change; (3) an unanswered question means 'keep'; (4) a new positions ticket, filed with IMP-007T's Build plan, changes the positions reader. Accept all four?", the owner chose "Accept all (Recommended)". Gated changes: the non-goal names the new positions ticket; an unanswered question means "keep" and never blocks confirmation; "mark closed" writes to a new append-only accepted-fact table through `_effects_v1`; a new Migration bullet puts the table in the next free revision after `0006_user_preferences`, leaves `0004` unchanged, and requires an operator inventory check and a runtime counterpart on IMP-007W's pattern; AC-04 covers no answer; new AC-09 for the revision. Context: APP-011D now depends on this ticket (Q27), IMP-007P and IMP-007U are filed on `main`, the lock list. Spec hash sha256:fd61a31bac0ce6747a1c237d34e25da14386dbf8a91d63094acdb6ad5ec38340 becomes sha256:66ca4f184ece07cda36d3d9228fb6d7479ea0abc36b888f325948e160d6b0f69; still backlog, no Gate A.
