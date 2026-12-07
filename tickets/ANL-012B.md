@@ -472,11 +472,11 @@ useQuery({
 
 ## Handoff
 
-- State: Repair round 1 is on draft PR #152 at `fb29ce9`. OpenCode has taken over with the owner's approval to verify that revision locally.
-- Next step: Run frontend checks and focused Chromium specs on the repair, then regenerate and review the synthetic README captures.
-- Verify: Production frontend build, format check, source check and Vitest pass on the repaired head. The browser specs were not run in the repair session (no Chromium or port binding); the earlier Chromium run (19 tests) is developer evidence only.
+- State: Repair round 1 is on draft PR #152 at `fb29ce9`. OpenCode verified it locally; this handoff adds no application changes.
+- Next step: Run the candidate image and publication checks on the final commit, then wait for owner approval to publish. CI run [47745822437](https://github.com/gh-slee/kurafolio/actions/runs/47745822437) passed on `fb29ce9`, including `python-312-linux`.
+- Verify: Locked frontend install, production build, format check, source check (61 files, no violations), and Vitest (61 tests) passed. Chromium passed all 19 tests in `v2-investments.spec.ts` and `v2-shell.spec.ts` (no skips), including the new zh-TW and zh-CN checks at 375 px. The initial fixture start refused a temp directory inside the checkout; rerunning with an isolated temp directory outside the checkout succeeded. The synthetic capture reported no browser errors or external requests. Both planned desktop images were visually checked and matched the committed files byte for byte. The out-of-scope phone image was left unchanged.
 - Gotchas: Observations are not scoped by the securities route. Follow Decisions needed item 5 and planner note 6. AC-07 exercises the ordered, distinct labels in a unit test and the empty history in the browser. A populated panel waits for MKT-009D. Open question for the planner: the gated Requirements say a partial state offers one next action, but the Build plan gives a partial figure only its reason text and the shared Refresh. The builder did not invent one.
-- Independent review: RUN on head 065f39a (comment https://github.com/gh-slee/kurafolio/pull/152#issuecomment-7470739330). The code passed; findings 2, 4 to 5, 7 to 10 were fixed or answered in the repair round and finding 3 awaits a planner decision.
+- Independent review: RUN on head `065f39a` ([review](https://github.com/gh-slee/kurafolio/pull/152#issuecomment-7470739330), [repair responses](https://github.com/gh-slee/kurafolio/pull/152#issuecomment-7471285809)). Finding 3 awaits a planner decision. Finding 2 retains the last good document on a failed currency switch; no dedicated browser case was added because the plan lists successful currency switching and failed Refresh, not failed analysis after a switch. The local verification above is developer evidence.
 
 ## Log
 
@@ -501,3 +501,4 @@ useQuery({
 - 2026-12-07 claude-code/sonnet-5.5: repaired the review findings: kept the last good analysis when a currency switch fails, kept `role="status"` on the freshness line, used one date comparator in `historyAxis`, added a zh-TW and zh-CN 375 px overflow check, refreshed the stale capture documentation. Answered the UTC axis (the plan's `historyAxis` has no zone argument) and the partial-figure next action (plan silent; left as a planner question).
 - 2026-12-07 claude-code/sonnet-5.5: outcome: implemented by codex/gpt-6.2-sol, reviewed by claude-code/opus-5.5, 1 review repair round, spec silent on the next action of a partial figure.
 - 2026-12-07 opencode/gpt-6.2-sol: took over after the owner confirmed the Claude Code session had stopped. Fast-forwarded the ticket worktree to `fb29ce9`; the approved spec matches `origin/main`.
+- 2026-12-07 opencode/gpt-6.2-sol: outcome: implemented by codex/gpt-6.2-sol, reviewed by claude-code/opus-5.5, 1 repair round by claude-code/sonnet-5.5 and locally verified by opencode/gpt-6.2-sol. The Build plan does not specify a next action for a partial figure.
