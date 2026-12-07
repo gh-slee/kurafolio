@@ -3,7 +3,7 @@
 AC-IMP-108-01, AC-IMP-108-02, AC-IMP-108-03, AC-IMP-108-04, AC-IMP-108-05,
 AC-IMP-108-06, AC-IMP-108-07.
 """
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime
@@ -14,6 +14,7 @@ import io
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import struct
 import subprocess
@@ -222,7 +223,7 @@ class ConfigFixture:
 
 
 class ReadinessTests(ConfigFixture, unittest.TestCase):
-    def invoke(self, engine):
+    def invoke(self, engine, *, monotonic=None):
         output, errors = io.StringIO(), io.StringIO()
         original = readiness.main
 
@@ -231,7 +232,8 @@ class ReadinessTests(ConfigFixture, unittest.TestCase):
 
         with (redirect_stdout(output), redirect_stderr(errors),
               patch.object(readiness, 'main', side_effect=run),
-              patch.object(readiness.time, 'monotonic', side_effect=lambda: engine.clock)):
+              patch.object(readiness.time, 'monotonic',
+                           side_effect=monotonic or (lambda: engine.clock))):
             code = launcher.main(self._args())
         return code, output.getvalue(), errors.getvalue()
 
@@ -579,6 +581,25 @@ else:
             with self.assertRaisesRegex(ReceiptError, '^invalid_receipt$'):
                 read_receipt(path)
 
+    def test_ac_imp_108_04_receipt_fifo_swap_does_not_block(self):
+        self._configure()
+        self.output.write_bytes(codec.encode(expected_receipt()))
+        fifo = self.output.with_suffix('.fifo')
+        os.mkfifo(fifo)
+        original_open = os.open
+
+        def swap(path, flags):
+            # Fail before opening the FIFO if the reader regresses to a blocking open.
+            self.assertTrue(flags & os.O_NONBLOCK)
+            fifo.replace(path)
+            return original_open(path, flags)
+
+        with patch.object(os, 'open', side_effect=swap) as opened:
+            with self.assertRaisesRegex(ReceiptError, '^invalid_receipt$'):
+                read_receipt(self.output)
+        opened.assert_called_once()
+        self.assertTrue(self.output.is_fifo())
+
     def test_ac_imp_108_04_existing_output_never_replaced(self):
         self._configure()
         self.output.write_bytes(b'keep')
@@ -635,6 +656,86 @@ else:
                 self.assertFalse(self.output.exists())
                 self._assert_journal()
 
+    def test_ac_imp_108_05_signals_defer_through_exact_cleanup(self):
+        signums = (signal.SIGTERM, signal.SIGINT)
+        handlers = tuple(signal.getsignal(signum) for signum in signums)
+        methods = ('create_local', 'start', 'kill', 'remove', 'inspect')
+        for signum in signums:
+            for stage in (*methods, 'after_create'):
+                for fail_cleanup in (False, True):
+                    with self.subTest(signum=signum, stage=stage, fail_cleanup=fail_cleanup):
+                        self._configure()
+                        engine = FakeEngine()
+                        engine.fail_remove = 'inspect' if fail_cleanup else None
+                        called, delivered = [], []
+
+                        def interrupt(at):
+                            if at == stage and not delivered:
+                                delivered.append(at)
+                                signal.raise_signal(signum)
+
+                        def wrap(name, method):
+                            def call(*args, **kwargs):
+                                called.append((name, args[0] if args else None))
+                                interrupt(name)
+                                return method(*args, **kwargs)
+                            return call
+
+                        def clock():
+                            interrupt('after_create')
+                            return engine.clock
+
+                        with ExitStack() as stack:
+                            for name in methods:
+                                stack.enter_context(patch.object(engine, name, wrap(name, getattr(engine, name))))
+                            if fail_cleanup:
+                                logs = stack.enter_context(self.assertLogs('kurafolio.launcher.readiness', 'ERROR'))
+                            else:
+                                stack.enter_context(self.assertNoLogs('kurafolio.launcher.readiness'))
+                            result = self.invoke(engine, monotonic=clock)
+                        self.assertEqual([stage], delivered)
+                        self.assertEqual((3 if fail_cleanup else 130, '', ''), result)
+                        if fail_cleanup:
+                            self.assertEqual(['readiness_refused code=probe_cleanup_pending'],
+                                             [record.getMessage() for record in logs.records])
+                        engine_id, = engine.created
+                        prefix = [('create_local', None)]
+                        if stage not in ('create_local', 'after_create'):
+                            prefix.append(('start', engine_id))
+                        self.assertEqual(prefix + [(name, engine_id) for name in ('kill', 'remove', 'inspect')],
+                                         called)
+                        self.assertEqual(set() if fail_cleanup else {engine_id}, engine.removed)
+                        self.assertEqual(handlers, tuple(signal.getsignal(sig) for sig in signums))
+                        self.assertFalse(self.output.exists())
+                        self._assert_journal()
+
+    def test_ac_imp_108_05_06_start_exceptions_are_contained(self):
+        failures = (
+            lambda engine_id: subprocess.TimeoutExpired(['docker', 'start', engine_id, CANARY], 1),
+            lambda _: UnicodeDecodeError('ascii', b'\xff', 0, 1, CANARY),
+        )
+        for failure in failures:
+            with self.subTest(failure=failure):
+                self._configure()
+                engine = FakeEngine()
+                start = engine.start
+
+                def fail(engine_id, frame, *, execution_limit):
+                    if frame == b'stdout':
+                        raise failure(engine_id)
+                    return start(engine_id, frame, execution_limit=execution_limit)
+
+                with patch.object(engine, 'start', fail), self.assertNoLogs('kurafolio', 'DEBUG'):
+                    code, output, errors = self.invoke(engine)
+                self.assertEqual((1, '{"failed":["output_limits"],"ok":false}\n', ''), (code, output, errors))
+                self.assertEqual(set(engine.created), set(engine.killed))
+                self.assertEqual(set(engine.created), engine.removed)
+                self.assertEqual(len(readiness.OPERATIONS), len(engine.created))
+                self.assertEqual('failed', read_receipt(self.output)['controls']['output_limits'])
+                for token in (CANARY, *engine.created):
+                    self.assertNotIn(token, output + errors + self.output.read_text())
+                self._assert_journal()
+
     def test_ac_imp_108_06_content_free_stdout_log_and_receipt(self):
         for failed in (False, True):
             with self.subTest(failed=failed):
@@ -657,6 +758,8 @@ else:
         docs = Path(__file__).resolve().parents[1] / 'docs/web-v2-import-worker.md'
         text = docs.read_text()
         self.assertIn('launcher readiness', text)
+        self.assertIn('`test_ac_imp_108_01_04_05_production_probe_receipt`', text)
+        self.assertIn('`test_ac_imp_108_02_05_detect_each_weakened_control`', text)
         self.assertIn('| Control | How readiness verifies it | Docker Desktop, Apple Silicon | Native Linux CI |', text)
         for control in CONTROLS:
             self.assertIn(f'| `{control}` |', text)

@@ -1,6 +1,7 @@
 """Run the fixed readiness probes without touching the launcher journal."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import errno
@@ -106,35 +107,67 @@ def _remove(engine, engine_id):
         return False
 
 
+@contextmanager
+def _defer_probe_interrupts():
+    """Defer Python interruption without changing Docker subprocess signal masks."""
+    pending = False
+    handlers = {}
+
+    def defer(signum, frame):
+        nonlocal pending
+        pending = True
+
+    try:
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            handlers[signum] = signal.signal(signum, defer)
+        yield lambda: pending
+    finally:
+        for signum, handler in handlers.items():
+            signal.signal(signum, handler)
+
+
 def probe_image(engine, reference, digest, labels) -> Probed:
     observations = {}
-    for op in OPERATIONS:
-        try:
-            engine_id = engine.create_local(
-                reference=reference, entry=PROBE_ENTRY,
-                labels=labels + (('kurafolio.readiness.operation', op),))
-        except EngineError:
-            if not _image_matches(engine, reference, digest):
-                return Probed({}, False, True)
-            observations[op] = Observed(None, 0, False)
-            continue
-        began = time.monotonic()
-        run, interrupted = None, False
-        try:
-            run = engine.start(engine_id, op.encode('ascii'),
-                               execution_limit=2 if op == 'descendant' else EXECUTION_LIMIT)
-        except EngineError:
-            pass
-        except KeyboardInterrupt:
-            interrupted = True
-        finally:
-            elapsed = time.monotonic() - began
-            removed = _remove(engine, engine_id)
-        if not removed:
-            return Probed({}, True, False)
-        if interrupted:
+    with _defer_probe_interrupts() as pending:
+        for op in OPERATIONS:
+            if pending():
+                raise KeyboardInterrupt
+            try:
+                engine_id = engine.create_local(
+                    reference=reference, entry=PROBE_ENTRY,
+                    labels=labels + (('kurafolio.readiness.operation', op),))
+            except EngineError:
+                if pending():
+                    raise KeyboardInterrupt from None
+                image_matches = _image_matches(engine, reference, digest)
+                if pending():
+                    raise KeyboardInterrupt from None
+                if not image_matches:
+                    return Probed({}, False, True)
+                observations[op] = Observed(None, 0, False)
+                continue
+            run, interrupted = None, False
+            try:
+                began = time.monotonic()
+                if not pending():
+                    try:
+                        run = engine.start(engine_id, op.encode('ascii'),
+                                           execution_limit=2 if op == 'descendant' else EXECUTION_LIMIT)
+                    except Exception:
+                        # This operation failed. Do not expose engine exception details.
+                        pass
+                elapsed = time.monotonic() - began
+            except KeyboardInterrupt:
+                interrupted = True
+            finally:
+                removed = _remove(engine, engine_id)
+            if not removed:
+                return Probed({}, True, False)
+            if interrupted or pending():
+                raise KeyboardInterrupt
+            observations[op] = Observed(run, elapsed, removed)
+        if pending():
             raise KeyboardInterrupt
-        observations[op] = Observed(run, elapsed, removed)
     return Probed(classify(_facts(observations['inspect'].run), observations), False, False)
 
 

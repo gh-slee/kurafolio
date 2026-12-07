@@ -119,7 +119,7 @@ def read_receipt(path) -> dict:
         before = os.lstat(path)
         if not _receipt_file(before):
             raise ReceiptError()
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, 'rb') as stream:
             opened = os.fstat(stream.fileno())
             if not _receipt_file(opened) or not os.path.samestat(before, opened):

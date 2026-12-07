@@ -92,10 +92,11 @@ Neither `serve` nor a subsequent readiness run removes those containers.
 List them with `docker ps --all --filter label=kurafolio.readiness.instance=<instance UUID>`
 and remove the leftover probe containers by exact ID.
 
-The Docker Desktop results below are from
-`test_ac_imp_108_01_04_05_production_probe_receipt` on 2026-12-03,
-with Docker engine 29.6.1 (Linux arm64). The test used a source-only candidate
-and the production child profile.
+The Docker Desktop results below use a source-only candidate on Docker engine
+29.6.1 (Linux arm64), tested on 2026-12-06.
+`test_ac_imp_108_01_04_05_production_probe_receipt` verified all 18 controls
+under the production profile. `test_ac_imp_108_02_05_detect_each_weakened_control`
+verified that the probe detected each of the 15 weakened cases.
 
 | Control | How readiness verifies it | Docker Desktop, Apple Silicon | Native Linux CI |
 | --- | --- | --- | --- |
