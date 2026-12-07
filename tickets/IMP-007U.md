@@ -2,7 +2,7 @@
 id: IMP-007U
 title: Add the authenticated V2 upload route
 priority: P0
-status: in_progress
+status: done
 type: feature
 parent: IMP-007
 depends_on: [IMP-007E, IMP-007O]
@@ -14,10 +14,10 @@ gate: owner
 gate_approval: "owner 2026-11-21, Gate A on the text as written on PR #95's branch (Q31)"
 review: independent
 branch: ticket/imp-007u-add-the-authenticated-v2-upload-route
-pr: 
+pr: https://github.com/gh-slee/kurafolio/pull/154
 spec: docs/specs/imp-007-r7/spec.md
 spec_approved: sha256:7c71ffd934cd5c7ea24177c16d437fd19beec5b34b22bd55c5c1cf8acd958e90
-updated: 2026-12-05
+updated: 2026-12-06
 ---
 
 # IMP-007U: Add the authenticated V2 upload route
@@ -358,11 +358,11 @@ Verify:
 
 ## Handoff
 
-- State: Implementation verified before independent QA and Architecture review. The full suite completed 1,782 tests with no failures or errors and 373 opt-in skips; isolated PostgreSQL passed 17 tests with no skips. Repair round 1 changes only tests and docs: direct `Settings` refusal coverage, existing handoff timing and bind expiry guidance, and the pending native discovery stage. Handoff timeout behavior is unchanged.
-- Next step: Rerun the focused checks and candidate image for the repair commit. Use the receipt and validated PR draft for the exact branch HEAD when seeking publication approval. Record the PR URL and review outcome before requesting the owner's review.
-- Verify: Use the Build plan commands. PostgreSQL: `KURAFOLIO_INGESTION_TEST=1 KURAFOLIO_TEST_ISOLATION=wl-imp-007u-9f30 KURAFOLIO_TEST_PORT=32800` with the locked Web/PG test venv.
+- State: Implementation and one review repair round are complete in [PR #154](https://github.com/gh-slee/kurafolio/pull/154). Fresh-context QA and Architecture passed with findings on `de8d731`; QA rechecked `cc72322` and closed R1–R4 with no new findings. The five-second handoff step cap is unchanged; its follow-up is IMP-112 ([plan PR #155](https://github.com/gh-slee/kurafolio/pull/155)).
+- Next step: The owner reviews and merges PR #154. Keep the claim until the merge and any remaining review or CI work is resolved.
+- Verify: The full suite completed 1,782 tests with no failures or errors and 373 opt-in skips. Isolated PostgreSQL passed 17 tests without skips. After the test-and-docs repair, 31 focused import tests and four configuration tests passed, all without skips. This ticket-only closeout requires the candidate-image check on its own HEAD.
 - Gotchas: The bind result's `context_bytes` key is the length; the bytes are under IMP-007O's private key, which must not reach `Handoff` validation.
-- Open questions: None recorded at claim.
+- Open questions: None for IMP-007U.
 
 ## Log
 
@@ -376,3 +376,5 @@ Verify:
 - 2026-12-05 opencode/gpt-6.2-sol: completed focused HTTP and PostgreSQL self-tests (30 and 17 passing respectively); final local gates precede any publication request.
 - 2026-12-05 opencode/gpt-6.2-sol: confirmed the successful full suite (1,782 total, 373 opt-in skips), clean publication scan, and candidate image smoke checks; publication and independent review remain pending.
 - 2026-12-05 opencode/gpt-6.2-sol: addressed R1–R4 in independent QA and Architecture repair round 1. Added direct settings refusal tests and documented the existing handoff cap, bind expiry and IMP-007Z. The owner deferred the 5-second cap behavior to a separate planner ticket.
+- 2026-12-06 opencode/gpt-6.2-sol: recorded the independent QA and Architecture findings, repair dispositions, and QA recheck in [PR #154](https://github.com/gh-slee/kurafolio/pull/154#issuecomment-7470362386). The five-second handoff step cap remains unchanged; IMP-112 tracks the follow-up.
+- 2026-12-06 opencode/gpt-6.2-sol: Outcome: implemented by opencode/gpt-6.2-sol and reviewed by opencode/opus-5.5 in fresh QA and Architecture sessions; one repair round. Independent QA confirmed R1–R4 closed with no new findings. No unresolved spec or Build plan gap; the documented timing limitation is deferred to IMP-112.
