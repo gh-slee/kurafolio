@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import type { SecuritiesAnalysis } from "../../src/v2/investments-model";
 
 const destinations = [
   ["/app", "Home"],
@@ -39,6 +40,51 @@ async function mockV2(page: Page) {
     }),
   );
   await mockSession(page);
+  await page.route("**/api/v2/me/preferences", (route) =>
+    route.fulfill({
+      json: {
+        locale: "en-CA",
+        time_zone: "UTC",
+        reporting_currency: "CAD",
+        revision: 0,
+      },
+    }),
+  );
+  const none = {
+    status: "unavailable",
+    known_subtotal: null,
+    complete_total: null,
+    counted_count: 0,
+    position_count: 0,
+    reasons: ["no_positions"],
+  } satisfies SecuritiesAnalysis["value"];
+  const empty: SecuritiesAnalysis = {
+    scope: "securities",
+    contract_version: 1,
+    calculation_id: "synthetic-empty",
+    fact_generation: { accepted: "0", mapping: "0" },
+    valuation_time: "2026-12-01T15:00:00Z",
+    report_currency: "CAD",
+    references: {
+      btc: { status: "unavailable", as_of: null, price: null, source: null },
+      fx: [],
+      fx_pivot: "USD",
+    },
+    rows: [],
+    observations: [],
+    assumptions: [],
+    gaps: [],
+    lines: [
+      { asset_class: "securities", native_known: [], value: none },
+      { asset_class: "cash", native_known: [], value: none },
+    ],
+    value: none,
+    cost: none,
+    unrealized_gain: none,
+  };
+  await page.route("**/api/v2/analysis/securities?*", (route) =>
+    route.fulfill({ json: empty }),
+  );
 }
 
 test("V2 routes preserve the eight destinations and nested Exposures", async ({

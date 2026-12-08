@@ -16,11 +16,14 @@ export function DataTable<T>({
   data,
   columns,
   caption,
+  labelledBy,
 }: {
   data: T[];
   columns: ColumnDef<T>[];
-  caption: string;
-}) {
+} & (
+  | { caption: string; labelledBy?: string }
+  | { caption?: string; labelledBy: string }
+)) {
   const { t } = useI18n();
   const [sorting, setSorting] = useState<SortingState>([]);
   const table = useReactTable({
@@ -39,8 +42,8 @@ export function DataTable<T>({
   return (
     <>
       <div className="table-scroll">
-        <table>
-          <caption className="sr-only">{caption}</caption>
+        <table aria-labelledby={labelledBy}>
+          {!labelledBy && <caption className="sr-only">{caption}</caption>}
           <thead>
             {table.getHeaderGroups().map((group) => (
               <tr key={group.id}>

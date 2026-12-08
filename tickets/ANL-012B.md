@@ -2,7 +2,7 @@
 id: ANL-012B
 title: Build the V2 Stock/Bond page and the shared analysis toolbar
 priority: P0
-status: ready
+status: done
 type: feature
 parent: ANL-012
 depends_on: [ANL-012A, APP-011A]
@@ -13,11 +13,11 @@ agent_tier: standard
 gate: owner
 gate_approval: "owner 2026-11-10, V2 MVP scope as written in this ticket"
 review: independent
-branch:
-pr:
+branch: ticket/anl-012b-build-the-v2-stock-bond-page-and-the-sha
+pr: https://github.com/gh-slee/kurafolio/pull/152
 spec:
 spec_approved: sha256:2137e3a3e730ec66d9d0d535270c97df145f96206587aa559cfe02dcf56c53b4
-updated: 2026-12-03
+updated: 2026-12-07
 ---
 
 # ANL-012B: Build the V2 Stock/Bond page and the shared analysis toolbar
@@ -108,15 +108,15 @@ A V2 user who imported a holdings file wants to see their securities at current 
 
 ## Acceptance criteria
 
-- [ ] AC-ANL-012B-01: Given only a Wealthsimple import, when the page loads, then the known securities value and holdings match the mocked contract and no Bitcoin or edition wording appears.
-- [ ] AC-ANL-012B-02: Given cash in two accounts, then cash is listed separately without cost or profit columns.
-- [ ] AC-ANL-012B-03: Given the user selects USD, then every amount, chart axis and table header follows it and the choice survives a reload.
-- [ ] AC-ANL-012B-04: Given a partial response (`complete_total` null), then the known subtotal is shown with a "partial" marker and a reason; no total is fabricated.
-- [ ] AC-ANL-012B-05: Given a refresh in progress, then previous values stay visible with "updating"; on failure they stay with an error and retry.
-- [ ] AC-ANL-012B-06: Given no securities source is enabled, then the page offers "Enable a source" instead of zero values.
-- [ ] AC-ANL-012B-07: Given a value history with one, two or many points, then each axis label appears once and in order (the shipped chart repeats labels with one point; see ANL-111).
-- [ ] AC-ANL-012B-08: No internal identifier or error code is shown as the only explanation of a status, and no heading is immediately repeated as a table caption (see APP-107, RPT-103).
-- [ ] AC-ANL-012B-09: Keyboard reachable with visible focus, one `h1`, labelled controls, chart data available as a table, no colour-only meaning; en-CA, zh-TW, zh-CN; light and dark; 375 px and 1024 px.
+- [x] AC-ANL-012B-01: Given only a Wealthsimple import, when the page loads, then the known securities value and holdings match the mocked contract and no Bitcoin or edition wording appears.
+- [x] AC-ANL-012B-02: Given cash in two accounts, then cash is listed separately without cost or profit columns.
+- [x] AC-ANL-012B-03: Given the user selects USD, then every amount, chart axis and table header follows it and the choice survives a reload.
+- [x] AC-ANL-012B-04: Given a partial response (`complete_total` null), then the known subtotal is shown with a "partial" marker and a reason; no total is fabricated.
+- [x] AC-ANL-012B-05: Given a refresh in progress, then previous values stay visible with "updating"; on failure they stay with an error and retry.
+- [x] AC-ANL-012B-06: Given no securities source is enabled, then the page offers "Enable a source" instead of zero values.
+- [x] AC-ANL-012B-07: Given a value history with one, two or many points, then each axis label appears once and in order (the shipped chart repeats labels with one point; see ANL-111).
+- [x] AC-ANL-012B-08: No internal identifier or error code is shown as the only explanation of a status, and no heading is immediately repeated as a table caption (see APP-107, RPT-103).
+- [x] AC-ANL-012B-09: Keyboard reachable with visible focus, one `h1`, labelled controls, chart data available as a table, no colour-only meaning; en-CA, zh-TW, zh-CN; light and dark; 375 px and 1024 px.
 
 ### Tests
 
@@ -429,11 +429,11 @@ useQuery({
 
 - [x] Owner answers Decisions needed items 1 to 4 (2026-12-03, option (a) of each).
 - [x] Part A account count names `observation.account_id` (Decisions needed, item 5, 2026-12-04).
-- [ ] Part A: format, preference, toolbar and page models with unit tests.
-- [ ] Part B: toolbar, data hooks and page states; mount the route in the shell.
-- [ ] Part C: headline, key figures, holdings and cash tables.
-- [ ] Part D: allocation and the value history empty state.
-- [ ] Part E: browser spec, shell spec, captures, screenshots and docs.
+- [x] Part A: format, preference, toolbar and page models with unit tests.
+- [x] Part B: toolbar, data hooks and page states; mount the route in the shell.
+- [x] Part C: headline, key figures, holdings and cash tables.
+- [x] Part D: allocation and the value history empty state.
+- [x] Part E: browser spec, shell spec, captures, screenshots and docs.
 
 ## Decisions needed
 
@@ -472,11 +472,12 @@ useQuery({
 
 ## Handoff
 
-- State: Not started. Owner approved Gate A and released it on 2026-11-10. Waits only on ANL-012A, APP-011A (merged).
-- Next step: After ANL-012A and APP-011A merge, add the route to the V2 shell and build the toolbar against a mocked `/api/v2/analysis/securities`.
-- Verify: `npm --prefix frontend run build`; `npm --prefix frontend test`; `npm --prefix frontend run check:source`; `npm --prefix frontend run test:e2e`
-- Gotchas: The browser suite needs local port binding and a headless browser. If your sandbox has neither (see ENG-102), say so here and leave browser criteria unchecked.
-- Open questions: None.
+- State: Repair round 1 passed the independent re-check. Draft PR #152 includes the repair and developer verification through `20b2656`. This handoff records the owner's decisions without changing the application.
+- Next step: Await owner approval to push this ticket-only update. [Push CI run 47753827852](https://github.com/gh-slee/kurafolio/actions/runs/47753827852) passed on `20b2656`; [PR run 47753832542](https://github.com/gh-slee/kurafolio/actions/runs/47753832542) was in progress at the re-check.
+- Verify: Locked frontend install, production build, format check, source check (61 files, no violations), and Vitest (61 tests) passed. Chromium passed all 19 tests in `v2-investments.spec.ts` and `v2-shell.spec.ts` (no skips), including the new zh-TW and zh-CN checks at 375 px. The initial fixture start refused a temp directory inside the checkout; rerunning with an isolated temp directory outside the checkout succeeded. The synthetic capture reported no browser errors or external requests. Both planned desktop images were visually checked and matched the committed files byte for byte. The out-of-scope phone image was left unchanged.
+- Gotchas: Observations are not scoped by the securities route. Follow Decisions needed item 5 and planner note 6. AC-07 exercises the ordered, distinct labels in a unit test and the empty history in the browser. A populated panel waits for MKT-009D.
+- Owner decision: The existing toolbar Refresh serves as the partial state's next action (finding 3, re-check B). No code change. A regression test for retaining the last good analysis document when a currency switch fails (re-check C) is follow-up work, outside this PR.
+- Independent review: [Original review](https://github.com/gh-slee/kurafolio/pull/152#issuecomment-7470739330) on `065f39a`, [repair responses](https://github.com/gh-slee/kurafolio/pull/152#issuecomment-7471285809), and [fresh-context re-check](https://github.com/gh-slee/kurafolio/pull/152#issuecomment-7485913440) through `20b2656`. QA passed the repair and found no regression by inspection. Execution permission was denied; the local tests above are developer evidence.
 
 ## Log
 
@@ -489,4 +490,18 @@ useQuery({
 - 2026-11-18 claude-code/opus-5.5: the owner confirmed the migrated text of this ticket in conversation with "Confirm all 29", the batch listed in ENG-113 decision 3; `spec_approved` records sha256:2137e3a3e730ec66d9d0d535270c97df145f96206587aa559cfe02dcf56c53b4.
 - 2026-12-03 claude-code/opus-5.5: wrote the Build plan from `main` at `6d2b794` in plan pull request #141 (https://github.com/gh-slee/kurafolio/pull/141). It adds Context findings, replaces the Plan steps and opens Decisions needed items 1 to 4 (Refresh before MKT-009B, AC-07 without a value series, the `frontend-shell` resource, AC-06 before APP-011H). Gated sections and front matter are unchanged; the spec hash still matches. A build waits for the owner's answers.
 - 2026-12-03 claude-code/opus-5.5: recorded the owner's answers to Decisions needed items 1 to 4, given on 2026-12-03 in the coordinating conversation and relayed by it: "Refetch analysis (Recommended)", "Empty state now (Recommended)", "Add frontend-shell (Recommended)" and "No-data rule now (Recommended)". Option (a) of each is now a decided rule. With the owner's answer "Add frontend-shell (Recommended)" to "Add the `frontend-shell` resource to ANL-012B so two builders can't change that file at the same time?", `resources` now includes `frontend-shell`. Gated sections are unchanged; the spec hash still matches.
+- 2026-12-04 codex/gpt-6.2-sol: claimed ANL-012B and verified the approved spec against the merged plan. Blocked before implementation because observations have `account_id` and Part A names `account.id`. Recorded the contract question in Decisions needed item 5.
+- 2026-12-04 codex/gpt-6.2-sol: the owner confirmed item 5. Count the distinct union of `row.account.id` and `observation.account_id` using the existing API. Implementation is blocked until the planner amendment merges to `main`.
 - 2026-12-04 claude-code/opus-5.5: amended the Build plan in plan pull request #149 (https://github.com/gh-slee/kurafolio/pull/149) after a builder blocked on the account-count field. Part A now counts the distinct union of `row.account.id` and `observation.account_id`, recorded as Decisions needed item 5, with two unit cases. Added the Context finding that `observations` on the securities route is not scoped (planner note 6, non-blocking). Rechecked against `main` at `664b6b1`. Gated sections and front matter are unchanged; the spec hash still matches.
+- 2026-12-04 codex/gpt-6.2-sol: resumed implementation on the merged plan amendment.
+- 2026-12-04 codex/gpt-6.2-sol: implemented the investments model, toolbar, page, tables, allocation and history placeholder. Focused unit tests and the production frontend build passed. Browser verification is pending.
+- 2026-12-04 codex/gpt-6.2-sol: verified the browser acceptance cases, including currency persistence and retry, partial figures, keyboard access, all three locales and both themes. Added reviewed synthetic desktop captures and updated the Stock/Bond documentation.
+- 2026-12-04 codex/gpt-6.2-sol: tightened source-time detection so invalid timestamps retained as legacy text stay unchanged. Added a formatting regression test.
+- 2026-12-07 claude-code/sonnet-5.5: took over the stale claim after the independent review (the owner said "continue") to repair PR #152.
+- 2026-12-07 claude-code/opus-5.5: independent review of head 065f39a: code passes; CI `python-312-linux` cancelled on timeout and re-run by the owner; non-blocking findings 2 to 10 posted on PR #152 (https://github.com/gh-slee/kurafolio/pull/152#issuecomment-7470739330).
+- 2026-12-07 claude-code/sonnet-5.5: repaired the review findings: kept the last good analysis when a currency switch fails, kept `role="status"` on the freshness line, used one date comparator in `historyAxis`, added a zh-TW and zh-CN 375 px overflow check, refreshed the stale capture documentation. Answered the UTC axis (the plan's `historyAxis` has no zone argument) and the partial-figure next action (plan silent; left as a planner question).
+- 2026-12-07 claude-code/sonnet-5.5: outcome: implemented by codex/gpt-6.2-sol, reviewed by claude-code/opus-5.5, 1 review repair round, spec silent on the next action of a partial figure.
+- 2026-12-07 opencode/gpt-6.2-sol: took over after the owner confirmed the Claude Code session had stopped. Fast-forwarded the ticket worktree to `fb29ce9`; the approved spec matches `origin/main`.
+- 2026-12-07 opencode/gpt-6.2-sol: outcome: implemented by codex/gpt-6.2-sol, reviewed by claude-code/opus-5.5, 1 repair round by claude-code/sonnet-5.5 and locally verified by opencode/gpt-6.2-sol. The Build plan does not specify a next action for a partial figure.
+- 2026-12-07 opencode/gpt-6.2-sol: fresh-context QA re-checked the repair and ticket changes through `20b2656`: code passed, no regression found, findings 2, 4, 7, 8, 9 and 10 fixed, and finding 6 justified. QA ran no tests because execution permission was denied. Findings A–D and the responses are recorded in [PR #152](https://github.com/gh-slee/kurafolio/pull/152#issuecomment-7485913440).
+- 2026-12-07 opencode/gpt-6.2-sol: the owner said "go with rec" on B(a) and C. The existing toolbar Refresh is the next action for a partial figure, which the Build plan had not specified. The failed-currency-switch regression test is deferred to follow-up work. Neither decision changes the code in this PR.

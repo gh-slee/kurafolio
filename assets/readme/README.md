@@ -17,7 +17,8 @@
 | `web-reports.png` | Saved report context, original downloads and grouped edition history. |
 | `web-report-reader.png` | Scrolled saved report contents and original analysis tables. |
 | `web-settings.png` | Default example settings; password-change fields remain blank. |
-| `web-v2-shell.png` | V2 shell placeholder pages at 1440 px; a synthetic V2 probe answer, no finance data. |
+| `web-v2-shell.png` | V2 shell and the Stock/Bond empty state at 1440 px, using synthetic V2 responses. |
+| `web-v2-investments.png` | Stock/Bond in light mode at 1440 px, using invented securities and cash holdings. |
 | `web-v2-shell-phone.png` | The V2 phone menu at 375 px in dark mode; same synthetic probe answer. |
 
 All Web screenshots come from `scripts/web_browser_fixture.py`, using public
@@ -89,11 +90,12 @@ Use `node frontend/scripts/capture-readme.mjs --overview-only` to refresh only
 
 Use `node frontend/scripts/capture-readme.mjs --imports-only` for only
 `web-imports.png`, with receipt `work/readme-capture/imports-provenance.json`.
-Use `node frontend/scripts/capture-readme.mjs --v2-shell-only` for only the two
-`web-v2-shell*.png` images, with receipt `work/readme-capture/v2-shell-provenance.json`.
-The fixture is a SQLite instance, so this mode answers only the V2 startup probe with
-a synthetic token and the session read with a synthetic member; the placeholder
-pages request no finance data.
+Use `node frontend/scripts/capture-readme.mjs --v2-shell-only` for the two
+`web-v2-shell*.png` images and `web-v2-investments.png`, with receipt `work/readme-capture/v2-shell-provenance.json`.
+The fixture is a SQLite instance, so this mode answers the V2 startup probe with
+a synthetic token and the session read with a synthetic member. The Stock/Bond
+capture also answers the preferences read and the securities analysis with invented
+synthetic documents; the other placeholder pages request no finance data.
 
 The four selective modes are mutually exclusive; no URL, portfolio or source-file
 arguments are accepted. None of these modes submits financial input. The first-run mode never creates financial records in
