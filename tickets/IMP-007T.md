@@ -481,11 +481,12 @@ Write the expected counts here from the fixture and cross-check them in the test
 - State: Blocked on item 13 after merging the item 12 resolution. The initial contract overlay is present; the revision and closure behavior are not implemented.
 - Next step: Obtain a deterministic rule for selecting the account version and label when current heads of the same account UUID span versions. Apply it consistently in the builder, review validation, SQL and acceptance tests.
 - Verify: `python3 scripts/tickets.py check`; `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest tests.test_postgres_migration -v`; `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v`
-- Gotchas: ANL-008's reader accepts only the revisions in its `SUPPORTED_REVISIONS` list; a new revision here must be added to it, as ANL-008's reader rule 1 says.
+- Gotchas: A disposable PostgreSQL 18 storage probe with the existing head trigger and constraints stored two scoped heads for one UUID across two account versions. This reproduced the state directly; it did not exercise import acceptance. The opt-in migration helper does not accept the claim's Docker namespace or port range. The worker fixture accepts `KURAFOLIO_PORT_BASE` but retains random names and may fall back to an ephemeral port. The Build plan still requires adding the new revision to the positions reader's `SUPPORTED_REVISIONS`.
 - Open questions: Decisions needed item 13. Item 12 remains resolved on main.
 
 ## Log
 
+- 2026-12-08 opencode/gpt-6.2-sol: Reproduced two scoped heads with different versions of the same account UUID in disposable PostgreSQL 18 storage under the existing constraints and head trigger. No application data or implementation changed.
 - 2026-12-08 opencode/gpt-6.2-sol: Blocked on the account version and label selection for an absent account whose current holdings heads span versions. Verified that the existing body and head-key contracts admit different version digests and scoped head keys for one UUID. Recorded item 13 without editing the Build plan or gated sections.
 - 2026-12-08 opencode/gpt-6.2-sol: Resumed the existing claim and merged the approved item 12 fixture resolution from PR #157. Preserved the gated sections and Build plan from `origin/main`.
 - 2026-11-20 claude-code/opus-5.5: filed from ANL-008 Decision 9. The owner, asked "Accept all 11 recommendations?" for ANL-008, answered "Accept all (Recommended)", which includes filing an IMP-007 child for the preview question and the canonical fact. Priority P0 because the approved MVP ticket APP-011D already promises the question in its import review step. Filed in https://github.com/gh-slee/kurafolio/pull/83; Gate A not given.
