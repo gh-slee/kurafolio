@@ -2,7 +2,7 @@
 id: IMP-007T
 title: Ask "keep, or mark closed?" for an account missing from a newer holdings file and store the answer
 priority: P0
-status: in_progress
+status: blocked
 type: feature
 parent: IMP-007
 depends_on: [IMP-007P, APP-011E]
@@ -474,16 +474,19 @@ Write the expected counts here from the fixture and cross-check them in the test
     - Recommendation: (a). It needs no change to Goal, Requirements or Acceptance criteria and no Gate A: AC-01 names P, Q and the listed fields, not a cash position or a scope, and its expected values stay the same. It is the only option that tests both filters the count shares with the reader, on the real path where reachable and on seeded storage where not. The Build plan (Fixture S, the AC-01, AC-03 and AC-06 rows, the Q2, Z and scope-filter rows, and "Stop and ask if") is written for (a). The owner has not answered.
     - **Resolved 2026-12-06: (a).** Relayed by the coordinating session, the owner was asked, in the owner's conversation language, which option to choose for IMP-007T item 12 ("IMP-007T item 12 ... which one?") with options (a) to (d) as written above, and answered "(a) change only the fixtures (Recommended)" (translated; the owner's words were not in English). No gated text changes; `spec` still MATCHES sha256:10648e1dcd22e04a9f2e245850dda5b8e6652cc6856fc265adeebecdf1f87aeb.
 
+13. **One account UUID can have current holdings heads pinned to different account versions.** `wl_pg.accounts` keys versions by `(tenant_id, portfolio_id, id, version)`. `SnapshotHeadKey` uses `account_id` and instrument scope, but not `account_version`. Each accepted head stores the version from its own mapping, and a later acceptance advances only the heads it covers. For example, one connection can have Q's SECURITY head at version V1 (label “Synthetic Q original”), then accept a CASH-only snapshot of the same Q at V2 (label “Synthetic Q renamed”). The existing proposed-body builder produces distinct valid version digests for these labels under the same UUID. A subsequent file missing Q must answer once for that UUID and pin both heads. Design rule 7 selects the head used for `last_snapshot_at`, but does not say which account version and label to use for the review row or the single `account_version` on `PlanClosure` and `account_closures`. Should all three use the version of the head selected for `last_snapshot_at`, with every head still pinned across versions, or a different selection rule?
+
 ## Handoff
 
-- State: Resumed after PR #157 resolved item 12. The initial contract overlay is present; the revision and closure behavior are not implemented.
-- Next step: Recheck the inherited overlay and finish the live contract changes before implementing the revision.
+- State: Blocked on item 13 after merging the item 12 resolution. The initial contract overlay is present; the revision and closure behavior are not implemented.
+- Next step: Obtain a deterministic rule for selecting the account version and label when current heads of the same account UUID span versions. Apply it consistently in the builder, review validation, SQL and acceptance tests.
 - Verify: `python3 scripts/tickets.py check`; `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest tests.test_postgres_migration -v`; `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v`
 - Gotchas: ANL-008's reader accepts only the revisions in its `SUPPORTED_REVISIONS` list; a new revision here must be added to it, as ANL-008's reader rule 1 says.
-- Open questions: None carried forward; item 12 is resolved on main.
+- Open questions: Decisions needed item 13. Item 12 remains resolved on main.
 
 ## Log
 
+- 2026-12-08 opencode/gpt-6.2-sol: Blocked on the account version and label selection for an absent account whose current holdings heads span versions. Verified that the existing body and head-key contracts admit different version digests and scoped head keys for one UUID. Recorded item 13 without editing the Build plan or gated sections.
 - 2026-12-08 opencode/gpt-6.2-sol: Resumed the existing claim and merged the approved item 12 fixture resolution from PR #157. Preserved the gated sections and Build plan from `origin/main`.
 - 2026-11-20 claude-code/opus-5.5: filed from ANL-008 Decision 9. The owner, asked "Accept all 11 recommendations?" for ANL-008, answered "Accept all (Recommended)", which includes filing an IMP-007 child for the preview question and the canonical fact. Priority P0 because the approved MVP ticket APP-011D already promises the question in its import review step. Filed in https://github.com/gh-slee/kurafolio/pull/83; Gate A not given.
 - 2026-11-21 claude-code/opus-5.5: recorded the owner's answers of 2026-11-21 in plan pull request #95. Asked "IMP-007T ... has four decisions. Recommendations: (1) new append-only accepted fact table with RLS and a reader grant; (2) the next free migration revision after 0005/0006, not an in-place 0004 change; (3) an unanswered question means 'keep'; (4) a new positions ticket, filed with IMP-007T's Build plan, changes the positions reader. Accept all four?", the owner chose "Accept all (Recommended)". Gated changes: the non-goal names the new positions ticket; an unanswered question means "keep" and never blocks confirmation; "mark closed" writes to a new append-only accepted-fact table through `_effects_v1`; a new Migration bullet puts the table in the next free revision after `0006_user_preferences`, leaves `0004` unchanged, and requires an operator inventory check and a runtime counterpart on IMP-007W's pattern; AC-04 covers no answer; new AC-09 for the revision. Context: APP-011D now depends on this ticket (Q27), IMP-007P and IMP-007U are filed on `main`, the lock list. Spec hash sha256:fd61a31bac0ce6747a1c237d34e25da14386dbf8a91d63094acdb6ad5ec38340 becomes sha256:66ca4f184ece07cda36d3d9228fb6d7479ea0abc36b888f325948e160d6b0f69; still backlog, no Gate A.
