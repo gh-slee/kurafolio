@@ -2,7 +2,7 @@
 id: IMP-007T
 title: Ask "keep, or mark closed?" for an account missing from a newer holdings file and store the answer
 priority: P0
-status: in_progress
+status: blocked
 type: feature
 parent: IMP-007
 depends_on: [IMP-007P, APP-011E]
@@ -500,16 +500,19 @@ Write the expected counts here from the fixture and cross-check them in the test
     - Recommendation: (a). It keeps both guarantees the row was meant to give (predecessor catalogs unchanged, no silent drift from the bundle), records the existing drift where the next reader will find it, and changes no gated text. A separate follow-up ticket is not needed under (a): the pinned exception set guards against new drift and the docs sentence records the old one. If the owner wants the bundle itself to describe the runtime, that is option (c) as its own ticket. The Build plan (the `contracts.py` baseline note, the `BasisRow` overlay base, the AC-09 `test_closure_schema.py` row, the docs bullet and one "Stop and ask if") is written for (a).
     - **Resolved 2026-12-07: (a).** Relayed by the coordinating session, the owner was shown options (a) to (d) as written above, with (a) recommended, and answered "(a) main as baseline, lock the 4 differences (Recommended)" (translated; the owner's words were not in English). No gated text changes; no follow-up ticket filed.
 
+15. **The combined Z60/Z61/Z64 fixture exceeds the Decisions mapping limit if its assets are distinct across the file.** The AC-03 row puts 185 single-instrument snapshots across three accounts in one accepted file. A synthetic `Minimal` with 185 distinct assets and three accounts passes `codec.validate`. Complete mappings require 188 entries (`MappingIndex.require_complete`); truncating to 128 raises `import_mapping_required`. Both Decisions versions admit at most 128 `mappings` and reject all 188 with `import_invalid`. `decide_set_v1` stores one complete replacement document, so splitting the decisions across requests cannot admit that file. Does “distinct” mean distinct within each account, so the three accounts may reuse the same pool of 64 assets in one file, or should the fixture be accepted as several files with distinct assets? Both can keep the planned head counts and byte-length assertions without changing the Decisions contract.
+
 ## Handoff
 
-- State: Resumed after PR #161 resolved items 13 and 14. The inherited partial live contract overlay is present.
-- Next step: Finish the contract overlay and verify the predecessor baseline before adding closure persistence and preview behavior.
+- State: Blocked on Decisions needed item 15 after merging PR #161. The inherited partial live contract overlay is present; no closure migration or behavior has been implemented.
+- Next step: Confirm whether the Z accounts share a 64-asset pool in one file or use multiple accepted files. Do not widen the Decisions mappings limit.
 - Verify: `python3 scripts/tickets.py check`; `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest tests.test_postgres_migration -v`; `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v`
 - Gotchas: ANL-008's reader accepts only the revisions in its `SUPPORTED_REVISIONS` list; a new revision here must be added to it, as ANL-008's reader rule 1 says.
-- Open questions: None carried forward. Items 13 and 14 are resolved on main.
+- Open questions: Decisions needed item 15. Items 13 and 14 are resolved on main.
 
 ## Log
 
+- 2026-12-08 opencode/gpt-6.2-sol: Blocked on the combined Z60/Z61/Z64 fixture's mapping budget. Reproduced an admitted 185-snapshot Minimal needing 188 mappings and confirmed that both Decisions versions reject the complete mapping set. No approved section or Build plan changed.
 - 2026-12-08 opencode/gpt-6.2-sol: Resumed the existing claim and merged the approved item 13 and 14 resolutions from PR #161. Kept the approved gated sections and Build plan unchanged.
 - 2026-11-20 claude-code/opus-5.5: filed from ANL-008 Decision 9. The owner, asked "Accept all 11 recommendations?" for ANL-008, answered "Accept all (Recommended)", which includes filing an IMP-007 child for the preview question and the canonical fact. Priority P0 because the approved MVP ticket APP-011D already promises the question in its import review step. Filed in https://github.com/gh-slee/kurafolio/pull/83; Gate A not given.
 - 2026-11-21 claude-code/opus-5.5: recorded the owner's answers of 2026-11-21 in plan pull request #95. Asked "IMP-007T ... has four decisions. Recommendations: (1) new append-only accepted fact table with RLS and a reader grant; (2) the next free migration revision after 0005/0006, not an in-place 0004 change; (3) an unanswered question means 'keep'; (4) a new positions ticket, filed with IMP-007T's Build plan, changes the positions reader. Accept all four?", the owner chose "Accept all (Recommended)". Gated changes: the non-goal names the new positions ticket; an unanswered question means "keep" and never blocks confirmation; "mark closed" writes to a new append-only accepted-fact table through `_effects_v1`; a new Migration bullet puts the table in the next free revision after `0006_user_preferences`, leaves `0004` unchanged, and requires an operator inventory check and a runtime counterpart on IMP-007W's pattern; AC-04 covers no answer; new AC-09 for the revision. Context: APP-011D now depends on this ticket (Q27), IMP-007P and IMP-007U are filed on `main`, the lock list. Spec hash sha256:fd61a31bac0ce6747a1c237d34e25da14386dbf8a91d63094acdb6ad5ec38340 becomes sha256:66ca4f184ece07cda36d3d9228fb6d7479ea0abc36b888f325948e160d6b0f69; still backlog, no Gate A.
