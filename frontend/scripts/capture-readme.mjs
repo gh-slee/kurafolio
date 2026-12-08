@@ -31,14 +31,19 @@ if (
 )
   throw new Error("Capture modes are mutually exclusive");
 const root = path.resolve(import.meta.dirname, "../..");
-const origin = "http://localhost:8765";
+const rawPort = process.env.KURAFOLIO_E2E_PORT ?? "8765";
+const port = Number(rawPort);
+if (/[^0-9]/.test(rawPort) || port < 1 || port > 65535) {
+  throw new Error("KURAFOLIO_E2E_PORT must be an integer from 1 to 65535");
+}
+const origin = new URL(`http://localhost:${port}`).origin;
 const output = path.join(root, "assets/readme");
 const pause = (delay) => new Promise((resolve) => setTimeout(resolve, delay));
 const listener = createServer();
 // Refuse to reuse a process that could contain somebody's real portfolio.
 await new Promise((resolve, reject) => {
   listener.once("error", reject);
-  listener.listen(8765, "127.0.0.1", resolve);
+  listener.listen(port, "127.0.0.1", resolve);
 });
 await new Promise((resolve) => listener.close(resolve));
 const server = spawn(
@@ -143,8 +148,171 @@ try {
     files.push(filename);
   }
   // The fixture is a SQLite instance. The V2 shell is selected by its startup
-  // probe, so a synthetic probe answer is the only V2 response it needs; the
+  // probe, so a synthetic probe answer selects it. The Stock/Bond capture also
+  // mocks the preferences read and invented analysis documents; the other
   // placeholder pages request no finance data.
+  // ANL-012B fixture G consists only of invented holdings and prices.
+  function investmentsCapture(filled) {
+    const number = (amount, currency) => ({ amount, currency });
+    const figure = (amount) => ({
+      status: amount === null ? "unavailable" : "available",
+      known_subtotal: amount,
+      complete_total: amount,
+      counted_count: amount === null ? 0 : 2,
+      position_count: amount === null ? 0 : 2,
+      reasons: amount === null ? ["no_positions"] : [],
+    });
+    const details = [
+      [
+        "A1",
+        "Example TFSA",
+        "XEQT",
+        "XTSE",
+        "CAD",
+        "100",
+        "3200.00",
+        "3200.00",
+        "2800.00",
+        "2800.00",
+        "400.00",
+        "400.00",
+        "2026-11-28",
+      ],
+      [
+        "A2",
+        "Example RRSP",
+        "VTI",
+        "ARCX",
+        "USD",
+        "10",
+        "2500.00",
+        "3125.00",
+        "2000.00",
+        "2500.00",
+        "500.00",
+        "625.00",
+        "2026-11-27T21:00:00Z",
+      ],
+      [
+        "A1",
+        "Example TFSA",
+        "USD",
+        null,
+        "USD",
+        "100",
+        "100.00",
+        "125.00",
+        null,
+        null,
+        null,
+        null,
+        "2026-11-28",
+      ],
+      [
+        "A2",
+        "Example RRSP",
+        "CAD",
+        null,
+        "CAD",
+        "150",
+        "150.00",
+        "150.00",
+        null,
+        null,
+        null,
+        null,
+        "2026-11-27T21:00:00Z",
+      ],
+    ];
+    const rows = filled
+      ? details.map(
+          ([
+            id,
+            label,
+            ticker,
+            mic,
+            currency,
+            quantity,
+            value,
+            converted,
+            cost,
+            convertedCost,
+            gain,
+            convertedGain,
+            asOf,
+          ]) => ({
+            asset_class: mic ? "securities" : "cash",
+            account: { id, label, category: "synthetic", role: "investment" },
+            instrument: {
+              id: ticker,
+              kind: mic ? "SECURITY" : "CASH",
+              currency,
+              ticker: mic ? ticker : null,
+              mic,
+              symbol: ticker,
+              network: null,
+            },
+            quantity,
+            btc_equivalent: false,
+            value: number(value, currency),
+            value_converted: converted,
+            value_basis: mic ? "source_reported" : "par",
+            value_as_of: asOf,
+            cost: cost === null ? null : number(cost, currency),
+            cost_converted: convertedCost,
+            cost_status: mic ? "known" : "not_applicable",
+            book_cost_cad: null,
+            unrealized_gain: gain === null ? null : number(gain, currency),
+            unrealized_gain_converted: convertedGain,
+            codes: mic ? ["source_reported_value"] : [],
+            gaps: [],
+          }),
+        )
+      : [];
+    const value = figure(filled ? "6325.00" : null);
+    return {
+      scope: "securities",
+      contract_version: 1,
+      calculation_id: "synthetic-investments",
+      fact_generation: { accepted: "0", mapping: "0" },
+      valuation_time: "2026-12-01T15:00:00Z",
+      report_currency: "CAD",
+      references: {
+        btc: { status: "unavailable", as_of: null, price: null, source: null },
+        fx: [],
+        fx_pivot: "USD",
+      },
+      value,
+      cost: figure(filled ? "5300.00" : null),
+      unrealized_gain: figure(filled ? "1025.00" : null),
+      rows,
+      lines: [
+        {
+          asset_class: "securities",
+          native_known: filled
+            ? [number("3200.00", "CAD"), number("2500.00", "USD")]
+            : [],
+          value,
+        },
+        {
+          asset_class: "cash",
+          native_known: filled
+            ? [number("150.00", "CAD"), number("100.00", "USD")]
+            : [],
+          value: figure(filled ? "275.00" : null),
+        },
+      ],
+      observations: rows.slice(0, 2).map((row) => ({
+        account_id: row.account.id,
+        observed_at: row.value_as_of,
+        coverage_status: "complete",
+        position_count: 2,
+      })),
+      assumptions: [],
+      gaps: [],
+    };
+  }
+
   async function captureV2Shell() {
     const v2 = await browser.newPage({
       viewport: { width: 1440, height: 900 },
@@ -179,7 +347,21 @@ try {
         },
       }),
     );
-    async function shot(filename) {
+    let filled = false;
+    await v2.route(origin + "/api/v2/me/preferences", (route) =>
+      route.fulfill({
+        json: {
+          locale: "en-CA",
+          time_zone: "UTC",
+          reporting_currency: "CAD",
+          revision: 0,
+        },
+      }),
+    );
+    await v2.route(origin + "/api/v2/analysis/securities?*", (route) =>
+      route.fulfill({ json: investmentsCapture(filled) }),
+    );
+    async function shot(filename, fullPage = false) {
       if (new URL(v2.url()).origin !== origin)
         throw new Error("Unexpected capture origin");
       await v2.evaluate(async () => {
@@ -190,6 +372,7 @@ try {
       await v2.screenshot({
         path: path.join(output, filename),
         animations: "disabled",
+        fullPage,
       });
       files.push(filename);
     }
@@ -197,7 +380,21 @@ try {
     await v2
       .getByRole("heading", { level: 1, name: "Stock/Bond", exact: true })
       .waitFor();
+    await v2
+      .getByRole("link", { name: "Enable a source", exact: true })
+      .waitFor();
     await shot("web-v2-shell.png");
+    filled = true;
+    await v2.reload();
+    await v2.getByText("CA$6,325.00", { exact: true }).waitFor();
+    await v2
+      .getByRole("table", { name: "Cash by account", exact: true })
+      .waitFor();
+    await v2
+      .locator('[role="img"][aria-label^="Value by"] svg')
+      .last()
+      .waitFor();
+    await shot("web-v2-investments.png", true);
     await v2.setViewportSize({ width: 375, height: 812 });
     await v2.emulateMedia({ colorScheme: "dark" });
     await v2.goto(origin + "/app");
@@ -364,7 +561,9 @@ try {
     );
   const evidence = {
     fixture: "scripts/web_browser_fixture.py",
-    source: "examples/demo.py and examples/data only",
+    source: v2ShellOnly
+      ? "Synthetic V2 route mocks in capture-readme.mjs"
+      : "examples/demo.py, examples/data and synthetic V2 route mocks",
     portfolios: v2ShellOnly
       ? []
       : firstRunOnly
@@ -384,7 +583,7 @@ try {
       : [],
     files,
     input_examples: v2ShellOnly
-      ? "V2 shell placeholders with a synthetic probe answer; no finance data"
+      ? "V2 shell and example holdings from synthetic route responses"
       : firstRunOnly
         ? "Empty portfolio guidance only; no uploads or declarations"
         : importsOnly

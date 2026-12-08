@@ -50,9 +50,19 @@ probe with Playwright. They exercise the eight destinations, the Stock/Bond
 Exposures route, the phone menu and the three interface locales. The routes
 are placeholders built from shared loading, empty and error states in
 `frontend/src/v2/page-state.tsx`; page tickets replace the content but keep
-those states. Stock/Bond, Exposures and Crypto offer "Enable a source" until
-the ANL-008 positions contract lets the shell detect holdings. All eight
-destinations stay in the navigation either way.
+those states. Exposures and Crypto still offer "Enable a source". All eight
+destinations stay in the navigation.
+
+### V2 Stock/Bond page
+
+Stock/Bond reads securities and cash from the V2 analysis API on the ingestion
+profile. Its reporting currency control saves CAD, USD or TWD as the user's
+default. An unsupported saved currency displays as CAD on this page without
+overwriting the preference. Refresh repeats the analysis read and keeps the
+last available values visible while it checks. The toolbar shows the source
+date and when prices and rates were checked. The page shows an empty history
+until daily prices are available. Browser tests mock analysis and preferences
+with synthetic responses.
 
 ### V2 sign-in, setup and invitations
 
