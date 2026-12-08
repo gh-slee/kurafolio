@@ -98,26 +98,36 @@ The Docker Desktop results below use a source-only candidate on Docker engine
 under the production profile. `test_ac_imp_108_02_05_detect_each_weakened_control`
 verified that the probe detected each of the 15 weakened cases.
 
+The Native Linux CI column uses the 2026-12-07 `launcher-readiness` results
+on Docker Engine 29.4.2 (`linux/amd64`). The [push job](https://github.com/gh-slee/kurafolio/actions/runs/47754123835/job/146413823715)
+and the [PR job](https://github.com/gh-slee/kurafolio/actions/runs/47754340278/job/146414994967)
+each ran 28 tests with `--expect-skipped 0`: all passed, with none skipped.
+`test_ac_imp_108_01_04_05_production_probe_receipt` verified all 18 controls,
+including `network`. `test_ac_imp_108_02_05_detect_each_weakened_control`
+detected all 15 weakened cases. Both jobs also passed
+`test_ac_imp_108_03_create_local_refuses_absent_registry_image`, which checks
+no-pull behavior separately from the controls in the table.
+
 | Control | How readiness verifies it | Docker Desktop, Apple Silicon | Native Linux CI |
 | --- | --- | --- | --- |
-| `network` | Checks interface state, route tables and a UDP route without sending a packet. | verified | not tested |
-| `read_only_root` | Checks the read-only mount and denied writes to three fixed root paths, plus a successful write to scratch space. | verified | not tested |
-| `user` | Checks real and effective user and group IDs, and supplementary groups. | verified | not tested |
-| `capabilities` | Checks zero effective, permitted and bounding capability sets. | verified | not tested |
-| `no_new_privileges` | Checks the running process status. | verified | not tested |
-| `ipc` | Checks that `/dev/shm` is not mounted and shared-memory creation fails. | verified | not tested |
-| `pids` | Checks the cgroup limit and attempts to create processes until refused. | verified | not tested |
-| `memory` | Checks cgroup memory and swap values and requires an out-of-memory termination. | verified | not tested |
-| `cpu_quota` | Measures how much CPU concurrent burners receive and checks cgroup throttling. | verified | not tested |
-| `cpu_time` | Checks the process CPU-time limit and requires termination of a busy loop. | verified | not tested |
-| `nofile` | Checks the descriptor limit and attempts to open descriptors until refused. | verified | not tested |
-| `core` | Checks that both core dump limits are zero. | verified | not tested |
-| `tmpfs` | Checks mount options, denied execution and a full scratch filesystem. | verified | not tested |
-| `environment` | Checks the exact eight environment variables. | verified | not tested |
-| `docker_socket` | Checks that the Docker and PostgreSQL socket paths are absent. | verified | not tested |
-| `output_limits` | Requires the launcher to stop oversized stdout and stderr in separate runs. | verified | not tested |
-| `wall_clock` | Requires the launcher to stop a sleeping process within the allowed elapsed time. | verified | not tested |
-| `descendants` | Requires a wall-clock stop and confirms removal of the container with a sleeping descendant. | verified | not tested |
+| `network` | Checks interface state, route tables and a UDP route without sending a packet. | verified | verified |
+| `read_only_root` | Checks the read-only mount and denied writes to three fixed root paths, plus a successful write to scratch space. | verified | verified |
+| `user` | Checks real and effective user and group IDs, and supplementary groups. | verified | verified |
+| `capabilities` | Checks zero effective, permitted and bounding capability sets. | verified | verified |
+| `no_new_privileges` | Checks the running process status. | verified | verified |
+| `ipc` | Checks that `/dev/shm` is not mounted and shared-memory creation fails. | verified | verified |
+| `pids` | Checks the cgroup limit and attempts to create processes until refused. | verified | verified |
+| `memory` | Checks cgroup memory and swap values and requires an out-of-memory termination. | verified | verified |
+| `cpu_quota` | Measures how much CPU concurrent burners receive and checks cgroup throttling. | verified | verified |
+| `cpu_time` | Checks the process CPU-time limit and requires termination of a busy loop. | verified | verified |
+| `nofile` | Checks the descriptor limit and attempts to open descriptors until refused. | verified | verified |
+| `core` | Checks that both core dump limits are zero. | verified | verified |
+| `tmpfs` | Checks mount options, denied execution and a full scratch filesystem. | verified | verified |
+| `environment` | Checks the exact eight environment variables. | verified | verified |
+| `docker_socket` | Checks that the Docker and PostgreSQL socket paths are absent. | verified | verified |
+| `output_limits` | Requires the launcher to stop oversized stdout and stderr in separate runs. | verified | verified |
+| `wall_clock` | Requires the launcher to stop a sleeping process within the allowed elapsed time. | verified | verified |
+| `descendants` | Requires a wall-clock stop and confirms removal of the container with a sleeping descendant. | verified | verified |
 
 The network check requires `lo`. Linux can also create fallback tunnel devices
 in a network namespace before any tunnel is configured. The probe allows only
