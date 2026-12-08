@@ -575,10 +575,17 @@ def main(argv=None):
     import signal
 
     parser = argparse.ArgumentParser(prog='kurafolio-import-launcher')
-    parser.add_argument('command', choices=('serve', 'check'))
+    parser.add_argument('command', choices=('serve', 'check', 'readiness'))
     parser.add_argument('--config', required=True)
+    parser.add_argument('--output')
     options = parser.parse_args(argv)
+    if options.output is not None and options.command != 'readiness':
+        parser.error('--output requires readiness')
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s %(message)s')
+    if options.command == 'readiness':
+        from . import readiness
+
+        return readiness.main(options)
     try:
         config = load_config(options.config)
         launcher = Launcher(config)
