@@ -306,6 +306,35 @@ jobs:
           PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_web_v2_import*.py'
           PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_ingestion_store.py'
 
+  launcher-readiness:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.ticket_only != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.lock
+            requirements-web.lock
+            requirements-web-test.lock
+      - name: Install locked dependencies
+        run: python -m pip install -r requirements-web-test.lock
+      - name: Build the source-only candidate child image
+        run: |
+          mkdir -p work
+          python scripts/check_pr_image.py > work/pr-image.json
+          python -c 'import json;print("KURAFOLIO_LAUNCHER_CHILD_IMAGE="+json.load(open("work/pr-image.json"))["image_id"])' >> "$GITHUB_ENV"
+      - name: Record the Docker engine
+        run: docker version --format '{{.Server.Version}} {{.Server.Os}} {{.Server.Arch}}'
+      - name: Verify effective launcher readiness on native Linux
+        run: KURAFOLIO_LAUNCHER_TEST=1 PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_ingestion_readiness.py'
+
   postgres-identity:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.ticket_only != 'true' }}

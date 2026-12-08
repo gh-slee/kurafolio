@@ -79,6 +79,21 @@ class DockerEngine:
         except (OSError, subprocess.SubprocessError):
             raise EngineError('import_runner_unavailable') from None
 
+    def server(self) -> dict:
+        result = self._run(['version', '--format', '{{json .Server}}'])
+        if result.returncode:
+            _reject()
+        try:
+            server = json.loads(result.stdout)
+            version, os_name, arch = server['Version'], server['Os'], server['Arch']
+        except (ValueError, KeyError, TypeError):
+            raise EngineError('import_runner_unavailable') from None
+        if (type(version) is not str
+                or re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+([-+~][0-9A-Za-z.]{1,32})?', version) is None
+                or os_name != 'linux' or arch not in ('amd64', 'arm64')):
+            _reject()
+        return {'version': version, 'os': os_name, 'architecture': arch}
+
     def image(self, reference):
         if type(reference) is not str or _IMAGE.fullmatch(reference) is None:
             raise EngineError('import_invalid')
@@ -100,6 +115,27 @@ class DockerEngine:
         if type(reference) is not str or _IMAGE.fullmatch(reference) is None:
             raise EngineError('import_invalid')
         args = ['create', *PROFILE]
+        for key, value in labels:
+            if (type(key) is not str or type(value) is not str
+                    or not re.fullmatch(r'[a-z][a-z0-9._-]{0,63}', key)
+                    or not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}', value)):
+                raise EngineError('import_invalid')
+            args.extend(['--label', key + '=' + value])
+        args.extend(['--entrypoint', entry[0]])
+        args.append(reference)
+        args.extend(entry[1:])
+        result = self._run(args)
+        if result.returncode:
+            raise EngineError('import_runner_unavailable')
+        value = result.stdout.decode('ascii', 'strict').strip()
+        if _ENGINE.fullmatch(value) is None:
+            raise EngineError('import_runner_unavailable')
+        return value
+
+    def create_local(self, *, reference, labels, entry=ENTRY) -> str:
+        if type(reference) is not str or _IMAGE.fullmatch(reference) is None:
+            raise EngineError('import_invalid')
+        args = ['create', '--pull', 'never', *PROFILE]
         for key, value in labels:
             if (type(key) is not str or type(value) is not str
                     or not re.fullmatch(r'[a-z][a-z0-9._-]{0,63}', key)
