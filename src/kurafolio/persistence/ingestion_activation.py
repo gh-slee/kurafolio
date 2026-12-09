@@ -108,6 +108,9 @@ def activate_ingestion(database, *, runtime_role, gateway_role, worker_role, key
                 elif worker['enabled']:
                     raise PersistenceError('invalid_config')
             if selected is None:
+                # A disabled worker does not authorize a different worker on a ready instance.
+                if row is not None and row['ready']:
+                    raise PersistenceError('invalid_config')
                 execute(conn, """
                     INSERT INTO wl_ingestion.workers (id,login_role,peer_identity,enabled,credential_epoch)
                     VALUES(:id,:role,:peer,true,:epoch)

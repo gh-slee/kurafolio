@@ -212,7 +212,7 @@ class ActivationPostgresTests(unittest.TestCase):
         conninfo = self.configs['migration'].conninfo
         synthetic_secret = conninfo_to_dict(conninfo)['password']
         banned = (raw.decode(), raw.hex(), base64.b64encode(raw).decode(), repr(self.key), self.key.hex(),
-                  synthetic_secret, conninfo,
+                  synthetic_secret, conninfo, worker, *self.roles.values(),
                   *(str(path) for path in (self.secret_path, self.key_path, profiles_file, readiness_file)))
         observed = (output.getvalue(), err.getvalue(), *(r.getMessage() for r in records))
         self.assertFalse(any(token in text for token in banned for text in observed), 'AC-IMP-007S-05: input leaked')
@@ -369,6 +369,9 @@ class ActivationPostgresTests(unittest.TestCase):
         self.run_cli(epoch='2', error='invalid_config')
         self.assertEqual(self.snapshot(), before)
         self.verb('UPDATE wl_ingestion.workers SET enabled=false')
+        disabled = self.snapshot()
+        self.run_cli(worker=INSTANCE, error='invalid_config')
+        self.assertEqual(self.snapshot(), disabled)
         self.assertIs(self.run_cli()['changed'], True)
         self.assertEqual(self.snapshot(), before)
 

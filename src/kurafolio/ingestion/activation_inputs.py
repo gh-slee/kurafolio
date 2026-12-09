@@ -63,10 +63,7 @@ def read_activation_inputs(args, private_bytes):
     runtime_digest = runtime_profile_digest()
     peer_identity = worker_peer_identity(args.instance_id)
     check_worker(args.worker_id, args.credential_epoch)
-    try:
-        key = private_bytes(args.key_file, 32)
-    except ValueError:
-        raise IngestionError('invalid_config') from None
+    key = private_bytes(args.key_file, 32)
     if len(key) != 32:
         raise IngestionError('invalid_config')
     key_digest = hashlib.sha256(key).hexdigest()

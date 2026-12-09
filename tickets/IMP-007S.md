@@ -384,7 +384,7 @@ The planner wrote options for items 1 to 3 and added item 5 on 2026-11-29 from `
 
 - State: Implemented the CLI, transaction, docs and CI tests. Activation changed no schema, migration or grants. The live synthetic app returned 503 before activation and 201 after activation without restarting.
 - Next step: Finish regressions, prepare the PR body, and rerun the candidate image gate on the final clean commit. Wait for explicit push and PR approval.
-- Verify: Seven focused tests and seven real PostgreSQL acceptance methods passed without skips. The first PostgreSQL attempt stopped before any test because Alembic was missing; the retry used the locked dependencies and disposable resources. Worktree publication passed. The language check flagged two lines in `ANL-012C.md` already present on `origin/main`; no out-of-scope edit.
+- Verify: Seven focused tests and seven real PostgreSQL acceptance methods passed without skips. The first PostgreSQL attempt stopped before any test because Alembic was missing; the retry used the locked dependencies and disposable resources. The foundation skip guard passed (272 tests, 195 expected skips). Worktree publication passed. The language check flagged two lines in `ANL-012C.md` already present on `origin/main`; no out-of-scope edit.
 - Gotchas: Read the revision under the advisory lock, before taking the source operator row locks.
 - Open questions: None recorded at resume.
 
@@ -402,3 +402,4 @@ The planner wrote options for items 1 to 3 and added item 5 on 2026-11-29 from `
 - 2026-12-09 opencode/gpt-6.2-sol: claimed after checking the merged plan and spec. Blocked before implementation on the revision refusal and lock order in Decisions needed item 7. No Build plan, gated text or SQL changed.
 - 2026-12-09 opencode/gpt-6.2-sol: resumed after merging the approved lock-order amendment from origin/main.
 - 2026-12-09 opencode/gpt-6.2-sol: implemented the planned activation flow and verified the live HTTP transition and rollback on isolated PostgreSQL. Added exact acceptance IDs to the test docstrings.
+- 2026-12-09 opencode/gpt-6.2-sol: verified the item 3 boundary for a ready instance with a disabled worker: the same registration may be enabled again, but a different worker ID is refused.
