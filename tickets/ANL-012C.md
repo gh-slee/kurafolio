@@ -420,6 +420,7 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 
 - 2026-12-09 opencode/gpt-6.2-sol: claimed the build and its three frontend resources from `8ab3295`.
 - 2026-12-09 opencode/gpt-6.2-sol: blocked the build on the verified investment-account BTC snapshot mismatch with AC-ANL-012C-02; requested a contract or spec decision before implementation.
+- 2026-12-09 opencode/gpt-6.2-sol: the owner chose an ANL-012A contract follow-up to supply acquisition-only totals, directed that ANL-012C wait for it, and authorized releasing the claim without pushing. Planning remains a separate session.
 - 2026-11-10 planner: created from the UI/UX feature inventory (tickets/UX_FEATURE_INVENTORY.md).
 - 2026-11-10 planner: added the owner-confirmed visual direction for the investment pages.
 - 2026-11-10 planner: owner approved Gate A for the V2 MVP scope of this ticket on 2026-11-10 and released it (status ready).
