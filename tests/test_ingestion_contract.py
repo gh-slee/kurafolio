@@ -55,6 +55,30 @@ class IngestionContractTests(unittest.TestCase):
         self.assert_blocked(dict(fixture('plan-first-use.json'), version=2, closures=[]),
                             name='Plan', code='import_invalid')
 
+    def test_absent_account_and_closure_pin_schema_limits(self):
+        """AC-IMP-007T-03, AC-IMP-007T-06: 64 canonical pins and keep-only display."""
+        plan = fixture('snapshot-seed-t2-plan.json')
+        account = next(m['target'] for m in plan['mappings'] if m['entity_kind'] == 'account')
+        pinned = plan['pinned_sources'][0]
+        at = {'tag': 'instant', 'token': '2026-01-01T00:00:00+00:00',
+              'zone': None, 'fractional_digits': 0}
+        pins = [{'key_digest': f'{i:064x}', 'revision_id': f'00000000-0000-4000-8000-{i:012x}'}
+                for i in range(65)]
+        common = dict(account_id=account['id'], account_version=account['version'],
+                      connection_id=pinned['connection_id'])
+        closure = dict(common, closing_member_id=pinned['member_id'], closing_time=at, heads=pins[:64])
+        self.assertEqual(closure, validate(closure, 'PlanClosure'))
+        self.assertEqual(8641, len(encode(pins[:64])))
+        with self.assertRaises(IngestionError):
+            validate(dict(closure, heads=pins), 'PlanClosure')
+        row = dict(common, type='absent_account', ordinal='0', last_snapshot_at=at,
+                   label='Synthetic Q', position_count=65, choice='keep')
+        for count, heads in ((64, pins[:64]), (65, [])):
+            display = dict(row, head_count=count, heads=heads)
+            self.assertEqual(display, validate(display, 'PreviewRow', namespace='wire'))
+        with self.assertRaises(IngestionError):
+            validate(dict(row, head_count=65, heads=pins), 'PreviewRow', namespace='wire')
+
     def test_decisions_basis_rows_keep_collection_types_and_positive_revision(self):
         decisions = fixture('decisions-first-use.json')
         header = {'kind': 'decisions_header', 'decision_revision': '1', 'digest': digest(decisions),

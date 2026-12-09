@@ -551,11 +551,13 @@ Contract limits every fixture set must fit (item 15), checked against `main` at 
 - State: Blocked on item 17 after merging `origin/main` at `fd4261f`. The inherited live contract overlay and a Python builder/approval checkpoint are present. SQL, migration, restore, and acceptance coverage are not implemented.
 - Next step: Resolve the proposed-entity declarations in the fixtures. Then verify the Python closure behavior, implement `0007_account_closures` and its SQL guards, and add the planned tests. For ZF1, share one 64-asset pool across Z60, Z61 and Z64, with distinct assets within each account. Do not widen the Decisions mapping limit.
 - Verify: `python3 scripts/tickets.py check`; `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest tests.test_postgres_migration -v`; `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v`
+- Verification so far: Board check reports 161 tickets and no errors. The opt-in PostgreSQL module reports 166 tests, one fixture-diagnostics assertion failure and three errors (one sibling test-module import and two synthetic identity environment setup failures). This did not exercise a `0007` migration.
 - Gotchas: ANL-008's reader accepts only the revisions in its `SUPPORTED_REVISIONS` list; a new revision here must be added to it, as ANL-008's reader rule 1 says.
 - Open questions: Decisions needed item 17. Item 16 is resolved on main.
 
 ## Log
 
+- 2026-12-09 opencode/gpt-6.2-sol: Matched the partial live preview schema to the merged head-count and keep-only display rules, and added the 64/65-pin codec boundary test. Item 17 remains open.
 - 2026-12-09 opencode/gpt-6.2-sol: Checkpointed Python review and approval changes, and blocked on the plan's proposed-target fixture instructions. An unchanged synthetic oracle build is `READY` with declarations but refuses the same proposed mappings without declarations. No gated text or Build plan changed.
 - 2026-12-09 opencode/gpt-6.2-sol: Resumed the existing claim at the owner's request and merged the item 16 (a) resolution from PR #171.
 - 2026-12-09 opencode/gpt-6.2-sol: blocked on the closing-time rule for a new holdings key. A synthetic older observation with a changed scope passes the existing codec and produces a new head for the same account, outside the planned per-key closure check. No approved section or Build plan changed.
