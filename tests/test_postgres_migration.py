@@ -1,6 +1,6 @@
 """Fixed ingestion storage structure; this is not full migration acceptance."""
 import base64
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 import importlib.util
 import json
@@ -1478,6 +1478,8 @@ class IngestionRestoreFencePostgresTests(unittest.TestCase):
         from kurafolio.persistence.context import execute
 
         with self._backed_up_target() as (_, target, restore):
+            observed = []
+
             def fault(phase):
                 if phase != 'before_final_verification':
                     return
@@ -1512,7 +1514,6 @@ class IngestionRestoreFencePostgresTests(unittest.TestCase):
                     self.assertEqual(row, (None, None))
                 observed.append(worker[0])
 
-            observed = []
             self.assertEqual(restore(fault=fault), self.QUARANTINED)
             self.assertEqual(len(observed), 1)
         with self.owner(target).engine.begin() as conn:
@@ -1520,6 +1521,74 @@ class IngestionRestoreFencePostgresTests(unittest.TestCase):
                              [self.REVISION])
             self.assertEqual(execute(conn, "SELECT count(*) FROM wl_identity.invites WHERE status='issued'").scalar_one(), 0)
             self.assertEqual(execute(conn, "SELECT count(*) FROM wl_identity.invites WHERE revocation_reason='restore'").scalar_one(), 1)
+
+    def test_ac_imp_114_03_fence_still_refuses_client_sessions_and_access(self):
+        """AC-IMP-114-03: Refuse other clients, unexpected CONNECT, or wrong ownership."""
+        import psycopg
+        from psycopg import sql
+
+        from kurafolio.persistence.context import execute
+        from kurafolio.persistence.errors import PersistenceError
+
+        def refused(restore, **kwargs):
+            with self.assertRaisesRegex(PersistenceError, '^restore_required$'):
+                restore(**kwargs)
+
+        for label, options, phase in (
+            ('operator_session', self.operator, 'before_final_verification'),
+            ('superuser_session', self.admin, 'before_final_verification'),
+            ('session_during_first_transaction', self.operator, 'after_restore_verification'),
+        ):
+            with self.subTest(label), self._backed_up_target() as (source, target, restore):
+                with source.engine.begin() as conn:
+                    source_epoch = execute(conn, 'SELECT restore_epoch FROM wl_pg.instance_state').scalar_one()
+                with ExitStack() as sessions:
+                    connected = []
+
+                    def fault(current_phase):
+                        if current_phase == phase:
+                            connected.append(sessions.enter_context(psycopg.connect(
+                                **dict(options, dbname=target), autocommit=True)))
+
+                    refused(restore, fault=fault)
+                    self.assertEqual(len(connected), 1)
+                with psycopg.connect(**dict(self.operator, dbname=target)) as conn:
+                    marker, ready, epoch, issued = conn.execute("""
+                        SELECT pg_catalog.shobj_description(d.oid, 'pg_database'),
+                               st.ready, st.restore_epoch,
+                               (SELECT count(*) FROM wl_identity.invites WHERE status='issued')
+                        FROM pg_catalog.pg_database d CROSS JOIN wl_pg.instance_state st
+                        WHERE d.datname = pg_catalog.current_database()
+                    """).fetchone()
+                if phase == 'after_restore_verification':
+                    self.assertIsNotNone(marker)
+                    self.assertEqual(epoch, source_epoch)
+                    self.assertEqual(restore(resume=True), self.QUARANTINED)
+                else:
+                    self.assertIsNone(marker)
+                    self.assertIs(ready, False)
+                    self.assertEqual(epoch, source_epoch + 1)
+                    self.assertEqual(issued, 0)
+                    refused(restore)
+                    refused(restore, resume=True)
+
+        for label in ('non_superuser_connect', 'owner_check'):
+            with self.subTest(label), self._backed_up_target() as (_, target, restore):
+                identifier = sql.Identifier(target)
+                with psycopg.connect(**dict(self.admin, dbname='postgres'), autocommit=True) as admin:
+                    if label == 'owner_check':
+                        owner = sql.Identifier('synthetic_restore_other_owner')
+                        admin.execute(sql.SQL('CREATE ROLE {} NOLOGIN').format(owner))
+                        admin.execute(sql.SQL('ALTER DATABASE {} OWNER TO {}').format(identifier, owner))
+                        grantee = self.operator['user']
+                    else:
+                        grantee = self.worker
+                    admin.execute(sql.SQL('GRANT CONNECT ON DATABASE {} TO {}').format(
+                        identifier, sql.Identifier(grantee)))
+                refused(restore)
+                with psycopg.connect(**dict(self.operator, dbname=target)) as conn:
+                    namespace = conn.execute("SELECT pg_catalog.to_regnamespace('wl_ingestion')").fetchone()[0]
+                    self.assertIsNone(namespace)
 
 
 MEMORY_DIAGNOSTICS_PREFIX = 'Synthetic PostgreSQL memory diagnostics: '
