@@ -170,14 +170,72 @@ before any database or Docker connection.
 - The launcher mounts the Docker socket and its own journal volume. The worker
   mounts only its own journal volume; it has no Docker socket and no financial
   volume.
-- Activating an instance (wrapper catalog, budgets, worker row, `ready`) is
-  IMP-007S's operator command. Until it lands, activation is possible only on a
-  test instance seeded through the operator role.
+- Use the operator command to [activate an instance](#activate-an-instance);
+  neither the API nor the worker activates it at startup.
 
 Keep both journal volumes. The worker journal holds one create-only record per
 attempt with set, job, member, fence and the launcher handle once known. The
 launcher journal holds only digests and the exact engine ID. It never holds raw
 bytes, context, results, stderr, a plaintext nonce or a plaintext handle.
+
+## Activate an instance
+
+Run `operator migrate-identity`, `operator migrate-sources`,
+`operator migrate-ingestion`, `operator migrate-invite-status` and
+`operator migrate-preferences` before activation. The `ingestion` profile
+currently serves only `0006_user_preferences`. Close identity setup with an
+administrator, apply the source catalog, configure both the worker and the
+launcher, and obtain a passing receipt from [the readiness probe](#readiness-probe).
+
+```bash
+python -m kurafolio.web_v2 operator activate-ingestion \
+  --secret-file <owner conninfo file> \
+  --runtime-role <runtime login> --identity-role <gateway login> --worker-role <worker login> \
+  --key-file <instance key file> \
+  --wrapper-profiles-file <shared profiles file> \
+  --instance-id <instance UUID> --worker-id <worker UUID> \
+  --credential-epoch <epoch> --native-readiness-file <readiness receipt>
+```
+
+| Input | Where it comes from |
+| --- | --- |
+| `--secret-file`, `--key-file` | The private owner conninfo and the same 32-byte instance key used for migration. |
+| `--runtime-role`, `--identity-role`, `--worker-role` | The configured financial runtime, identity gateway and dedicated worker logins, respectively. |
+| `--wrapper-profiles-file` | The same wrapper-profiles file mounted by both the worker and the launcher. This is separate from the source catalog. |
+| `--instance-id`, `--credential-epoch` | The matching values from worker and launcher configuration. The epoch must have 1–18 digits and cannot start with zero. |
+| `--worker-id` | The non-nil UUID from the worker configuration. |
+| `--native-readiness-file` | A fresh canonical receipt written by `launcher readiness` for the pinned child images on the engine that will run them. |
+
+The command validates the files and the receipt's bindings before connecting.
+It then runs one transaction:
+
+1. Verify the recorded schema revision under the migration advisory lock, then
+   take the operator row locks and verify the inventory, identity setup, key and
+   source installations.
+2. Install the canonical wrapper catalog and its SHA-256 digest, and record
+   the digest of the child runtime profile the launcher probed.
+3. Create any missing budget rows for `read`, `control`, `raw` and `storage`.
+   Existing counters are not reset.
+4. Register the worker or enable its existing row if the role, URI SAN
+   identity and epoch match.
+5. Check the receipt against the database clock. It can be at most 3,600 seconds
+   old and no more than 60 seconds ahead of that clock.
+6. Set `ready` to true as the final write and verify the stored catalog and digests.
+
+Success exits 0 and prints one JSON object on stdout with `ready`,
+`schema_revision`, `wrapper_catalog_digest`, `runtime_profile_digest`,
+`profiles`, `budget_buckets`, `worker_enabled` and `changed`. A refusal exits 2,
+prints only `{"error": "<code>"}` on stderr, and leaves the instance unchanged.
+`schema_unsupported` means the recorded revision is not served;
+`migration_target_invalid` covers mismatched inventory or a quarantined restore;
+`restore_required` means the foundation is not ready or identity setup is not
+complete. Other refusals include `migration_role_required`, `invalid_config`,
+`invalid_input` and `native_readiness_failed`.
+
+Re-running with the same inputs and a fresh matching receipt reports
+`changed: false` if everything is already enabled. A different catalog, worker
+or epoch on a ready instance is refused. The command does not finalize a
+restore (IMP-109), rotate credentials or CAs (IMP-110), or deactivate an instance.
 
 ## Recovery and known limits
 

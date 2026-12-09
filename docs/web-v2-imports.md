@@ -1,9 +1,9 @@
 # V2 CSV ingestion
 
 The explicit `ingestion` profile serves authenticated import control and history
-routes on PostgreSQL `0004`. CSV upload, instance activation and the dedicated
-worker remain separate delivery stages, so this is not a complete import service
-or a new browser import workflow. Use
+routes on PostgreSQL `0006_user_preferences`. Completing an import also needs
+instance activation, the upload handoff and the dedicated worker. This profile
+does not provide a new browser import workflow. Use
 the existing [daily source workflow](source-projections.md#default-daily-workflow)
 for tracking and reports. Existing Web/CLI workspaces remain on SQLite.
 
@@ -611,7 +611,8 @@ exact installed inventory and all three roles without operator privileges.
 
 An unactivated `ingestion` instance can pass `/readyz`: readiness checks the schema,
 grants, identity realm and catalog. Import routes return `instance_not_ready` (503)
-until IMP-007S activates the instance. Completing an import also needs the
+until the operator runs [`activate-ingestion`](web-v2-import-worker.md#activate-an-instance).
+Completing an import also needs the
 dedicated worker and the separately configured upload route below. The JSON
 routes do not start a parser or launch work themselves. The source routes are
 also available on `ingestion`.
@@ -769,13 +770,14 @@ To enable handoff, give `serve` all six flags on `--schema-profile ingestion`:
 Issue the API certificate with exactly one DNS name matching the worker's
 `api_tls.peer_dns` and one URI, `urn:wealth-ledger:instance:<instance_id>:peer:api`.
 Sign it with the CA the worker trusts. Without the six flags, authorized uploads
-return `import_runner_unavailable` before reservation or body read. Instance
-activation (IMP-007S) is still needed before uploads can succeed on a real instance.
+return `import_runner_unavailable` before reservation or body read. The instance
+must also be [activated](web-v2-import-worker.md#activate-an-instance).
 
 ## Remaining acceptance
 
-Instance activation (IMP-007S) and native discovery in the contained parser
-child (IMP-007Z) remain unfinished. End-to-end acceptance must exercise atomic
+Activation does not finalize a restore, rotate credentials or deactivate an
+instance. Native discovery in the contained parser child (IMP-007Z) remains
+unfinished. End-to-end acceptance must exercise atomic
 effects, replay, shared capacity, races, cleanup, effective Linux containment
 and receipt history after authorized activation.
 
