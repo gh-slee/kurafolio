@@ -194,7 +194,8 @@ SAMPLE_SCRIPT = (
     'echo "CUR $(cat /sys/fs/cgroup/memory.current)";'
     "grep -E '^(anon|shmem|file|kernel) ' /sys/fs/cgroup/memory.stat | sed 's/^/STAT /';"
     'du -sk "$PGDATA/pg_wal" "$PGDATA/base" | sed \'s/^/DU /\';'
-    'for f in /proc/[0-9]*/status; do grep -E \'^(Name|RssAnon):\' "$f"; echo ENDPROC; done')
+    "for p in /proc/[0-9]*; do grep -E '^(Name|Pid|RssAnon):' \"$p/status\" 2>/dev/null;"
+    "printf 'CMD '; tr '\\000' ' ' 2>/dev/null < \"$p/cmdline\"; printf '\\nENDPROC\\n'; done")
 
 
 def _parse_container_sample(stdout):
@@ -227,15 +228,74 @@ def _parse_container_sample(stdout):
     return sample
 
 
+def _process_tokens(name, cmd):
+    if re.fullmatch(r'postgres(?: -c .+)?', cmd):
+        return ('postmaster', '-', '-', '-', '-')
+    if cmd.startswith('postgres: '):
+        title = cmd.removeprefix('postgres: ')
+        aux = {
+            'checkpointer': 'checkpointer', 'background writer': 'bgwriter', 'walwriter': 'walwriter',
+            'autovacuum launcher': 'av_launcher', 'autovacuum worker': 'av_worker',
+            'logical replication launcher': 'logical_launcher',
+        }
+        if title.startswith('io worker'):
+            return ('aux', 'io_worker', '-', '-', '-')
+        if title.startswith('autovacuum worker '):
+            return ('aux', 'av_worker', '-', '-', '-')
+        if title in aux:
+            return ('aux', aux[title], '-', '-', '-')
+        parts = title.split(maxsplit=3)
+        if len(parts) == 4:
+            role, db, client, state = parts
+            role = {'postgres': 'postgres', 'wl007f_worker': 'worker', 'wl007f_runtime': 'runtime',
+                    'wl007f_gateway': 'gateway'}.get(role, 'other')
+            db = 'postgres' if db == 'postgres' else 'test' if re.fullmatch(r'wl_worker_[0-9a-f]{12}', db) else 'other'
+            client = ('local' if client == '[local]' else
+                      'tcp' if re.fullmatch(r'(?:[0-9]{1,3}\.){3}[0-9]{1,3}\([0-9]+\)', client) else 'other')
+            if state == 'idle':
+                pass
+            elif state in ('idle in transaction', 'idle in transaction (aborted)'):
+                state = 'idle_in_tx'
+            else:
+                state = 'active' if state.split()[0].isupper() else 'other'
+            return ('backend', role, db, client, state)
+        return ('aux', 'aux_other', '-', '-', '-')
+    return ('psql' if name == 'psql' else 'other', '-', '-', '-', '-')
+
+
+def _parse_top_processes(stdout, limit=3) -> str:
+    """Rank complete process samples without emitting raw process titles."""
+    if not isinstance(stdout, str):
+        return 'unavailable'
+    records = []
+    fields = {}
+    for line in stdout.splitlines():
+        match = re.fullmatch(r'(Pid|RssAnon|Name):\s*(.*)', line)
+        if match:
+            fields[match[1]] = match[2].strip()
+        elif line.startswith('CMD '):
+            fields['cmd'] = line[4:].strip()
+        elif line == 'ENDPROC':
+            pid = re.fullmatch(r'[0-9]{1,15}', fields.get('Pid', ''))
+            rss = re.fullmatch(r'([0-9]{1,15}) kB', fields.get('RssAnon', ''))
+            if pid and rss:
+                records.append((int(pid[0]), int(rss[1]),
+                                _process_tokens(fields.get('Name', ''), fields.get('cmd', ''))))
+            fields.clear()
+    records.sort(key=lambda record: (-record[1], record[0]))
+    return ','.join(f"{pid}:{':'.join(tokens)}:{rss}" for pid, rss, tokens in records[:limit]) or 'unavailable'
+
+
 def _container_sample(command, container):
     """One bounded docker exec; every field is unavailable if it cannot run."""
+    text = None
     try:
         result = command(['docker', 'exec', container, 'sh', '-c', SAMPLE_SCRIPT], timeout=5)
-        if result.returncode:
-            return _parse_container_sample(None)
-        return _parse_container_sample(result.stdout.decode('utf-8', 'replace'))
+        if result.returncode == 0:
+            text = result.stdout.decode('utf-8', 'replace')
     except (OSError, subprocess.SubprocessError):
-        return _parse_container_sample(None)
+        pass
+    return dict(_parse_container_sample(text), top=_parse_top_processes(text))
 
 
 class _AcceptSampler:
@@ -246,6 +306,8 @@ class _AcceptSampler:
         self._container = container
         self._stop = threading.Event()
         self.before = _container_sample(command, container)
+        self.peak_current = self.before['current']
+        self.peak_top = self.before['top'] if type(self.peak_current) is int else 'unavailable'
         self.maximum = {key: 'unavailable' for key in SAMPLE_FIELDS}
         self.comm = 'unavailable'
         self.samples = 0
@@ -258,6 +320,9 @@ class _AcceptSampler:
         while not self._stop.is_set():
             sample = _container_sample(self._command, self._container)
             self.samples += 1
+            current = sample['current']
+            if type(current) is int and (type(self.peak_current) is not int or current > self.peak_current):
+                self.peak_current, self.peak_top = current, sample['top']
             for key in SAMPLE_FIELDS:
                 value = sample[key]
                 if type(value) is int and (type(self.maximum[key]) is not int or value > self.maximum[key]):
@@ -278,7 +343,7 @@ class _AcceptSampler:
                 % (provider, server, self.samples, before['current'], before['anon'], before['shmem'],
                    before['wal_kb'], before['base_kb'], top['current'], top['anon'], top['shmem'],
                    top['file'], top['kernel'], top['wal_kb'], top['base_kb'], top['proc_anon_kb'], self.comm))
-        return text[:1024]
+        return (text + f" before_top={before['top']} peak_current={self.peak_current} peak_top={self.peak_top}")[:1024]
 
 
 class ContainerSampleParseTests(unittest.TestCase):
@@ -301,6 +366,35 @@ class ContainerSampleParseTests(unittest.TestCase):
         for key in ('anon', 'shmem', 'file', 'kernel', 'wal_kb', 'base_kb', 'proc_anon_kb', 'proc_comm'):
             self.assertEqual('unavailable', sample[key], key)
         self.assertEqual(_parse_container_sample(None), _parse_container_sample(b'bytes'))
+
+    def test_top_processes_classify_without_echoing_text(self):
+        """AC-IMP-113-01: classify and rank the largest anonymous RSS samples."""
+        output = (
+            'Name:\tpostgres\nPid:\t1\nRssAnon:\t8192 kB\nCMD postgres\nENDPROC\n'
+            'Name:\tpostgres\nPid:\t101\nRssAnon:\t491484 kB\n'
+            'CMD postgres: postgres wl_worker_0123456789ab [local] SELECT\nENDPROC\n'
+            'Name:\tpostgres\nPid:\t102\nRssAnon:\t300000 kB\n'
+            'CMD postgres: wl007f_worker wl_worker_0123456789ab 172.17.0.1(51234) idle\nENDPROC\n'
+            'Name:\tpostgres\nPid:\t103\nRssAnon:\t2048 kB\nCMD postgres: checkpointer\nENDPROC\n'
+            'Name:\tpsql\nPid:\t104\nRssAnon:\t4096 kB\n'
+            'CMD psql -X -A -t -U postgres -d wl_worker_0123456789ab\nENDPROC\n')
+        self.assertEqual('101:backend:postgres:test:local:active:491484,'
+                         '102:backend:worker:test:tcp:idle:300000,1:postmaster:-:-:-:-:8192',
+                         _parse_top_processes(output))
+
+    def test_top_processes_map_unknown_text_to_fixed_tokens(self):
+        """AC-IMP-113-01: replace unknown role and database names with fixed tokens."""
+        output = (
+            'Name:\tpostgres\nPid:\t7\nRssAnon:\t10 kB\n'
+            'CMD postgres: alice bank_db 10.0.0.1(1) idle in transaction\nENDPROC\n'
+            'Name:\tpostgres\nPid:\tx\nRssAnon:\t50 kB\nCMD postgres\nENDPROC\n')
+        self.assertEqual('7:backend:other:other:tcp:idle_in_tx:10', _parse_top_processes(output))
+
+    def test_top_processes_unavailable(self):
+        """AC-IMP-113-01: no usable process records yields unavailable."""
+        for output in (None, b'bytes', 'Name:\tpostgres\nPid:\t7\nCMD postgres\nENDPROC\n'):
+            with self.subTest(output=output):
+                self.assertEqual('unavailable', _parse_top_processes(output))
 
 
 class _InProcessLauncher(FakeLauncher):
