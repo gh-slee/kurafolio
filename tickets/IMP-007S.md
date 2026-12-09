@@ -2,7 +2,7 @@
 id: IMP-007S
 title: Add an operator command that activates an ingestion instance
 priority: P0
-status: ready
+status: blocked
 type: feature
 parent: IMP-007
 depends_on: [IMP-007E, IMP-007F, IMP-108]
@@ -13,11 +13,11 @@ agent_tier: frontier
 gate: owner
 gate_approval: "owner 2026-11-21, Gate A on the text as written on PR #95's branch (Q31)"
 review: independent
-branch: 
+branch: ticket/imp-007s-add-an-operator-command-that-activates-a
 pr: 
 spec: docs/specs/imp-007-r7/spec.md
 spec_approved: sha256:167663b2dd59da7a397217e95289901da086e266862c36f3b094266c4f213d31
-updated: 2026-12-08
+updated: 2026-12-09
 ---
 
 # IMP-007S: Add an operator command that activates an ingestion instance
@@ -355,13 +355,15 @@ The planner wrote options for items 1 to 3 and added item 5 on 2026-11-29 from `
    - (b) Accept any revision in the chain (`0004`, `0005` or `0006`) and run the matching inventory (`ingestion_migration`, `invite_status_migration` or `preferences_migration` `verify_inventory`). An operator could activate before upgrading, and the rows would survive the later migrations, which do not touch the three `wl_ingestion` tables. But an instance at `0004` or `0005` still cannot serve imports on the `ingestion` profile, so `ready = true` there would not make imports work, and AC-03's "not served" refusal would have only made-up revisions to test. The planner would amend Transaction step 1, the Tests and the Expected values before a build.
    - Not offered: changing `_guard_worker_v1` or any SQL to accept several revisions. Requirements forbid SQL changes here, and the merged migrations already keep the guard on the current revision.
 
+7. **Revision refusal before the identity lock.** Should activation read and reject an unsupported recorded revision before `_source_operator_lock`, then recheck the revision under that lock before verifying inventory? Transaction step 1 currently takes that lock before reading the revision. A valid `0001_foundation` database has `wl_pg.alembic_version`, so it passes the existence check, but `wl_identity.instance_auth_state` does not exist until `0002_identity`. The lock helper would fail there and produce `migration_target_invalid` under the planned SQLAlchemy error mapping, before activation could return `schema_unsupported` for the recorded revision. Please specify the intended check and lock order for that case.
+
 ## Handoff
 
-- State: Filed on 2026-11-20; backlog, waiting for IMP-007E and IMP-007F, the owner's Gate A and a Build plan.
-- Next step: The planner reads the merged IMP-007E and IMP-007F code and writes options for Decisions needed items 1 to 3.
-- Verify: `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest tests.test_postgres_migration -v`
-- Gotchas: r7 sets `ready` only after native-control readiness, so a database-only check is not enough.
-- Open questions: Decisions needed items 1 to 4.
+- State: Claimed from `de44d13` after preflight passed. Stopped before implementation because the specified lock order prevents the specified revision refusal on a foundation-only database.
+- Next step: Resolve Decisions needed item 7 and merge an amended Build plan. Retain the existing claim until the blocker is resolved.
+- Verify: Approved spec hash and merged prerequisites matched; no implementation or acceptance tests were run.
+- Gotchas: `_source_operator_lock` queries the identity state table, which migration `0002_identity` creates. Migration `0001_foundation` already records a revision in `wl_pg.alembic_version`.
+- Open questions: Decisions needed item 7.
 
 ## Log
 
@@ -372,3 +374,4 @@ The planner wrote options for items 1 to 3 and added item 5 on 2026-11-29 from `
 - 2026-11-29 claude-code/opus-5.5: recorded the owner's answers in plan pull request #131. The owner was asked "Do you accept the planner's recommended option (a) for items 1, 2, 3 and 5?", the owner answered "Accept all (a)". Items 1, 2, 3 and 5 are resolved with option (a). `depends_on` gains IMP-108 (filed in the same pull request: the launcher readiness probe and receipt); the owner's acceptance of item 2 (a), which names that new dependency, is the confirmation a `depends_on` change needs. Filed IMP-109 and IMP-110 as the item 3 follow-ups. The Build plan now uses IMP-108's `runtime_profile` interface. Front matter, Context, Build plan, Plan, Decisions needed and Log changed; Goal, Requirements and Acceptance criteria did not, and the spec hash still matches sha256:167663b2dd59da7a397217e95289901da086e266862c36f3b094266c4f213d31.
 - 2026-12-08 opencode/opus-5.5: amended the Build plan in plan pull request #169 (branch `plan/imp-007s-revisions`), from `main` at `f226563`. The builder had stopped before claiming on the old Before you claim step 3, because `0005_invite_status` (#129) and `0006_user_preferences` (#134) merged; IMP-108 (#159) merged too. Added Context findings from the merged code: the `ingestion` profile serves only `0006_user_preferences`, each revision has its own operator inventory, and the `0005` and `0006` migrations already rewrite the `_guard_worker_v1` revision literal, so no SQL change is needed. Replaced the obsolete stop rule with a check that no revision after `0006` has merged; rewrote Transaction step 1 to accept the served revision through an `INVENTORIES` map and that revision's inventory; updated the Command output, Interfaces, Expected values, the AC-03 and AC-04 test rows, Verify, Do not touch and Stop and ask. Added open Decisions needed item 6 (which revisions activation accepts), recommending option (a); the plan is written for (a) and is not claimable until the owner answers. Goal, Requirements and Acceptance criteria unchanged; the spec hash still matches sha256:167663b2dd59da7a397217e95289901da086e266862c36f3b094266c4f213d31.
 - 2026-12-08 opencode/opus-5.5: recorded the owner's answer to Decisions needed item 6 in plan pull request #169. The orchestrator relayed the owner's answer from its conversation: "owner chose option (a) — accept only served revision `0006_user_preferences`". Item 6 is resolved with option (a); the Build plan was already written for (a) and is otherwise unchanged. Gated sections unchanged; the spec hash still matches sha256:167663b2dd59da7a397217e95289901da086e266862c36f3b094266c4f213d31.
+- 2026-12-09 opencode/gpt-6.2-sol: claimed after checking the merged plan and spec. Blocked before implementation on the revision refusal and lock order in Decisions needed item 7. No Build plan, gated text or SQL changed.
