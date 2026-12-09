@@ -2,7 +2,7 @@
 id: ANL-012C
 title: Build the V2 Crypto page
 priority: P0
-status: ready
+status: in_progress
 type: feature
 parent: ANL-012
 depends_on: [ANL-012B]
@@ -13,11 +13,11 @@ agent_tier: standard
 gate: owner
 gate_approval: "owner 2026-11-10, V2 MVP scope as written in this ticket"
 review: independent
-branch:
+branch: ticket/anl-012c-build-the-v2-crypto-page
 pr:
 spec:
 spec_approved: sha256:55d2377916623369929ca3799242d0b00b39db2b573d474a9c02cec11e11984f
-updated: 2026-12-08
+updated: 2026-12-09
 ---
 
 # ANL-012C: Build the V2 Crypto page
@@ -406,14 +406,15 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 
 ## Handoff
 
-- State: Not started. Gate A approved 2026-11-10; ANL-012B is merged; the Build plan is written and Decisions needed items 1 to 5 are resolved (2026-12-08). Buildable once this plan is on `main`.
-- Next step: Run `python3 scripts/tickets.py spec ANL-012C`, claim with `--worktree` (holds `frontend-analysis`, `frontend-i18n`, `frontend-shell`), then build Part A of the Build plan: `btcQuantity` and `crypto-model.ts` with the unit cases.
+- State: Claimed from approved base `8ab3295`. Spec matches `origin/main`; the only newer main commit changes an unrelated ticket. Isolation: `wl-anl-012c-168e`, port base `54300`.
+- Next step: Build Part A: `btcQuantity`, `crypto-model.ts` and the unit cases.
 - Verify: `npm --prefix frontend run format:check`; `npm --prefix frontend run check:source`; `npm --prefix frontend test`; `npm --prefix frontend run build`; `npm --prefix frontend run test:e2e -- v2-crypto.spec.ts v2-shell.spec.ts v2-investments.spec.ts`
 - Gotchas: The browser suite needs local port binding and a headless browser. If your sandbox has neither (see ENG-102), say so here and leave browser criteria unchecked. `crypto.spending` may count a split purchase twice until ANL-114; show it as returned and do not correct it in the page.
 - Open questions: None.
 
 ## Log
 
+- 2026-12-09 opencode/gpt-6.2-sol: claimed the build and its three frontend resources from `8ab3295`.
 - 2026-11-10 planner: created from the UI/UX feature inventory (tickets/UX_FEATURE_INVENTORY.md).
 - 2026-11-10 planner: added the owner-confirmed visual direction for the investment pages.
 - 2026-11-10 planner: owner approved Gate A for the V2 MVP scope of this ticket on 2026-11-10 and released it (status ready).
