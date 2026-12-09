@@ -2,7 +2,7 @@
 id: ANL-012C
 title: Build the V2 Crypto page
 priority: P0
-status: in_progress
+status: blocked
 type: feature
 parent: ANL-012
 depends_on: [ANL-012B]
@@ -395,6 +395,8 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
    - Recommendation: (a). The page adds no arithmetic of its own to the server figure, and the follow-up fixes the figure for every page that shows it. This planning did not check whether a supported source produces such a purchase today.
    - Resolved 2026-12-08: (a). Build as planned. The contract fix is filed as ANL-114 (`backlog`, awaiting the owner's Gate A): count a split purchase's cost once, or mark it `cost_allocation_unresolved` (relayed by the coordinating session).
 
+6. **Investment-account BTC balance snapshots in the Crypto headline (open).** AC-ANL-012C-02 says balance snapshots add nothing to acquisitions. Parts A–C require the page to display the server's `crypto.btc_equivalent_quantity` and `value`, and to treat any nonempty `rows` as content. ANL-012A includes observed BTC balances from investment-role accounts in those figures but not in `crypto.activities` or `crypto.excluded.balance_observation`. A synthetic `CryptoAnalysis` validated with the existing ANL-012A test helper returns `0.100` BTC and CAD `8400.0000` for purchases of `0.010` and `0.020` BTC plus a `0.070` BTC investment-account snapshot. Without the snapshot it returns `0.030` BTC and CAD `2520.0000`. The activity list contains the same two dated purchases in both cases, so the planned chart would end at `0.030` BTC. The snapshot alone returns `tracked`, with an empty activity list. Should ANL-012A supply acquisition-only figures for this page, or should the owner clarify which snapshots AC-ANL-012C-02 covers and how the page labels the broader figures and handles an investment-account snapshot with no purchases?
+
 ### Choices for the owner (planner judgement; no answer needed unless you disagree)
 
 1. Eight decimals: AC-01 expects `0.03000000`, but `lib/format.ts` `quantity()` trims zeros and V1 pages use it. The page adds `btcQuantity` in `analysis-format.ts` and leaves `quantity()` unchanged.
@@ -406,15 +408,18 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 
 ## Handoff
 
-- State: Claimed from approved base `8ab3295`. Spec matches `origin/main`; the only newer main commit changes an unrelated ticket. Isolation: `wl-anl-012c-168e`, port base `54300`.
-- Next step: Build Part A: `btcQuantity`, `crypto-model.ts` and the unit cases.
+- State: Blocked before completing Part A. The ANL-012A contract counts investment-account BTC balance snapshots in the figures this page must label as acquisitions. No implementation changes are committed. The approved base is `8ab3295`; the newer `origin/main` commit changes an unrelated ticket.
+- Next step: Resolve Decisions needed item 6 with the owner and ANL-012A before building. Then recheck the approved revision and restart at Part A. The claim remains held (`wl-anl-012c-168e`, port base `54300`).
+- Evidence: The existing `tests.test_web_v2_analysis.document` helper produced three schema-validated synthetic documents: purchases only, investment-account BTC snapshot only, and both. No server, portfolio or migration was run. The mixed case does not reconcile the planned headline with the cumulative acquisitions chart. The existing broker BTC test explicitly expects an observed investment-account holding in the Crypto valuation.
+- Local checks: The two existing ANL-012A contract tests for crypto-account snapshots and observed broker BTC passed. The worktree publication check passed. The language check flagged the two unchanged Chinese regex literals in the merged Build plan; the builder did not edit the plan. Frontend verification and capture were not run because the build stopped at the contract mismatch.
 - Verify: `npm --prefix frontend run format:check`; `npm --prefix frontend run check:source`; `npm --prefix frontend test`; `npm --prefix frontend run build`; `npm --prefix frontend run test:e2e -- v2-crypto.spec.ts v2-shell.spec.ts v2-investments.spec.ts`
 - Gotchas: The browser suite needs local port binding and a headless browser. If your sandbox has neither (see ENG-102), say so here and leave browser criteria unchecked. `crypto.spending` may count a split purchase twice until ANL-114; show it as returned and do not correct it in the page.
-- Open questions: None.
+- Open questions: Decisions needed item 6. No product acceptance criteria have been verified.
 
 ## Log
 
 - 2026-12-09 opencode/gpt-6.2-sol: claimed the build and its three frontend resources from `8ab3295`.
+- 2026-12-09 opencode/gpt-6.2-sol: blocked the build on the verified investment-account BTC snapshot mismatch with AC-ANL-012C-02; requested a contract or spec decision before implementation.
 - 2026-11-10 planner: created from the UI/UX feature inventory (tickets/UX_FEATURE_INVENTORY.md).
 - 2026-11-10 planner: added the owner-confirmed visual direction for the investment pages.
 - 2026-11-10 planner: owner approved Gate A for the V2 MVP scope of this ticket on 2026-11-10 and released it (status ready).
