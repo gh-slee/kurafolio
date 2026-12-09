@@ -1,5 +1,6 @@
 """Fixed ingestion storage structure; this is not full migration acceptance."""
 import base64
+from contextlib import contextmanager
 import hashlib
 import importlib.util
 import json
@@ -13,6 +14,7 @@ import uuid
 from pathlib import Path
 import re
 import unittest
+from unittest.mock import patch
 
 from kurafolio.persistence import ingestion_schema as schema
 
@@ -1425,6 +1427,99 @@ class IngestionProviderPostgresTests(unittest.TestCase):
                     self.assertEqual(expected, restore_ingestion(failed, backup, receipt, roles, resume=True))
                     with self.assertRaisesRegex(PersistenceError, 'restore_required'):
                         restore_ingestion(failed, backup, receipt, roles, resume=True)
+
+
+@unittest.skipUnless(os.environ.get('KURAFOLIO_INGESTION_TEST') == '1',
+                     'Opt-in isolated ingestion PostgreSQL restore fence acceptance')
+class IngestionRestoreFencePostgresTests(unittest.TestCase):
+    REVISION = '0005_invite_status'
+    QUARANTINED = {'schema_revision': REVISION, 'ready': False, 'quarantined': True}
+
+    @classmethod
+    def setUpClass(cls):
+        from test_invite_status_postgres import InviteStatusPostgresTests
+
+        fixture = InviteStatusPostgresTests
+        fixture.setUpClass.__func__(cls)
+        for name in ('database', 'config', 'owner', 'target', 'seed_for_backup', 'pg_tools'):
+            setattr(cls, name, getattr(fixture, name))
+        cls.addClassCleanup(cls._reset_autovacuum)
+
+    @classmethod
+    def _reset_autovacuum(cls):
+        import psycopg
+
+        with psycopg.connect(**dict(cls.admin, dbname='postgres'), autocommit=True) as conn:
+            conn.execute('ALTER SYSTEM RESET ALL')
+            conn.execute('SELECT pg_catalog.pg_reload_conf()')
+
+    @contextmanager
+    def _backed_up_target(self):
+        from kurafolio.persistence.ingestion_restore import backup_ingestion, restore_ingestion
+
+        name, source, _ = self.target(upto='0005')
+        self.seed_for_backup(source)
+        backup = self.path / ('backup-' + uuid.uuid4().hex)
+        backup.mkdir(mode=0o700)
+        roles = dict(runtime_role=self.runtime, gateway_role=self.gateway, worker_role=self.worker)
+        with patch.dict(os.environ, {'PATH': str(self.pg_tools()) + os.pathsep + os.environ['PATH']}):
+            receipt = backup_ingestion(self.config(name), backup.resolve(), roles)['manifest_sha256']
+            target = self.database(restore=True)
+
+            def restore(**kwargs):
+                return restore_ingestion(self.config(target), backup.resolve(), receipt, roles, **kwargs)
+
+            yield source, target, restore
+
+    def test_ac_imp_114_02_autovacuum_worker_does_not_refuse_final_verification(self):
+        """AC-IMP-114-02: A visible autovacuum worker does not prevent quarantine."""
+        import psycopg
+
+        from kurafolio.persistence.context import execute
+
+        with self._backed_up_target() as (_, target, restore):
+            def fault(phase):
+                if phase != 'before_final_verification':
+                    return
+                with psycopg.connect(**dict(self.admin, dbname='postgres'), autocommit=True) as admin:
+                    for setting in (
+                        "autovacuum_naptime = '1s'",
+                        'autovacuum_analyze_threshold = 0',
+                        'autovacuum_analyze_scale_factor = 0',
+                        'autovacuum_vacuum_threshold = 0',
+                        'autovacuum_vacuum_scale_factor = 0',
+                        "autovacuum_vacuum_cost_delay = '100ms'",
+                        'autovacuum_vacuum_cost_limit = 1',
+                    ):
+                        admin.execute('ALTER SYSTEM SET ' + setting)
+                    self.assertTrue(admin.execute('SELECT pg_catalog.pg_reload_conf()').fetchone()[0])
+                    deadline = time.monotonic() + 60
+                    while time.monotonic() < deadline:
+                        worker = admin.execute("""
+                            SELECT pid FROM pg_catalog.pg_stat_activity
+                            WHERE datname = %s AND backend_type = 'autovacuum worker'
+                        """, (target,)).fetchone()
+                        if worker is not None:
+                            break
+                        time.sleep(min(0.2, max(0, deadline - time.monotonic())))
+                    else:
+                        self.fail('No autovacuum worker appeared in the target within 60 seconds')
+                    with psycopg.connect(**dict(self.operator, dbname='postgres')) as operator:
+                        row = operator.execute("""
+                            SELECT usesysid, backend_type FROM pg_catalog.pg_stat_activity
+                            WHERE datname = %s AND pid = %s
+                        """, (target, worker[0])).fetchone()
+                    self.assertEqual(row, (None, None))
+                observed.append(worker[0])
+
+            observed = []
+            self.assertEqual(restore(fault=fault), self.QUARANTINED)
+            self.assertEqual(len(observed), 1)
+        with self.owner(target).engine.begin() as conn:
+            self.assertEqual(execute(conn, 'SELECT version_num FROM wl_pg.alembic_version').scalars().all(),
+                             [self.REVISION])
+            self.assertEqual(execute(conn, "SELECT count(*) FROM wl_identity.invites WHERE status='issued'").scalar_one(), 0)
+            self.assertEqual(execute(conn, "SELECT count(*) FROM wl_identity.invites WHERE revocation_reason='restore'").scalar_one(), 1)
 
 
 MEMORY_DIAGNOSTICS_PREFIX = 'Synthetic PostgreSQL memory diagnostics: '

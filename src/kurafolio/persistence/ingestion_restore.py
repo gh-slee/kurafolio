@@ -756,6 +756,8 @@ def restore_ingestion(config, path, receipt, roles, *, resume=False, fault=None)
                     _restore_marker(conn, clear=True)
                     if fault is not None:
                         fault("before_restore_commit")
+                if fault is not None:
+                    fault("before_final_verification")
                 with conn.begin():
                     _verify_quarantine(conn, incarnation, epoch)
                     verify_inventory(conn, **roles, quarantined=True)
