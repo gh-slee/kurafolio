@@ -580,15 +580,16 @@ The largest declaration count is 67, under the 128 of `Decisions.new_entities` a
 
 ## Handoff
 
-- State: Resumed after merging `origin/main` at `6aee78f`, including the item 17 (a) resolution. The inherited live contract overlay and Python builder/approval checkpoint are present. SQL, migration, restore, and acceptance coverage are not implemented.
-- Next step: Declare each distinct proposed entity once in the fixtures and map accepted entities to existing targets. Verify the Python closure behavior, implement `0007_account_closures` and its SQL guards, and add the planned tests. For ZF1, share one 64-asset pool across Z60, Z61 and Z64, with distinct assets within each account. Do not widen the Decisions mapping limit.
+- State: Resumed on `origin/main` at `6aee78f`. The first-file fixtures F1, Q2, ZF1 and Z65 now pass the unchanged Minimal codec and build `READY` with one declaration per proposed entity. No contract limit changed. SQL, migration, restore and PostgreSQL acceptance are not implemented.
+- Next step: Verify the Python closure behavior with accepted holdings basis rows, then implement `0007_account_closures` and its SQL guards and wire the fixtures through the real gateway and worker. Later files must select existing candidates by canonical UUID.
 - Verify: `python3 scripts/tickets.py check`; `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest tests.test_postgres_migration -v`; `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v`
-- Verification so far: Board check reports 161 tickets and no errors. The opt-in PostgreSQL module reports 166 tests, one fixture-diagnostics assertion failure and three errors (one sibling test-module import and two synthetic identity environment setup failures). This did not exercise a `0007` migration.
+- Verification so far: Board check reports 162 tickets and no errors. Ingestion discovery passed 244 tests (12 skipped) before the fixture checkpoint. The focused run passed the four first-file cases; it also exposed a pre-existing sibling import requiring `tests` on `PYTHONPATH` when using module names rather than discovery. The prior opt-in PostgreSQL run reported 166 tests, one fixture-diagnostics assertion failure and three errors; it did not exercise a `0007` migration.
 - Gotchas: ANL-008's reader accepts only the revisions in its `SUPPORTED_REVISIONS` list; a new revision here must be added to it, as ANL-008's reader rule 1 says.
 - Open questions: None recorded. Items 16 and 17 are resolved on main.
 
 ## Log
 
+- 2026-12-09 opencode/gpt-6.2-sol: Verified F1, Q2, ZF1 and Z65 with complete proposed-entity declarations and decisions paginated at the existing 50-row basis bound.
 - 2026-12-09 opencode/gpt-6.2-sol: Took over the stale claim at the owner's request and merged the item 17 (a) resolution from PR #177.
 - 2026-12-09 opencode/gpt-6.2-sol: Matched the partial live preview schema to the merged head-count and keep-only display rules, and added the 64/65-pin codec boundary test. Item 17 remains open.
 - 2026-12-09 opencode/gpt-6.2-sol: Checkpointed Python review and approval changes, and blocked on the plan's proposed-target fixture instructions. An unchanged synthetic oracle build is `READY` with declarations but refuses the same proposed mappings without declarations. No gated text or Build plan changed.

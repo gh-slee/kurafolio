@@ -150,12 +150,24 @@ def store_decisions(pages, decisions):
     pages = [p for p in pages if p['resource'] != 'decisions']
     rows = []
     if decisions is not None:
+        collections = ('authorities', 'mappings', 'new_entities', 'parents')
+        if decisions['version'] == 2:
+            collections += ('closures',)
         rows.append({'kind': 'decisions_header', 'decision_revision': template['set_revision'],
             'digest': digest(decisions), **{k: decisions[k] for k in ('version', 'operation_id', 'expected_set_revision')},
-            'counts': {k: len(decisions[k]) for k in ('authorities', 'mappings', 'new_entities', 'parents')}})
+            'counts': {k: len(decisions[k]) for k in collections}})
         rows += [{'kind': 'decision_item', 'collection': k, 'ordinal': i, 'value': v}
-                 for k in ('authorities', 'mappings', 'new_entities', 'parents') for i, v in enumerate(decisions[k])]
-    pages.append({**template, 'rows': rows, 'next_cursor': None})
+                 for k in collections for i, v in enumerate(decisions[k])]
+    review = next(r for p in pages if p['resource'] == 'context' for r in p['rows'])
+    chunks = [rows[i:i + 50] for i in range(0, len(rows), 50)] or [[]]
+    for i, chunk in enumerate(chunks):
+        cursor = None
+        if i < len(chunks) - 1:
+            cursor = {k: template[k] for k in (
+                'job_id', 'fence', 'set_revision', 'accepted_generation', 'mapping_generation',
+                'control_generation')}
+            cursor.update(resource='decisions', after_key=str(i), expires_at=review['set_expires_at'])
+        pages.append({**template, 'rows': chunk, 'next_cursor': cursor})
     return pages
 
 
