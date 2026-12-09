@@ -54,6 +54,7 @@ def private_file(path, raw):
 
 class ActivationInputTests(unittest.TestCase):
     def test_ac_imp_007s_01_runtime_profile_independent_preimage(self):
+        """AC-IMP-007S-01: launcher profile digest has a literal oracle."""
         environment = ['PATH=/usr/local/bin:/usr/bin:/bin', 'LANG=C.UTF-8', 'LC_ALL=C.UTF-8',
                        'TZ=UTC', 'HOME=/nonexistent', 'PYTHONDONTWRITEBYTECODE=1',
                        'PYTHONHASHSEED=0', 'PYTHONUNBUFFERED=1']
@@ -76,6 +77,7 @@ class ActivationInputTests(unittest.TestCase):
         self.assertEqual(inputs.runtime_profile_digest(), RUNTIME_DIGEST)
 
     def test_ac_imp_007s_01_canonical_catalog_and_peer(self):
+        """AC-IMP-007S-01: catalog bytes, ordering and worker URI SAN."""
         first, second = profile(), profile(installation_id='2'*64)
         raw, digest = inputs.wrapper_catalog([first])
         self.assertEqual(first['profile_digest'], PROFILE_DIGEST)
@@ -85,6 +87,7 @@ class ActivationInputTests(unittest.TestCase):
         self.assertEqual(inputs.worker_peer_identity(INSTANCE), PEER)
 
     def test_ac_imp_007s_02_invalid_profiles(self):
+        """AC-IMP-007S-02: refuse invalid profiles before connecting."""
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / 'profiles.json'
             cases = ([profile(), profile()], [profile(), profile(image_digest='a'*64)],
@@ -95,6 +98,7 @@ class ActivationInputTests(unittest.TestCase):
                     inputs.read_activation_inputs(SimpleNamespace(wrapper_profiles_file=path), private_bytes)
 
     def test_ac_imp_007s_02_worker_and_receipt_refusals(self):
+        """AC-IMP-007S-02: reject invalid worker identity or mismatched evidence."""
         for worker, epoch in ((WORKER, '0'), (WORKER, '01'), (WORKER, '1'*19), (NIL, '1')):
             with self.subTest(worker=worker, epoch=epoch), self.assertRaisesRegex(ValueError, '^invalid_input$'):
                 inputs.check_worker(worker, epoch)
@@ -110,6 +114,7 @@ class ActivationInputTests(unittest.TestCase):
     @unittest.skipUnless(all(importlib.util.find_spec(name) for name in ('sqlalchemy', 'psycopg')),
                          'Optional PostgreSQL libraries are required to build an engine without connecting')
     def test_ac_imp_007s_03_served_revision_and_wrong_profile(self):
+        """AC-IMP-007S-03: only one inventory is served by the ingestion profile."""
         from kurafolio.persistence.config import PostgresConfig
         from kurafolio.persistence.context import Database
         from kurafolio.persistence.ingestion_activation import INVENTORIES, activate_ingestion
@@ -128,6 +133,7 @@ class ActivationInputTests(unittest.TestCase):
                                readiness=None)
 
     def test_ac_imp_007s_05_cli_flags_and_refusal(self):
+        """AC-IMP-007S-05: required inputs and bounded refusal output."""
         def argv(omit=None):
             return ['operator', 'activate-ingestion',
                     *(part for flag in FLAGS if flag != omit for part in ('--'+flag, 'synthetic'))]
@@ -143,6 +149,7 @@ class ActivationInputTests(unittest.TestCase):
         self.assertEqual(json.loads(err.getvalue()), {'error': 'native_readiness_failed'})
 
     def test_ac_imp_007s_07_operator_documentation(self):
+        """AC-IMP-007S-07: documented flags and transaction order."""
         docs = (Path(__file__).resolve().parents[1] / 'docs/web-v2-import-worker.md').read_text()
         section = docs.split('## Activate an instance', 1)[1].split('\n## ', 1)[0]
         self.assertIn('operator activate-ingestion', section)

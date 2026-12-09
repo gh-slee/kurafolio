@@ -39,6 +39,8 @@ class ActivationPostgresTests(unittest.TestCase):
         from psycopg.conninfo import conninfo_to_dict
         from kurafolio.persistence.config import PostgresConfig
 
+        if importlib.util.find_spec('alembic') is None:
+            raise RuntimeError('Install the locked PostgreSQL test dependencies before provisioning')
         isolation = os.environ.get('KURAFOLIO_TEST_ISOLATION', 'wl-imp-007s')
         (ROOT/'work').mkdir(exist_ok=True)
         directory = tempfile.TemporaryDirectory(prefix=isolation+'-', dir=ROOT/'work')
@@ -252,6 +254,7 @@ class ActivationPostgresTests(unittest.TestCase):
         return lambda: client.post('/api/v2/import-sets', headers=headers, json=body)
 
     def test_ac_imp_007s_01_04_05_06_activate_live_import_route(self):
+        """AC-IMP-007S-01, AC-IMP-007S-04, AC-IMP-007S-05, AC-IMP-007S-06."""
         from kurafolio.persistence.ingestion_migration import _structure_digest
         from kurafolio.persistence.preferences_migration import verify_inventory
 
@@ -290,6 +293,7 @@ class ActivationPostgresTests(unittest.TestCase):
         self.assertIn("'0006_user_preferences'", guard[0])
 
     def test_ac_imp_007s_02_06_ready_last_and_fault_rollback(self):
+        """AC-IMP-007S-02, AC-IMP-007S-06: observe the last write before rollback."""
         from sqlalchemy import event
         from kurafolio.persistence.ingestion_activation import activate_ingestion
 
@@ -332,6 +336,7 @@ class ActivationPostgresTests(unittest.TestCase):
                 self.assertEqual(self.snapshot(), EMPTY)
 
     def test_ac_imp_007s_02_05_06_fresh_instance_refusals(self):
+        """AC-IMP-007S-02, AC-IMP-007S-05, AC-IMP-007S-06: fresh instance stays inactive."""
         self.provision()
         controls = receipt(datetime.now(timezone.utc))['controls'] | {'network': 'failed'}
         for config in (dict(instance_id=WORKER), dict(credential_epoch='2'), dict(runtime_profile_digest='0'*64),
@@ -355,6 +360,7 @@ class ActivationPostgresTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
 
     def test_ac_imp_007s_02_05_ready_instance_refusals_and_worker_reenable(self):
+        """AC-IMP-007S-02, AC-IMP-007S-05: refusal preserves an already active instance."""
         self.provision()
         self.run_cli()
         before = self.snapshot()
@@ -367,6 +373,7 @@ class ActivationPostgresTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
 
     def test_ac_imp_007s_03_06_unserved_revisions_and_unknown(self):
+        """AC-IMP-007S-03, AC-IMP-007S-06: reject unserved revisions before row locks."""
         for level in range(7):
             with self.subTest(level=level):
                 self.provision(level)
@@ -387,6 +394,7 @@ class ActivationPostgresTests(unittest.TestCase):
                     self.assertEqual(self.snapshot(), EMPTY)
 
     def test_ac_imp_007s_03_06_mislabeled_and_inventory_mismatch(self):
+        """AC-IMP-007S-03, AC-IMP-007S-06: reject corrupt schema and grant inventory."""
         from psycopg import sql
 
         for level in (1, 4):
@@ -414,6 +422,7 @@ class ActivationPostgresTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), EMPTY)
 
     def test_ac_imp_007s_03_06_foundation_not_ready(self):
+        """AC-IMP-007S-03, AC-IMP-007S-06: refuse an unready foundation."""
         self.provision()
         self.verb('UPDATE wl_pg.instance_state SET ready=false WHERE id=1')
         self.run_cli(error='restore_required')
