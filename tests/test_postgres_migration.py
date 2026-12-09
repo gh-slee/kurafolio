@@ -1581,6 +1581,9 @@ class IngestionRestoreFencePostgresTests(unittest.TestCase):
                         admin.execute(sql.SQL('CREATE ROLE {} NOLOGIN').format(owner))
                         admin.execute(sql.SQL('ALTER DATABASE {} OWNER TO {}').format(identifier, owner))
                         grantee = self.operator['user']
+                        # Satisfy the operator precheck without passing the owner fence.
+                        admin.execute(sql.SQL('GRANT CREATE ON DATABASE {} TO {}').format(
+                            identifier, sql.Identifier(grantee)))
                     else:
                         grantee = self.worker
                     admin.execute(sql.SQL('GRANT CONNECT ON DATABASE {} TO {}').format(
