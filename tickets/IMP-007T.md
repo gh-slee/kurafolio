@@ -2,7 +2,7 @@
 id: IMP-007T
 title: Ask "keep, or mark closed?" for an account missing from a newer holdings file and store the answer
 priority: P0
-status: in_progress
+status: blocked
 type: feature
 parent: IMP-007
 depends_on: [IMP-007P, APP-011E]
@@ -578,17 +578,21 @@ The largest declaration count is 67, under the 128 of `Decisions.new_entities` a
     - Found in the same sweep and fixed in the plan without an owner question: the Q2 and K rows did not name a portfolio or the account their lacking files cover. In the Fixture S portfolio, K3 would also list P and Q, against the row's "one `absent_account` row". They now run in portfolios Q2 and Q3, and their lacking files cover the new accounts Y2 and Y3. Expected values do not change.
     - **Resolved 2026-12-09: (a).** Relayed by the coordinating session, the owner was asked "IMP-007T item 17: how should fixtures handle new_entities declarations when creating new accounts/instruments in an empty portfolio?" (translated), with options (a) declare every proposed entity (recommended), (b) seed existing targets and (c) relax the check. The owner answered "(a) declare every new item (Recommended)" (translated; the owner's words were not in English). No gated text changes; `spec` still MATCHES sha256:10648e1dcd22e04a9f2e245850dda5b8e6652cc6856fc265adeebecdf1f87aeb.
 
+18. **How does revision `0007` receive the names of its RLS roles?** The Build plan requires `table_ddl()` to emit `runtime_scope` and `operator_scope` with the same role-specific `TO` clauses as `0004`, but specifies no arguments for `table_ddl()` or `ddl()`. The revision receives only the `closures_operator` gate and executes `closure_schema.ddl()`. The operator's `runtime_role` argument is available to `migrate_account_closures`, not to that renderer. `0006`, the proposed model for this revision, has no RLS policy to render. `0004` passes the explicit `(runtime_role, owner_role)` pair through `ingestion_operator_roles` in Alembic attributes and calls `policies_ddl(runtime_role, owner_role)`.
+    - Should `0007` pass the checked role pair through Alembic attributes and require it in the policy renderer, as `0004` does, or must the zero-argument DDL recover the policy roles from a specified predecessor catalog object? Recommend passing the checked pair explicitly so the named policy recipients do not depend on a catalog inference. No RLS migration code was written.
+
 ## Handoff
 
-- State: Resumed on `origin/main` at `6aee78f`. The first-file fixtures F1, Q2, ZF1 and Z65 now pass the unchanged Minimal codec and build `READY` with one declaration per proposed entity. No contract limit changed. SQL, migration, restore and PostgreSQL acceptance are not implemented.
-- Next step: Verify the Python closure behavior with accepted holdings basis rows, then implement `0007_account_closures` and its SQL guards and wire the fixtures through the real gateway and worker. Later files must select existing candidates by canonical UUID.
+- State: Blocked on item 18 before adding the `0007` SQL. F1, Q2, ZF1 and Z65 pass the unchanged Minimal codec and build `READY` with one declaration per proposed entity. Pure review tests cover absence, keep and close plans, mixed connections and versions, incomplete mappings, and the reopening time boundary.
+- Next step: Resolve the `0007` RLS role handoff. Then implement the revision and its SQL guards and wire the fixtures through the real gateway and worker. Later files must select existing candidates by canonical UUID. Restore, inventory and PostgreSQL closure acceptance are outstanding.
 - Verify: `python3 scripts/tickets.py check`; `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest tests.test_postgres_migration -v`; `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v`
-- Verification so far: Board check reports 162 tickets and no errors. Ingestion discovery passed 244 tests (12 skipped) before the fixture checkpoint. The focused run passed the four first-file cases; it also exposed a pre-existing sibling import requiring `tests` on `PYTHONPATH` when using module names rather than discovery. The prior opt-in PostgreSQL run reported 166 tests, one fixture-diagnostics assertion failure and three errors; it did not exercise a `0007` migration.
+- Verification so far: Board check reports 162 tickets and no errors. Focused fixture and closure review tests: 5 passed. Ingestion discovery: 248 ran, 12 skipped, no failures. Use `PYTHONPATH=src:tests` for module-name invocations that import sibling test modules. Neither run exercised a `0007` migration.
 - Gotchas: ANL-008's reader accepts only the revisions in its `SUPPORTED_REVISIONS` list; a new revision here must be added to it, as ANL-008's reader rule 1 says.
-- Open questions: None recorded. Items 16 and 17 are resolved on main.
+- Open questions: Decisions needed item 18. Items 16 and 17 are resolved on main.
 
 ## Log
 
+- 2026-12-09 opencode/gpt-6.2-sol: Verified the pure closure review path and stopped at the revision's missing RLS role handoff. The approved spec and Build plan are unchanged.
 - 2026-12-09 opencode/gpt-6.2-sol: Verified F1, Q2, ZF1 and Z65 with complete proposed-entity declarations and decisions paginated at the existing 50-row basis bound.
 - 2026-12-09 opencode/gpt-6.2-sol: Took over the stale claim at the owner's request and merged the item 17 (a) resolution from PR #177.
 - 2026-12-09 opencode/gpt-6.2-sol: Matched the partial live preview schema to the merged head-count and keep-only display rules, and added the 64/65-pin codec boundary test. Item 17 remains open.

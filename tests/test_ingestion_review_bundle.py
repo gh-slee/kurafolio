@@ -194,6 +194,137 @@ def proposed_ready(pages):
     return store_decisions(pages, decisions)
 
 
+class ClosureReviewTests(unittest.TestCase):
+    def setUp(self):
+        self.pages, self.review, self.plan, _ = oracle_basis('snapshot-historical-t1')
+        self.decisions = ORACLE['snapshot-historical-t1-decisions.json']
+        self.connection = self.plan['pinned_sources'][0]['connection_id']
+        self.member = self.plan['inputs'][0]['member_id']
+        self.account = 'b5000000-0000-4000-8000-000000000001'
+        self.at = self.review['expires_at']
+        self.as_of = self.page('revisions')['rows'][-1]['revision']['typed']['as_of']
+
+    def page(self, resource):
+        return next(p for p in self.pages if p['resource'] == resource)
+
+    def add_head(self, *, key='f' * 64, account=None, connection=None, revision_id=None,
+                 version='a' * 64, label='Synthetic Q', accepted_at=None, closure=None):
+        revision = next(r['revision'] for r in self.page('revisions')['rows']
+                        if r['revision']['collection'] == 'snapshots')
+        if revision_id is not None:
+            self.page('revisions')['rows'].append({'kind': 'revision', 'revision': {
+                **revision, 'id': revision_id, 'source_key_digest': digest(revision_id)}})
+        revision_id = revision_id or revision['id']
+        head = {'kind': 'holdings_head', 'key_digest': key, 'revision_id': revision_id,
+                'account_id': account or self.account, 'account_version': version, 'label': label,
+                'connection_id': connection or self.connection, 'as_of': self.as_of,
+                'accepted_at': accepted_at or self.at, 'position_count': 2, 'closure': closure}
+        self.page('heads')['rows'].extend([
+            {'kind': 'head', 'head': {'kind': 'snapshot', 'key_digest': key, 'prior_revision_id': None,
+                                     'next_revision_id': revision_id, 'complete_base_id': None, 'active': True}},
+            head,
+        ])
+        return head
+
+    def build(self, decisions=None):
+        from kurafolio.ingestion.review_bundle import build_review_bundle
+        pages = self.pages if decisions is None else store_decisions(self.pages, decisions)
+        return build_review_bundle(pages, preview_id=self.review['id'], allocate_id=sequential_allocator())
+
+    def rows(self, bundle, kind):
+        return [r for r in bundle['review']['content']['rows'] if r['type'] == kind]
+
+    def test_absent_default_keep_and_plan_closure(self):
+        """AC-IMP-007T-01, AC-IMP-007T-03, AC-IMP-007T-04: one absent account."""
+        account = next(m['target']['id'] for m in self.decisions['mappings'] if m['entity_kind'] == 'account')
+        self.add_head(account=account, key='e' * 64, label='Synthetic P')
+        q = self.add_head()
+        default = self.build()
+        row, = self.rows(default, 'absent_account')
+        expected = {'type': 'absent_account', 'ordinal': row['ordinal'],
+                    'account_id': self.account, 'account_version': 'a' * 64, 'label': 'Synthetic Q',
+                    'connection_id': self.connection, 'last_snapshot_at': self.as_of,
+                    'position_count': 2, 'head_count': 1, 'choice': 'keep',
+                    'heads': [{'key_digest': 'f' * 64, 'revision_id': q['revision_id']}]}
+        self.assertEqual(row, expected)
+        self.assertEqual(default['plan']['version'], 1)
+        for entries in ([], [{'account_id': self.account, 'choice': 'keep'}]):
+            decisions = dict(self.decisions, version=2, closures=entries)
+            kept = self.build(decisions)
+            self.assertEqual(self.rows(kept, 'absent_account'), [expected])
+            self.assertEqual(kept['plan'], dict(default['plan'], decision_digest=digest(decisions)))
+        closed = self.build(dict(self.decisions, version=2, closures=[
+            {'account_id': self.account, 'choice': 'close'}]))
+        self.assertEqual(self.rows(closed, 'absent_account'), [dict(expected, choice='close')])
+        self.assertEqual(closed['plan']['version'], 2)
+        self.assertEqual(closed['plan']['closures'], [{
+            **{k: expected[k] for k in ('account_id', 'account_version', 'connection_id', 'heads')},
+            'closing_member_id': self.member,
+            'closing_time': self.page('inputs')['rows'][0]['minimal']['provenance']['evidence_at'],
+        }])
+
+    def test_mixed_connection_and_incomplete_mappings(self):
+        """AC-IMP-007T-02, AC-IMP-007T-06: connection and mapping guards."""
+        self.add_head()
+        self.add_head(key='e' * 64, connection='b5000000-0000-4000-8000-000000000002')
+        self.assertEqual(self.rows(self.build(), 'absent_account'), [])
+        v1 = dict(self.decisions, mappings=self.decisions['mappings'][1:])
+        v2 = dict(v1, version=2, closures=[{'account_id': self.account, 'choice': 'close'}])
+        incomplete = self.build(v2)
+        self.assertEqual(incomplete['review']['state'], 'NEEDS_MAPPING')
+        self.assertEqual(incomplete['review']['content'], self.build(v1)['review']['content'])
+        refused = self.build(dict(v2, mappings=self.decisions['mappings']))
+        self.assertEqual(refused['review']['state'], 'CONFLICT')
+        self.assertEqual([r['closure'] for r in self.rows(refused, 'closure_refused')], v2['closures'])
+
+    def test_selected_head_version_and_ties(self):
+        """AC-IMP-007T-01: compare acceptance time, revision UUID, then head key."""
+        later = {**self.at, 'token': '2090-01-01T00:00:00+00:00'}
+        larger_revision = 'f9000000-0000-4000-8000-000000000001'
+        for name, options, winner in (
+            ('time', {'accepted_at': later}, 'second'),
+            ('revision', {'revision_id': larger_revision}, 'second'),
+            ('key', {}, 'first'),
+        ):
+            with self.subTest(tiebreaker=name):
+                self.setUp()
+                first = self.add_head()
+                second = self.add_head(key='e' * 64, label='Synthetic Q renamed', version='b' * 64, **options)
+                second['as_of'] = later
+                chosen = first if winner == 'first' else second
+                row, = self.rows(self.build(), 'absent_account')
+                self.assertEqual(row['account_version'], chosen['account_version'])
+                self.assertEqual(row['label'], chosen['label'])
+                self.assertEqual(row['last_snapshot_at'], chosen['as_of'])
+                self.assertEqual(row['position_count'], 4)
+                self.assertEqual([h['key_digest'] for h in row['heads']], ['e' * 64, 'f' * 64])
+
+    def test_new_scope_reopening_requires_later_evidence(self):
+        """AC-IMP-007T-06: new head key cannot bypass the account closing time."""
+        closing = {'tag': 'instant', 'token': '2026-03-01T08:00:01+00:00',
+                   'zone': None, 'fractional_digits': 0}
+        for second, closed, state in ((1, True, 'CONFLICT'), (0, True, 'CONFLICT'),
+                                       (2, True, 'READY'), (0, False, 'READY')):
+            with self.subTest(second=second, closed=closed):
+                self.setUp()
+                self.page('heads')['rows'].clear()
+                account = next(m['target']['id'] for m in self.decisions['mappings'] if m['entity_kind'] == 'account')
+                self.add_head(account=account, closure={
+                    'closure_id': self.account, 'closing_time': closing} if closed else None)
+                minimal = deepcopy(self.page('inputs')['rows'][0]['minimal'])
+                minimal['provenance']['evidence_at'] = {**closing, 'token': f'2026-03-01T08:00:0{second}+00:00'}
+                replace_minimal(self.pages, minimal)
+                built = self.build()
+                self.assertEqual(built['review']['state'], state)
+                if state == 'CONFLICT':
+                    facts = [r for r in self.rows(built, 'fact') if r['collection'] == 'snapshots']
+                    self.assertEqual([r['required_decision'] for r in facts], ['unsupported'])
+                    self.assertEqual(self.rows(built, 'head'), [])
+                else:
+                    row, = self.rows(built, 'head')
+                    self.assertIsNone(row['head']['prior_revision_id'])
+
+
 class OracleBasisTests(unittest.TestCase):
     def test_every_oracle_basis_is_expressible(self):
         """AC-IMP-007P-01: every planned vector has independent valid basis pages."""
