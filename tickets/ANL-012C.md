@@ -121,7 +121,7 @@ A V2 user who imported Bitcoin purchase records wants to see how much they acqui
 ## Build plan
 
 - Based on: `main` at `f226563`, amended at `fd4261f` for the purchased quantity. ANL-012A and ANL-012B are merged; ANL-115, APP-011H, MKT-009B, MKT-009D and RPT-013B are not.
-- Quantity amendment (2026-12-08, direction 1): the quantity key figure, the cumulative chart and the fixtures below are written for ANL-115's `btc_equivalent_purchased_quantity` and the recommended option (a) of Decisions needed items 6 to 8. The ticket cannot be claimed until ANL-115 is merged and those answers are on `main`.
+- Quantity amendment (2026-12-08, direction 1): the quantity key figure, the cumulative chart and the fixtures below are written for ANL-115's `btc_equivalent_purchased_quantity` and option (a) of Decisions needed items 6 to 8, which the owner chose on 2026-12-08. The ticket cannot be claimed until ANL-115 is merged.
 - Status: on 2026-12-08 the owner chose the recommended option (a) of each of Decisions needed items 1 to 5, so this plan implements those options as decided rules. `frontend-shell` is in `resources`, with the owner's confirmation in the Log. The ticket can be claimed once this plan is on `main` and no live claim holds `frontend-analysis`, `frontend-i18n` or `frontend-shell`. ANL-114 (the split-purchase cost) is not a dependency; the page shows the server's `spending` as returned.
 - Shape: one new page at `/app/crypto`, built only from the merged `/api/v2/analysis/crypto` and `/api/v2/me/preferences` routes and the ANL-012B toolbar. A pure model module holds every derivation so Vitest can test it without a DOM. No backend, contract or generated-type change.
 - Build order: Part A (pure model and unit tests), Part B (data, toolbar and page states), Part C (headline and key figures), Part D (breakdown, cumulative chart and monthly table), Part E (browser spec, shell spec, capture and docs). One pull request.
@@ -384,7 +384,7 @@ export function excludedCounts(doc): { code: ExcludedCode; count: number }[];
 ## Plan
 
 - [x] Owner answers Decisions needed items 1 to 5, and the answers merge to `main` (2026-12-08, option (a) of each).
-- [ ] Owner answers Decisions needed items 6 to 8, and the answers merge to `main`.
+- [x] Owner answers Decisions needed items 6 to 8, and the answers merge to `main` (2026-12-08, option (a) of each).
 - [ ] ANL-115 (the purchased quantity in the contract) is merged.
 - [ ] Part A: `btcQuantity` and `crypto-model.ts` with unit tests.
 - [ ] Part B: `useAnalysisDocument`, page states and the shell route.
@@ -394,7 +394,7 @@ export function excludedCounts(doc): { code: ExcludedCode; count: number }[];
 
 ## Decisions needed
 
-The owner recorded Gate A on this ticket on 2026-11-10. These items come from planning against the merged contract. Items 1 to 5 were resolved on 2026-12-08 with the recommended option, and the Build plan implements each as a decided rule. Items 6 to 8 come from the owner's direction 1 for the quantity figure (2026-12-08) and are open; the Build plan is written for option (a) of each.
+The owner recorded Gate A on this ticket on 2026-11-10. These items come from planning against the merged contract. Items 1 to 5 were resolved on 2026-12-08 with the recommended option, and the Build plan implements each as a decided rule. Items 6 to 8 come from the owner's direction 1 for the quantity figure and were resolved on 2026-12-08 with option (a); the Build plan implements each as a decided rule.
 
 1. **The `frontend-shell` resource.** Mounting the page edits `frontend/src/v2/shell.tsx`. APP-011H holds `frontend-shell` and edits the same file. This ticket lists only `frontend-analysis` and `frontend-i18n`.
    - (a) Add `frontend-shell` to `resources`, so `claim` serializes this ticket with APP-011H, as ANL-012B Decisions needed item 3 did.
@@ -426,14 +426,17 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
    - (b) Show only the purchased total, with no net quantity. The value then cannot be traced to a quantity when a sale was counted. The PRODUCT_CONTEXT row and the Requirements line "KPIs: tracked BTC-equivalent quantity" would then need the owner's rewording (a gated change and a new Gate A).
    - (c) Show both quantities as two equal key figures at all times.
    - Recommendation: (a). It follows direction 1, keeps the recorded sales rule visible only when it matters, and needs no gated change: the Requirements ask for a "tracked BTC-equivalent quantity" and both lines are tracked quantities from the contract.
+   - Resolved 2026-12-08: (a). The purchased figure, with an "After counted sales" line and notice when a sale was counted.
 7. **What the cumulative chart plots.** The chart planned in #168 nets sales, so with a counted sale its last point would differ from the purchased figure.
    - (a) Plot BUY quantities only, so the last point equals the purchased figure when every purchase is dated. Sales stay visible in the monthly table's Sold column, and a note under the chart says sales are not subtracted.
    - (b) Keep the net running total; its last point then matches the "After counted sales" line instead.
    - Recommendation: (a). The section is titled "Cumulative acquisitions", and (a) makes the chart and the key figure agree.
+   - Resolved 2026-12-08: (a). The chart plots purchases only.
 8. **`depends_on` gains ANL-115.** The page reads `btc_equivalent_purchased_quantity`, which only ANL-115 adds. Changing `depends_on` of an approved ticket needs the owner's confirmation in the Log.
    - (a) Confirm `depends_on: [ANL-012B, ANL-115]`, as this branch sets it. `next` then lists ANL-012C only after ANL-115 is done.
    - (b) Build ANL-012C now on `btc_equivalent_quantity` and switch to the purchased total in a follow-up ticket after ANL-115.
    - Recommendation: (a). ANL-115 is small, and (b) would ship a figure the owner has already decided against.
+   - Resolved 2026-12-08: (a). The owner confirmed `depends_on: [ANL-012B, ANL-115]` (Log, 2026-12-08).
 
 ### Choices for the owner (planner judgement; no answer needed unless you disagree)
 
@@ -446,11 +449,11 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 
 ## Handoff
 
-- State: Not started. Gate A approved 2026-11-10; ANL-012B is merged; the Build plan is written and Decisions needed items 1 to 5 are resolved (2026-12-08). The quantity figure now waits for ANL-115 and the owner's answers to Decisions needed items 6 to 8.
-- Next step: Once ANL-115 is merged and items 6 to 8 are answered on `main`, run `python3 scripts/tickets.py spec ANL-012C`, claim with `--worktree` (holds `frontend-analysis`, `frontend-i18n`, `frontend-shell`), then build Part A of the Build plan: `btcQuantity` and `crypto-model.ts` with the unit cases.
+- State: Not started. Gate A approved 2026-11-10; ANL-012B is merged; the Build plan is written and Decisions needed items 1 to 5 are resolved (2026-12-08). Decisions needed items 6 to 8 are resolved (2026-12-08). The build waits for ANL-115 to merge.
+- Next step: Once ANL-115 is merged, run `python3 scripts/tickets.py spec ANL-012C`, claim with `--worktree` (holds `frontend-analysis`, `frontend-i18n`, `frontend-shell`), then build Part A of the Build plan: `btcQuantity` and `crypto-model.ts` with the unit cases.
 - Verify: `npm --prefix frontend run format:check`; `npm --prefix frontend run check:source`; `npm --prefix frontend test`; `npm --prefix frontend run build`; `npm --prefix frontend run test:e2e -- v2-crypto.spec.ts v2-shell.spec.ts v2-investments.spec.ts`
 - Gotchas: The browser suite needs local port binding and a headless browser. If your sandbox has neither (see ENG-102), say so here and leave browser criteria unchecked. `crypto.spending` may count a split purchase twice until ANL-114; show it as returned and do not correct it in the page.
-- Open questions: Decisions needed items 6 to 8; ANL-115's Gate A.
+- Open questions: None.
 
 ## Log
 
@@ -463,3 +466,4 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 - 2026-12-08 opencode/opus-5.5: wrote the Build plan from `main` at `f226563` in the plan pull request from branch `plan/anl-012c`. It adds Context findings, replaces the Plan steps and opens Decisions needed items 1 to 5 (the `frontend-shell` resource, AC-04 before APP-011H, the account label as the source, monthly figures derived in the page, and a possible double count of a split purchase in `spending`). Gated sections and front matter are unchanged; the spec hash still matches. A build waits for the owner's answers.
 - 2026-12-08 opencode/opus-5.5: recorded the owner's answers to Decisions needed items 1 to 5 of plan pull request #168 (https://github.com/gh-slee/kurafolio/pull/168), given on 2026-12-08 in the coordinating conversation and relayed by it: the owner chose the recommended option (a) of every item. Option (a) of each is now a decided rule. The owner confirmed the `resources` change, so `resources` now includes `frontend-shell`. Item 5 filed the contract follow-up ANL-114 as `backlog` without Gate A. Gated sections are unchanged; the spec hash still matches. Recorded in the planning branch `plan/anl-012c-decisions`.
 - 2026-12-08 opencode/opus-5.5: amended the Build plan for the owner's direction 1 for the quantity figure ("plan ANL-012C (direction 1: ANL-012A adds a purchases-only total quantity)", relayed by the coordinating session). Filed the contract field as ANL-115 (`backlog`, awaiting Gate A), set `depends_on` to `[ANL-012B, ANL-115]` pending the owner's confirmation (Decisions needed item 8), and opened Decisions needed items 6 to 8. Gated sections are unchanged; the spec hash still matches. Plan pull request from branch `plan/anl-012c-acquired-total`.
+- 2026-12-08 opencode/opus-5.5: recorded the owner's answers to Decisions needed items 6 to 8 of plan pull request #173 (https://github.com/gh-slee/kurafolio/pull/173), "yes go rec" on 2026-12-08 in the coordinating conversation, relayed by it: option (a) of each is now a decided rule. The owner confirmed the `depends_on` change to `[ANL-012B, ANL-115]` and kept the Handoff edit. Gated sections are unchanged; the spec hash still matches. Recorded in the planning branch `plan/anl-012c-acquired-total`.
