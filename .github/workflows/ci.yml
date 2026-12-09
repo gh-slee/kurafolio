@@ -231,7 +231,7 @@ jobs:
       # Skips: the migration, worker and route ingestion tests (job
       # postgres-ingestion) and the runtime-image test (next step).
       - name: Verify real SQL precision, privileges, races, jobs and double empty restore
-        run: PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 188 -- discover -s tests -p 'test_postgres_*.py'
+        run: PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 195 -- discover -s tests -p 'test_postgres_*.py'
       - name: Build the explicit source-only PG runtime profile
         run: |
           python scripts/docker_context.py --output work/pg-runtime-context
@@ -296,6 +296,8 @@ jobs:
         run: PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_postgres_worker.py'
       - name: Verify authenticated ingestion HTTP routes and signed pagination
         run: PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_postgres_import_routes.py'
+      - name: Verify operator activation and rollback against real PostgreSQL
+        run: PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_postgres_ingestion_activation.py'
       - name: Verify tenant-scoped analysis HTTP on synthetic PostgreSQL
         run: PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_web_v2_analysis_postgres.py'
       # The original optional effects fixture still needs source-lifecycle seeding.

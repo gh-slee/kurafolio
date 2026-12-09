@@ -383,8 +383,8 @@ The planner wrote options for items 1 to 3 and added item 5 on 2026-11-29 from `
 ## Handoff
 
 - State: Implemented the input checks, transaction, operator CLI, and operator documentation. No schema, migration, or grant changes.
-- Next step: Add and run the isolated PostgreSQL acceptance tests and wire them into CI.
-- Verify: Approved spec matches. Initial unit run passed six tests; the seventh was the documentation check, since added and rerun at this checkpoint.
+- Next step: Run the seven PostgreSQL acceptance methods in the isolated claim environment, then run regressions and publication checks.
+- Verify: Approved spec matches. All seven focused input, CLI and documentation tests passed. Added real PostgreSQL tests and CI wiring; not yet run.
 - Gotchas: Read the revision under the advisory lock, before taking the source operator row locks.
 - Open questions: None recorded at resume.
 
