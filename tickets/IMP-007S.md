@@ -382,11 +382,11 @@ The planner wrote options for items 1 to 3 and added item 5 on 2026-11-29 from `
 
 ## Handoff
 
-- State: Implemented the CLI, transaction, docs and CI tests. Activation changed no schema, migration or grants. The live synthetic app returned 503 before activation and 201 after activation without restarting.
-- Next step: Finish regressions, prepare the PR body, and rerun the candidate image gate on the final clean commit. Wait for explicit push and PR approval.
-- Verify: Seven focused tests and seven real PostgreSQL acceptance methods passed without skips. The first PostgreSQL attempt stopped before any test because Alembic was missing; the retry used the locked dependencies and disposable resources. The foundation skip guard passed (272 tests, 195 expected skips). Worktree publication passed. The language check flagged two lines in `ANL-012C.md` already present on `origin/main`; no out-of-scope edit.
-- Gotchas: Read the revision under the advisory lock, before taking the source operator row locks.
-- Open questions: None recorded at resume.
+- State: Implementation and local activation acceptance are complete. The live synthetic app returned 503 before activation and 201 afterward without restarting. No schema objects or grants changed.
+- Next step: Run the candidate image gate from this clean commit and attach its evidence to the local PR body. Wait for explicit push and PR approval, then route fresh QA and Architecture review. Record the real PR URL and review outcome before owner review.
+- Verify: Seven focused tests, seven isolated PostgreSQL activation tests and 256 unchanged ingestion regression tests passed with no skips. Foundation discovery ran 272 tests with 195 expected skips and no failures. Full discovery ran 1,825 tests with 384 skips, one failure and one error: the provider-reference test fails on the unchanged `ANL-113.md` baseline, and the `stale_plan` error in the source-import no-reparse test did not reproduce standalone on either base or branch. The language check flagged two unchanged lines in `ANL-012C.md`. The worktree publication check passed.
+- Gotchas: Read the revision under the advisory lock before taking the source operator row locks. A disabled worker on a ready instance can be re-enabled with its exact registration; it cannot be swapped for another worker.
+- Open questions: No implementation decisions remain open. Baseline check failures are outside this ticket's edit scope.
 
 ## Log
 
@@ -403,3 +403,4 @@ The planner wrote options for items 1 to 3 and added item 5 on 2026-11-29 from `
 - 2026-12-09 opencode/gpt-6.2-sol: resumed after merging the approved lock-order amendment from origin/main.
 - 2026-12-09 opencode/gpt-6.2-sol: implemented the planned activation flow and verified the live HTTP transition and rollback on isolated PostgreSQL. Added exact acceptance IDs to the test docstrings.
 - 2026-12-09 opencode/gpt-6.2-sol: verified the item 3 boundary for a ready instance with a disabled worker: the same registration may be enabled again, but a different worker ID is refused.
+- 2026-12-09 opencode/gpt-6.2-sol: completed locked PostgreSQL regression verification (256 passed, no skips) and recorded the full-suite baseline failure and standalone-passing flake. No Build plan or gated text changed. Push, PR creation, and independent review are pending.
