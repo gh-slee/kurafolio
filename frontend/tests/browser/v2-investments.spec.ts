@@ -638,6 +638,76 @@ test("AC-ANL-012B-05 retains prior values during refresh and retries a stale res
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
+test("AC-ANL-113-01 AC-ANL-113-02 AC-ANL-113-03 keeps the last values when a currency switch fails", async ({
+  page,
+}) => {
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const { requests } = await mockPage(page, {
+    beforeAnalysis: async (route, n) => {
+      if (n === 2) {
+        // First USD request: hold it, then answer 503.
+        await held;
+        await v2Error(route, 503, "instance_not_ready");
+        return true;
+      }
+      return false;
+    },
+  });
+  await page.goto(investments);
+  const main = page.getByRole("main");
+  const holdings = page.getByRole("table", { name: "Holdings", exact: true });
+  const checked = page.getByText(/^Prices and rates checked/);
+  await expect(headline(page)).toHaveText("CA$6,325.00");
+  await expect(checked).toContainText("Dec 1, 2026");
+  await page
+    .getByRole("combobox", { name: "Reporting currency" })
+    .selectOption("USD");
+  try {
+    await expect(
+      page.getByRole("status").filter({ hasText: "Updating…" }),
+    ).toBeVisible();
+    await expect(headline(page)).toHaveText("CA$6,325.00");
+  } finally {
+    release();
+  }
+  await expect(page.getByRole("alert")).toContainText("Couldn’t refresh");
+  await expect(headline(page)).toHaveText("CA$6,325.00");
+  await expect(
+    holdings.getByRole("columnheader", { name: "Value (CAD)", exact: true }),
+  ).toBeVisible();
+  await expect(
+    holdings.getByRole("columnheader", { name: "Value (USD)", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    holdings
+      .getByRole("row")
+      .filter({ hasText: "XEQT" })
+      .getByRole("cell", { name: "3,200.00", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("table", { name: "Value by account (CAD)", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("table", { name: "Value by account (USD)", exact: true }),
+  ).toHaveCount(0);
+  await expect(main).not.toContainText("US$");
+  await expect(checked).toContainText("Dec 1, 2026");
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Stock/Bond", exact: true }),
+  ).toBeVisible();
+  await expect(holdings).toBeVisible();
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(headline(page)).toHaveText("US$5,060.00");
+  await expect(
+    holdings.getByRole("columnheader", { name: "Value (USD)", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(requests).toEqual(["CAD", "USD", "USD"]);
+});
+
 test("AC-ANL-012B-06 offers Sources without showing zero for an empty document", async ({
   page,
 }) => {
