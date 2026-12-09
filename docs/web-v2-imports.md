@@ -586,8 +586,11 @@ separately retained receipt. Use an independently empty UTF-8 PostgreSQL 18
 database owned by the operator. Revoke `CONNECT` and `TEMPORARY` from
 `PUBLIC` and remove application `CREATE` privileges before running the command.
 Only the operator and trusted cluster administrators may have access, and no
-other session may be connected. The role names referenced by restored RLS
-policies must match the source.
+other session may be connected. Server processes without a session user, such
+as autovacuum workers, do not count. Every other client session counts,
+including another session from the operator, as do replication connections and
+background workers. The role names referenced by restored RLS policies must
+match the source.
 
 The command verifies the archive before loading it, checks accepted records
 and installed definitions, and rotates the realm. Old sessions and leases lose
@@ -596,8 +599,18 @@ raw reservations pending launcher cleanup. Both readiness flags stay off and
 the connection fence remains in place. If finalization fails or is interrupted,
 retain the target under isolation. Use `--resume-loaded` with the original
 receipt to retry verification and finalization after a completed archive load.
-If the target cannot be verified, start with a different empty database. The
-verified snapshot excludes subsequent accepted writes. This workflow is for
+If the target cannot be verified, start with a different empty database.
+
+The restore commits the loaded, rotated and quarantined data in one transaction
+and checks it again in a second transaction. If that last check returns
+`restore_required`, the target holds the restored data with both readiness
+flags off and the restore marker cleared. Neither `restore-ingestion` nor
+`--resume-loaded` will accept it again. Keep it isolated, find and end the
+session that connected, and restore the same backup with the same receipt into a
+new empty database. Drop the refused target after any inspection. Do not serve
+or activate it.
+
+The verified snapshot excludes subsequent accepted writes. This workflow is for
 synthetic database acceptance. Application artifacts and production restore
 remain separate.
 
