@@ -2,7 +2,7 @@
 id: IMP-007T
 title: Ask "keep, or mark closed?" for an account missing from a newer holdings file and store the answer
 priority: P0
-status: in_progress
+status: blocked
 type: feature
 parent: IMP-007
 depends_on: [IMP-007P, APP-011E]
@@ -522,18 +522,21 @@ Contract limits every fixture set must fit (item 15), checked against `main` at 
     - Recommendation: (a). It is the smallest fixture that keeps the row as planned (one file, three accounts, every expected value), and it also shows that one instrument held in several accounts makes separate heads. No gated text changes under (a) or (b); `spec` still MATCHES sha256:10648e1dcd22e04a9f2e245850dda5b8e6652cc6856fc265adeebecdf1f87aeb. The Build plan (the two item 11 Z rows, the contract-limit table and one "Stop and ask if" bullet) is written for (a).
     - **Resolved 2026-12-08: (a).** Relayed by the coordinating session, the owner was shown options (a) to (c) as written above, with (a) recommended, and answered "(a) one file, assets distinct within each account (Recommended)" (translated; the owner's words were not in English). No gated text changes; `spec` still MATCHES sha256:10648e1dcd22e04a9f2e245850dda5b8e6652cc6856fc265adeebecdf1f87aeb.
 
-15. **The combined Z60/Z61/Z64 fixture exceeds the Decisions mapping limit if its assets are distinct across the file.** The AC-03 row puts 185 single-instrument snapshots across three accounts in one accepted file. A synthetic `Minimal` with 185 distinct assets and three accounts passes `codec.validate`. Complete mappings require 188 entries (`MappingIndex.require_complete`); truncating to 128 raises `import_mapping_required`. Both Decisions versions admit at most 128 `mappings` and reject all 188 with `import_invalid`. `decide_set_v1` stores one complete replacement document, so splitting the decisions across requests cannot admit that file. Does “distinct” mean distinct within each account, so the three accounts may reuse the same pool of 64 assets in one file, or should the fixture be accepted as several files with distinct assets? Both can keep the planned head counts and byte-length assertions without changing the Decisions contract.
+16. **Can an older staged observation add a new holdings scope to a fully closed account?** Rule 9 says only evidence newer than the closing time can reopen an account, but its check looks up the closure on the exact head key that the snapshot would advance. A different scope creates a different key with no matching closure. If accepted, rules 5 and 10 leave the old head closed but treat the account as open because it now has an unpinned head.
+    - Reproduced against the inherited builder using synthetic `snapshot-seed-t2` and `snapshot-historical-t1` basis fixtures. The prior head has scope `all`. Changing the incoming scope to `category SECURITY` still passes `codec.validate(..., "Minimal")`. Its evidence time, `2026-02-02T13:00:00+00:00`, is older than a synthetic closing time of `2026-02-03T13:00:00+00:00`. The builder returns `READY` with one new head for the same canonical account, and that head's `prior_revision_id` is null. This probes the new-key path, not implemented closure behavior.
+    - Should that observation remain `READY` because a closure applies only to named head keys, or should it be `unsupported` because it would make the account current before the closing-time threshold? If it must be refused, which closing time governs a new key when the account's current heads are pinned by different closures, and should SQL preparation enforce the same rule independently?
 
 ## Handoff
 
-- State: Resumed after merging `origin/main` at `f226563`. The partial live contract overlay is present; the closure migration and behavior are not yet implemented.
-- Next step: Build the `0007_account_closures` migration and closure behavior. For ZF1, share one 64-asset pool across Z60, Z61 and Z64, with distinct assets within each account. Do not widen the Decisions mapping limit.
+- State: Blocked on Decisions needed item 16 after merging `origin/main` at `f226563`. The inherited partial live contract overlay is present; the closure migration and behavior are not yet implemented.
+- Next step: Resolve whether the closing-time check governs new holdings keys, then build `0007_account_closures` and the closure behavior. For ZF1, share one 64-asset pool across Z60, Z61 and Z64, with distinct assets within each account. Do not widen the Decisions mapping limit.
 - Verify: `python3 scripts/tickets.py check`; `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest tests.test_postgres_migration -v`; `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v`
 - Gotchas: ANL-008's reader accepts only the revisions in its `SUPPORTED_REVISIONS` list; a new revision here must be added to it, as ANL-008's reader rule 1 says.
-- Open questions: None. Items 13 through 15 are resolved on main.
+- Open questions: Decisions needed item 16. Items 13 through 15 are resolved on main.
 
 ## Log
 
+- 2026-12-09 opencode/gpt-6.2-sol: blocked on the closing-time rule for a new holdings key. A synthetic older observation with a changed scope passes the existing codec and produces a new head for the same account, outside the planned per-key closure check. No approved section or Build plan changed.
 - 2026-12-09 opencode/gpt-6.2-sol: took over the stale claim from opencode/gpt-6.2-sol at the owner's request and resumed after merging the item 15 (a) resolution from PR #163.
 
 - 2026-12-08 opencode/gpt-6.2-sol: Blocked on the combined Z60/Z61/Z64 fixture's mapping budget. Reproduced an admitted 185-snapshot Minimal needing 188 mappings and confirmed that both Decisions versions reject the complete mapping set. No approved section or Build plan changed.
