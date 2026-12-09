@@ -86,6 +86,13 @@ class ActivationInputTests(unittest.TestCase):
         self.assertEqual(json.loads(inputs.wrapper_catalog([first, second])[0]), [second, first])
         self.assertEqual(inputs.worker_peer_identity(INSTANCE), PEER)
 
+    def test_ac_imp_007s_02_rejects_oversized_canonical_catalog(self):
+        """AC-IMP-007S-02: enforce the byte limit after canonical encoding."""
+        profiles = [profile()]
+        with patch.object(inputs.codec, 'encode', return_value=b'x' * 4194305):
+            with self.assertRaisesRegex(ValueError, '^invalid_config$'):
+                inputs.wrapper_catalog(profiles)
+
     def test_ac_imp_007s_02_invalid_profiles(self):
         """AC-IMP-007S-02: refuse invalid profiles before connecting."""
         with tempfile.TemporaryDirectory() as temporary:

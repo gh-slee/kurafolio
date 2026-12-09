@@ -2,7 +2,7 @@
 id: IMP-007S
 title: Add an operator command that activates an ingestion instance
 priority: P0
-status: in_progress
+status: done
 type: feature
 parent: IMP-007
 depends_on: [IMP-007E, IMP-007F, IMP-108]
@@ -14,7 +14,7 @@ gate: owner
 gate_approval: "owner 2026-11-21, Gate A on the text as written on PR #95's branch (Q31)"
 review: independent
 branch: ticket/imp-007s-add-an-operator-command-that-activates-a
-pr: 
+pr: https://github.com/gh-slee/kurafolio/pull/176
 spec: docs/specs/imp-007-r7/spec.md
 spec_approved: sha256:167663b2dd59da7a397217e95289901da086e266862c36f3b094266c4f213d31
 updated: 2026-12-09
@@ -334,11 +334,11 @@ Revert the commit. The change adds no table, column, function, grant or migratio
 - [x] Owner answered Decisions needed item 6 with option (a) (2026-12-08).
 - [x] Build plan amended for the lock-order problem (Decisions needed item 7), written for the recommended option (a) (2026-12-08).
 - [x] Owner answered Decisions needed item 7 with option (a) (2026-12-08).
-- [ ] `activation_inputs.py`: catalog, peer identity, worker checks, `check_receipt` (using IMP-108's `runtime_profile`); unit tests.
-- [ ] `ingestion_activation.py`: the six-step transaction with `fault` hooks.
-- [ ] `operator.py` and `__main__.py`: subcommand, arguments, refusal code.
-- [ ] `tests/test_postgres_ingestion_activation.py`: AC-01 to AC-05; CI wiring (AC-06).
-- [ ] Docs (AC-07).
+- [x] `activation_inputs.py`: catalog, peer identity, worker checks, `check_receipt` (using IMP-108's `runtime_profile`); unit tests.
+- [x] `ingestion_activation.py`: the six-step transaction with `fault` hooks.
+- [x] `operator.py` and `__main__.py`: subcommand, arguments, refusal code.
+- [x] `tests/test_postgres_ingestion_activation.py`: AC-01 to AC-05; CI wiring (AC-06).
+- [x] Docs (AC-07).
 
 ## Decisions needed
 
@@ -382,11 +382,11 @@ The planner wrote options for items 1 to 3 and added item 5 on 2026-11-29 from `
 
 ## Handoff
 
-- State: Implementation and local activation acceptance are complete. The live synthetic app returned 503 before activation and 201 afterward without restarting. No schema objects or grants changed.
-- Next step: Run the candidate image gate from this clean commit and attach its evidence to the local PR body. Wait for explicit push and PR approval, then route fresh QA and Architecture review. Record the real PR URL and review outcome before owner review.
-- Verify: Seven focused tests, seven isolated PostgreSQL activation tests and 256 unchanged ingestion regression tests passed with no skips. Foundation discovery ran 272 tests with 195 expected skips and no failures. Full discovery ran 1,825 tests with 384 skips, one failure and one error: the provider-reference test fails on the unchanged `ANL-113.md` baseline, and the `stale_plan` error in the source-import no-reparse test did not reproduce standalone on either base or branch. The language check flagged two unchanged lines in `ANL-012C.md`. The worktree publication check passed.
+- State: Draft PR #176 is open. Independent QA and Architecture both passed with no blocking findings. The approved round 1 repairs are complete locally.
+- Next step: Run publication and candidate image checks on the repair commit and post the approved review disposition on PR #176. Wait for separate approval before pushing the repair. Do not edit the PR description without approval.
+- Verify: Round 1: eight focused tests and seven isolated PostgreSQL activation tests passed without skips; the catalog-size regression also passed under `python -O`. Initial build: 256 unchanged ingestion regression tests passed without skips; foundation discovery ran 272 tests with 195 expected skips and no failures. Full discovery ran 1,825 tests with 384 skips, one failure and one error: the provider-reference check fails on unchanged `ANL-113.md`, and the source-import `stale_plan` error did not reproduce standalone on base or branch. The language check flagged two unchanged lines in `ANL-012C.md`.
 - Gotchas: Read the revision under the advisory lock before taking the source operator row locks. A disabled worker on a ready instance can be re-enabled with its exact registration; it cannot be swapped for another worker.
-- Open questions: No implementation decisions remain open. Baseline check failures are outside this ticket's edit scope.
+- Open questions: No blocking findings or implementation decisions remain. F4 and A3–A5 are not addressed in this PR.
 
 ## Log
 
@@ -404,3 +404,4 @@ The planner wrote options for items 1 to 3 and added item 5 on 2026-11-29 from `
 - 2026-12-09 opencode/gpt-6.2-sol: implemented the planned activation flow and verified the live HTTP transition and rollback on isolated PostgreSQL. Added exact acceptance IDs to the test docstrings.
 - 2026-12-09 opencode/gpt-6.2-sol: verified the item 3 boundary for a ready instance with a disabled worker: the same registration may be enabled again, but a different worker ID is refused.
 - 2026-12-09 opencode/gpt-6.2-sol: completed locked PostgreSQL regression verification (256 passed, no skips) and recorded the full-suite baseline failure and standalone-passing flake. No Build plan or gated text changed. Push, PR creation, and independent review are pending.
+- 2026-12-09 opencode/gpt-6.2-sol: Outcome: implemented by opencode/gpt-6.2-sol and independently reviewed by opencode/opus-5.5 (QA PASS, Architect PASS; no blocking findings). One repair round resolved F1/A1, F2 and A2; F3 confirms Decisions needed item 3(a). F4 and A3–A5 are not addressed in PR #176. The Build plan's regression command omits `tests` from `PYTHONPATH` (F4); no implementation decisions were missing.

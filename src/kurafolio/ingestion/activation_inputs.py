@@ -22,7 +22,8 @@ def wrapper_catalog(profiles):
         digests.add(digest)
         pairs.update(formats)
     raw = codec.encode(sorted(profiles, key=lambda p: (p['installation_id'], p['profile_digest'])))
-    assert len(raw) <= 4194304
+    if len(raw) > 4194304:
+        raise IngestionError('invalid_config')
     return raw, codec.sha256(raw)
 
 

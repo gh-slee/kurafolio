@@ -227,7 +227,9 @@ Success exits 0 and prints one JSON object on stdout with `ready`,
 `profiles`, `budget_buckets`, `worker_enabled` and `changed`. A refusal exits 2,
 prints only `{"error": "<code>"}` on stderr, and leaves the instance unchanged.
 `schema_unsupported` means the recorded revision is not served;
-`migration_target_invalid` covers mismatched inventory or a quarantined restore;
+`migration_target_invalid` covers mismatched inventory, a quarantined restore,
+or a lock or statement timeout. If a busy instance caused a timeout, retry
+when it is less busy.
 `restore_required` means the foundation is not ready or identity setup is not
 complete. Other refusals include `migration_role_required`, `invalid_config`,
 `invalid_input` and `native_readiness_failed`.
