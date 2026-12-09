@@ -23,6 +23,7 @@ def validate_review_bundle(data, *, stages):
         raise IngestionError('import_invalid', '$.review.content.rows')
     if review['content_digest'] != digest(review['content']):
         raise IngestionError('import_invalid', '$.review.content_digest')
+    _closure_bindings(review['state'], rows, plan, stages)
     _review_evidence(review, plan, stages)
     if review['state'] != 'READY':
         if plan is not None or review['plan_digest'] is not None:
@@ -56,6 +57,40 @@ def validate_review_bundle(data, *, stages):
         raise IngestionError('import_invalid', '$.review.content.rows')
     verify_staged_material(plan, stages)
     return bundle
+
+
+def _closure_bindings(state, rows, plan, stages):
+    from .review_bundle import CLOSURE_HEADS_MAX, _head_budget
+
+    absent = [x for x in rows if x['type'] == 'absent_account']
+    refused = any(x['type'] == 'closure_refused' for x in rows)
+    field = '$.review.content.rows'
+    ids = [x['account_id'] for x in absent]
+    if ids != sorted(set(ids)) or (state == 'NEEDS_MAPPING' and (absent or refused)):
+        raise IngestionError('import_invalid', field)
+    for row in absent:
+        heads = [pin['key_digest'] for pin in row['heads']]
+        if row['head_count'] <= CLOSURE_HEADS_MAX:
+            if len(heads) != row['head_count'] or heads != sorted(set(heads)):
+                raise IngestionError('import_invalid', field)
+        elif heads or row['choice'] != 'keep':
+            raise IngestionError('import_invalid', field)
+    if state != 'READY':
+        return
+    if refused:
+        raise IngestionError('import_invalid', field)
+    if plan is None:
+        return  # The caller checks the required plan and its digest.
+    keys = ('account_id', 'account_version', 'connection_id', 'heads')
+    closures = plan.get('closures', [])
+    _head_budget(len(plan['heads']), [len(x['heads']) for x in closures])
+    if ([{k: x[k] for k in keys} for x in absent if x['choice'] == 'close']
+            != [{k: x[k] for k in keys} for x in closures]):
+        raise IngestionError('import_invalid', field)
+    for closure in closures:
+        member = closure['closing_member_id']
+        if member not in stages or decode(stages[member])['provenance']['evidence_at'] != closure['closing_time']:
+            raise IngestionError('import_invalid', '$.plan.closures')
 
 
 def _review_evidence(review, plan, stages):

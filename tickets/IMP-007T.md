@@ -2,7 +2,7 @@
 id: IMP-007T
 title: Ask "keep, or mark closed?" for an account missing from a newer holdings file and store the answer
 priority: P0
-status: in_progress
+status: blocked
 type: feature
 parent: IMP-007
 depends_on: [IMP-007P, APP-011E]
@@ -542,16 +542,21 @@ Contract limits every fixture set must fit (item 15), checked against `main` at 
     - Recommendation: (a). It matches the Requirements' "Reopening" bullet, which names an observation "newer than the closing time" as what makes the account current again, and it holds whether the incoming scope is new or old. It also follows the precedent the plan already set for closure rows built by hand (item 10, the AC-06 hand-built rows). None of the three options changes Goal, Requirements or Acceptance criteria. The Requirements say what a newer observation does and are silent on an older one, and AC-06 tests only the newer case, so no Gate A is needed; `spec` still MATCHES sha256:10648e1dcd22e04a9f2e245850dda5b8e6652cc6856fc265adeebecdf1f87aeb. The Build plan (design rule 9, the `prepare_preview_v1` and `_classify` bullets, five new AC-06 rows and one "Stop and ask if") is written for (a). Under (b), drop the `prepare_preview_v1` closing-time guard and its hand-built row. Under (c), restore the old rule 9 and `_classify` text and replace the new rows with one row expecting `READY`.
     - **Resolved 2026-12-08: (a).** Relayed by the coordinating session, the owner was shown options (a) to (c) as written above, with (a) recommended, and answered "(a) Check per account, in the builder and in SQL (Recommended)" (translated; the owner's words were not in English). No gated text changes; `spec` still MATCHES sha256:10648e1dcd22e04a9f2e245850dda5b8e6652cc6856fc265adeebecdf1f87aeb.
 
+17. **How should the PostgreSQL fixtures declare their proposed targets?** The contract-limit paragraph says `new_entities` is not needed because `mappings` carries the proposed target inline. Item 13 explicitly requires a proposed target for K1 (and tries one for K2); item 11's ZF2 introduces a new account and instrument. The current approval path rejects a proposed mapping without its `new_entities` declaration. `verify_proposals` requires the declared and proposed canonical entity sets to match, and `_validate_plan_v1` independently checks the declaration count against the proposed entity bodies.
+    - Reproduced with the synthetic `snapshot-seed-t2` oracle. With three proposed mappings and three declarations the review is `READY`. With the same three mappings, `new_entities: []`, and the corresponding updated decisions digest and header count, `codec.validate(..., "Decisions")` passes but `build_review_bundle` raises `import_invalid` at `$.plan.new_entities`.
+    - Should the fixtures include the required declaration for each distinct proposed canonical entity (without changing the mapping counts or existing limits), or should the plan prescribe pre-existing targets where it does not explicitly require proposals? No approval or SQL validation was relaxed.
+
 ## Handoff
 
-- State: Resumed after merging `origin/main` at `fd4261f`; item 16 (a) is resolved in PR #171. The inherited partial live contract overlay is present; the closure migration and behavior are not yet implemented.
-- Next step: Build `0007_account_closures` and closure behavior, including the per-account closing-time check in the builder and SQL. For ZF1, share one 64-asset pool across Z60, Z61 and Z64, with distinct assets within each account. Do not widen the Decisions mapping limit.
+- State: Blocked on item 17 after merging `origin/main` at `fd4261f`. The inherited live contract overlay and a Python builder/approval checkpoint are present. SQL, migration, restore, and acceptance coverage are not implemented.
+- Next step: Resolve the proposed-entity declarations in the fixtures. Then verify the Python closure behavior, implement `0007_account_closures` and its SQL guards, and add the planned tests. For ZF1, share one 64-asset pool across Z60, Z61 and Z64, with distinct assets within each account. Do not widen the Decisions mapping limit.
 - Verify: `python3 scripts/tickets.py check`; `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest tests.test_postgres_migration -v`; `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v`
 - Gotchas: ANL-008's reader accepts only the revisions in its `SUPPORTED_REVISIONS` list; a new revision here must be added to it, as ANL-008's reader rule 1 says.
-- Open questions: None recorded.
+- Open questions: Decisions needed item 17. Item 16 is resolved on main.
 
 ## Log
 
+- 2026-12-09 opencode/gpt-6.2-sol: Checkpointed Python review and approval changes, and blocked on the plan's proposed-target fixture instructions. An unchanged synthetic oracle build is `READY` with declarations but refuses the same proposed mappings without declarations. No gated text or Build plan changed.
 - 2026-12-09 opencode/gpt-6.2-sol: Resumed the existing claim at the owner's request and merged the item 16 (a) resolution from PR #171.
 - 2026-12-09 opencode/gpt-6.2-sol: blocked on the closing-time rule for a new holdings key. A synthetic older observation with a changed scope passes the existing codec and produces a new head for the same account, outside the planned per-key closure check. No approved section or Build plan changed.
 - 2026-12-09 opencode/gpt-6.2-sol: took over the stale claim from opencode/gpt-6.2-sol at the owner's request and resumed after merging the item 15 (a) resolution from PR #163.

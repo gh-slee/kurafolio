@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from copy import deepcopy
+from functools import cmp_to_key
 from typing import NamedTuple
 
 from .approval import validate_review_bundle
@@ -15,7 +16,9 @@ RESOURCES = ('inputs', 'entities', 'mappings', 'revisions', 'heads', 'authoritie
 _KINDS = {'account': 'accounts', 'instrument': 'assets', 'issuer': 'issuers'}
 _COLLECTIONS = ('records', 'coverage', 'snapshots', 'membership')
 _DECISIONS = ('authorities', 'mappings', 'new_entities', 'parents')
+_DECISION_ITEMS = (*_DECISIONS, 'closures')
 _PINS = ('job_id', 'fence', 'set_revision', 'accepted_generation', 'mapping_generation', 'control_generation')
+CLOSURE_HEADS_MAX = 64
 
 
 class IdSlot(NamedTuple):
@@ -44,18 +47,20 @@ def _row_key(resource, row):
     if resource == 'revisions':
         return row['revision']['id']
     if resource == 'heads':
+        if row['kind'] == 'holdings_head':
+            return 'holdings', row['key_digest']
         return row['head']['kind'], row['head']['key_digest']
     if resource == 'authorities':
         return row['link_id']
     if resource == 'decisions':
-        return (-1, 0) if row['kind'] == 'decisions_header' else (_DECISIONS.index(row['collection']), row['ordinal'])
+        return (-1, 0) if row['kind'] == 'decisions_header' else (_DECISION_ITEMS.index(row['collection']), row['ordinal'])
     return 0
 
 
 def _intake(pages):
     rows, terminals, pins = {r: [] for r in RESOURCES}, defaultdict(int), None
     expected = {'inputs': {'input'}, 'entities': {'entity'}, 'mappings': {'mapping'},
-                'revisions': {'revision'}, 'heads': {'head'}, 'authorities': {'authority'},
+                'revisions': {'revision'}, 'heads': {'head', 'holdings_head'}, 'authorities': {'authority'},
                 'decisions': {'decisions_header', 'decision_item'}, 'context': {'prepare_context'}}
     for page in pages:
         resource = page.get('resource') if isinstance(page, dict) else None
@@ -102,12 +107,18 @@ def _intake(pages):
             _fail('$.basis.decisions')
         header = headers[0]
         decisions = {k: header[k] for k in ('version', 'operation_id', 'expected_set_revision')}
-        for collection in _DECISIONS:
+        collections = _DECISION_ITEMS if header['version'] == 2 else _DECISIONS
+        if any(r['collection'] not in collections for r in rows['decisions'] if r['kind'] == 'decision_item'):
+            _fail('$.basis.decisions')
+        for collection in collections:
             items = [r for r in rows['decisions'] if r.get('collection') == collection]
             if [r['ordinal'] for r in items] != list(range(header['counts'][collection])):
                 _fail('$.basis.decisions')
             decisions[collection] = [r['value'] for r in items]
         if digest(decisions) != header['digest']:
+            _fail('$.basis.decisions')
+        accounts = [x['account_id'] for x in decisions.get('closures', ())]
+        if len(set(accounts)) != len(accounts):
             _fail('$.basis.decisions')
     return rows, pins, inputs, stages, context, decisions, header
 
@@ -160,7 +171,12 @@ def _check_references(rows, inputs, decisions):
     chains = defaultdict(list)
     for revision in revisions.values():
         chains[revision['source_key_digest']].append(revision)
-    heads = {(r['head']['kind'], r['head']['key_digest']): r['head'] for r in rows['heads']}
+    heads = {(r['head']['kind'], r['head']['key_digest']): r['head'] for r in rows['heads'] if r['kind'] == 'head'}
+    for row in rows['heads']:
+        if row['kind'] == 'holdings_head':
+            snapshot = heads.get(('snapshot', row['key_digest']))
+            if snapshot is None or snapshot['next_revision_id'] != row['revision_id']:
+                _fail('$.basis.heads', 'import_stale')
     for head in heads.values():
         if head['next_revision_id'] not in revisions:
             _fail('$.basis.revisions')
@@ -269,8 +285,14 @@ def _claim(key):
     return {**{k: v for k, v in key['source'].items() if k not in ('version', 'tenant_id', 'portfolio_id', 'connection_id', 'collection')}, 'revision': key['revision']}
 
 
-def _classify(inputs, context, decisions, revisions, chains, heads, tips, links):
+def _classify(inputs, context, decisions, revisions, chains, heads, tips, links, holdings):
     pins = {p['member_id']: p for p in context['pinned_sources']}
+    active_close = {}
+    for head in holdings:
+        if head['closure'] is not None:
+            account, closing_time = head['account_id'], head['closure']['closing_time']
+            if account not in active_close or compare_time(closing_time, active_close[account]) > 0:
+                active_close[account] = closing_time
     parents = {(p['member_id'], p['collection'], p['local_id']): p['parent_revision_id'] for p in decisions['parents']}
     facts = {}
     for member, minimal in inputs.items():
@@ -336,7 +358,20 @@ def _classify(inputs, context, decisions, revisions, chains, heads, tips, links)
         parent = parents.get((member, collection, local))
         chain = chains.get(digest(key['source']), [])
         exact = next((r for r in chain if r['source']['revision'] == key['revision']), None)
-        if exact is not None:
+        def blocks_reopening(coverage):
+            if coverage['kind'] != 'holdings':
+                return False
+            account = index.target('account', coverage['account_local_id'])['id']
+            if account not in active_close:
+                return False
+            try:
+                return compare_time(minimal['provenance']['evidence_at'], active_close[account]) <= 0
+            except IngestionError:
+                return True
+
+        if any(blocks_reopening(minimal['coverage'][int(c)]) for c in row['coverage_local_ids']):
+            fact['required'] = 'unsupported'
+        elif exact is not None:
             if exact['financial_digest'] != fact['material']:
                 fact['required'] = 'identity'
             else:
@@ -573,6 +608,61 @@ def _authority_row(authority, rows, facts, ready):
             'prior_link_id': None if prior is None else prior['link_id'], 'prior_link_revision': None if prior is None else prior['link_revision']}
 
 
+def _time_order(left, right):
+    at, *tie = left
+    other_at, *other_tie = right
+    return compare_time(at, other_at) or ((tie > other_tie) - (tie < other_tie))
+
+
+def _absent(inputs, context, decisions, holdings):
+    sources = {pin['member_id']: pin['connection_id'] for pin in context['pinned_sources']}
+    closing_members, covered, accounts = {}, set(), defaultdict(list)
+    for member, minimal in inputs.items():
+        index = MappingIndex(decisions['mappings'], member)
+        coverage = [x for x in minimal['coverage'] if x['kind'] == 'holdings']
+        covered.update(index.target('account', x['account_local_id'])['id'] for x in coverage)
+        if coverage:
+            at = minimal['provenance']['evidence_at']
+            previous = closing_members.get(sources[member])
+            if previous is None or _time_order((at, member), (previous[1], previous[0])) > 0:
+                closing_members[sources[member]] = member, at
+    for head in holdings:
+        accounts[head['account_id']].append(head)
+    answers = {x['account_id']: x['choice'] for x in decisions.get('closures', ())}
+    absent, closures = {}, []
+    for account, heads in sorted(accounts.items()):
+        connections = {h['connection_id'] for h in heads}
+        if (account in covered or len(connections) != 1 or all(h['closure'] is not None for h in heads)):
+            continue
+        connection = next(iter(connections))
+        if connection not in closing_members:
+            continue
+        order = cmp_to_key(_time_order)
+        selected = max(heads, key=lambda h: order((h['accepted_at'], h['revision_id'], h['key_digest'])))
+        count = sum(h['position_count'] for h in heads)
+        if count > 2147483647 or len(heads) > 2147483647:
+            _fail('$', 'import_limit')
+        pins = [{'key_digest': h['key_digest'], 'revision_id': h['revision_id']}
+                for h in sorted(heads, key=lambda h: h['key_digest'])] if len(heads) <= CLOSURE_HEADS_MAX else []
+        choice = answers.get(account, 'keep') if pins else 'keep'
+        fields = {'account_id': account, 'account_version': selected['account_version'],
+                  'connection_id': connection, 'heads': pins}
+        absent[account] = {'type': 'absent_account', **fields, 'label': selected['label'],
+                           'last_snapshot_at': selected['as_of'], 'position_count': count,
+                           'head_count': len(heads), 'choice': choice}
+        if choice == 'close':
+            member, at = closing_members[connection]
+            closures.append({**fields, 'closing_member_id': member, 'closing_time': at})
+    refused = [x for x in decisions.get('closures', ()) if x['account_id'] not in absent
+               or x['choice'] != absent[x['account_id']]['choice']]
+    return list(absent.values()), refused, closures
+
+
+def _head_budget(plan_heads: int, closure_heads: list[int]):
+    if plan_heads + sum(closure_heads) > 40000:
+        _fail('$', 'import_limit')
+
+
 def build_review_bundle(pages, *, preview_id, allocate_id):
     """Return a complete ReviewBundle from all pages of one prepare lease.
 
@@ -584,9 +674,13 @@ def build_review_bundle(pages, *, preview_id, allocate_id):
     ids = _Ids(rows, preview_id, allocate_id)
     candidates = _candidates(rows, inputs, context, decisions)
     state = 'NEEDS_MAPPING' if candidates is None else 'READY'
-    facts = {} if state == 'NEEDS_MAPPING' else _classify(inputs, context, decisions, revisions, chains, heads, tips, rows['authorities'])
-    if any(f['required'] for f in facts.values()) or (state != 'NEEDS_MAPPING' and any(_unsupported_authority(a) for a in decisions['authorities'])):
-        state = 'CONFLICT'
+    facts, absent_rows, refused, closures = {}, [], [], []
+    if state != 'NEEDS_MAPPING':
+        holdings = [r for r in rows['heads'] if r['kind'] == 'holdings_head']
+        facts = _classify(inputs, context, decisions, revisions, chains, heads, tips, rows['authorities'], holdings)
+        absent_rows, refused, closures = _absent(inputs, context, decisions, holdings)
+        if refused or any(f['required'] for f in facts.values()) or any(_unsupported_authority(a) for a in decisions['authorities']):
+            state = 'CONFLICT'
     ready = state == 'READY'
     if state == 'NEEDS_MAPPING':
         candidates = _initial_candidates(rows, inputs, context, ids)
@@ -671,6 +765,10 @@ def build_review_bundle(pages, *, preview_id, allocate_id):
             decision_rows(members)
             fact_rows(members)
         diagnostics(members)
+    for row in absent_rows:
+        add(row)
+    for closure in refused:
+        add({'type': 'closure_refused', 'closure': closure})
     content = {'version': 1, 'rows': content_rows}
     review = {'version': 1, 'id': preview_id, 'set_id': context['set_id'],
         'set_revision': str(int(pins['set_revision']) + (1 if ready else 0)), 'state': state,
@@ -686,6 +784,9 @@ def build_review_bundle(pages, *, preview_id, allocate_id):
                         'raw_digest': minimal['provenance']['raw_sha256'], 'discovery_digest': minimal['provenance']['discovery_sha256']} for member, minimal in inputs.items()],
             **{k: decisions[k] for k in _DECISIONS},
             'facts': [r['effect'] for r in content_rows if r['type'] == 'effect'], 'heads': [r['head'] for r in content_rows if r['type'] == 'head']}
+        if closures:
+            _head_budget(len(plan['heads']), [len(c['heads']) for c in closures])
+            plan.update(version=2, closures=closures)
         review['plan_digest'] = digest(plan)
     bundle = {'version': 1, 'review': review, 'plan': plan}
     raw = encode(bundle)
