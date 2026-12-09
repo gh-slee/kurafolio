@@ -2,7 +2,7 @@
 id: IMP-007T
 title: Ask "keep, or mark closed?" for an account missing from a newer holdings file and store the answer
 priority: P0
-status: blocked
+status: in_progress
 type: feature
 parent: IMP-007
 depends_on: [IMP-007P, APP-011E]
@@ -17,7 +17,7 @@ branch: ticket/imp-007t-ask-keep-or-mark-closed-for-an-account-m
 pr:
 spec: docs/specs/imp-007-r7/spec.md
 spec_approved: sha256:10648e1dcd22e04a9f2e245850dda5b8e6652cc6856fc265adeebecdf1f87aeb
-updated: 2026-12-05
+updated: 2026-12-09
 ---
 
 # IMP-007T: Ask "keep, or mark closed?" for an account missing from a newer holdings file and store the answer
@@ -526,13 +526,15 @@ Contract limits every fixture set must fit (item 15), checked against `main` at 
 
 ## Handoff
 
-- State: Blocked on Decisions needed item 15 after merging PR #161. The inherited partial live contract overlay is present; no closure migration or behavior has been implemented.
-- Next step: Confirm whether the Z accounts share a 64-asset pool in one file or use multiple accepted files. Do not widen the Decisions mappings limit.
+- State: Resumed after merging `origin/main` at `f226563`. The partial live contract overlay is present; the closure migration and behavior are not yet implemented.
+- Next step: Build the `0007_account_closures` migration and closure behavior. For ZF1, share one 64-asset pool across Z60, Z61 and Z64, with distinct assets within each account. Do not widen the Decisions mapping limit.
 - Verify: `python3 scripts/tickets.py check`; `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest tests.test_postgres_migration -v`; `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v`
 - Gotchas: ANL-008's reader accepts only the revisions in its `SUPPORTED_REVISIONS` list; a new revision here must be added to it, as ANL-008's reader rule 1 says.
-- Open questions: Decisions needed item 15. Items 13 and 14 are resolved on main.
+- Open questions: None. Items 13 through 15 are resolved on main.
 
 ## Log
+
+- 2026-12-09 opencode/gpt-6.2-sol: took over the stale claim from opencode/gpt-6.2-sol at the owner's request and resumed after merging the item 15 (a) resolution from PR #163.
 
 - 2026-12-08 opencode/gpt-6.2-sol: Blocked on the combined Z60/Z61/Z64 fixture's mapping budget. Reproduced an admitted 185-snapshot Minimal needing 188 mappings and confirmed that both Decisions versions reject the complete mapping set. No approved section or Build plan changed.
 - 2026-12-08 opencode/gpt-6.2-sol: Resumed the existing claim and merged the approved item 13 and 14 resolutions from PR #161. Kept the approved gated sections and Build plan unchanged.
