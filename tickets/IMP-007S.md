@@ -17,7 +17,7 @@ branch:
 pr: 
 spec: docs/specs/imp-007-r7/spec.md
 spec_approved: sha256:167663b2dd59da7a397217e95289901da086e266862c36f3b094266c4f213d31
-updated: 2026-11-29
+updated: 2026-12-08
 ---
 
 # IMP-007S: Add an operator command that activates an ingestion instance
@@ -56,6 +56,18 @@ IMP-007E (#115) and IMP-007F (#116) are merged and `done`. What the merged code 
 - `restore_ingestion` leaves a quarantined instance: `wl_pg.instance_state.ready` false, every worker disabled, no grants (`verify_grants(quarantined=True)` expects none) and the restored structure digest `EXPECTED_RESTORED_STRUCTURE_SHA256`. `verify_inventory(..., quarantined=False)` therefore refuses a restored instance, and there is no ingestion finalize-restore command that puts the grants back. This command may not add grants (Requirements).
 - The launcher's only readiness surface is `python -m kurafolio.ingestion.launcher check --config <file>`. It creates a container from each pinned image, never starts it, prints its HostConfig as one JSON line per image and compares nothing. `docs/web-v2-import-worker.md` says those rows are configuration-only and are not counted as verified. The runtime probes exist only in the opt-in `tests/test_ingestion_containment.py`. The launcher's mTLS server accepts only the worker peer and has no readiness route. So no merged interface proves native-control readiness as r7 asks ("native denial/resource/descendant probes actually executed"; "Docker installed is insufficient"). Decisions needed item 2.
 
+### Findings from `main` at `f226563` (plan amendment, 2026-12-08)
+
+The builder stopped before claiming on the old Before you claim step 3, because `0005_invite_status` (APP-011I, #129) and `0006_user_preferences` (APP-011E, #134) are now on `main`. IMP-108 (#159) is merged and `done`. What the merged code does today:
+
+- The migration chain is `0004_ingestion` → `0005_invite_status` → `0006_user_preferences` (`migrations/versions/0005_invite_status.py`, `0006_user_preferences.py`). Each step has its own operator command (`operator migrate-invite-status`, `operator migrate-preferences`), which takes the same flags as `migrate-ingestion`, requires the predecessor's inventory to pass, upgrades one revision and re-runs the grant matrix.
+- The `ingestion` runtime profile now serves exactly one revision, `0006_user_preferences`. `persistence.context.Database(config, schema_mode='ingestion').revision` is `'0006_user_preferences'`. `web_v2.auth` readiness on the `ingestion` profile runs `preferences_migration.verify_runtime_inventory`, which refuses any other recorded revision with `schema_unsupported`, and `IdentityStore.status` refuses an `identity_status_v1` answer whose `schema_revision` differs from `Database.revision`. An instance at `0004_ingestion` or `0005_invite_status` therefore cannot serve the API on the `ingestion` profile, whatever its `wl_ingestion` rows say.
+- Each revision has its own operator inventory with the same signature: `ingestion_migration.verify_inventory`, `invite_status_migration.verify_inventory` and `preferences_migration.verify_inventory`, each `(conn, *, runtime_role, gateway_role, worker_role, quarantined=False)`. Each first requires `alembic_version` to equal exactly its own revision (`schema_unsupported` otherwise), then checks structure, functions and grants (`migration_target_invalid` on a mismatch). Structure digests: `0004` and `0005` use `ingestion_migration.EXPECTED_STRUCTURE_SHA256` (`bfa65a66…`); `0006` uses `preferences_migration.EXPECTED_STRUCTURE_SHA256_0006` (`50972d58…`) and, for a restored instance, `EXPECTED_RESTORED_STRUCTURE_SHA256_0006` (`af2e3874…`). `ingestion_schema.REVISION` is still `'0004_ingestion'`; `invite_status_schema.REVISION` is `'0005_invite_status'` and `preferences_schema.REVISION` is `'0006_user_preferences'`.
+- The worker guard follows the chain without any change here. `invite_status_schema.guard_replacements()` re-creates `wl_ingestion._guard_worker_v1` (and the other 27 revision-guarded functions) with `'0005_invite_status'` in place of `'0004_ingestion'`, and `preferences_schema.guard_replacements()` re-creates them with `'0006_user_preferences'`. On a `0006` database the installed `_guard_worker_v1` requires `alembic_version` to be exactly `0006_user_preferences`. The `'0004_ingestion'` literal in `ingestion_schema.worker_guard_ddl()` is the `0004` source text that the later migrations rewrite. This ticket therefore needs no SQL change for the worker guard, and none is planned.
+- `tests/test_postgres_import_routes.py` `setUp` now runs `migrate_ingestion`, `migrate_invite_status` and `migrate_preferences`, so its instance is at `0006_user_preferences` before it seeds the three `wl_ingestion` tables by hand.
+- `ingestion.runtime_profile` (IMP-108) provides `RUNTIME_PROFILE`, `runtime_profile_digest()` (`c145b9dd…`, unchanged), `CONTROLS` (18 names), `RECEIPT_MAX_AGE_SECONDS = 3600`, `RECEIPT_KEYS` and `read_receipt(path)`. `read_receipt` raises `ReceiptError` (a `ValueError`, message `invalid_receipt`) for any unreadable, non-canonical or malformed file. The receipt's `credential_epoch` is a decimal string matching `0|[1-9][0-9]{0,18}`, and `ok` must equal "every control `verified`".
+- Which revisions activation accepts is Decisions needed item 6.
+
 ## Requirements
 
 - Frozen r7 contract bundle, the contract approved as "IMP-007 spec r7": [docs/specs/imp-007-r7/](../docs/specs/imp-007-r7/README.md) (index sha256:75a859f65d7ee4564a20220b756b88ff44cf4449644167e2df2a87fd081e7fe7; the index lists the SHA-256 of each file), notably [spec.md](../docs/specs/imp-007-r7/spec.md), [sql-appendix.md](../docs/specs/imp-007-r7/sql-appendix.md), [sql-inventory.json](../docs/specs/imp-007-r7/sql-inventory.json), [contract-appendix.md](../docs/specs/imp-007-r7/contract-appendix.md) and [acceptance.md](../docs/specs/imp-007-r7/acceptance.md).
@@ -83,17 +95,18 @@ IMP-007E (#115) and IMP-007F (#116) are merged and `done`. What the merged code 
 
 ## Build plan
 
-- Based on: `main` at `3ab27ab` (IMP-007E #115 and IMP-007F #116 merged), amended on 2026-11-29 for the owner's answers to Decisions needed items 1, 2, 3 and 5 (option (a) each). The readiness receipt interface comes from IMP-108's draft Requirements, which are not approved or built yet.
+- Based on: `main` at `3ab27ab` (IMP-007E #115 and IMP-007F #116 merged), amended on 2026-11-29 for the owner's answers to Decisions needed items 1, 2, 3 and 5 (option (a) each), and amended again on 2026-12-08 from `main` at `f226563` after `0005_invite_status`, `0006_user_preferences` and IMP-108 merged (Context, "Findings from `main` at `f226563`").
 - Tier: `frontier`, `risk: critical`, `review: independent`. The reviewer model's fresh-context QA and Architect review run before the owner's review.
-- Not claimable until IMP-108 is `done`: `depends_on` lists it. When IMP-108 merges, compare its merged `runtime_profile` module with the interface below before you claim (Before you claim, step 2).
+- Decisions needed item 6 is resolved with option (a) (owner, 2026-12-08): activation accepts only the revision the `ingestion` runtime profile serves, which is `0006_user_preferences` on `f226563`.
 
 ### Before you claim
 
 1. `python3 scripts/tickets.py spec IMP-007S` reports MATCHES at sha256:167663b2dd59da7a397217e95289901da086e266862c36f3b094266c4f213d31.
-2. IMP-108 is `done` on `main`, and its merged `src/kurafolio/ingestion/runtime_profile.py` provides `RUNTIME_PROFILE`, `runtime_profile_digest()`, `CONTROLS`, `RECEIPT_MAX_AGE_SECONDS` and `read_receipt(path)` with the receipt keys listed under Inputs step 6. If any name, key or meaning differs, or `runtime_profile_digest()` no longer returns `c145b9dd…`, stop and ask the planner to amend this plan.
-3. `ls src/kurafolio/persistence/migrations/versions/` ends at `0004_ingestion.py` and `ingestion_schema.REVISION == '0004_ingestion'`. If `0005_invite_status` (APP-011I) or `0006_user_preferences` (APP-011E) has merged, stop and ask: the served revisions change, and `_guard_worker_v1` names `0004_ingestion` literally.
-4. `git log 3ab27ab..origin/main -- src/kurafolio/web_v2/operator.py src/kurafolio/web_v2/__main__.py src/kurafolio/persistence/ingestion_migration.py src/kurafolio/persistence/ingestion_restore.py src/kurafolio/persistence/source_migration.py src/kurafolio/ingestion/launcher.py src/kurafolio/ingestion/launcher_engine.py src/kurafolio/ingestion/worker_config.py src/kurafolio/ingestion/codec.py`. If a function named under Interfaces changed, stop and ask.
-5. `claim` takes the `ingestion-operator` lock. If a live claim holds it, stop.
+2. Decisions needed item 6 is resolved on `main` with option (a).
+3. IMP-108 is `done` on `main`, and `src/kurafolio/ingestion/runtime_profile.py` still provides `RUNTIME_PROFILE`, `runtime_profile_digest()`, `CONTROLS`, `RECEIPT_MAX_AGE_SECONDS`, `RECEIPT_KEYS` and `read_receipt(path)` as Context ("Findings from `main` at `f226563`") describes, with the receipt keys listed under Inputs step 6. `PYTHONPATH=src python3 -c "from kurafolio.ingestion import runtime_profile as r; print(r.runtime_profile_digest())"` prints `c145b9dd96ceb96f8fcdcc9ead48b7a08941e0bdca6267f302f2a263650e6bfb`. If any name, key or meaning differs, stop and ask the planner to amend this plan.
+4. The served revision is still `0006_user_preferences`: `ls src/kurafolio/persistence/migrations/versions/` ends at `0006_user_preferences.py`, `preferences_schema.REVISION == '0006_user_preferences'`, and the `revisions` mapping in `persistence.context.Database.__init__` maps `'ingestion'` to `'0006_user_preferences'`. If a later revision has merged (IMP-007T plans one) or the mapping changed, stop and ask: Requirements step 1 names the chain only up to `0006`, and a later served revision needs changed gated text and a new Gate A.
+5. `git log f226563..origin/main -- src/kurafolio/web_v2/operator.py src/kurafolio/web_v2/__main__.py src/kurafolio/web_v2/auth.py src/kurafolio/persistence/context.py src/kurafolio/persistence/ingestion_migration.py src/kurafolio/persistence/invite_status_migration.py src/kurafolio/persistence/preferences_migration.py src/kurafolio/persistence/ingestion_restore.py src/kurafolio/persistence/source_migration.py src/kurafolio/ingestion/runtime_profile.py src/kurafolio/ingestion/launcher.py src/kurafolio/ingestion/launcher_engine.py src/kurafolio/ingestion/worker_config.py src/kurafolio/ingestion/codec.py tests/test_postgres_import_routes.py`. If a function named under Interfaces changed, stop and ask.
+6. `claim` takes the `ingestion-operator` lock. If a live claim holds it, stop.
 
 ### Files
 
@@ -103,7 +116,7 @@ IMP-007E (#115) and IMP-007F (#116) are merged and `done`. What the merged code 
 - `src/kurafolio/web_v2/__main__.py`: the subcommand, its arguments and one new refusal code in `permitted`.
 - `tests/test_ingestion_activation.py` (new, not gated): pure input and CLI cases.
 - `tests/test_postgres_ingestion_activation.py` (new, gated by `KURAFOLIO_INGESTION_TEST=1`): AC-01 to AC-05 on real PostgreSQL.
-- `.github/workflows/ci.yml`: in `postgres-ingestion`, a step running the new PostgreSQL file with `--expect-skipped 0`; in `postgres-foundation`, raise `--expect-skipped 172` by the number of new gated test methods.
+- `.github/workflows/ci.yml`: in `postgres-ingestion`, a step running the new PostgreSQL file with `--expect-skipped 0`; in the job that runs `discover -s tests -p 'test_postgres_*.py'` without the ingestion environment, raise `--expect-skipped` (188 on `f226563`) by the number of new gated test methods.
 - `docs/web-v2-import-worker.md`: a new "Activate an instance" section (AC-07) and the "Until it lands" bullet replaced. `docs/web-v2-imports.md` (lines near "until IMP-007S activates the instance" and the closing "instance activation (IMP-007S)" list) and `docs/capability-status.md` (the "instance activation (IMP-007S)" entry): say the command exists and what it still does not do.
 - `tickets/IMP-007S.md`: status, Handoff, Log.
 
@@ -123,7 +136,9 @@ python -m kurafolio.web_v2 operator activate-ingestion \
 
 In `__main__.parser()` add `'activate-ingestion'` to the `operator` list. It takes `--runtime-role`, `--identity-role` and `--key-file` (the `migrate-*` group), `--worker-role` (the `migrate-ingestion` group), and its own required `--wrapper-profiles-file` (Path), `--instance-id`, `--worker-id`, `--credential-epoch` and `--native-readiness-file` (Path). It takes no `--source-catalog-file`. Add `native_readiness_failed` to `permitted` in `main`.
 
-Success prints one JSON line with exactly these keys: `{"ready": true, "schema_revision": "0004_ingestion", "wrapper_catalog_digest": <hex>, "runtime_profile_digest": <hex>, "profiles": <int>, "budget_buckets": 4, "worker_enabled": true, "changed": <bool>}`. Refusal prints `{"error": <code>}` to stderr and exits 2, through the existing handler. Nothing prints role names, the database name, the worker UUID, paths, catalog bytes or key material.
+In `operator.execute_command`, open the database as `Database(PostgresConfig.from_secret_file(args.secret_file), schema_mode='ingestion')`, so that `database.revision` is the revision the `ingestion` runtime profile serves, and close it in a `finally` as the `migrate-*` branch does.
+
+Success prints one JSON line with exactly these keys: `{"ready": true, "schema_revision": "0006_user_preferences", "wrapper_catalog_digest": <hex>, "runtime_profile_digest": <hex>, "profiles": <int>, "budget_buckets": 4, "worker_enabled": true, "changed": <bool>}`. Refusal prints `{"error": <code>}` to stderr and exits 2, through the existing handler. Nothing prints role names, the database name, the worker UUID, paths, catalog bytes or key material.
 
 ### Inputs (`activation_inputs.py`, before any database connection)
 
@@ -141,7 +156,7 @@ Success prints one JSON line with exactly these keys: `{"ready": true, "schema_r
    - `runtime_profile_digest` equals `runtime_profile_digest()`;
    - `image_digests` includes every `image_digest` in the catalog.
 
-   A failed read or any mismatch is `native_readiness_failed`. The age check needs the database clock, so it runs in Transaction step 5.
+   A failed read (`ReceiptError` from `read_receipt`) or any mismatch is `native_readiness_failed`. The age check needs the database clock, so it runs in Transaction step 5.
 
 ### Transaction (`persistence/ingestion_activation.py`)
 
@@ -149,12 +164,15 @@ Success prints one JSON line with exactly these keys: `{"ready": true, "schema_r
 
 Everything runs in one `with database.engine.begin() as conn:`. A refusal or exception rolls all of it back, so a failed run leaves the instance as it was. On a fresh instance that means no `instance_state` row and `ready` not true. `SQLAlchemyError` becomes `PersistenceError('migration_target_invalid')`, as in `migrate_ingestion`. Call `fault(name)` after each named point, if given.
 
+Module constant (Decisions needed item 6 (a)): `INVENTORIES = {preferences_schema.REVISION: preferences_migration.verify_inventory}`. It maps each revision activation accepts to that revision's operator inventory check. Under option (a) it has exactly one entry. Do not add `ingestion_migration.verify_inventory` or `invite_status_migration.verify_inventory` to it.
+
+0. Before the transaction opens: `database.schema_mode` must be `'ingestion'`, otherwise `invalid_config` (a wiring error). `served = database.revision`. If `served not in INVENTORIES`, refuse `schema_unsupported`; this is how a future served revision that nobody has mapped fails safely.
 1. Revision and inventory. Before any write:
    - `owner, _ = _checked_roles(conn, (runtime_role, gateway_role, worker_role))`.
    - If `wl_pg.alembic_version` is missing (`to_regclass`), refuse `schema_unsupported`.
    - `_source_operator_lock(conn)`: advisory lock 1950174004, then `wl_pg.instance_state` and `wl_identity.instance_auth_state` `FOR UPDATE`, in the declared lock order.
-   - The recorded revisions must equal `[ingestion_schema.REVISION]`; otherwise `schema_unsupported`.
-   - `verify_inventory(conn, runtime_role=..., gateway_role=..., worker_role=...)` with `quarantined=False` raises `migration_target_invalid` on any mismatch. That covers a restored, quarantined instance.
+   - The recorded revisions (`SELECT version_num FROM wl_pg.alembic_version`) must equal `[served]`; otherwise `schema_unsupported`. On `f226563` this refuses a database at `0003_source_lifecycle`, `0004_ingestion` or `0005_invite_status`, and any unknown value.
+   - `INVENTORIES[served](conn, runtime_role=..., gateway_role=..., worker_role=...)`, with `quarantined=False`, raises `migration_target_invalid` on any structure, function or grant mismatch. That covers a restored, quarantined instance and a database whose `alembic_version` names a revision its catalog does not have.
    - Run the `migrate_ingestion` state query (`key_digest`, `wl_pg.instance_state.ready`, `bootstrap_closed AND admin user`). Not ready or not initialized is `restore_required`. A key digest that differs (`hmac.compare_digest`) is `invalid_config`.
    - Every catalog `installation_id` must exist in `wl_sources.installations`; otherwise `invalid_config`.
    - Then `fault('after_inventory')`.
@@ -177,25 +195,28 @@ The function returns the success keys listed under Command; `execute_command` ad
 
 ### Interfaces (merged code)
 
-- `ingestion_migration._checked_roles(conn, roles, *, owner=None) -> (owner, quoted_roles)`; `verify_inventory(conn, *, runtime_role, gateway_role, worker_role, quarantined=False)`.
-- `source_migration._source_operator_lock(conn)`; `persistence.context.execute(conn, sql, **params)`; `persistence.context.Database(PostgresConfig)`; `PostgresConfig.from_secret_file(path)`; `persistence.errors.PersistenceError(code)`.
-- `ingestion_schema.REVISION == '0004_ingestion'`.
+- `ingestion_migration._checked_roles(conn, roles, *, owner=None) -> (owner, quoted_roles)`; `ingestion_migration._structure_digest(conn, runtime_role, restored=False)`.
+- `preferences_migration.verify_inventory(conn, *, runtime_role, gateway_role, worker_role, quarantined=False)`; `preferences_migration.EXPECTED_STRUCTURE_SHA256_0006 == '50972d584b42d49ea08acdc3b8f05b5979280fe12bcf690fb5760e99b4f1e5ee'`. The `0004` and `0005` inventories (`ingestion_migration.verify_inventory`, `invite_status_migration.verify_inventory`) have the same signature and are not called under item 6 (a).
+- `preferences_schema.REVISION == '0006_user_preferences'`; `invite_status_schema.REVISION == '0005_invite_status'`; `ingestion_schema.REVISION == '0004_ingestion'` (the first revision of the chain, not the served one: do not use it in activation).
+- `source_migration._source_operator_lock(conn)`; `persistence.context.execute(conn, sql, **params)`; `persistence.context.Database(config, *, schema_mode)`, with `.schema_mode` and `.revision` (`'0006_user_preferences'` for `schema_mode='ingestion'`) and `.close()`; `PostgresConfig.from_secret_file(path)`; `persistence.errors.PersistenceError(code)`.
+- `ingestion_migration.migrate_ingestion`, `invite_status_migration.migrate_invite_status` and `preferences_migration.migrate_preferences`, each `(database, runtime_role, gateway_role, worker_role, key_digest, catalog, *, fault=None)`: the tests use them to build instances at each revision.
 - `ingestion.worker_config.read_profiles_file(path) -> list[dict]` (raises `ConfigError`; map it to `invalid_config`).
 - `ingestion.codec.encode(value) -> bytes`, `codec.sha256(bytes) -> str`, `codec.digest(value) -> str`, `codec.validate(value, schema)`.
 - `ingestion.launcher_engine.PROFILE`, `ENVIRONMENT`, `ENTRY`, `SETUP_TIMEOUT`, `EXECUTION_LIMIT`, `REAP_TIMEOUT`, `JOIN_TIMEOUT`, `REMOVE_TIMEOUT`.
 - `web_v2.config.private_bytes(path, maximum)`.
-- From IMP-108 (not merged yet; Before you claim, step 2): `ingestion.runtime_profile.RUNTIME_PROFILE`, `runtime_profile_digest() -> str`, `CONTROLS: tuple[str, ...]`, `RECEIPT_MAX_AGE_SECONDS: int`, `read_receipt(path) -> dict`.
+- From IMP-108 (merged in #159; Before you claim, step 3): `ingestion.runtime_profile.RUNTIME_PROFILE`, `runtime_profile_digest() -> str`, `CONTROLS: tuple[str, ...]` (18 names), `RECEIPT_MAX_AGE_SECONDS == 3600`, `RECEIPT_KEYS`, `read_receipt(path) -> dict` (raises `ReceiptError`).
 
-### Expected values (computed on `3ab27ab`, independent of the new code)
+### Expected values (computed on `3ab27ab`, rechecked on `f226563`, independent of the new code)
 
 - Runtime profile digest: `c145b9dd96ceb96f8fcdcc9ead48b7a08941e0bdca6267f302f2a263650e6bfb`. The unit test writes the preimage as literals (the `PROFILE`, `ENVIRONMENT` and `ENTRY` strings and the limits 30, 10, 5, 2, 5) and hashes `json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()` with `hashlib`. A second assertion compares `runtime_profile_digest()` with it. If the launcher constants change before the build, stop and ask; do not update the literal to match.
 - AC-01 profile, for the installation that `tests/test_postgres_import_routes.py` builds (`synthetic.qa`, installation `6f815567d19733df633930eb3859ed4d196a6c7752ae0962bc6ee44368a1e6af`): `{"version": 1, "installation_id": <that>, "image_digest": "b"*64, "wrapper_sha256": "3"*64, "distribution": "synthetic-import-tests", "entry_point": "kurafolio.source_builtin:registrations", "projection": "parser2-minimal-v1", "format_versions": ["synthetic-csv-v1"], "identity_policy": "snapshot_semantic"}`. Its `profile_digest` is `e061d39572c0e375371e91935a07635d5e9039463a82f0fe573ae04136d5884e`. The one-profile catalog is 556 bytes with SHA-256 `ad918b8dbf501bca55d10a195f4b05a1565930e12b6a0aea194b0103ab59a878`.
 - `worker_peer_identity('70000000-0000-4000-8000-0000000000aa')` is `urn:wealth-ledger:instance:70000000-0000-4000-8000-0000000000aa:peer:worker` (75 characters).
 - After activation: four `instance_budgets` rows (`control`, `raw`, `read`, `storage`), every counter 0; one `workers` row `(worker_id, 'synthetic_ingestion_worker', <peer>, true, 1)`.
+- Served revision and inventory: `schema_revision` in the success output is `0006_user_preferences`; `wl_pg.alembic_version` holds exactly that one row before and after the command; the `0006` structure digest is `50972d584b42d49ea08acdc3b8f05b5979280fe12bcf690fb5760e99b4f1e5ee`. The 556-byte catalog, `ad918b8d…`, `e061d395…` and `c145b9dd…` were recomputed on `f226563` and are unchanged.
 
 ### Tests
 
-`tests/test_postgres_ingestion_activation.py` copies the provisioning of `tests/test_postgres_import_routes.py` (`setUpClass`, and `setUp` up to and including `migrate_ingestion` and the source installation and catalog rows). It does not copy the hand-written `instance_state`, `workers` or `instance_budgets` inserts. It runs the command through `kurafolio.web_v2.__main__.main([...])`, with private files under the test's temporary directory: `migration.conninfo` as `--secret-file`, `identity.key` as `--key-file`, the AC-01 profile file and a synthetic receipt built with the keys in Inputs step 6, every `CONTROLS` name `verified`, `checked_at` taken from the database clock, encoded with `codec.encode` and written with mode 0600 so that `read_receipt` accepts it. Name the AC ID in each test method name.
+`tests/test_postgres_ingestion_activation.py` copies the provisioning of `tests/test_postgres_import_routes.py` (`setUpClass`, and `setUp` up to and including `migrate_ingestion`, `migrate_invite_status`, `migrate_preferences` and the source installation and catalog rows), so a "fresh migrated instance" below is at `0006_user_preferences`. Split the migration calls into a helper that stops after a given revision, so the AC-03 cases can build instances at `0004_ingestion` and `0005_invite_status` the same way. It does not copy the hand-written `instance_state`, `workers` or `instance_budgets` inserts. It runs the command through `kurafolio.web_v2.__main__.main([...])`, with private files under the test's temporary directory: `migration.conninfo` as `--secret-file`, `identity.key` as `--key-file`, the AC-01 profile file and a synthetic receipt built with the keys in Inputs step 6, every `CONTROLS` name `verified`, `checked_at` taken from the database clock, encoded with `codec.encode` and written with mode 0600 so that `read_receipt` accepts it. Name the AC ID in each test method name.
 
 In every negative case, every input except the one under test stays consistent with the others, so the refusal comes from the step the case targets. This matters most for the readiness evidence: it binds the instance ID, the epoch, the runtime profile digest and the catalog's image digests. A case that changes the epoch or the catalog therefore gets a readiness file written for that epoch or catalog, and a changed profile names an installation that exists in `wl_sources.installations`. Assert the refusal code each time, not only the exit status.
 
@@ -214,10 +235,12 @@ Create the FastAPI app and sign in before the command runs, and keep using the s
 | 02 | After a successful run (ready), run again with a different profile file (same installation, another `format_versions`, with a readiness file for that catalog); then with `--credential-epoch 2` and a readiness file for epoch 2 | `invalid_config` each, from Transaction steps 2 and 4; the row, catalog, digests and worker row are unchanged and `ready` stays true |
 | 03 | Database migrated only to `0003_source_lifecycle` (`migrate_sources`, no `migrate_ingestion`) | exit 2, `schema_unsupported`; `alembic_version` still `0003_source_lifecycle`; schema `wl_ingestion` absent |
 | 03 | Empty database with no `wl_pg.alembic_version` | `schema_unsupported`; no relation created |
-| 03 | `0004` database whose `alembic_version` the owner set to `0005_invite_status` | `schema_unsupported`; the three tables empty |
-| 03 | `0004` database with one extra grant (`GRANT SELECT ON wl_ingestion.workers TO <runtime_role>`), then separately one revoked worker `EXECUTE` | `migration_target_invalid` each; the three tables empty |
-| 03 | `0004` database on which the owner ran `UPDATE wl_pg.instance_state SET ready=false WHERE id=1` (the update `restore_ingestion` makes; the inventory still passes because the structure digest covers the catalog, not row data) | `restore_required`; the three tables empty |
-| 04 | After the AC-01 run, in a new transaction: `verify_inventory(...)` and `ingestion_migration._structure_digest(conn, runtime_role)` | inventory passes; digest equals `EXPECTED_STRUCTURE_SHA256` (`bfa65a66…`) |
+| 03 | Database migrated through `migrate_ingestion` only (a valid `0004_ingestion` instance), then separately through `migrate_invite_status` (a valid `0005_invite_status` instance) | `schema_unsupported` each; `alembic_version` unchanged; the three tables empty |
+| 03 | `0006` database whose `alembic_version` the owner set to `0007_unknown` | `schema_unsupported`; the three tables empty |
+| 03 | `0004` database (migrated through `migrate_ingestion` only) whose `alembic_version` the owner set to `0006_user_preferences` | `migration_target_invalid` from the `0006` inventory; the three tables empty |
+| 03 | `0006` database with one extra grant (`GRANT SELECT ON wl_ingestion.workers TO <runtime_role>`), then separately one revoked worker `EXECUTE` | `migration_target_invalid` each; the three tables empty |
+| 03 | `0006` database on which the owner ran `UPDATE wl_pg.instance_state SET ready=false WHERE id=1` (the update `restore_ingestion` makes; the inventory still passes because the structure digest covers the catalog, not row data) | `restore_required`; the three tables empty |
+| 04 | After the AC-01 run, in a new transaction: `preferences_migration.verify_inventory(...)` and `ingestion_migration._structure_digest(conn, runtime_role)` | inventory passes; digest equals `preferences_migration.EXPECTED_STRUCTURE_SHA256_0006` (`50972d58…`) |
 | 05 | Collect stdout, stderr and every log record (a root handler at `DEBUG`) across the AC-01 and AC-02 runs | none contains the catalog bytes (raw, hex or base64), the key bytes or their hex, the password in `migration.conninfo`, the conninfo string or any input path; refusals print only `{"error": code}` |
 | 06 | CI | `postgres-ingestion` runs the new file with `--expect-skipped 0` |
 
@@ -226,6 +249,8 @@ Create the FastAPI app and sign in before the command runs, and keep using the s
 | AC | Case | Expected |
 |---|---|---|
 | 01 | `runtime_profile_digest()` and the literal preimage | both `c145b9dd…` |
+| 03 | `sorted(ingestion_activation.INVENTORIES)`, and `Database(PostgresConfig('host=localhost port=5432 dbname=synthetic user=synthetic password=synthetic sslmode=disable'), schema_mode='ingestion').revision` (as `tests/test_web_v2_imports.py` builds one; no connection opens), closed afterwards | `['0006_user_preferences']`, and the revision is that one key |
+| 03 | `activate_ingestion` given a `Database` built with the default `schema_mode` | `invalid_config`, before any connection opens |
 | 01 | `wrapper_catalog` on the AC-01 profile, and on the same two-profile list in both file orders | 556 bytes, `ad918b8d…`; both orders give equal bytes |
 | 02 | Duplicate `profile_digest`; duplicate `(installation_id, format_version)`; a profile whose `profile_digest` is altered; a 65,537-byte file; an empty list | `invalid_config` each |
 | 02 | Readiness verifier: each mismatch listed in Inputs step 6 | `native_readiness_failed` each |
@@ -237,7 +262,7 @@ Create the FastAPI app and sign in before the command runs, and keep using the s
 
 `docs/web-v2-import-worker.md`, new section "Activate an instance", after "Secrets and configuration":
 
-- Prerequisites: `migrate-identity`, `migrate-sources`, `migrate-ingestion`, identity setup closed with an administrator, the source catalog applied, the launcher and worker configured, and a fresh receipt from `launcher readiness` (IMP-108).
+- Prerequisites: `migrate-identity`, `migrate-sources`, `migrate-ingestion`, `migrate-invite-status` and `migrate-preferences`, so the instance is at the revision the `ingestion` profile serves (`0006_user_preferences`), identity setup closed with an administrator, the source catalog applied, the launcher and worker configured, and a fresh receipt from `launcher readiness` (IMP-108).
 - The command block and a table of inputs: where each value comes from (worker or launcher configuration, profiles file, readiness evidence). Say that the profiles file must be the one both services mount.
 - The six steps in order with `ready` last, the success output and the refusal codes.
 - Re-running with the same inputs changes nothing. A changed catalog, worker or epoch on a ready instance is refused.
@@ -249,9 +274,9 @@ Replace the "Until it lands" bullet with a link to the section. Update the two `
 
 - `PYTHONPATH=src .venv/bin/python -m unittest tests.test_ingestion_activation -v`
 - `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest tests.test_postgres_ingestion_activation -v` (no skip)
-- `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest tests.test_postgres_migration tests.test_postgres_import_routes tests.test_postgres_worker -v` (unchanged, no skip)
+- `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest tests.test_postgres_migration tests.test_invite_status_postgres tests.test_preferences_postgres tests.test_postgres_import_routes tests.test_postgres_worker -v` (unchanged, no skip)
 - `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v`
-- `git diff --exit-code origin/main -- src/kurafolio/persistence/ingestion_schema.py src/kurafolio/persistence/ingestion_migration.py src/kurafolio/persistence/ingestion_restore.py src/kurafolio/persistence/migrations/ src/kurafolio/persistence/schema.py src/kurafolio/persistence/identity_schema.py src/kurafolio/persistence/source_schema.py src/kurafolio/ingestion/ docs/specs/imp-007-r7/ tests/test_postgres_migration.py`. The new `src/kurafolio/ingestion/activation_inputs.py` is the only path under `src/kurafolio/ingestion/` that may differ; check it with `git status`.
+- `git diff --exit-code origin/main -- src/kurafolio/persistence/ingestion_schema.py src/kurafolio/persistence/ingestion_migration.py src/kurafolio/persistence/invite_status_schema.py src/kurafolio/persistence/invite_status_migration.py src/kurafolio/persistence/preferences_schema.py src/kurafolio/persistence/preferences_migration.py src/kurafolio/persistence/context.py src/kurafolio/persistence/ingestion_restore.py src/kurafolio/persistence/migrations/ src/kurafolio/persistence/schema.py src/kurafolio/persistence/identity_schema.py src/kurafolio/persistence/source_schema.py src/kurafolio/ingestion/ docs/specs/imp-007-r7/ tests/test_postgres_migration.py tests/test_invite_status_postgres.py tests/test_preferences_postgres.py`. The new `src/kurafolio/ingestion/activation_inputs.py` is the only path under `src/kurafolio/ingestion/` that may differ; check it with `git status`.
 - `scripts/check_language.py`, `scripts/check_publication.py --worktree`, `python scripts/check_pr_image.py`.
 
 ### Rollback
@@ -261,6 +286,7 @@ Revert the commit. The change adds no table, column, function, grant or migratio
 ### Negative cases the review should check
 
 - No write happens before the revision, inventory, identity, key and installation checks pass.
+- Only the revision `database.revision` names for the `ingestion` profile is accepted, and its own inventory runs; `ingestion_schema.REVISION` and the `0004` or `0005` inventories are not used to accept an instance.
 - `ready` is the last write, and every refusal rolls back the whole transaction.
 - An existing `instance_budgets` row is never updated or reset.
 - No `workers` change other than an insert or setting `enabled` to true; no epoch, role or peer change.
@@ -271,7 +297,7 @@ Revert the commit. The change adds no table, column, function, grant or migratio
 
 ### Do not touch
 
-`src/kurafolio/persistence/ingestion_schema.py`, `ingestion_migration.py`, `ingestion_restore.py`, `source_migration.py`, `migration.py`, `schema.py`, `identity_schema.py`, `source_schema.py`, `src/kurafolio/persistence/migrations/`, every existing file under `src/kurafolio/ingestion/` (launcher, worker, runner, codec, contracts), `docs/specs/imp-007-r7/`, `compose.ingestion.yaml`, `Dockerfile*`, `tests/test_postgres_migration.py`, `tests/test_postgres_import_routes.py`, `tests/test_postgres_worker.py` and the gated sections of this ticket.
+`src/kurafolio/persistence/ingestion_schema.py`, `ingestion_migration.py`, `invite_status_schema.py`, `invite_status_migration.py`, `preferences_schema.py`, `preferences_migration.py`, `context.py`, `ingestion_restore.py`, `source_migration.py`, `migration.py`, `schema.py`, `identity_schema.py`, `source_schema.py`, `src/kurafolio/persistence/migrations/`, every existing file under `src/kurafolio/ingestion/` (launcher, worker, runner, codec, contracts, `runtime_profile.py`), `src/kurafolio/web_v2/auth.py`, `docs/specs/imp-007-r7/`, `compose.ingestion.yaml`, `Dockerfile*`, `tests/test_postgres_migration.py`, `tests/test_invite_status_postgres.py`, `tests/test_preferences_postgres.py`, `tests/test_postgres_import_routes.py`, `tests/test_postgres_worker.py` and the gated sections of this ticket. In particular, no change to `_guard_worker_v1` or any other revision-guarded function: the `0005` and `0006` migrations already advance its revision literal.
 
 ### Stop and ask if
 
@@ -279,12 +305,16 @@ Revert the commit. The change adds no table, column, function, grant or migratio
 - The SQL check rejects `codec.encode` bytes, or `verify_inventory` fails after a successful activation on a fresh synthetic instance.
 - The AC-01 `POST` still answers `instance_not_ready` after activation, or answers something other than `201` for a reason outside activation.
 - Any step seems to need a grant, a SQL change, a launcher or worker change, or a write to a table other than the three named here.
-- `0005` or `0006` has merged.
+- A revision after `0006_user_preferences` has merged, or `Database(..., schema_mode='ingestion').revision` is no longer `0006_user_preferences` (Before you claim, step 4).
+- On a fresh `0006` instance, the installed `wl_ingestion._guard_worker_v1` does not name `'0006_user_preferences'`, or a worker call after activation answers `instance_not_ready` for a revision reason. The plan relies on the `0006` migration having advanced that literal.
+- The `0006` inventory (`preferences_migration.verify_inventory`) cannot run inside the activation transaction under the `ingestion` profile's `statement_timeout=5000` and `lock_timeout=2000`.
 
 ## Plan
 
 - [x] Owner answered Decisions needed items 1, 2, 3 and 5 (2026-11-29); Build plan amended.
-- [ ] IMP-108 done; its interface checked against this plan.
+- [x] IMP-108 done; its interface checked against this plan (2026-12-08, `main` at `f226563`).
+- [x] Build plan amended for the merged `0005_invite_status` and `0006_user_preferences` revisions (2026-12-08).
+- [x] Owner answered Decisions needed item 6 with option (a) (2026-12-08).
 - [ ] `activation_inputs.py`: catalog, peer identity, worker checks, `check_receipt` (using IMP-108's `runtime_profile`); unit tests.
 - [ ] `ingestion_activation.py`: the six-step transaction with `fault` hooks.
 - [ ] `operator.py` and `__main__.py`: subcommand, arguments, refusal code.
@@ -293,7 +323,7 @@ Revert the commit. The change adds no table, column, function, grant or migratio
 
 ## Decisions needed
 
-The planner wrote options for items 1 to 3 and added item 5 on 2026-11-29 from `main` at `3ab27ab` (see "Findings" under Context). The owner answered all four the same day; none is open.
+The planner wrote options for items 1 to 3 and added item 5 on 2026-11-29 from `main` at `3ab27ab` (see "Findings" under Context). The owner answered all four the same day. The planner added item 6 on 2026-12-08 from `main` at `f226563`; the owner answered it the same day with option (a).
 
 1. **Where the wrapper catalog bytes and the runtime profile digest come from.** `create_v1` picks the member's profile from the wrapper catalog, and the worker and launcher check that same `profile_digest` and `image_digest` against their own `profiles_file`. No merged code defines the runtime profile digest's preimage, and nothing reads it except the trigger.
    **Resolved 2026-11-29: option (a).** Asked "Do you accept the planner's recommended option (a) for items 1, 2, 3 and 5?", the owner answered "Accept all (a)". The catalog is the wrapper-profiles file the worker and launcher mount; the runtime profile digest is code-owned and defined once in IMP-108's `runtime_profile` module.
@@ -318,6 +348,12 @@ The planner wrote options for items 1 to 3 and added item 5 on 2026-11-29 from `
    - (a) **Recommended.** The worker's URI SAN that `PeerTLS.verify_peer` already requires: `urn:wealth-ledger:instance:<instance-id>:peer:worker`, derived from `--instance-id`.
    - (b) A free-text `--peer-identity` the operator supplies, 1 to 256 printable ASCII characters.
    - (c) The worker certificate's DNS name (the launcher's `peer_dns`).
+6. **Which recorded revisions activation accepts, now that `0005_invite_status` and `0006_user_preferences` are on `main`.**
+   **Resolved 2026-12-08: option (a).** Relayed by the orchestrator from the owner's conversation, the owner's answer was "owner chose option (a) — accept only served revision `0006_user_preferences`". The Build plan is written for (a) and is unchanged.
+   Requirements step 1 says the command refuses "a revision that the `ingestion` runtime profile does not serve" and runs "that revision's inventory check", and names the chain `0004` → `0005` → `0006`. On `f226563` the `ingestion` profile serves exactly `0006_user_preferences`: `Database(..., schema_mode='ingestion').revision` is that value, and the API's readiness check on that profile refuses any other revision (Context, "Findings from `main` at `f226563`"). The worker guard needs no change either way, because the `0005` and `0006` migrations rewrite its revision literal. Neither option changes SQL or the gated text.
+   - (a) **Recommended.** Accept only the served revision, read from `Database(..., schema_mode='ingestion').revision` (`0006_user_preferences` today), and run that revision's inventory (`preferences_migration.verify_inventory`). Refuse `0004_ingestion` and `0005_invite_status` with `schema_unsupported`; the operator runs `migrate-invite-status` and `migrate-preferences` first. An instance this command marks ready can then serve imports, which is what AC-01 tests, and AC-03's "revision the profile does not serve" has real cases (`0004`, `0005`). When a later ticket moves the served revision, activation refuses with `schema_unsupported` until someone adds that revision's inventory to `INVENTORIES`; it never accepts an unchecked revision. The Build plan is written for this option.
+   - (b) Accept any revision in the chain (`0004`, `0005` or `0006`) and run the matching inventory (`ingestion_migration`, `invite_status_migration` or `preferences_migration` `verify_inventory`). An operator could activate before upgrading, and the rows would survive the later migrations, which do not touch the three `wl_ingestion` tables. But an instance at `0004` or `0005` still cannot serve imports on the `ingestion` profile, so `ready = true` there would not make imports work, and AC-03's "not served" refusal would have only made-up revisions to test. The planner would amend Transaction step 1, the Tests and the Expected values before a build.
+   - Not offered: changing `_guard_worker_v1` or any SQL to accept several revisions. Requirements forbid SQL changes here, and the merged migrations already keep the guard on the current revision.
 
 ## Handoff
 
@@ -334,3 +370,5 @@ The planner wrote options for items 1 to 3 and added item 5 on 2026-11-29 from `
 - 2026-11-21 claude-code/opus-5.5: recorded Gate A in plan pull request #95. Asked "Gate A, tickets whose text is unchanged since filing (full text on PR #95's branch). Which do you approve exactly as written?" (Q31) with this ticket listed at sha256:167663b2dd59da7a397217e95289901da086e266862c36f3b094266c4f213d31, the owner selected "IMP-007O,IMP-007P,IMP-007U,IMP-007S". `gate_approval` set to "owner 2026-11-21, Gate A on the text as written on PR #95's branch (Q31)"; `spec_approved` set to sha256:167663b2dd59da7a397217e95289901da086e266862c36f3b094266c4f213d31, which `tickets.py spec` reports as the current hash; status backlog becomes ready. Decisions needed item 4 resolved; items 1 to 3 stay open for this ticket's planner. The question noted that the served-revision list in Requirements step 1 stops at `0006` and that IMP-007T's later revision will need a small text change, which needs a new Gate A. No Build plan yet; the planner writes it in a later pull request.
 - 2026-11-29 claude-code/opus-5.5: wrote the Build plan in plan pull request #131 from `main` at `3ab27ab`, after IMP-007E (#115) and IMP-007F (#116) merged. Added Context findings from the merged code, options with a recommendation for Decisions needed items 1 to 3, and a new item 5 (`workers.peer_identity`). No merged interface proves native-control readiness as r7 asks (`launcher check` is configuration-only), so the plan is not buildable until the owner answers item 2; the recommended option adds a launcher readiness-receipt ticket and a `depends_on` entry, which needs the owner's confirmation here. Gated sections unchanged; the spec hash still matches sha256:167663b2dd59da7a397217e95289901da086e266862c36f3b094266c4f213d31.
 - 2026-11-29 claude-code/opus-5.5: recorded the owner's answers in plan pull request #131. The owner was asked "Do you accept the planner's recommended option (a) for items 1, 2, 3 and 5?", the owner answered "Accept all (a)". Items 1, 2, 3 and 5 are resolved with option (a). `depends_on` gains IMP-108 (filed in the same pull request: the launcher readiness probe and receipt); the owner's acceptance of item 2 (a), which names that new dependency, is the confirmation a `depends_on` change needs. Filed IMP-109 and IMP-110 as the item 3 follow-ups. The Build plan now uses IMP-108's `runtime_profile` interface. Front matter, Context, Build plan, Plan, Decisions needed and Log changed; Goal, Requirements and Acceptance criteria did not, and the spec hash still matches sha256:167663b2dd59da7a397217e95289901da086e266862c36f3b094266c4f213d31.
+- 2026-12-08 opencode/opus-5.5: amended the Build plan in plan pull request #169 (branch `plan/imp-007s-revisions`), from `main` at `f226563`. The builder had stopped before claiming on the old Before you claim step 3, because `0005_invite_status` (#129) and `0006_user_preferences` (#134) merged; IMP-108 (#159) merged too. Added Context findings from the merged code: the `ingestion` profile serves only `0006_user_preferences`, each revision has its own operator inventory, and the `0005` and `0006` migrations already rewrite the `_guard_worker_v1` revision literal, so no SQL change is needed. Replaced the obsolete stop rule with a check that no revision after `0006` has merged; rewrote Transaction step 1 to accept the served revision through an `INVENTORIES` map and that revision's inventory; updated the Command output, Interfaces, Expected values, the AC-03 and AC-04 test rows, Verify, Do not touch and Stop and ask. Added open Decisions needed item 6 (which revisions activation accepts), recommending option (a); the plan is written for (a) and is not claimable until the owner answers. Goal, Requirements and Acceptance criteria unchanged; the spec hash still matches sha256:167663b2dd59da7a397217e95289901da086e266862c36f3b094266c4f213d31.
+- 2026-12-08 opencode/opus-5.5: recorded the owner's answer to Decisions needed item 6 in plan pull request #169. The orchestrator relayed the owner's answer from its conversation: "owner chose option (a) — accept only served revision `0006_user_preferences`". Item 6 is resolved with option (a); the Build plan was already written for (a) and is otherwise unchanged. Gated sections unchanged; the spec hash still matches sha256:167663b2dd59da7a397217e95289901da086e266862c36f3b094266c4f213d31.
