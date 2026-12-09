@@ -2,7 +2,7 @@
 id: IMP-007T
 title: Ask "keep, or mark closed?" for an account missing from a newer holdings file and store the answer
 priority: P0
-status: blocked
+status: in_progress
 type: feature
 parent: IMP-007
 depends_on: [IMP-007P, APP-011E]
@@ -578,21 +578,18 @@ The largest declaration count is 67, under the 128 of `Decisions.new_entities` a
     - Found in the same sweep and fixed in the plan without an owner question: the Q2 and K rows did not name a portfolio or the account their lacking files cover. In the Fixture S portfolio, K3 would also list P and Q, against the row's "one `absent_account` row". They now run in portfolios Q2 and Q3, and their lacking files cover the new accounts Y2 and Y3. Expected values do not change.
     - **Resolved 2026-12-09: (a).** Relayed by the coordinating session, the owner was asked "IMP-007T item 17: how should fixtures handle new_entities declarations when creating new accounts/instruments in an empty portfolio?" (translated), with options (a) declare every proposed entity (recommended), (b) seed existing targets and (c) relax the check. The owner answered "(a) declare every new item (Recommended)" (translated; the owner's words were not in English). No gated text changes; `spec` still MATCHES sha256:10648e1dcd22e04a9f2e245850dda5b8e6652cc6856fc265adeebecdf1f87aeb.
 
-17. **How should the PostgreSQL fixtures declare their proposed targets?** The contract-limit paragraph says `new_entities` is not needed because `mappings` carries the proposed target inline. Item 13 explicitly requires a proposed target for K1 (and tries one for K2); item 11's ZF2 introduces a new account and instrument. The current approval path rejects a proposed mapping without its `new_entities` declaration. `verify_proposals` requires the declared and proposed canonical entity sets to match, and `_validate_plan_v1` independently checks the declaration count against the proposed entity bodies.
-    - Reproduced with the synthetic `snapshot-seed-t2` oracle. With three proposed mappings and three declarations the review is `READY`. With the same three mappings, `new_entities: []`, and the corresponding updated decisions digest and header count, `codec.validate(..., "Decisions")` passes but `build_review_bundle` raises `import_invalid` at `$.plan.new_entities`.
-    - Should the fixtures include the required declaration for each distinct proposed canonical entity (without changing the mapping counts or existing limits), or should the plan prescribe pre-existing targets where it does not explicitly require proposals? No approval or SQL validation was relaxed.
-
 ## Handoff
 
-- State: Blocked on item 17 after merging `origin/main` at `fd4261f`. The inherited live contract overlay and a Python builder/approval checkpoint are present. SQL, migration, restore, and acceptance coverage are not implemented.
-- Next step: Resolve the proposed-entity declarations in the fixtures. Then verify the Python closure behavior, implement `0007_account_closures` and its SQL guards, and add the planned tests. For ZF1, share one 64-asset pool across Z60, Z61 and Z64, with distinct assets within each account. Do not widen the Decisions mapping limit.
+- State: Resumed after merging `origin/main` at `6aee78f`, including the item 17 (a) resolution. The inherited live contract overlay and Python builder/approval checkpoint are present. SQL, migration, restore, and acceptance coverage are not implemented.
+- Next step: Declare each distinct proposed entity once in the fixtures and map accepted entities to existing targets. Verify the Python closure behavior, implement `0007_account_closures` and its SQL guards, and add the planned tests. For ZF1, share one 64-asset pool across Z60, Z61 and Z64, with distinct assets within each account. Do not widen the Decisions mapping limit.
 - Verify: `python3 scripts/tickets.py check`; `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest tests.test_postgres_migration -v`; `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v`
 - Verification so far: Board check reports 161 tickets and no errors. The opt-in PostgreSQL module reports 166 tests, one fixture-diagnostics assertion failure and three errors (one sibling test-module import and two synthetic identity environment setup failures). This did not exercise a `0007` migration.
 - Gotchas: ANL-008's reader accepts only the revisions in its `SUPPORTED_REVISIONS` list; a new revision here must be added to it, as ANL-008's reader rule 1 says.
-- Open questions: Decisions needed item 17. Item 16 is resolved on main.
+- Open questions: None recorded. Items 16 and 17 are resolved on main.
 
 ## Log
 
+- 2026-12-09 opencode/gpt-6.2-sol: Took over the stale claim at the owner's request and merged the item 17 (a) resolution from PR #177.
 - 2026-12-09 opencode/gpt-6.2-sol: Matched the partial live preview schema to the merged head-count and keep-only display rules, and added the 64/65-pin codec boundary test. Item 17 remains open.
 - 2026-12-09 opencode/gpt-6.2-sol: Checkpointed Python review and approval changes, and blocked on the plan's proposed-target fixture instructions. An unchanged synthetic oracle build is `READY` with declarations but refuses the same proposed mappings without declarations. No gated text or Build plan changed.
 - 2026-12-09 opencode/gpt-6.2-sol: Resumed the existing claim at the owner's request and merged the item 16 (a) resolution from PR #171.
