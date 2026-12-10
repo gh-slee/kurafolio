@@ -602,13 +602,18 @@ receipt to retry verification and finalization after a completed archive load.
 If the target cannot be verified, start with a different empty database.
 
 The restore commits the loaded, rotated and quarantined data in one transaction
-and checks it again in a second transaction. If that last check returns
-`restore_required`, the target holds the restored data with both readiness
-flags off and the restore marker cleared. Neither `restore-ingestion` nor
-`--resume-loaded` will accept it again. Keep it isolated, find and end the
-session that connected, and restore the same backup with the same receipt into a
-new empty database. Drop the refused target after any inspection. Do not serve
-or activate it.
+and checks it again in a second transaction. The `restore_required` error alone
+does not tell you whether quarantine committed. Check the target's database
+comment for the restore marker. If the marker is still set, use
+`--resume-loaded` with the original receipt after resolving the refusal.
+
+A refusal after quarantine commits leaves the restored schemas present, the
+marker cleared, and both readiness flags off. If the restored schemas are
+present and there is no restore marker, neither `restore-ingestion` nor
+`--resume-loaded` will accept that target again. Keep it isolated, end any
+session that connected, and restore the same backup with the same receipt
+into a new empty database. Drop the refused target after any inspection. Do
+not serve or activate it.
 
 The verified snapshot excludes subsequent accepted writes. This workflow is for
 synthetic database acceptance. Application artifacts and production restore
