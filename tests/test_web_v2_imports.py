@@ -268,12 +268,12 @@ class ImportHttpTests(unittest.TestCase):
     @unittest.skipUnless(PG_EXTRAS, 'Optional PostgreSQL libraries required for profile revision checks')
     def test_ac_01_profile_revision(self):
         """AC-IMP-007E-01."""
-        from kurafolio.persistence import preferences_schema
+        from kurafolio.persistence import closure_schema
         from kurafolio.persistence.context import Database
         from kurafolio.persistence.config import PostgresConfig
         database = Database(PostgresConfig('host=localhost port=5432 dbname=synthetic user=synthetic password=synthetic sslmode=disable'),schema_mode='ingestion')
         self.addCleanup(database.close)
-        self.assertEqual(database.revision,preferences_schema.REVISION)
+        self.assertEqual(database.revision,closure_schema.REVISION)
 
     def test_ac_09_public_docs_name_all_routes_and_error_codes(self):
         """AC-IMP-007E-09."""

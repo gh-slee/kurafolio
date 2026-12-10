@@ -634,8 +634,8 @@ The largest declaration count is 67, under the 128 of `Decisions.new_entities` a
 
 ## Handoff
 
-- State: `0007` table, policies, ordered revision phases and seven replacement SQL renderers are on branch. The default ingestion, invite-status and preferences function DDL and the default scoped policy DDL hash-match `origin/main` at `00cb984`. The new SQL has been rendered, not yet exercised on PostgreSQL.
-- Next step: Install the rendered revision on PG18 with an isolated synthetic fixture, execute the SQL paths, and freeze fresh and restored structure digests. Add the operator/runtime verifier, CLI, restore profile and relations, reader revision pin, oracle entry, CI, documentation and the planned PostgreSQL tests. Later files must select existing candidates by canonical UUID.
+- State: `0007` SQL, operator/runtime inventory, CLI, restore profile, revision pins, oracle, docs and CI step are on branch. On isolated PG18, migration and repeat verification pass, including runtime inventory. The real gateway, worker and builder accepted F1, then closed Q in F2 and replayed the receipt unchanged. Default predecessor DDL hashes match `origin/main` at `00cb984`.
+- Next step: Complete the planned PostgreSQL matrix, including restore round-trip, RLS/ACL drift, Q2 and Z, scope filter and refusal cases. Then run the full locked-suite checks, candidate image and PR description validation. Later files must select existing candidates by UUID.
 - Verify: `python3 scripts/tickets.py check`; `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest tests.test_postgres_migration -v`; `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v`
 - Verification so far: Board check reports 162 tickets and no errors. Focused fixture and closure review tests: 5 passed. Ingestion discovery: 248 ran, 12 skipped, no failures. Opt-in `tests.test_postgres_migration`: 166 ran, two errors from `test-identity-environment` (exit 2); the two synthetic Docker fixtures were removed. No run exercised a `0007` migration. Use `PYTHONPATH=src:tests` for module-name invocations that import sibling test modules.
 - Gotchas: ANL-008's reader accepts only its `SUPPORTED_REVISIONS`. IMP-007S is unmerged and must remain untouched here; its single `INVENTORIES` entry and `0006_user_preferences` pins must move to `0007` when its activation command is built.
@@ -643,6 +643,7 @@ The largest declaration count is 67, under the 128 of `Decisions.new_entities` a
 
 ## Log
 
+- 2026-12-09 opencode/gpt-6.2-sol: Installed `0007` on isolated PG18, verified the 71-function runtime inventory, and exercised a closure and exact replay through the gateway and worker. The remaining PostgreSQL matrix is still open.
 - 2026-12-09 opencode/gpt-6.2-sol: Checkpointed the seven replacement renderers and revision phases. Default predecessor DDL hashes match `origin/main`.
 - 2026-12-09 opencode/gpt-6.2-sol: Resumed on the round 1 plan amendment after fetching and merging `origin/main` at `00cb984`. IMP-007S is still unmerged.
 - 2026-12-09 opencode/opus-5.5: plan amendment round 1 recorded on the ticket branch. Items 18 to 22 resolved (a) and item 23 resolved to its not-merged branch only. Basis: precedent, auto-accepted by orchestrator under owner override 2026-12-09. The Build plan for item 23 now forbids editing IMP-007S and makes an IMP-007S merge before this build finishes a stop for the owner; Handoff updated for the builder. Gated sections unchanged; `spec` still MATCHES sha256:10648e1dcd22e04a9f2e245850dda5b8e6652cc6856fc265adeebecdf1f87aeb. Not pushed.

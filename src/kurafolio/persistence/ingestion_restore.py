@@ -11,7 +11,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import ingestion_schema, invite_status_schema, preferences_migration, preferences_schema, source_schema
+from . import closure_migration, closure_schema, ingestion_schema, invite_status_schema, preferences_migration, preferences_schema, source_schema
 from .context import COUNTER_MAX, execute
 from .errors import PersistenceError
 from .ingestion_migration import EXPECTED_STRUCTURE_SHA256
@@ -42,7 +42,16 @@ PROFILE_0005 = dict(PROFILE, revision=invite_status_schema.REVISION, functions=s
 # A 0006 backup adds one wl_identity table, so only its structure digest and function count change.
 PROFILE_0006 = dict(PROFILE, revision=preferences_schema.REVISION, functions=str(preferences_schema.FUNCTIONS),
                     structure_sha256=preferences_migration.EXPECTED_STRUCTURE_SHA256_0006)
-PROFILES = {profile["revision"]: profile for profile in (PROFILE, PROFILE_0005, PROFILE_0006)}
+PROFILE_0007 = dict(PROFILE_0006, revision=closure_schema.REVISION, functions=str(closure_schema.FUNCTIONS),
+                    structure_sha256=closure_migration.EXPECTED_STRUCTURE_SHA256_0007)
+PROFILES = {profile["revision"]: profile for profile in (PROFILE, PROFILE_0005, PROFILE_0006, PROFILE_0007)}
+
+
+def relations(revision):
+    """Select the exact evidence relations for a supported manifest revision."""
+    if revision not in PROFILES:
+        raise PersistenceError("restore_required")
+    return RELATIONS + ("wl_ingestion.account_closures",) if revision == closure_schema.REVISION else RELATIONS
 
 
 def _inventory(revision):
@@ -53,6 +62,8 @@ def _inventory(revision):
         from .invite_status_migration import verify_inventory
     elif revision == PROFILE_0006["revision"]:
         from .preferences_migration import verify_inventory
+    elif revision == PROFILE_0007["revision"]:
+        from .closure_migration import verify_inventory
     else:
         raise PersistenceError("restore_required")
     return verify_inventory
@@ -98,10 +109,10 @@ def _manifest(raw, receipt):
         if (not incarnation.int or str(incarnation) != value["incarnation"]
                 or not _counter(value["restore_epoch"]) or not _digest_token(value["dump_sha256"])):
             raise ValueError()
-        relations = value["relations"]
-        if type(relations) is not dict or set(relations) != set(RELATIONS):
+        evidence_rows = value["relations"]
+        if type(evidence_rows) is not dict or set(evidence_rows) != set(relations(value["revision"])):
             raise ValueError()
-        for evidence in relations.values():
+        for evidence in evidence_rows.values():
             if (type(evidence) is not dict or set(evidence) != {"rows", "sha256"}
                     or not _counter(evidence["rows"]) or not _digest_token(evidence["sha256"])):
                 raise ValueError()
@@ -173,7 +184,7 @@ def verified_archive(path, receipt):
         raise PersistenceError("restore_required") from None
 
 
-def _relation_evidence(conn):
+def _relation_evidence(conn, revision):
     conn.exec_driver_sql("""
         SET LOCAL TimeZone TO 'UTC';
         SET LOCAL DateStyle TO 'ISO, YMD';
@@ -183,7 +194,7 @@ def _relation_evidence(conn):
         SET LOCAL client_encoding TO 'UTF8'
     """)
     evidence = {}
-    for relation in RELATIONS:
+    for relation in relations(revision):
         keys = execute(conn, """
             SELECT pg_catalog.quote_ident(a.attname) ||
                    CASE WHEN a.attcollation <> 0 THEN ' COLLATE pg_catalog."C"' ELSE '' END
@@ -340,7 +351,7 @@ def backup_ingestion(config, path, roles):
                 archive.seek(0)
                 manifest = dict(PROFILES[revisions[0]], dump_sha256=_copy_digest(archive),
                                 incarnation=str(state["incarnation"]), restore_epoch=str(state["restore_epoch"]),
-                                relations=_relation_evidence(conn))
+                                relations=_relation_evidence(conn, revisions[0]))
             receipt = _publish_backup(path, archive, manifest)
         return {"manifest_sha256": receipt}
     except (OSError, SQLAlchemyError):
@@ -748,13 +759,13 @@ def restore_ingestion(config, path, receipt, roles, *, resume=False, fault=None)
                         raise PersistenceError("restore_required")
                     execute(conn, "UPDATE wl_pg.instance_state SET ready=false WHERE id=1")
                     execute(conn, "UPDATE wl_ingestion.instance_state SET ready=false WHERE ready")
-                    if _relation_evidence(conn) != manifest["relations"]:
+                    if _relation_evidence(conn, revision) != manifest["relations"]:
                         raise PersistenceError("restore_required")
                     _verify_history(conn)
                     if fault is not None:
                         fault("after_restore_verification")
                     incarnation = _fence_authority(conn, state, fault)
-                    if _relation_evidence(conn) != manifest["relations"]:
+                    if _relation_evidence(conn, revision) != manifest["relations"]:
                         raise PersistenceError("restore_required")
                     epoch = state["restore_epoch"] + 1
                     execute(conn, "SET CONSTRAINTS ALL IMMEDIATE")

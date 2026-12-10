@@ -106,7 +106,7 @@ class InviteStatusSchemaTests(unittest.TestCase):
         versions = ROOT / 'src/kurafolio/persistence/migrations/versions'
         self.assertEqual(sorted(path.stem for path in versions.glob('0*.py')),
                          ['0001_foundation', '0002_identity', '0003_source_lifecycle', '0004_ingestion',
-                          '0005_invite_status', '0006_user_preferences'])
+                          '0005_invite_status', '0006_user_preferences', '0007_account_closures'])
         source = (versions / '0005_invite_status.py').read_text()
         self.assertIn('down_revision = "0004_ingestion"', source)
         self.assertIn("Explicit invite status operator transaction required", source)
@@ -115,7 +115,7 @@ class InviteStatusSchemaTests(unittest.TestCase):
         import inspect
         from kurafolio.persistence import ingestion_migration, migration
         self.assertEqual(str(inspect.signature(ingestion_migration.verify_functions)),
-                         "(conn, *, revision='0004_ingestion', extra=None)")
+                         "(conn, *, revision='0004_ingestion', extra=None, replaced=None)")
         self.assertIn('extra_functions=()', str(inspect.signature(migration._identity_target_inventory)))
 
 
@@ -184,9 +184,8 @@ class InviteStatusStoreTests(unittest.TestCase):
                 self.store(mode).call('invite_status_v1', digest)
             self.assertNotIn('invite_status_v1', self.store(mode).signatures)
         self.assertEqual(self.store('ingestion').signatures['invite_status_v1'], ('text',))
-        from kurafolio.persistence import preferences_schema
-        # APP-011E moved the ingestion runtime profile from 0005 to 0006 (owner, 2026-12-01).
-        self.assertEqual(self.store('ingestion').database.revision, preferences_schema.REVISION)
+        from kurafolio.persistence import closure_schema
+        self.assertEqual(self.store('ingestion').database.revision, closure_schema.REVISION)
         self.assertEqual(self.store('sources').database.revision, '0003_source_lifecycle')
 
     def test_ac_04_only_the_four_states_are_accepted(self):

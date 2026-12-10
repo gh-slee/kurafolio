@@ -129,7 +129,12 @@ class IngestionStorageDDLTests(unittest.TestCase):
         self.assertIsNone(re.search(r'RAISE\s+(NOTICE|LOG|WARNING|INFO|DEBUG)', ddl))
 
     def test_inventory_is_the_exact_closed_contract_and_copy_isolated(self):
-        expected = ORACLE['sql-inventory']
+        """AC-IMP-007T-07: predecessor lists stay frozen alongside the new revision."""
+        from kurafolio.persistence import closure_schema
+        full = ORACLE['sql-inventory']
+        expected = {k: v for k, v in full.items() if k != 'revisions'}
+        self.assertEqual(set(full['revisions']), {'0007_account_closures'})
+        self.assertEqual(full['revisions']['0007_account_closures'], closure_schema.inventory())
         self.assertEqual(expected, schema.inventory())
         actual = schema.inventory()
         actual['tables'].clear()

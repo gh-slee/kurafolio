@@ -36730,6 +36730,89 @@
     ]
   },
   "sql-inventory": {
+    "revisions": {
+      "0007_account_closures": {
+        "foreign_keys": [
+          {
+            "columns": ["tenant_id", "portfolio_id"],
+            "deferrable_initially_deferred": true,
+            "name": "account_closures_portfolio_fk",
+            "on_delete": "NO ACTION",
+            "on_update": "NO ACTION",
+            "table": "account_closures",
+            "target": "wl_pg.portfolios",
+            "target_columns": ["tenant_id", "portfolio_id"]
+          },
+          {
+            "columns": ["tenant_id", "portfolio_id", "plan_id"],
+            "deferrable_initially_deferred": true,
+            "name": "account_closures_plan_fk",
+            "on_delete": "NO ACTION",
+            "on_update": "NO ACTION",
+            "table": "account_closures",
+            "target": "wl_ingestion.accepted_plans",
+            "target_columns": ["tenant_id", "portfolio_id", "id"]
+          },
+          {
+            "columns": ["tenant_id", "portfolio_id", "account_id", "account_version"],
+            "deferrable_initially_deferred": true,
+            "name": "account_closures_account_fk",
+            "on_delete": "NO ACTION",
+            "on_update": "NO ACTION",
+            "table": "account_closures",
+            "target": "wl_pg.accounts",
+            "target_columns": ["tenant_id", "portfolio_id", "id", "version"]
+          }
+        ],
+        "functions_replaced": [
+          "_immutable_v1", "_validate_plan_v1", "_references_v1", "_effects_v1",
+          "decide_set_v1", "read_plan_basis_v1", "prepare_preview_v1"
+        ],
+        "indexes_and_unique_constraints": [
+          {"columns": ["tenant_id", "portfolio_id", "id"], "kind": "PRIMARY_KEY",
+           "name": "account_closures_pk", "table": "account_closures"},
+          {"columns": ["tenant_id", "portfolio_id", "plan_id", "account_id"], "kind": "UNIQUE",
+           "name": "account_closures_plan_account_unique", "table": "account_closures"},
+          {"columns": ["tenant_id", "portfolio_id", "account_id"], "kind": "INDEX",
+           "name": "account_closures_account_idx", "table": "account_closures"}
+        ],
+        "tables": [
+          {
+            "columns": [
+              {"name": "tenant_id", "nullable": false, "type": "uuid"},
+              {"name": "portfolio_id", "nullable": false, "type": "uuid"},
+              {"name": "id", "nullable": false, "type": "uuid"},
+              {"name": "plan_id", "nullable": false, "type": "uuid"},
+              {"name": "connection_id", "nullable": false, "type": "uuid"},
+              {"name": "account_id", "nullable": false, "type": "uuid"},
+              {"name": "account_version", "nullable": false, "type": "text"},
+              {"name": "heads_bytes", "nullable": false, "type": "bytea"},
+              {"name": "heads_digest", "nullable": false, "type": "text"},
+              {"name": "closing_time_bytes", "nullable": false, "type": "bytea"},
+              {"name": "closed_at", "nullable": false, "type": "timestamptz"},
+              {"name": "created_at", "nullable": false, "type": "timestamptz"}
+            ],
+            "immutable": true,
+            "name": "account_closures",
+            "policies": ["runtime_scope", "operator_scope"],
+            "primary_key": ["tenant_id", "portfolio_id", "id"],
+            "purgeable_transient": false,
+            "rls": "ENABLED_AND_FORCED",
+            "scope": "tenant"
+          }
+        ],
+        "triggers": [
+          {
+            "events": ["INSERT", "UPDATE", "DELETE"],
+            "function": "_immutable_v1",
+            "name": "account_closures_guard",
+            "table": "account_closures",
+            "timing": "BEFORE",
+            "truncate_denied_by": "No app TRUNCATE grants; operator maintenance only"
+          }
+        ]
+      }
+    },
     "foreign_keys": [
       {
         "columns": [

@@ -151,7 +151,7 @@ On the `identity` and `sources` profiles the route does not exist: it answers 40
 
 The browser keeps a user's interface language, time zone and default reporting
 currency on the server, so a second device behaves the same. Only the `ingestion`
-profile at revision `0006_user_preferences` serves them (see
+profile at revision `0006_user_preferences` or later serves them (see
 [web-v2-imports.md](web-v2-imports.md#explicit-0006-user-preferences)):
 
 | API | Body and result |

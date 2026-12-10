@@ -26,7 +26,7 @@ def parser():
     serve.add_argument('--no-reference-fetch', action='store_true')
     for name in HANDOFF_FLAGS:
         serve.add_argument('--handoff-' + name, type=Path if name.endswith('-file') else str)
-    for action,operations in [('operator',['migrate-identity','migrate-sources','migrate-ingestion','migrate-invite-status','migrate-preferences','backup-ingestion','restore-ingestion']),('identity',['status','finalize-restore']),
+    for action,operations in [('operator',['migrate-identity','migrate-sources','migrate-ingestion','migrate-invite-status','migrate-preferences','migrate-account-closures','backup-ingestion','restore-ingestion']),('identity',['status','finalize-restore']),
                                ('sources',['status','catalog-apply','finalize-restore']),
                                ('setup',['arm','revoke']),('invite',['issue','revoke']),
                                ('account',['reset-password','disable','enable'])]:
@@ -34,13 +34,13 @@ def parser():
         for operation in operations:
             item=group.add_parser(operation)
             item.add_argument('--secret-file',required=True,type=Path)
-            if operation in {'migrate-identity','migrate-sources','migrate-ingestion','migrate-invite-status','migrate-preferences','finalize-restore'} or action=='sources':
+            if operation in {'migrate-identity','migrate-sources','migrate-ingestion','migrate-invite-status','migrate-preferences','migrate-account-closures','finalize-restore'} or action=='sources':
                 item.add_argument('--runtime-role',required=True)
                 item.add_argument('--identity-role',required=True)
                 item.add_argument('--key-file',required=True,type=Path)
             if action in {'setup','invite','account'} or action=='identity' and operation=='status':
                 item.add_argument('--schema-profile',choices=['identity','sources','ingestion'],default='identity')
-            if operation in {'migrate-ingestion','migrate-invite-status','migrate-preferences','backup-ingestion','restore-ingestion'}:
+            if operation in {'migrate-ingestion','migrate-invite-status','migrate-preferences','migrate-account-closures','backup-ingestion','restore-ingestion'}:
                 item.add_argument('--worker-role',required=True)
             if operation in {'backup-ingestion','restore-ingestion'}:
                 item.add_argument('--runtime-role',required=True)
@@ -49,9 +49,9 @@ def parser():
             if operation=='restore-ingestion':
                 item.add_argument('--manifest-sha256',required=True)
                 item.add_argument('--resume-loaded',action='store_true')
-            if action=='sources' or operation in {'migrate-sources','migrate-ingestion','migrate-invite-status','migrate-preferences'}:
+            if action=='sources' or operation in {'migrate-sources','migrate-ingestion','migrate-invite-status','migrate-preferences','migrate-account-closures'}:
                 item.add_argument('--source-catalog-file',required=True,type=Path)
-                if operation not in {'status','migrate-ingestion','migrate-invite-status','migrate-preferences'}:item.add_argument('--source-proof-file',type=Path)
+                if operation not in {'status','migrate-ingestion','migrate-invite-status','migrate-preferences','migrate-account-closures'}:item.add_argument('--source-proof-file',type=Path)
             if action=='sources' and operation=='catalog-apply':
                 item.add_argument('--expected-catalog-revision',required=True)
             if operation=='finalize-restore':

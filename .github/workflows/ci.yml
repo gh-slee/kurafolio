@@ -288,6 +288,8 @@ jobs:
         run: PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_invite_status_postgres.py'
       - name: Verify the 0006 user preferences revision, its restore profile and SQL isolation
         run: PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_preferences_postgres.py'
+      - name: Verify the 0007 account closures revision, its restore profile and closure SQL
+        run: PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_account_closures_postgres.py'
       - name: Verify the user preferences HTTP routes on the ingestion profile
         run: PYTHONPATH=src:tests python scripts/run_gated_tests.py --expect-skipped 0 -- test_web_v2_api.PreferencesIngestionHttpTests
       - name: Verify the dedicated import worker against real PostgreSQL

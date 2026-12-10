@@ -509,9 +509,9 @@ Revision `0005_invite_status` adds one gateway function, `wl_identity.invite_sta
 check the revision. `0005` adds no table, column, constraint, index, policy, type or
 trigger, so the structure digests of `0004` still apply. Run the operator order for
 an ingestion instance as follows: `migrate-ingestion`, then `migrate-invite-status`,
-then `migrate-preferences`, then `serve --schema-profile ingestion`. The `ingestion`
-runtime profile now serves `0006_user_preferences` (see the next section), so a `0004`
-or `0005` database is refused at startup, and so are the operator `setup`, `invite`,
+then `migrate-preferences`, `migrate-account-closures` and `serve --schema-profile ingestion`.
+The `ingestion` runtime profile now serves `0007_account_closures`, so a `0004`,
+`0005` or `0006` database is refused at startup, and so are the operator `setup`, `invite`,
 `account` and `identity status` commands with `--schema-profile ingestion`.
 
 ```sh
@@ -530,24 +530,24 @@ and answers `schema_unsupported` on a `0005` database. `0005` is not applied to
 `identity` or `sources` instances. Take `backup-ingestion` first; to go back, restore
 that `0004` backup into a new empty database.
 
-`backup-ingestion` and `restore-ingestion` accept `0004`, `0005` and `0006`. The manifest
-`revision` selects the profile (`functions` is `68`, `69` or `71`) and any other
-revision is `restore_required`. Existing `0004` and `0005` manifests verify unchanged,
-and a restore returns the revision the backup recorded.
+`backup-ingestion` and `restore-ingestion` accept `0004`, `0005`, `0006` and `0007`.
+The manifest `revision` selects the profile (`functions` is `68`, `69`, `71` and `71`,
+respectively). Other revisions return `restore_required`. Earlier manifests verify
+unchanged, and a restore returns the revision the backup recorded.
 
 ## Explicit 0006 user preferences
 
-The `ingestion` runtime profile serves `0006_user_preferences`. It adds one table,
+Revision `0006_user_preferences` adds one table,
 `wl_identity.user_preferences` (one row per user, no row-level security and no grant
 to any role), and two gateway functions, `read_preferences_v1(text, bigint)` and
 `write_preferences_v1(text, bigint, bigint, text, text, text)`. Both find the user from
 the session digest only; no argument names a user. `0006` re-guards the 29 functions
 that check the revision (the 28 of `0005` and `invite_status_v1`). The profile checks the
-installed revision and inventory at startup and refuses a `0004` or `0005` database; a
+installed revision and inventory at startup and refuses databases older than `0007`; a
 catalog whose revision row disagrees with the function bodies answers
 `instance_not_ready`. The
 operator order for an ingestion instance is `migrate-ingestion`, `migrate-invite-status`,
-`migrate-preferences`, then `serve --schema-profile ingestion`.
+`migrate-preferences`, `migrate-account-closures`, then `serve --schema-profile ingestion`.
 
 ```sh
 python -m kurafolio.web_v2 operator migrate-preferences \
@@ -569,6 +569,79 @@ Take `backup-ingestion` first; to go back, restore that `0005` backup into a new
 database, which loses preferences saved after the backup. A `0006` backup keeps the
 preference rows and revisions; a restore still revokes sessions, invitations and
 setup codes. The contract is in [web-v2-identity.md](web-v2-identity.md#user-preferences).
+
+## Explicit 0007 account closures
+
+Run `migrate-account-closures` after `migrate-preferences` and before
+`serve --schema-profile ingestion`:
+
+```sh
+python -m kurafolio.web_v2 operator migrate-account-closures \
+  --secret-file operator.conninfo --key-file identity.key \
+  --source-catalog-file source-catalog.json \
+  --runtime-role financial_reader --identity-role identity_gateway \
+  --worker-role ingestion_worker
+```
+
+On a verified, initialized `0006` instance, the command installs the new table and
+functions in one transaction. It moves 31 revision checks to `0007` and returns
+`{"schema_revision": "0007_account_closures", "functions": 71, "ready": ...}` without
+activating ingestion. A second run only verifies the installation. The financial
+reader can select closure facts in its own tenant and portfolio. The gateway and
+worker have no direct access to the table.
+
+Take a `0006` backup before upgrading. There is no downgrade; to roll back, restore
+that backup to a new empty database. Closures recorded after the backup are not
+in that database. A `0007` backup records the closure table's row count and digest
+alongside the existing relation evidence, and its restore verifies the same rows.
+
+### Absent accounts: keep, or mark closed?
+
+Once mappings are complete, a holdings import asks about an account if all of its
+current holdings heads came from one connection, the set has holdings coverage
+from that connection, no member covers the account, and at least one of its heads
+is not closed. Coverage of any status counts, even from another connection in the
+same set. Activity-only imports do not ask this question. A review still waiting
+for mappings shows neither closure questions nor closure refusals.
+
+An `absent_account` row shows the account label, snapshot time, number of heads and
+total positions in their scopes. The label, account version and original snapshot
+time come from the head whose revision was accepted most recently; ties use the
+greater revision UUID, then the greater head key. The row lists the heads and
+their revisions in key order, up to 64 heads. Above that limit it still shows
+the counts, but offers only keep and does not list the pins.
+
+Keep is the default and adds no fact or generation change. A decision for an
+account that is not absent, or a close decision above the head limit, produces a
+`closure_refused` row and prevents confirmation. Changing a decision makes the
+earlier preview stale.
+
+On confirmation, close appends one `wl_ingestion.account_closures` fact per account
+with all its current head pins and the evidence time of the newest holdings member
+from its connection. An evidence-time tie uses the greater member UUID. The fact
+retains the original time token and leaves earlier snapshots, revisions, lineage
+and positions intact. It supplies no price, proceeds or cash movement.
+
+A later accepted observation can reopen an account by advancing a named head or
+creating a new head. It must have evidence newer than the latest active closing
+time across the account's current heads, including when the new observation
+uses a different scope. A head still pointing to a named revision stays closed.
+An account with any reopened head can be asked about again.
+
+The live `account-closures-v1` contract overlays `Decisions`, `Plan`, `BasisRow`
+and `PreviewRow` and adds `ClosureDecision`, `HeadPin` and `PlanClosure`.
+`definition(..., profile="live")` sees the overlay; the default `r7` profile
+retains its previous definitions. Runtime `BasisCursor`, `BasisPage`, `BasisRow`
+and `ReadBasisRequest` already extend the frozen bundle with the private
+`decisions` and `context` resources described above. The overlay builds on those
+runtime definitions. The frozen r7 bundle stays unchanged.
+
+Version 2 decisions can include keep or close answers. A plan stays version 1
+unless it closes at least one account, in which case version 2 pins the closure
+facts. A closure increments `accepted_generation` once for the set. The unchanged
+`facts.accepted.v1` event includes each closure pin in `changed_head_keys`; prepare
+refuses plans that would put more than 40,000 keys in that list. Replaying the same
+confirmation changes nothing.
 
 ## Verify a synthetic 0004 backup and restore
 
@@ -894,6 +967,11 @@ sold. An account absent from that newer file retains its own head. Partial heads
 add `missing_from_newer_snapshot_is_sold` as an assumption. This implements the
 owner-approved ANL-008 rule; the stored complete-base and uncertainty markers are
 retained by ingestion and are not changed by this reader.
+
+The current reader does not apply stored account closures. [ANL-112](../tickets/ANL-112.md)
+will make a holdings head contribute no position when a closure names its current
+revision and the account has no later head. The calculation will report the
+account and closing time so the page can explain the omission.
 
 `calculate(state, inputs)` is pure. It reads no files or report artifacts and
 fetches, writes and logs no financial values. Securities, cash and crypto remain

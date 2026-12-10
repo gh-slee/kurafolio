@@ -195,7 +195,7 @@ class PreferencesSchemaTests(unittest.TestCase):
             store = IdentityStore(config, schema_mode=mode)
             self.addCleanup(store.close)
             self.assertEqual('read_preferences_v1' in store.signatures, present)
-        self.assertEqual(store.database.revision, '0006_user_preferences')
+        self.assertEqual(store.database.revision, '0007_account_closures')
 
 
 if __name__ == '__main__':
