@@ -108,7 +108,7 @@ agents (any vendor or model) may work at once, one ticket each:
 - Read the ticket's Handoff first. Keep Handoff current, commit and push the ticket
   branch, and run `heartbeat` at every checkpoint, because a usage limit can stop you
   at any time. Resume someone else's stale claim with `resume` and `takeover`.
-- Edit only your own ticket file (a planning session may also edit the Context, Build plan, Plan and Decisions needed of the tickets it plans, and record a Gate A the owner gave in that conversation); file new tickets for follow-ups. `gate: owner`
+- Edit only your own ticket file (a planning session may also edit the Context, Build plan, Plan and Decisions needed of the tickets it plans, and record a Gate A the owner gave in that conversation); during a build, a `planner` child may also make the planning-only commit of [Plan gaps during a build](docs/spec-development.md#plan-gaps-during-a-build) on a claimed ticket's branch; file new tickets for follow-ups. `gate: owner`
   tickets need recorded owner approval before work starts. Use the claim's
   `isolation_id` and `port_base` for Docker, PostgreSQL and ports.
 
@@ -135,7 +135,8 @@ These are the defaults; the owner can name another model for one request, as
 | Reviewer | OpenCode | Claude Opus 5.5 (`claude-opus-5-5`) | medium | none; private `.opencode/` agent `reviewer` | `opencode/opus-5.5` |
 
 - The planner role plans and reviews. It never builds: it does not claim a ticket
-  for a build or write its code, and it hands the build to a builder.
+  for a build or write its code, and it hands the build to a builder. A planner
+  never builds and a builder never plans.
 - A builder never plans. It does not write or change a Build plan or a gated
   section; when the plan is silent, it sets the ticket `blocked` as the quick start says.
 - A session that cannot reach the model for its role (the default above, or the
@@ -161,7 +162,7 @@ then name the model and effort in the request: "build ENG-123 with opus high",
   to a later session or to a takeover, unless the owner names it again.
 - It changes the model and effort, never the role. A builder on the planner's
   model still never plans; a planner on a builder model still never builds; no
-  ticket is planned and built in one session.
+  child session both plans and builds a ticket.
 - The agent's self-check accepts the requested model instead of the default. The
   board name in `claim --agent`, the Log lines and the outcome line is the actual
   `tool/model`, for example `claude-code/opus-5.5` for an Opus build, and the
@@ -174,8 +175,13 @@ Routing in each tool:
 - **Claude Code.** The session that receives the request routes it and does none
   of the role's work itself. "plan <ID>", or "plan" for the `next --plan` queue,
   runs the `planner` agent. "pick up <ID>" on a ticket without a Build plan runs the
-  `planner`, which opens the plan pull request and stops; on a ticket with one, it
-  hands the build to the `builder` agent. "pick up" without an ID picks only among
+  `planner`, which prepares the plan pull request and stops; on a ticket with one, it
+  hands the build to the `builder` agent. After the owner says the plan pull request
+  merged and the checks of the OpenCode bullet pass, the same routing session may
+  start the `builder` agent for that ticket. A blocked `builder` gets the same
+  plan-gap loop as in OpenCode, with the `planner` and `builder` agents as subagents;
+  when the session cannot continue the same `builder` subagent, it starts a new
+  `builder` subagent that continues the same claim from the Handoff. "pick up" without an ID picks only among
   planned tickets, as the ticket bullets above say; naming an unplanned ticket is
   how the owner asks for its plan. "review <ID>" runs the `reviewer` agent
   with the ticket, the diff against `origin/main` and these rules. If the agent a
@@ -200,8 +206,26 @@ Routing in each tool:
   `flash-builder` (DeepSeek Flash) child session, chosen by tier, risk and how
   concrete the Build plan is. Each child is a separate session with a fresh context,
   so a `reviewer` child meets the Reviews rule when the orchestrator gives it only the
-  ticket, the diff and the rules. A ticket's plan and its build still
-  run in different orchestrator sessions, with the plan merged first. For an owner
+  ticket, the diff and the rules. One orchestrator session may carry a ticket from
+  plan to finished build, and a ticket's first Build plan merges to `main` before a
+  build is claimed. "pick up <ID>" on a ticket whose `origin/main` copy has no
+  Build plan starts a `planner` child that stops at `ready-to-push`. The orchestrator
+  starts a builder child only after the owner says the plan pull request merged and,
+  after `git fetch origin`, `git show origin/main:tickets/<ID>.md` shows the Build
+  plan and `python3 scripts/tickets.py spec <ID> --base origin/main` prints
+  `State: MATCHES the approved spec` and `Base origin/main: gated sections
+  unchanged`; otherwise it reports what is missing, and it does not poll for the
+  merge. The builder child is a new child session whose packet carries the ticket
+  ID, the rules and the owner's instructions, and none of the planner child's output
+  beyond what is merged on `main`. On a blocked build a `planner` child answers in
+  one planning-only commit on the ticket branch with the `Plan amendment (round
+  <N>)` marker; the orchestrator accepts a `precedent` answer itself after checking
+  the cited source on `origin/main`, asks the owner in the same session about every
+  `owner` answer and every answer it cannot verify, and resumes the same builder
+  child without waiting for a merge to `main`. After three rounds on one ticket in
+  one session it starts no further planner child and reports to the owner; [plan
+  gaps during a build](docs/spec-development.md#plan-gaps-during-a-build) holds the
+  full rule. For an owner
   override, the orchestrator starts the same child on the requested model. The agent
   files stay private in the ignored `.opencode/` directory because they carry
   provider-specific model IDs; [agent development](docs/agent-development.md#opencode-orchestration)
@@ -223,16 +247,20 @@ Use [the spec workflow](docs/spec-development.md) for exact-revision human Gate 
 serialized reservations, bounded PM/Architect/Developer/independent-QA handoffs and
 human Gate B. The ticket is the spec: Goal, Requirements and Acceptance criteria are
 gated by the owner-approved hash in `spec_approved`. The planner writes the Build
-plan of every ticket, of every tier, and the plan merges to `main` before a build is
-claimed; no ticket is planned and built in one session. `agent_tier` sets how much
+plan of every ticket, of every tier. A ticket's first Build plan merges to `main`
+before a build is claimed. A planner never builds and a builder never plans; one
+routing session may start a `planner` child and later a builder child for the same
+ticket, as [Models and roles](#models-and-roles) says. `agent_tier` sets how much
 the Build plan covers and how the result is reviewed, not which model may build
 ([tier table](tickets/README.md#capability-tiers)). Until ENG-116 decides on
 enforcement, `next` only marks a ticket without a Build plan `no build plan`: a
 builder skips it and reports it as needing planning. Approvals and plans take effect when merged to `main`. Before building, run
 `python3 scripts/tickets.py spec <ID>`; never build a spec that changed since
-approval, and never change gated sections on a build branch. When the spec or Build
+approval, and never change gated sections on a build branch. A build branch never
+changes a gated section. When the spec or Build
 plan is silent on behaviour, data or an interface, set the ticket to `blocked` with the
-question, push and tell the owner instead of guessing. When asked to plan, use
+question, push and tell the owner (or return to the routing session that started you,
+which runs the plan-gap loop) instead of guessing. When asked to plan, use
 `python3 scripts/tickets.py next --plan` and the planning rules in
 [tickets/README.md](tickets/README.md#writing-a-ticket-as-a-spec). Repository skills under `.agents/skills/kurafolio-*` are guidance
 for explicit role assignments or an authorized SDD workflow. Discovery alone does

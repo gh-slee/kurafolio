@@ -146,10 +146,11 @@ For Codex, start a session in a trusted checkout and ask the `builder` agent the
 Since ENG-124, OpenCode is the primary interface. One routing session, the
 `orchestrator`, runs every role of [Models and roles](../AGENTS.md#models-and-roles)
 in child sessions, so nobody has to carry specs, results and review findings between
-tools by hand. The workflow itself does not change: tickets, Gate A, the Build plan
-merged before a build, claims and worktrees, independent review, per-scope publication
-approval and the owner's merge all work as [tickets/README.md](../tickets/README.md)
-says.
+tools by hand. The workflow itself does not change: tickets, Gate A, a ticket's
+first Build plan merged before a build, claims and worktrees, independent review,
+per-scope publication approval and the owner's merge all work as
+[tickets/README.md](../tickets/README.md) says. One orchestrator session may carry a
+ticket from plan to finished build.
 
 ### Configuration
 
@@ -199,11 +200,22 @@ reasoning", is an instruction the model follows.
 - **Plan only.** Say `plan <ID>` (or `plan` for the `next --plan` queue). The planner
   prepares one planning branch and PR body and stops at `ready-to-push`.
 - **Approve and build.** Approve Gate A in the conversation, approve the push of the
-  planning branch, and merge the plan PR on GitHub. Then, in a new session, say
-  `pick up <ID>`. The orchestrator picks `flash-builder` or `sol-builder` from the
+  planning branch, and merge the plan PR on GitHub. Then tell the same orchestrator
+  session that the plan pull request is merged (or say `pick up <ID>` in a new
+  session); the orchestrator runs the `git show origin/main:tickets/<ID>.md` and
+  `python3 scripts/tickets.py spec <ID> --base origin/main` checks and starts the
+  builder only when they pass. The orchestrator picks `flash-builder` or `sol-builder` from the
   ticket's tier, risk and Build plan, the builder claims and builds in its worktree,
   the orchestrator checks the evidence, asks you before each push, runs the `reviewer`
   for an independent ticket and sends findings back to the builder.
+- **Plan gap during a build.** The builder blocks, commits its work and returns. A
+  `planner` child proposes an answer; you are asked in the same session about every
+  `owner`-class answer or one the orchestrator cannot verify, and about any
+  gated-section change, which leaves the loop for a plan pull request. The amendment
+  commit lands on the ticket branch and the builder continues; after three rounds the
+  orchestrator reports the ticket state, the open questions and the amendment
+  commits, and the ticket stays `blocked` with its claim. Each amendment is reviewed
+  in the ticket's final pull request.
 - **Resume.** Say `resume <ID>` in a new session. The orchestrator runs
   `python3 scripts/tickets.py resume <ID>`, reads the Handoff and continues the same
   role; a stale claim is taken over with `takeover`, a live one only with your consent.
@@ -235,6 +247,10 @@ reasoning", is an instruction the model follows.
 - A child's own model line is not proof. Some models omit it or answer "not stated";
   the child session's stored model is the evidence.
 - Permissions are best-effort guards, not enforcement; see [Configuration](#configuration).
+- The `precedent` class, the round count and the packet limits are instructions the
+  orchestrator follows, not enforcement (ENG-125).
+- Claude Code may not continue the same `builder` subagent, so its routing session
+  starts a new `builder` subagent that continues the same claim from the Handoff.
 - A permission that resolves to `ask` waits for the owner, so a builder told to push
   without approval stops until someone answers.
 
