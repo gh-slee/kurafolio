@@ -5,6 +5,7 @@ fresh Claude Code or Codex session loads them; that evidence is recorded in the 
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -24,6 +25,16 @@ CLAUDE_AGENTS = {
     'reviewer': '.claude/agents/reviewer.md',
 }
 CODEX_BUILDER = '.codex/agents/builder.toml'
+OPENCODE_PREFIX = '.opencode/agents/kurafolio/'
+OPENCODE_CONFIG = '.opencode/opencode.jsonc'
+OPENCODE_BUILDER = '.opencode/prompts/builder.md'
+OPENCODE_ROWS = (
+    ('Planner', 'claude-opus-5-5', 'medium', 'opencode/opus-5.5', OPENCODE_PREFIX + 'planner.md', 'planner'),
+    ('Orchestrator', 'claude-opus-5-5', 'medium', 'none; routes only', OPENCODE_PREFIX + 'orchestrator.md', 'orchestrator'),
+    ('Builder', 'gpt-6.2-sol', 'medium', 'opencode/gpt-6.2-sol', OPENCODE_CONFIG, 'sol-builder'),
+    ('Builder', '', 'high', 'opencode/deepseek-flash', OPENCODE_CONFIG, 'flash-builder'),
+    ('Reviewer', 'claude-opus-5-5', 'medium', 'opencode/opus-5.5', OPENCODE_PREFIX + 'reviewer.md', 'reviewer'),
+)
 
 # ENG-127: the kept invariants, the phrases it removes, and the loop's fixed phrases.
 KEEP_PHRASES = (
@@ -65,7 +76,7 @@ def role_rows() -> list[dict[str, str]]:
     rows = []
     for line in section.splitlines():
         cells = [cell.strip() for cell in line.strip().strip('|').split('|')]
-        if len(cells) == 6 and cells[0] in {'Planner', 'Builder', 'Reviewer'}:
+        if len(cells) == 6 and cells[0] in {'Planner', 'Orchestrator', 'Builder', 'Reviewer'}:
             role, tool, model, effort, agent_file, board = cells
             model_id = re.search(r'`([^`]+)`', model)
             rows.append({
@@ -73,7 +84,8 @@ def role_rows() -> list[dict[str, str]]:
                 'tool': tool,
                 'model': model_id.group(1) if model_id else '',
                 'effort': effort,
-                'file': agent_file.strip('`') if agent_file.startswith('`') else '',
+                'file': agent_file.split('`')[1] if agent_file.startswith('`') else '',
+                'agent_id': agent_file.split('`')[3] if agent_file.count('`') == 4 else '',
                 'board': board.strip('`'),
             })
     return rows
@@ -106,6 +118,47 @@ def frontmatter(relative: str) -> dict[str, str]:
     return fields
 
 
+def jsonc(text):
+    # Match complete strings before comment markers so quoted paths are preserved.
+    return json.loads(re.sub(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/',
+                             lambda m: m[0] if m[0].startswith('"') else ' ', text, flags=re.S))
+
+
+def opencode_markdown(relative):
+    _, header, body = (ROOT / relative).read_text(encoding='utf-8').split('---\n', 2)
+    start, rules = header.split('permissions:\n', 1)
+    fields = dict(line.split(': ', 1) for line in start.splitlines())
+    fields['hidden'] = json.loads(fields['hidden'])
+    fields['permissions'] = []
+    for line in rules.splitlines():
+        rule = re.fullmatch(r'  - \{action: (\w+), resource: ("(?:\\.|[^"\\])*"), effect: (\w+)\}', line)
+        if not rule:
+            raise AssertionError(f'Unexpected permission in {relative}: {line}')
+        fields['permissions'].append(dict(action=rule[1], resource=json.loads(rule[2]), effect=rule[3]))
+    return fields, body
+
+
+def permission_rows(permissions):
+    return [(rule['action'], rule['resource'], rule['effect']) for rule in permissions]
+
+
+def opencode_leaks(text):
+    boards = {row[3] for row in OPENCODE_ROWS}
+    findings = []
+    if re.search(r'(?m)^\s*["\']?model["\']?\s*:|["\']model["\']\s*:', text):
+        findings.append('model key')
+    if re.search(r'\b[a-z][a-z0-9+.-]*://', text, re.I):
+        findings.append('URL')
+    if re.search(r'(?<![\w.*~/+-])~?/[^\s`"\'<>]+', text):
+        findings.append('absolute path')
+    if re.search(r'[\w.-]+/[\w.-]+#\w+', text) or any(
+        match[0].rstrip(':.') not in boards
+        for match in re.finditer(r'[\w.-]+/(?:claude|gpt|deepseek|opus|sonnet|haiku|fable)[\w.:-]*', text, re.I)
+    ):
+        findings.append('provider-qualified model')
+    return findings
+
+
 class AgentDefinitionTests(unittest.TestCase):
     def test_role_table_names_every_role_and_tool(self):
         """AC-ENG-115-01: the table holds the owner's roles, models and effort."""
@@ -122,23 +175,26 @@ class AgentDefinitionTests(unittest.TestCase):
         self.assertEqual(rows[('Reviewer', 'Claude Code')]['effort'], 'medium')
 
     def test_role_table_routes_every_opencode_role(self):
-        """AC-ENG-124-01 and AC-ENG-124-06: OpenCode rows, with no tracked agent file."""
-        opencode = [(row['role'], row['model'], row['effort'], row['board'], row['file'])
+        """AC-ENG-124-01, AC-ENG-124-06 and AC-ENG-126-03: all role-table entries."""
+        opencode = [(row['role'], row['model'], row['effort'], row['board'], row['file'], row['agent_id'])
                     for row in role_rows() if row['tool'] == 'OpenCode']
-        self.assertEqual(opencode, [
-            ('Planner', 'claude-opus-5-5', 'medium', 'opencode/opus-5.5', ''),
-            ('Builder', 'gpt-6.2-sol', 'medium', 'opencode/gpt-6.2-sol', ''),
-            # DeepSeek Flash names no model ID: provider references stay private.
-            ('Builder', '', 'high', 'opencode/deepseek-flash', ''),
-            ('Reviewer', 'claude-opus-5-5', 'medium', 'opencode/opus-5.5', ''),
-        ])
-        self.assertEqual(len(role_rows()), 8)
+        self.assertEqual(opencode, [(*row[:-1], 'kurafolio/' + row[-1]) for row in OPENCODE_ROWS])
+        self.assertEqual(len(role_rows()), 9)
+        table = (ROOT / 'AGENTS.md').read_text(encoding='utf-8')
+        for row in (
+            '| Planner | Claude Code | Claude Opus 5.5 (`claude-opus-5-5`) | medium | `.claude/agents/planner.md` | `claude-code/opus-5.5` |',
+            '| Builder | Claude Code | Claude Sonnet 5.5 (`claude-sonnet-5-5`) | medium | `.claude/agents/builder.md` | `claude-code/sonnet-5.5` |',
+            '| Builder | Codex | GPT-6.2 Sol (`gpt-6.2-sol`) | medium | `.codex/agents/builder.toml` | `codex/gpt-6.2-sol` |',
+            '| Reviewer | Claude Code | Claude Opus 5.5 (`claude-opus-5-5`) | medium | `.claude/agents/reviewer.md` | `claude-code/opus-5.5` |',
+        ):
+            self.assertIn(row, table.splitlines())
+        self.assertIn('| Builder | OpenCode | DeepSeek Flash | high |', table)
 
     def test_opencode_routing_keeps_the_gates(self):
         """AC-ENG-124-02, AC-ENG-124-03 and AC-ENG-124-04: routing, Reviews rule, daily use."""
         agents = self.flat(self.section((ROOT / 'AGENTS.md').read_text(encoding='utf-8'),
                                         '## Models and roles'))
-        for phrase in ('starts the `orchestrator` agent', 'does none of a role\'s work',
+        for phrase in ('starts the `kurafolio/orchestrator` agent', 'does none of a role\'s work',
                        'fresh context', 'first Build plan merges to `main`',
                        'If a role agent or its model is missing, the session stops'):
             self.assertIn(phrase, agents)
@@ -153,6 +209,97 @@ class AgentDefinitionTests(unittest.TestCase):
                       '**Quota or provider failure.**', '**Fallback.**', '**Roll back.**',
                       '### Known limits'):
             self.assertIn(topic, section)
+
+    def test_ac_eng_126_01_workflow_agents_and_permissions(self):
+        """AC-ENG-126-01: exact runtime definitions and ordered permission rules."""
+        config = jsonc((ROOT / OPENCODE_CONFIG).read_text(encoding='utf-8'))
+        self.assertEqual(config['default_agent'], 'kurafolio/orchestrator')
+        self.assertEqual(set(config['agents']), {'kurafolio/sol-builder', 'kurafolio/flash-builder'})
+        self.assertEqual(permission_rows(config['permissions']), [
+            *(('shell', pattern, 'ask') for pattern in (
+                'git push *', 'gh pr create *', 'gh pr edit *', 'gh pr comment *', 'gh pr close *',
+                'gh api *', 'git reset --hard*', 'git clean *', 'git branch -D *',
+                'git worktree remove *', 'rm -rf *', 'rm -r *')),
+            *(('shell', pattern, 'deny') for pattern in (
+                'git push *--force*', 'git push *-f', 'git push * -f *', 'git push *--mirror*',
+                'git push *--delete*', 'git push * :*', 'git push *+*', 'git rebase *',
+                'gh pr merge *', 'gh release *', 'gh repo delete *')),
+            *(('edit', pattern, 'deny') for pattern in ('AGENTS.override.md', '*/AGENTS.override.md', '.opencode/*')),
+        ])
+        no_dispatch = [('subagent', '*', 'deny'), ('question', '*', 'deny')]
+        no_edit = [('edit', '*', 'deny')]
+        builders = no_edit + [('edit', 'work/worktrees/*', 'allow'),
+                              ('edit', 'private/publication/*', 'allow'),
+                              ('edit', '*/AGENTS.override.md', 'deny')] + no_dispatch
+        expected = {
+            'sol-builder': builders, 'flash-builder': builders,
+            'orchestrator': no_edit + [('edit', 'private/publication/*', 'allow'),
+                                        ('edit', 'work/opencode/*', 'allow'),
+                                        ('subagent', '*', 'deny')] + [
+                ('subagent', 'kurafolio/' + name, 'allow')
+                for name in ('planner', 'sol-builder', 'flash-builder', 'reviewer')
+            ] + [('subagent', 'explore', 'allow')],
+            'planner': no_edit + [('edit', '*tickets/*.md', 'allow'),
+                                   ('edit', 'private/publication/*', 'allow')] + no_dispatch,
+            'reviewer': no_edit + no_dispatch + [
+                ('shell', 'git ' + command + ' *', 'deny') for command in (
+                    'commit', 'push', 'add', 'rm', 'mv', 'checkout', 'switch', 'reset', 'restore', 'stash',
+                    'merge', 'pull', 'cherry-pick', 'revert', 'apply', 'am', 'tag', 'update-ref')
+            ] + [('shell', 'git branch *' + flag + '*', 'deny') for flag in (
+                '-d', '-D', '--delete', '-m', '-M', '--move', '-f', '--force')
+            ] + [('shell', 'git worktree *', 'deny'), ('shell', 'git worktree list *', 'allow'),
+                 ('shell', 'gh *', 'deny')] + [('shell', 'gh pr ' + command + ' *', 'allow')
+                                               for command in ('view', 'diff', 'checks')
+            ] + [('shell', '*tickets.py ' + command + ' *', 'deny')
+                 for command in ('claim', 'release', 'heartbeat', 'takeover', 'cleanup')
+            ] + [('shell', pattern, 'deny') for pattern in ('rm *', 'mv *', 'sed -i*', 'tee *')],
+        }
+        builder = (ROOT / OPENCODE_BUILDER).read_text(encoding='utf-8')
+        for _, model, effort, board, relative, short in OPENCODE_ROWS:
+            with self.subTest(short=short):
+                model = model or 'deepseek-flash'
+                label = f'configured: {model}, effort {effort}'
+                if relative == OPENCODE_CONFIG:
+                    fields = config['agents']['kurafolio/' + short]
+                    self.assertEqual(fields['system'], f'Configured model: {model}, effort {effort}. '
+                                     f'Board name: {board}.\n\n{{file:./prompts/builder.md}}')
+                    prompt = builder.replace('configured: <configured model>, effort <effort>', label) + board
+                else:
+                    fields, prompt = opencode_markdown(relative)
+                self.assertTrue(fields['description'])
+                self.assertEqual(fields['mode'], 'primary' if short == 'orchestrator' else 'subagent')
+                self.assertIs(fields['hidden'], False)
+                self.assertEqual(permission_rows(fields['permissions']), expected[short])
+                self.assertIn('Start your first output with one line:\n`Model:', prompt)
+                self.assertIn(label, prompt.split('Start your first output with one line:', 1)[1].splitlines()[1])
+                self.assertIn(board, prompt)
+
+    def test_ac_eng_126_02_tracked_opencode_leak_scan(self):
+        """AC-ENG-126-02: scan tracked files; reject synthetic private values."""
+        tracked = subprocess.check_output(['git', 'ls-files', '-z', '--', '.opencode/'], cwd=ROOT)
+        files = set(tracked.decode().rstrip('\0').split('\0'))
+        expected = {row[4] for row in OPENCODE_ROWS} | {OPENCODE_BUILDER}
+        self.assertEqual(files, expected)
+        for relative in sorted(files):
+            text = (ROOT / relative).read_text(encoding='utf-8')
+            self.assertEqual(opencode_leaks(text), [], relative)
+            self.assertEqual(guard.content_issues(text.encode(), relative), [], relative)
+        for text in ('model: x/y#z', '{"model": "x"}', 'https://example.invalid',
+                     '/' + 'Users' + '/example', '/var/example', '~/example', 'alt/claude-x', 'alt/model#high'):
+            with self.subTest(text=text):
+                self.assertTrue(opencode_leaks(text))
+
+    def test_ac_eng_126_08_and_09_startup_and_setup_guide(self):
+        """AC-ENG-126-08, AC-ENG-126-09: fail-closed instruction and three-layer setup guide."""
+        _, prompt = opencode_markdown(OPENCODE_PREFIX + 'orchestrator.md')
+        self.assertIn('python3 scripts/setup_opencode.py --check', prompt.split('## Routing')[0])
+        self.assertIn('route nothing', prompt.split('## Routing')[0])
+        doc = (ROOT / 'docs/agent-development.md').read_text(encoding='utf-8')
+        section = self.flat(self.section(doc, '## OpenCode orchestration'))
+        for phrase in ('Agent-assisted setup', 'Back up and restore', 'Moving from a private `.opencode/`',
+                       'fail-open', 'not enforcement', 'Tracked workflow', 'Per-person bindings',
+                       'Per-device credentials', 'opencode reload', 'Roll back'):
+            self.assertIn(phrase, section)
 
     def test_every_agent_accepts_the_owner_model_override(self):
         """Each agent checks against the owner's requested model when one is named."""
@@ -214,9 +361,8 @@ class AgentDefinitionTests(unittest.TestCase):
         self.assertIn('You never build', planner)
 
     def test_agent_files_are_exactly_the_published_set(self):
-        """AC-ENG-115-06: the guard's allowlist is the four files the table names."""
-        rows = role_table()
-        named = {row['file'] for row in rows.values() if row['file']}
+        """AC-ENG-115-06, AC-ENG-126-06: exact allowlist and no other agent files."""
+        named = {row['file'] for row in role_rows() if row['file']} | {OPENCODE_BUILDER}
         self.assertEqual(named, set(guard.PUBLIC_AGENT_DEFINITIONS))
         for relative in named:
             self.assertTrue((ROOT / relative).is_file(), relative)
@@ -238,18 +384,18 @@ class AgentDefinitionTests(unittest.TestCase):
             text = path.read_text(encoding='utf-8', errors='replace')
             for match in provider_id.finditer(text):
                 # The board name is a tool/model label, not a provider model ID.
-                self.assertEqual(match.group(0).lower(), 'opencode/deepseek-flash', relative)
+                self.assertEqual(match[0].lower().rstrip(':'), 'opencode/deepseek-flash', relative)
         for relative in guard.PUBLIC_AGENT_DEFINITIONS:
             text = (ROOT / relative).read_text(encoding='utf-8')
             self.assertNotRegex(text, r'/(?:Users|home)/')
             self.assertEqual(guard.content_issues(text.encode(), relative), [], relative)
 
     def test_agent_files_stay_out_of_the_image_context(self):
-        """AC-ENG-115-06: publishing the files does not add them to the source-only image."""
+        """AC-ENG-115-06, AC-ENG-126-06: source-only image excludes agent files."""
         with tempfile.TemporaryDirectory() as directory:
             manifest = docker_context.prepare_context(ROOT, Path(directory) / 'context')
         self.assertFalse(set(manifest['files']) & guard.PUBLIC_AGENT_DEFINITIONS)
-        self.assertFalse(any(name.startswith(('.claude/', '.codex/')) for name in manifest['files']))
+        self.assertFalse(any(name.startswith(('.claude/', '.codex/', '.opencode/')) for name in manifest['files']))
 
     # ENG-120: rule texts that cut ticket-only pull requests. Whitespace is normalised
     # because the files wrap their lines.

@@ -15,6 +15,10 @@ TIMEOUT = 60
 ROOT = Path(__file__).resolve().parents[1]
 AGENT_ID = re.compile(r'kurafolio/[a-z][a-z-]*')
 MODEL = re.compile(r'[\w.-]+/[\w./:-]+', re.ASCII)
+RELOAD_HINT = ('If you changed bindings while OpenCode was running, run `opencode reload` '
+               'or restart OpenCode, then run --check again.')
+APPLY_HINT = ('Bindings written and verified in a fresh OpenCode process. '
+              'Run `opencode reload` or restart OpenCode, then run --check.')
 
 
 @dataclass(frozen=True)
@@ -259,9 +263,9 @@ def apply_bindings(repo: Path, config: Path, roles: list[Role], catalog: set[str
         }, indent=2, sort_keys=True) + '\n')
 
 
-def inspect(repo: Path, opencode: str, config: Path, roles: list[Role],
+def inspect(repo: Path, command: tuple[str, ...], config: Path, roles: list[Role],
             catalog: set[str], confirmations: dict[str, Confirmation]) -> list[Finding]:
-    resolved = parse_agents(run(repo, opencode, 'debug', 'agents'))
+    resolved = parse_agents(run(repo, *command, 'debug', 'agents'))
     bindings = {path.stem: path.read_text(encoding='utf-8')
                 for path in (config / 'agents' / 'kurafolio').glob('*.md')}
     return check(roles, resolved, catalog, confirmations, bindings)
@@ -290,11 +294,13 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError('Expected an absolute path from opencode debug paths config')
             config = Path(path)
         config = config.resolve()
-        catalog = parse_catalog(run(repo, args.opencode, 'models'))
+        command = (args.opencode, '--standalone') if args.apply else (args.opencode,)
+        catalog = parse_catalog(run(repo, *command, 'models'))
         confirmations = read_confirmations(config)
         if args.apply:
             apply_bindings(repo, config, roles, catalog, confirmations, args.apply)
-        findings = inspect(repo, args.opencode, config, roles, catalog, confirmations)
+            catalog = parse_catalog(run(repo, *command, 'models'))
+        findings = inspect(repo, command, config, roles, catalog, confirmations)
         proposals = {}
         if args.init and not args.apply:
             needs_binding = {finding.agent_id for finding in findings}
@@ -308,15 +314,21 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     label, candidates = 'no unique match', proposal.exact + proposal.loose
                 proposals[agent_id] = {'status': label, 'candidates': candidates}
+        hint = RELOAD_HINT if args.check and findings else APPLY_HINT if args.apply and not findings else None
         if args.json:
-            print(json.dumps({'findings': [asdict(item) for item in findings], 'proposals': proposals}))
+            report = {'findings': [asdict(item) for item in findings], 'proposals': proposals}
+            if hint:
+                report['message'] = hint
+            print(json.dumps(report))
         else:
             for agent_id, proposal in proposals.items():
                 candidates = ', '.join(proposal['candidates']) or '(none)'
                 print(f"{agent_id}: {proposal['status']}: {candidates}")
             for item in findings:
                 print(f'{item.code} {item.agent_id}: {item.detail}')
-            if not findings:
+            if hint:
+                print(hint)
+            elif not findings:
                 print('OpenCode role check passed.')
         return int(bool(findings))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:

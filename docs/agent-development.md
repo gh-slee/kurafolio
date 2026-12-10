@@ -170,7 +170,8 @@ ticket from plan to finished build.
    `mode: subagent` and `hidden: true`. OpenCode combines it with the project agent;
    the project's mode, visibility and prompt win here. The private
    `kurafolio-roles.json` records confirmations for non-exact model names. OpenCode
-   does not read that file.
+   does not read that file. `--init --apply` verifies the written bindings in a
+   fresh standalone OpenCode process. It does not refresh the background service.
 3. **Per-device credentials.** Configure providers and run `opencode auth login`
    yourself on each device. Credentials and provider configuration do not belong
    in the project or the binding files.
@@ -206,9 +207,11 @@ Start `opencode --agent build` in the checkout and paste:
 > `python3 scripts/setup_opencode.py --init` and show me its proposal. For every
 > role it could not match, show me the candidate models it lists and ask me which
 > to use; never choose for me. After I confirm, run `--init --apply` with exactly
-> the roles and models I confirmed, then run `--check` again and show the result.
-> Do not edit any file in the repository, do not run `opencode auth login` or
-> print credentials, and tell me to restart OpenCode when it passes.
+> the roles and models I confirmed and show me its result. When it passes, tell
+> me to run `opencode reload` or restart OpenCode myself; after I say I have, run
+> `--check` again and show the result. Do not edit any file in the repository,
+> do not run `opencode reload`, `opencode service` or `opencode auth login`
+> yourself, and do not print credentials.
 
 ### Back up and restore
 
@@ -216,14 +219,16 @@ Keep `<config>/agents/kurafolio/*.md` and `<config>/kurafolio-roles.json`
 wherever you store private backups. Find `<config>` with `opencode debug paths config`.
 Credentials stay in OpenCode's data directory and are never part of this backup.
 On another device, set up providers and credentials separately. Copy the bindings
-and confirmation file back and run `--check`, or build new bindings with `--init`.
+and confirmation file back, reload or restart OpenCode if it is running, and
+run `--check`. Alternatively, build new bindings with `--init`.
 
 ### Moving from a private `.opencode/`
 
 Before pulling this change, move your private `.opencode/` directory out of the
 checkout: Git may overwrite ignored files at the new tracked paths. Pull, run
-`--init` and confirm your choices, then run `--check`. Once satisfied, delete the
-old copy. Do not copy the old project configuration back over the tracked files.
+`--init` and confirm your choices, reload or restart OpenCode, then run `--check`.
+Once satisfied, delete the old copy. Do not copy the old project configuration
+back over the tracked files.
 
 ### Daily use
 
@@ -292,6 +297,10 @@ old copy. Do not copy the old project configuration back over the tracked files.
   run that check. Run `--check` yourself before starting a newly configured session.
 - `opencode models` lists model IDs without variants. `--check` compares the
   bound effort with the role table but cannot prove the model supports it.
+- A running OpenCode service can miss bindings written after it loaded its
+  configuration. After `--init --apply` verifies the files in a fresh process,
+  run `opencode reload` or restart OpenCode yourself before running `--check`.
+  `--check` reads the background service that the orchestrator actually uses.
 - The `precedent` class, the round count and the packet limits are instructions the
   orchestrator follows, not enforcement (ENG-125).
 - Claude Code may not continue the same `builder` subagent, so its routing session

@@ -519,8 +519,18 @@ create_pr = true
                  '.opencode/agents/Kurafolio/planner.md', '.opencode/agents/kurafolio/nested/planner.md',
                  '.opencode/prompts/other.md', '.opencode/package.json',
                  '.opencode/node_modules/x/index.js', '.opencode/plugins/x.ts',
-                 '.opencode/agents/kurafolio/planner.md/private.md',
                  '.agents/agents/builder.toml', '.agents/skills/builder/SKILL.md')
+        self.assert_private_agent_neighbours(paths)
+        # On a case-insensitive filesystem, the case-variant planner above
+        # and this same-name directory cannot coexist in a worktree.
+        self.assert_private_agent_neighbours(('.opencode/agents/kurafolio/planner.md/private.md',))
+        allowed = '.claude/agents/builder.md'
+        for malformed in ('./' + allowed, '/' + allowed, allowed.replace('/', '//', 1),
+                          allowed.replace('/agents/', '/agents/../agents/'), allowed.replace('/', '\\'),
+                          allowed + '/', '.Claude/agents/builder.md', '.codex/agents/Builder.toml'):
+            self.assertFalse(guard.path_allowed(malformed), malformed)
+
+    def assert_private_agent_neighbours(self, paths):
         for relative in paths:
             self.assertFalse(guard.path_allowed(relative), relative)
             self.write(relative, '# Private synthetic instruction\n')
@@ -533,17 +543,12 @@ create_pr = true
         self.assertFalse(result['passed'])
         self.assertTrue(set(paths) <= {row['path'] for row in result['violations']})
         self.run_git('commit', '-m', 'Synthetic forbidden agent tool files')
-        self.run_git('rm', '-r', '-q', '--', '.claude', '.codex', '.opencode', '.agents')
+        self.run_git('rm', '-q', '--', *paths)
         self.run_git('commit', '-m', 'Remove forbidden fixtures')
         self.assertTrue(guard.scan_staged(self.root)['passed'])
         result = guard.scan_history(self.root, all_history=True)
         self.assertFalse(result['passed'])
         self.assertTrue(set(paths) <= {row['path'] for row in result['violations']})
-        allowed = '.claude/agents/builder.md'
-        for malformed in ('./' + allowed, '/' + allowed, allowed.replace('/', '//', 1),
-                          allowed.replace('/agents/', '/agents/../agents/'), allowed.replace('/', '\\'),
-                          allowed + '/', '.Claude/agents/builder.md', '.codex/agents/Builder.toml'):
-            self.assertFalse(guard.path_allowed(malformed), malformed)
 
     def test_agent_definition_symlinks_and_secrets_fail(self):
         """AC-ENG-115-06, AC-ENG-126-06: detect symlinks and secrets at allowed paths."""

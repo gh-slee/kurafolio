@@ -1,4 +1,4 @@
-"""ENG-126 CLI acceptance with a synthetic catalog and fake OpenCode binary."""
+"""AC-ENG-126-03, AC-ENG-126-04, AC-ENG-126-05 and AC-ENG-126-07: offline CLI tests."""
 import json
 from pathlib import Path
 import shutil
@@ -38,6 +38,8 @@ class SetupOpenCodeTests(unittest.TestCase):
         self.git('init', '-q')
         self.cfg = self.root / 'config'
         self.bin = self.root / 'fake-opencode'
+        self.log = self.root / 'argv.jsonl'
+        self.stale_service = False
         self.agents = {short: {
             'id': f'kurafolio/{short}', 'mode': 'primary' if short == 'orchestrator' else 'subagent',
             'hidden': False, 'model': self.model(model, effort),
@@ -65,12 +67,22 @@ class SetupOpenCodeTests(unittest.TestCase):
         fixture = self.root / 'fixture.json'
         fixture.write_text(json.dumps(list(self.agents.values())), encoding='utf-8')
         self.bin.write_text(f'''#!{sys.executable}
+import json
 from pathlib import Path
 import sys
 args = sys.argv[1:]
 assert Path.cwd() == Path({str(self.repo)!r}).resolve()
+with Path({str(self.log)!r}).open('a') as log:
+    log.write(json.dumps(args) + '\\n')
+standalone = args[:1] == ['--standalone']
+if standalone:
+    args = args[1:]
 if args == ['debug', 'agents']:
-    print(Path({str(fixture)!r}).read_text())
+    agents = json.loads(Path({str(fixture)!r}).read_text())
+    if {self.stale_service!r} and not standalone:
+        for agent in agents:
+            agent.pop('model', None)
+    print(json.dumps(agents))
 elif args == ['models']:
     print(*{CATALOG!r}, sep='\\n')
 elif args == ['debug', 'paths', 'config']:
@@ -93,12 +105,20 @@ else:
 
     def cli(self, *args, expected=0):
         self.write_fake()
+        self.log.unlink(missing_ok=True)
         result = subprocess.run((sys.executable, str(ROOT / 'scripts/setup_opencode.py'),
                                  '--opencode', str(self.bin), '--repo', str(self.repo), *args),
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         self.assertNotIn('Traceback', result.stderr)
+        if self.log.exists():
+            for argv in self.calls():
+                command = argv[1:] if argv[0] == '--standalone' else argv
+                self.assertIn(command, [['debug', 'paths', 'config'], ['debug', 'agents'], ['models']])
         return result.stdout
+
+    def calls(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
 
     def test_ac_eng_126_03_and_04_parse_role_table(self):
         roles = setup.parse_roles((self.repo / 'AGENTS.md').read_text(encoding='utf-8'))
@@ -110,6 +130,17 @@ else:
     def test_ac_eng_126_04_complete_setup(self):
         self.complete()
         self.assertEqual(json.loads(self.cli('--check', '--json'))['findings'], [])
+        self.assertEqual(self.calls(), [['debug', 'paths', 'config'], ['models'], ['debug', 'agents']])
+
+    def test_ac_eng_126_04_stale_service_fails_with_reload_hint(self):
+        self.complete()
+        self.stale_service = True
+        output = self.cli('--check', expected=1)
+        self.assertEqual(output.count('unbound-model kurafolio/'), 5)
+        self.assertTrue(output.endswith(
+            'If you changed bindings while OpenCode was running, run `opencode reload` '
+            'or restart OpenCode, then run --check again.\n'))
+        self.assertEqual(self.calls(), [['debug', 'paths', 'config'], ['models'], ['debug', 'agents']])
 
     def test_ac_eng_126_04_resolved_agent_findings(self):
         self.complete()
@@ -202,6 +233,25 @@ else:
         self.cli('--init', '--apply', 'reviewer=local/opus')
         self.assertEqual(json.loads(self.confirmation_file.read_text())['confirmed']['kurafolio/flash-builder'],
                          self.confirmations['kurafolio/flash-builder'])
+
+    def test_ac_eng_126_05_apply_verifies_in_fresh_runtime(self):
+        self.stale_service = True
+        output = self.cli('--init', '--apply', *(f'{name}={model}' for name, (model, _) in ROLES.items()))
+        self.assertTrue(output.endswith(
+            'Bindings written and verified in a fresh OpenCode process. '
+            'Run `opencode reload` or restart OpenCode, then run --check.\n'))
+        self.assertEqual(self.calls()[-2:], [['--standalone', 'models'], ['--standalone', 'debug', 'agents']])
+        for name, (model, effort) in ROLES.items():
+            self.assertEqual((self.binding_dir / (name + '.md')).read_text(), binding(model, effort))
+        self.assertEqual(json.loads(self.confirmation_file.read_text())['confirmed'], self.confirmations)
+
+    def test_ac_eng_126_05_apply_keeps_writes_if_fresh_runtime_fails(self):
+        del self.agents['planner']['model']
+        output = self.cli('--init', '--apply', f'planner={OPUS}', expected=1)
+        self.assertIn('unbound-model kurafolio/planner', output)
+        self.assertNotIn('Bindings written and verified', output)
+        self.assertEqual((self.binding_dir / 'planner.md').read_text(), binding(OPUS, 'medium'))
+        self.assertEqual(self.calls()[-2:], [['--standalone', 'models'], ['--standalone', 'debug', 'agents']])
 
     def test_ac_eng_126_05_refuses_invalid_apply(self):
         for argument in ('planner=synth/missing', f'judge={OPUS}', 'planner'):
