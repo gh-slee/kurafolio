@@ -131,4 +131,3 @@ def phases(runtime_role, owner_role):
 
 def ddl(runtime_role, owner_role):
     return "\n".join(sql for _, sql in phases(runtime_role, owner_role))
-
