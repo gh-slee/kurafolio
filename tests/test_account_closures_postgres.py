@@ -12,6 +12,7 @@ import sys
 import time
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 import uuid
 
 from kurafolio.ingestion.codec import digest, encode, validate
@@ -193,6 +194,47 @@ class ClosureMigrationPostgresTests(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout),
                          {'schema_revision': '0007_account_closures', 'functions': 71, 'ready': False})
 
+    def test_ac_imp_007t_09_drift_and_missing_operator_roles(self):
+        from alembic import command
+        from alembic.config import Config
+        from kurafolio.persistence import closure_migration as m, ingestion_schema
+        from kurafolio.persistence.context import Database, execute
+        from kurafolio.persistence.errors import PersistenceError
+
+        f = self.fixture
+        name, owner, catalog = f.target()
+        with self.assertRaisesRegex(RuntimeError, 'Explicit account closures operator transaction required'):
+            with owner.engine.begin() as conn:
+                config = Config()
+                config.set_main_option('script_location', str(ROOT / 'src/kurafolio/persistence/migrations'))
+                config.attributes['connection'] = conn
+                command.upgrade(config, '0007_account_closures')
+        with owner.engine.begin() as conn:
+            self.assertEqual(execute(conn, 'SELECT version_num FROM wl_pg.alembic_version').scalar_one(),
+                             '0006_user_preferences')
+        m.migrate_account_closures(owner, *f.roles, f.key, catalog)
+        runtime = Database(f.config(name, f.runtime_options), schema_mode='ingestion')
+        self.addCleanup(runtime.close)
+        for change, repair in (
+            (f'GRANT INSERT ON wl_ingestion.account_closures TO "{f.runtime}"',
+             f'REVOKE INSERT ON wl_ingestion.account_closures FROM "{f.runtime}"'),
+            (f'GRANT SELECT ON wl_ingestion.account_closures TO "{f.gateway}"',
+             f'REVOKE SELECT ON wl_ingestion.account_closures FROM "{f.gateway}"'),
+            (ingestion_schema.effects_ddl().replace('CREATE FUNCTION ', 'CREATE OR REPLACE FUNCTION ', 1),
+             ingestion_schema.effects_ddl(closures=True).replace('CREATE FUNCTION ',
+                                                                  'CREATE OR REPLACE FUNCTION ', 1)),
+        ):
+            with owner.engine.begin() as conn:
+                conn.exec_driver_sql(change, execution_options={'no_parameters': True})
+            try:
+                for db, verify in ((owner, m.verify_inventory), (runtime, m.verify_runtime_inventory)):
+                    with self.assertRaises(PersistenceError) as error, db.engine.begin() as conn:
+                        verify(conn, **self.roles)
+                    self.assertEqual(error.exception.code, 'migration_target_invalid')
+            finally:
+                with owner.engine.begin() as conn:
+                    conn.exec_driver_sql(repair, execution_options={'no_parameters': True})
+
 
 @unittest.skipUnless(OPT_IN, 'Opt-in isolated account closures import acceptance')
 class ClosureImportPostgresTests(unittest.TestCase):
@@ -289,7 +331,6 @@ class ClosureImportPostgresTests(unittest.TestCase):
         return json.loads(bytes(row[0])), json.loads(bytes(row[1])) if row[1] is not None else None
 
     def decide(self, set_id, review, *, existing=None, closures=None):
-        f = self.fixture
         chosen = {}
         existing = existing or {}
         for row in review['content']['rows']:
@@ -313,9 +354,8 @@ class ClosureImportPostgresTests(unittest.TestCase):
                                       for c in candidates if c['target']['mode'] == 'proposed']}
         if closures is not None:
             decisions.update(version=2, closures=closures)
-        response = f.client.put(f'/api/v2/import-sets/{set_id}/decisions',
-                                json={'set_id': set_id, 'decisions': decisions}, headers=f.headers)
-        self.assertEqual(response.status_code, 202, response.text)
+        self.gateway.call('decide_set_v1', self.principal, {'set_id': set_id, 'decisions': decisions},
+                          deadline=time.monotonic() + 30)
         return {key: c['target']['id'] for key, c in chosen.items()}
 
     def confirm(self, review, plan, operation=None):
@@ -324,15 +364,57 @@ class ClosureImportPostgresTests(unittest.TestCase):
                              json={'operation_id': operation or str(uuid.uuid4()), 'preview_digest': digest(plan)},
                              headers=f.headers)
 
+    def paid(self, minimal, *, existing=None, closures=None, connection=None):
+        set_id, evidence = self.upload(minimal, connection=connection)
+        review, _ = self.prepare(set_id)
+        self.assertEqual(review['state'], 'NEEDS_MAPPING')
+        mapped = self.decide(set_id, review, existing=existing, closures=closures)
+        review, plan = self.prepare(set_id)
+        self.assertEqual(review['state'], 'READY')
+        response = self.confirm(review, plan)
+        self.assertEqual(response.status_code, 200, response.text)
+        return mapped, evidence, review, plan
+
+    def reader_positions(self):
+        from kurafolio.persistence.context import Database, execute
+        from kurafolio.projection.accepted import read_accepted_state
+        f = self.fixture
+        runtime = Database(f.configs['runtime'], schema_mode='ingestion')
+        try:
+            with runtime.engine.connect().execution_options(isolation_level='REPEATABLE READ') as conn, conn.begin():
+                execute(conn, 'SET TRANSACTION READ ONLY')
+                execute(conn, "SELECT set_config('ledger.tenant_id',:t,true),set_config('ledger.portfolio_id',:p,true)",
+                        t=f.tenant, p=f.portfolio)
+                return {head.key_digest: len(head.positions)
+                        for head in read_accepted_state(conn, self.principal.context).holdings}
+        finally:
+            runtime.close()
+
+    def dump_account(self, account):
+        f = self.fixture
+        with f.owner.engine.begin() as conn:
+            return [tuple(row) for row in f.execute(conn, """
+                SELECT to_jsonb(h)::text,to_jsonb(r)::text,to_jsonb(l)::text,to_jsonb(i)::text
+                FROM wl_ingestion.snapshot_heads h
+                JOIN wl_ingestion.source_revisions r ON (r.tenant_id,r.portfolio_id,r.id)=
+                 (h.tenant_id,h.portfolio_id,h.latest_revision_id)
+                JOIN wl_ingestion.accepted_inputs i ON (i.tenant_id,i.portfolio_id,i.id)=
+                 (r.tenant_id,r.portfolio_id,r.input_id)
+                JOIN wl_ingestion.lineage l ON (l.tenant_id,l.portfolio_id,l.input_id)=
+                 (r.tenant_id,r.portfolio_id,r.input_id)
+                WHERE h.account_id=:id ORDER BY h.key_digest,l.source_revision_id,l.collection,l.local_id
+            """, id=account).all()]
+
     def test_ac_imp_007t_01_03_05_close_and_replay(self):
         f = self.fixture
-        seed, _ = self.upload(holdings_minimal('F1', [[('P', 'all', ('PA', 'PB')),
-                                                       ('Q', 'category', ('QA', 'QB'))]]))
-        initial, _ = self.prepare(seed)
-        mapped = self.decide(seed, initial)
-        review, plan = self.prepare(seed)
-        self.assertEqual(self.confirm(review, plan).status_code, 200)
+        f1 = holdings_minimal('F1', [[('P', 'all', ('PA', 'PB')), ('Q', 'category', ('QA', 'QB'))]])
+        mapped, _, _, _ = self.paid(f1)
         account = mapped['account', '1']
+        before = self.dump_account(account)
+        self.assertTrue(before)
+        reader = self.reader_positions()
+        self.assertEqual(sorted(reader.values()), [2, 2])
+        generation = f.scalar('SELECT accepted_generation FROM wl_ingestion.roots')
         with f.owner.engine.begin() as conn:
             head = f.execute(conn, """SELECT key_digest,latest_revision_id::text FROM wl_ingestion.snapshot_heads
                                       WHERE account_id=:id""", id=account).one()
@@ -345,14 +427,49 @@ class ClosureImportPostgresTests(unittest.TestCase):
         absent, = [row for row in review['content']['rows'] if row['type'] == 'absent_account']
         self.assertEqual((absent['label'], absent['position_count'], absent['head_count'], absent['choice']),
                          ('Synthetic Q', 2, 1, 'close'))
+        self.assertEqual((absent['last_snapshot_at'], absent['connection_id']),
+                         (f1['snapshots'][0]['as_of'], f.connection['id']))
+        self.assertEqual(reader[head[0]], absent['position_count'])
         self.assertEqual(absent['heads'], [{'key_digest': head[0], 'revision_id': head[1]}])
         self.assertEqual(plan['version'], 2)
         operation = str(uuid.uuid4())
         accepted = self.confirm(review, plan, operation)
         self.assertEqual(accepted.status_code, 200, accepted.text)
+        self.assertEqual(f.scalar('SELECT accepted_generation FROM wl_ingestion.roots'), generation + 1)
+        self.assertEqual(self.dump_account(account), before)
+        after = (f.state(), f.scalar('SELECT count(*) FROM wl_ingestion.outbox'))
         replay = self.confirm(review, plan, operation)
         self.assertEqual(replay.content, accepted.content)
+        self.assertEqual((f.state(), f.scalar('SELECT count(*) FROM wl_ingestion.outbox')), after)
         with f.owner.engine.begin() as conn:
-            fact = f.execute(conn, "SELECT account_id::text,heads_bytes,closing_time_bytes FROM wl_ingestion.account_closures").one()
-            self.assertEqual((fact[0], json.loads(bytes(fact[1])), json.loads(bytes(fact[2]))),
-                             (account, absent['heads'], closing))
+            fact = f.execute(conn, """
+                SELECT c.account_id::text,c.heads_bytes,c.closing_time_bytes,c.closed_at,p.canonical_bytes,
+                       pg_catalog.convert_from(o.payload_bytes,'UTF8')::jsonb
+                FROM wl_ingestion.account_closures c JOIN wl_ingestion.accepted_plans p ON p.id=c.plan_id
+                JOIN wl_ingestion.outbox o ON o.receipt_id=p.receipt_id
+            """).one()
+        self.assertEqual((fact[0], bytes(fact[1]), bytes(fact[2])), (account, encode(absent['heads']), encode(closing)))
+        self.assertEqual(fact[3], datetime.fromisoformat(closing['token']))
+        self.assertEqual(json.loads(bytes(fact[4])), plan)
+        self.assertEqual(set(fact[5]['changed_head_keys']), {head[0], plan['heads'][0]['key_digest']})
+
+    def test_ac_imp_007t_03_06_head_pin_boundaries(self):
+        tickers = tuple(f'Z{i:02}' for i in range(1, 67))
+        grouped = [[(f'Z{n}', 'instruments', (ticker,))] for n in (60, 61, 64) for ticker in tickers[:n]]
+        mapped, _, _, first = self.paid(holdings_minimal('ZF1', grouped))
+        self.assertEqual(len(first['heads']), 185)
+        self.assertEqual(set(self.reader_positions().values()), {1})
+        accounts = [mapped['account', str(i)] for i in range(3)]
+        _, _, review, _ = self.paid(holdings_minimal('ZF2', [[('Y', 'all', (tickers[64],))]], day=2),
+                                   closures=[{'account_id': account, 'choice': 'close'} for account in accounts])
+        rows = {r['label']: r for r in review['content']['rows'] if r['type'] == 'absent_account'}
+        self.assertEqual(set(rows), {'Synthetic Z60', 'Synthetic Z61', 'Synthetic Z64'})
+        f = self.fixture
+        with f.owner.engine.begin() as conn:
+            stored = dict(f.execute(conn, "SELECT account_id::text,heads_bytes FROM wl_ingestion.account_closures").all())
+        for n in (60, 61, 64):
+            row = rows[f'Synthetic Z{n}']
+            self.assertEqual((row['head_count'], row['position_count']), (n, n))
+            raw = bytes(stored[row['account_id']])
+            self.assertEqual(len(raw), 135 * n + 1)
+            self.assertEqual(raw, encode(row['heads']))

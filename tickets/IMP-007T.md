@@ -635,7 +635,7 @@ The largest declaration count is 67, under the 128 of `Decisions.new_entities` a
 ## Handoff
 
 - State: `0007` SQL, operator/runtime inventory, CLI, restore profile, revision pins, oracle, docs and CI step are on branch. On isolated PG18, migration and repeat verification pass, including runtime inventory. The real gateway, worker and builder accepted F1, then closed Q in F2 and replayed the receipt unchanged. Default predecessor DDL hashes match `origin/main` at `00cb984`.
-- Next step: Complete the planned PostgreSQL matrix, including restore round-trip, RLS/ACL drift, Q2 and Z, scope filter and refusal cases. Then run the full locked-suite checks, candidate image and PR description validation. Later files must select existing candidates by UUID.
+- Next step: Diagnose the ZF1 READY prepare attempt ending with `lease_margin` before a preview is stored. The complete 67-mapping decision passed the real SQL gateway. Do not change worker timeout, leases or contract limits to accommodate the fixture. Complete restore, ACL, Q2/Z, scope filter and refusal cases once its cause is known.
 - Verify: `python3 scripts/tickets.py check`; `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest tests.test_postgres_migration -v`; `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v`
 - Verification so far: Board check reports 162 tickets and no errors. Focused fixture and closure review tests: 5 passed. Ingestion discovery: 248 ran, 12 skipped, no failures. Opt-in `tests.test_postgres_migration`: 166 ran, two errors from `test-identity-environment` (exit 2); the two synthetic Docker fixtures were removed. No run exercised a `0007` migration. Use `PYTHONPATH=src:tests` for module-name invocations that import sibling test modules.
 - Gotchas: ANL-008's reader accepts only its `SUPPORTED_REVISIONS`. IMP-007S is unmerged and must remain untouched here; its single `INVENTORIES` entry and `0006_user_preferences` pins must move to `0007` when its activation command is built.
@@ -643,6 +643,7 @@ The largest declaration count is 67, under the 128 of `Decisions.new_entities` a
 
 ## Log
 
+- 2026-12-09 opencode/gpt-6.2-sol: Added PG18 rollback, drift, reader count and evidence checks. ZF1 passed decision admission through the gateway, but its READY prepare did not finish within the existing worker lease.
 - 2026-12-09 opencode/gpt-6.2-sol: Installed `0007` on isolated PG18, verified the 71-function runtime inventory, and exercised a closure and exact replay through the gateway and worker. The remaining PostgreSQL matrix is still open.
 - 2026-12-09 opencode/gpt-6.2-sol: Checkpointed the seven replacement renderers and revision phases. Default predecessor DDL hashes match `origin/main`.
 - 2026-12-09 opencode/gpt-6.2-sol: Resumed on the round 1 plan amendment after fetching and merging `origin/main` at `00cb984`. IMP-007S is still unmerged.
