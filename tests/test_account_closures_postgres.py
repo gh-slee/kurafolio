@@ -482,6 +482,7 @@ class ClosureImportPostgresTests(unittest.TestCase):
                              before)
 
     def test_ac_imp_007t_01_03_05_close_and_replay(self):
+        """AC-IMP-007T-01, AC-IMP-007T-03, AC-IMP-007T-05: closure and receipt replay."""
         f = self.fixture
         f1 = holdings_minimal('F1', [[('P', 'all', ('PA', 'PB')), ('Q', 'category', ('QA', 'QB'))]])
         mapped, _, _, _ = self.paid(f1)
@@ -532,6 +533,7 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assert_scoped_reader_and_immutable()
 
     def test_ac_imp_007t_03_06_head_pin_boundaries(self):
+        """AC-IMP-007T-03, AC-IMP-007T-06: ZF1 and the 60/61/64-pin closure boundary."""
         tickers = tuple(f'Z{i:02}' for i in range(1, 67))
         grouped = [[(f'Z{n}', 'instruments', (ticker,))] for n in (60, 61, 64) for ticker in tickers[:n]]
         mapped, _, _, first = self.paid(holdings_minimal('ZF1', grouped))

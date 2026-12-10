@@ -2,7 +2,7 @@
 id: IMP-007T
 title: Ask "keep, or mark closed?" for an account missing from a newer holdings file and store the answer
 priority: P0
-status: in_progress
+status: blocked
 type: feature
 parent: IMP-007
 depends_on: [IMP-007P, APP-011E]
@@ -632,17 +632,22 @@ The largest declaration count is 67, under the 128 of `Decisions.new_entities` a
     - Recommendation: (a). It applies IMP-007S's own rule to the new served revision and changes no product or security behaviour. No `resources` change is proposed: this ticket edits IMP-007S's code only after its claim is released. Written into the Files list, "Do not touch" and "Stop and ask if".
     - **Resolved 2026-12-09: (a), not-merged branch only.** Auto-accepted by the orchestrator (round 1) under the owner's override of 2026-12-09 as precedent for that branch only; IMP-007S was `ready` and not merged on `main` at `00cb984`. The builder does not edit IMP-007S's code and flags the needed move of its served revision in the Handoff and the PR. If IMP-007S merges before this build finishes, the builder stops and the orchestrator asks the owner; that case is not precedent-auto. The Files, "Do not touch" and "Stop and ask if" bullets now say this. No gated text changes; `spec` still MATCHES sha256:10648e1dcd22e04a9f2e245850dda5b8e6652cc6856fc265adeebecdf1f87aeb.
 
+24. **How should the planned ZF1 acceptance fit the existing worker time budget?** On isolated PostgreSQL 18.6, the planned one-file fixture has 185 snapshots, 185 coverage rows and 185 positions. Its 67 mappings and 67 declarations pass the unchanged Minimal codec, SQL admission, gateway decision, and Python review builder. In the real worker's READY prepare, `prepare_preview_v1` reaches `_references_v1`. PostgreSQL cancels it with SQLSTATE `57014` at 30 seconds in `_validate_minimal_v1` on one attempt and `_validate_plan_v1` on another. The worker reports `lease_margin` and no READY preview is stored.
+    - The same fixture reproduced both statement timeouts when only the three prepare/reference/plan bodies were temporarily replaced with the unchanged predecessor renderers on a second disposable `0007` database. This shows that the closure additions are not required to reproduce the limit. No shipped timeout, renderer baseline, validation rule or fixture count was changed.
+    - Should this ticket wait for a measured validator performance fix (IMP-115 already covers related predecessor validators, but targets memory rather than this deadline), or should the Build plan approve a different way to establish the 185 accepted heads? Recommend keeping the real worker case and the current time and validation limits, then deciding whether IMP-115 or a separate change owns the measured latency. The fixture's SQL gateway path follows the plan; an exploratory HTTP decisions request for the same 67 mappings also hit the existing body-size cap, which was left unchanged.
+
 ## Handoff
 
 - State: `0007` SQL, operator/runtime inventory, CLI, restore profile, revision pins, oracle, docs and CI step are on branch. On isolated PG18, migration and repeat verification pass, including runtime inventory. The real gateway, worker and builder accepted F1, then closed Q in F2 and replayed the receipt unchanged. The runtime role reads that row only in scope; app writes and operator rewrites fail. Backup and restore preserve the row exactly. Default predecessor DDL hashes match `origin/main` at `00cb984`.
-- Next step: Diagnose the ZF1 READY prepare attempt ending with `lease_margin` before a preview is stored. The complete 67-mapping decision passed the real SQL gateway. Do not change worker timeout, leases or contract limits to accommodate the fixture. Complete restore, ACL, Q2/Z, scope filter and refusal cases once its cause is known.
+- Next step: Resolve item 24 before continuing. The complete ZF1 decision passes the SQL gateway, but both the closure and predecessor SQL bodies hit the existing worker deadline. Then complete Q2/Z, scope filtering, refusal, and remaining PostgreSQL cases without changing worker or codec limits unless the plan explicitly changes.
 - Verify: `python3 scripts/tickets.py check`; `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest tests.test_postgres_migration -v`; `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v`
 - Verification so far: Focused schema, OpenAPI and compatibility suite passed 91 tests. PG18 F1/F2, backup/restore, RLS and replay passed; migration operator command, rollback and ACL drift passed. ZF1 READY prepare hit SQLSTATE `57014` at two 30-second worker statement timeouts, then `lease_margin`; no READY preview was stored. Full discovery was terminated by its 300-second command timeout without a final count. The earlier PostgreSQL setup errors were from missing Alembic in the shared environment; use this worktree's locked `.venv` and `PYTHONPATH=src:tests`.
 - Gotchas: ANL-008's reader accepts only its `SUPPORTED_REVISIONS`. IMP-007S is unmerged and must remain untouched here; its single `INVENTORIES` entry and `0006_user_preferences` pins must move to `0007` when its activation command is built.
-- Open questions: none. Items 16 and 17 are resolved on main; items 18 to 23 are resolved on this branch (round 1). IMP-007S merging before this build finishes is a stop for the owner (item 23).
+- Open questions: item 24. Items 16 and 17 are resolved on main; items 18 to 23 are resolved on this branch (round 1). IMP-007S is still unmerged at `621cd01`; its merge before this build finishes is a stop for the owner (item 23).
 
 ## Log
 
+- 2026-12-09 opencode/gpt-6.2-sol: Blocked on the ZF1 worker deadline (item 24). The 30-second SQL statement timeout reproduced with both `0007` and predecessor prepare/reference/plan bodies on disposable PG18. The Build plan and gated sections are unchanged.
 - 2026-12-09 opencode/gpt-6.2-sol: Verified `0007` backup and restore with a genuine closure row and checked forced RLS and denied writes against each app role.
 - 2026-12-09 opencode/gpt-6.2-sol: Added PG18 rollback, drift, reader count and evidence checks. ZF1 passed decision admission through the gateway, but its READY prepare did not finish within the existing worker lease.
 - 2026-12-09 opencode/gpt-6.2-sol: Installed `0007` on isolated PG18, verified the 71-function runtime inventory, and exercised a closure and exact replay through the gateway and worker. The remaining PostgreSQL matrix is still open.
