@@ -517,7 +517,12 @@ def _verify_history(conn):
 
 
 def _target_fence(conn):
-    """Only the database owner and separately trusted cluster admins may connect."""
+    """Fence other sessions; ignore server processes without a session user.
+
+    The operator cannot see other roles' backend types, so check the visible
+    session user instead. Clear the transaction's activity snapshot each time.
+    """
+    execute(conn, "SELECT pg_catalog.pg_stat_clear_snapshot()")
     secure = execute(conn, """
         SELECT d.datdba = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user)
           AND current_user = session_user
@@ -534,6 +539,7 @@ def _target_fence(conn):
           AND NOT EXISTS (
               SELECT 1 FROM pg_catalog.pg_stat_activity a
               WHERE a.datid = d.oid AND a.pid <> pg_catalog.pg_backend_pid()
+                AND a.usesysid IS NOT NULL
           )
         FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()
     """).scalar_one()
@@ -756,6 +762,8 @@ def restore_ingestion(config, path, receipt, roles, *, resume=False, fault=None)
                     _restore_marker(conn, clear=True)
                     if fault is not None:
                         fault("before_restore_commit")
+                if fault is not None:
+                    fault("before_final_verification")
                 with conn.begin():
                     _verify_quarantine(conn, incarnation, epoch)
                     verify_inventory(conn, **roles, quarantined=True)
