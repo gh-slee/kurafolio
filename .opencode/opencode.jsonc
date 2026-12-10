@@ -1,0 +1,69 @@
+{
+  "default_agent": "kurafolio/orchestrator",
+  "permissions": {
+    "shell": {
+      "git push *": "ask",
+      "gh pr create *": "ask",
+      "gh pr edit *": "ask",
+      "gh pr comment *": "ask",
+      "gh pr close *": "ask",
+      "gh api *": "ask",
+      "git reset --hard*": "ask",
+      "git clean *": "ask",
+      "git branch -D *": "ask",
+      "git worktree remove *": "ask",
+      "rm -rf *": "ask",
+      "rm -r *": "ask",
+      "git push *--force*": "deny",
+      "git push *-f": "deny",
+      "git push * -f *": "deny",
+      "git push *--mirror*": "deny",
+      "git push *--delete*": "deny",
+      "git push * :*": "deny",
+      "git push *+*": "deny",
+      "git rebase *": "deny",
+      "gh pr merge *": "deny",
+      "gh release *": "deny",
+      "gh repo delete *": "deny"
+    },
+    "edit": {
+      "AGENTS.override.md": "deny",
+      "*/AGENTS.override.md": "deny",
+      ".opencode/*": "deny"
+    }
+  },
+  "agents": {
+    "kurafolio/sol-builder": {
+      "description": "Builds one planned frontier, high-risk or difficult Kurafolio ticket. Never plans.",
+      "mode": "subagent",
+      "hidden": false,
+      "system": "Configured model: gpt-6.2-sol, effort medium. Board name: opencode/gpt-6.2-sol.\n\n{file:./prompts/builder.md}",
+      "permissions": {
+        "edit": {
+          "*": "deny",
+          "work/worktrees/*": "allow",
+          "private/publication/*": "allow",
+          "*/AGENTS.override.md": "deny"
+        },
+        "subagent": {"*": "deny"},
+        "question": {"*": "deny"}
+      }
+    },
+    "kurafolio/flash-builder": {
+      "description": "Builds one routine, well-specified Kurafolio ticket with a merged Build plan. Never plans.",
+      "mode": "subagent",
+      "hidden": false,
+      "system": "Configured model: deepseek-flash, effort high. Board name: opencode/deepseek-flash.\n\n{file:./prompts/builder.md}",
+      "permissions": {
+        "edit": {
+          "*": "deny",
+          "work/worktrees/*": "allow",
+          "private/publication/*": "allow",
+          "*/AGENTS.override.md": "deny"
+        },
+        "subagent": {"*": "deny"},
+        "question": {"*": "deny"}
+      }
+    }
+  }
+}
