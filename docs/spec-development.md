@@ -38,7 +38,7 @@ agent on another machine cannot read is not part of the spec.
 | `## Acceptance criteria` | PM | yes | Verifiable criteria, each with an ID `AC-<ticket>-NN`; `[review]` marks one only a reviewer can judge |
 | `## Build plan` | Architect | no | The design a builder follows: files, interfaces, test cases with expected values, what not to touch, when to stop and ask |
 | `## Plan` | Any role | no | Checkbox steps, each small enough for one session |
-| `## Decisions needed` | Any role; the owner answers | no | Open questions with options and a recommendation |
+| `## Decisions needed` | Any role; the owner answers, or the routing session accepts a `precedent` answer during a build | no | Open questions with options and a recommendation |
 | `## Handoff`, `## Log` | Any role | no | Resume point and history |
 
 **Revision and hash.** A ticket's spec revision is the commit that last changed a
@@ -81,12 +81,16 @@ is visible. The tickets become buildable when the owner merges the pull request.
 ([Models and roles](../AGENTS.md#models-and-roles)) writes it after the ticket's
 dependencies have merged, from the merged code rather than from earlier plans, and
 opens a docs pull request; once the owner merges it, a builder in any of the three
-tools may pick the ticket up from `main`. No ticket is planned and built in the same
-session. `python3 scripts/tickets.py next --plan` lists ready tickets of every tier
+tools may pick the ticket up from `main`. A ticket's first Build plan merges to
+`main` before a build is claimed. A planner never builds and a builder never plans.
+One routing session may start a planner child and, after the plan merges, a builder
+child for the same ticket. A build branch never changes a gated section.
+`python3 scripts/tickets.py next --plan` lists ready tickets of every tier
 that still need one. A builder follows the Build plan. When the
 plan or spec is silent on behaviour, data or an interface, the builder records the
 question under Decisions needed, sets `status: blocked`, pushes the branch, tells the
-owner and stops instead of guessing; the claim stays. Until the pilot (ENG-116) shows the gate can be enforced, `next` still
+owner (or returns to the routing session that started it) and stops instead of
+guessing; the claim stays. Until the pilot (ENG-116) shows the gate can be enforced, `next` still
 offers a ticket without a Build plan and marks it `no build plan`; a builder skips
 it and reports it as needing planning.
 
@@ -116,6 +120,65 @@ is DONE.
 **Transition.** Tickets without `spec_approved` keep working under their existing
 `gate_approval`, as before this rule. They gain Requirements, acceptance IDs and an
 approved hash when migrated (ENG-113); the owner confirms each migrated hash.
+
+## Plan gaps during a build
+
+A builder that finds the Build plan or the spec silent on behaviour, data or an
+interface keeps today's rule: it writes the question under Decisions needed, sets
+`status: blocked`, commits all of its work on the ticket branch, keeps the claim and
+returns to the routing session that started it. It does not change the Build plan.
+
+The routing session then starts a `planner` child with the ticket ID, the ticket
+branch and worktree, the builder's question as committed in the ticket file, and the
+rules. The planner child does not claim the ticket. It first confirms that
+`git status --porcelain` is empty in the ticket worktree, then makes one
+planning-only commit on the ticket branch. That commit changes only the ticket
+file's Context, Build plan, Plan, Decisions needed, Handoff and Log, sets
+`status: in_progress`, and leaves Goal, Requirements and Acceptance criteria
+unchanged, so `python3 scripts/tickets.py spec <ID> --base origin/main` still
+reports the gated sections unchanged. It touches no other file.
+
+For each question the planner child states its recommendation and classifies it.
+`precedent` means it follows a cited merged rule, ticket, document or code path and
+changes no gated text and no product, UX, data, security or financial behaviour;
+`owner` covers every other answer. The routing session accepts a `precedent` answer
+itself after checking that the cited source exists on `origin/main`. It asks the
+owner, in the same session, about every `owner` answer and every answer it cannot
+verify, and gives the owner's words to the planner child to record. An answer that
+would change a gated section is never committed on the ticket branch: it needs a
+planning branch from `origin/main`, Gate A and a merged pull request, after which
+the builder merges `origin/main`.
+
+Every amendment commit carries a marker a reviewer can audit: a Log line naming the
+planner's board name, the loop round, the question answered and the basis
+(`precedent: <cited source>, accepted by the orchestrator`, or
+`owner: "<the owner's words>"`), and a commit message that starts
+`Plan amendment (round <N>)`.
+
+The routing session then resumes the same builder child or, when the tool cannot
+continue it, starts a new builder child that continues the same claim from the
+Handoff. The resume message carries only the amendment commit SHA, the instruction
+to re-read the ticket file and the owner's instructions, and none of the planner
+child's output beyond what is merged on `main`. The builder continues without
+waiting for a merge to `main`.
+
+A builder that merges `origin/main` into its ticket branch takes the gated sections
+of the ticket file from `origin/main` unchanged when the merge conflicts in them. It
+keeps the ticket branch's Build plan amendments unless `origin/main` changed the
+same lines; then it stops and reports, and the routing session starts a `planner`
+child to reconcile them, which counts as a round.
+
+The loop is bounded: in one routing session the orchestrator starts at most three
+planner children for plan gaps on one ticket, which is three rounds. When the
+builder blocks after the third round, the orchestrator starts no further planner
+child for that ticket in that session, reports the ticket's state, the open
+questions and the amendment commits to the owner, and the ticket stays `blocked`
+with its claim.
+
+This is an exception to "Approvals and plans live on `main`" for amendments after a
+ticket's first Build plan only. The first Build plan still merges to `main` before a
+build is claimed, and the final pull request carries every amendment commit to
+independent review and the owner's merge.
 
 ## Evidence and roles
 
