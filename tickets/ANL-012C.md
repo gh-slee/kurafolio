@@ -6,7 +6,7 @@ status: ready
 type: feature
 parent: ANL-012
 depends_on: [ANL-012B]
-resources: [frontend-analysis, frontend-i18n]
+resources: [frontend-analysis, frontend-i18n, frontend-shell]
 risk: medium
 size: M
 agent_tier: standard
@@ -17,7 +17,7 @@ branch:
 pr:
 spec:
 spec_approved: sha256:55d2377916623369929ca3799242d0b00b39db2b573d474a9c02cec11e11984f
-updated: 2026-11-18
+updated: 2026-12-08
 ---
 
 # ANL-012C: Build the V2 Crypto page
@@ -38,7 +38,7 @@ A V2 user who imported Bitcoin purchase records wants to see how much they acqui
 
 - Dependencies:
   - ANL-012B (#152) is merged. It shipped the shared toolbar (`frontend/src/v2/analysis-toolbar.tsx`, `analysis-toolbar-model.ts`), the formatting helpers (`analysis-format.ts`), the preference calls (`preferences.ts`), the Stock/Bond page (`investments.tsx`, `investments-model.ts`) and the `analysis.css` layout.
-  - APP-011H (the source-aware "Enable a source" rule) is `ready` and not built. It holds `frontend-shell`, and so would this ticket's edit to `shell.tsx` (Decisions needed, items 1 and 2).
+  - APP-011H (the source-aware "Enable a source" rule) is `ready` and not built. It holds `frontend-shell`. This ticket's edit to `shell.tsx` now holds it too, so the two are claimed one at a time (Decisions needed, items 1 and 2, resolved 2026-12-08).
   - MKT-009B and MKT-009D are not built, so there is no daily value series and no market refresh route. ANL-012B Decisions needed items 1 and 2 settled how the shared toolbar and the value history behave until then.
   - ANL-113 (`frontend-analysis`) is `ready`. It changes only Stock/Bond tests, but it shares the resource, so the two cannot be claimed at the same time.
 - The crypto route (`src/kurafolio/web_v2/analysis.py`, `projection/positions.py`):
@@ -55,7 +55,7 @@ A V2 user who imported Bitcoin purchase records wants to see how much they acqui
   - `observations` is unscoped, as on the securities route (ANL-012B Context). On this route it lists securities and crypto-role holdings heads alike, so this page cannot use it.
   - `references.btc.source` and `references.fx[].source` hold provider names ("Coinbase Exchange", "Bank of Canada"). AC-05 forbids showing them.
   - No field names a source or provider for a row. The nearest is the account `label`, which comes from the user's mapping (Decisions needed, item 3). The contract has no monthly aggregate (Decisions needed, item 4).
-  - A BUY with acquisition legs in two positions gives two activity items that both carry the full purchase cost. `_crypto_detail` then adds that cost twice to `spending`, and each row's `cost` includes it in full (`analysis.py:225-234`, `positions.py:214-222`). Validation does not forbid such a BUY (`domain/validation_v1.py:543-546`). Decisions needed, item 5.
+  - A BUY with acquisition legs in two positions gives two activity items that both carry the full purchase cost. `_crypto_detail` then adds that cost twice to `spending`, and each row's `cost` includes it in full (`analysis.py:225-234`, `positions.py:214-222`). Validation does not forbid such a BUY (`domain/validation_v1.py:543-546`). Decisions needed, item 5; the contract fix is filed as ANL-114 and is not a dependency of this ticket.
 - Frontend facts:
   - `lib/format.ts` `quantity()` trims trailing zeros, so `"0.030"` prints `0.03`. AC-01 expects `0.03000000`.
   - The chart tooltip always formats the value as money (`chart-view.tsx:104`), which would print a BTC quantity as `CA$0.03`.
@@ -110,7 +110,7 @@ A V2 user who imported Bitcoin purchase records wants to see how much they acqui
 ## Build plan
 
 - Based on: `main` at `f226563`. ANL-012A and ANL-012B are merged; APP-011H, MKT-009B, MKT-009D and RPT-013B are not.
-- Status: written for the recommended option of each item under Decisions needed. A build waits until the owner has answered items 1 to 5 and the answers are on `main`. Item 1 changes `resources`, which needs the owner's confirmation in the Log.
+- Status: on 2026-12-08 the owner chose the recommended option (a) of each of Decisions needed items 1 to 5, so this plan implements those options as decided rules. `frontend-shell` is in `resources`, with the owner's confirmation in the Log. The ticket can be claimed once this plan is on `main` and no live claim holds `frontend-analysis`, `frontend-i18n` or `frontend-shell`. ANL-114 (the split-purchase cost) is not a dependency; the page shows the server's `spending` as returned.
 - Shape: one new page at `/app/crypto`, built only from the merged `/api/v2/analysis/crypto` and `/api/v2/me/preferences` routes and the ANL-012B toolbar. A pure model module holds every derivation so Vitest can test it without a DOM. No backend, contract or generated-type change.
 - Build order: Part A (pure model and unit tests), Part B (data, toolbar and page states), Part C (headline and key figures), Part D (breakdown, cumulative chart and monthly table), Part E (browser spec, shell spec, capture and docs). One pull request.
 
@@ -358,7 +358,7 @@ export function excludedCounts(doc): { code: ExcludedCode; count: number }[];
 
 ## Plan
 
-- [ ] Owner answers Decisions needed items 1 to 5, and the answers merge to `main`.
+- [x] Owner answers Decisions needed items 1 to 5, and the answers merge to `main` (2026-12-08, option (a) of each).
 - [ ] Part A: `btcQuantity` and `crypto-model.ts` with unit tests.
 - [ ] Part B: `useAnalysisDocument`, page states and the shell route.
 - [ ] Part C: headline and key figures.
@@ -367,28 +367,33 @@ export function excludedCounts(doc): { code: ExcludedCode; count: number }[];
 
 ## Decisions needed
 
-The owner recorded Gate A on this ticket on 2026-11-10. These items come from planning against the merged contract; each has a recommendation, and the Build plan is written for it.
+The owner recorded Gate A on this ticket on 2026-11-10. These items come from planning against the merged contract. All five were resolved on 2026-12-08 with the recommended option, and the Build plan implements each as a decided rule.
 
 1. **The `frontend-shell` resource.** Mounting the page edits `frontend/src/v2/shell.tsx`. APP-011H holds `frontend-shell` and edits the same file. This ticket lists only `frontend-analysis` and `frontend-i18n`.
    - (a) Add `frontend-shell` to `resources`, so `claim` serializes this ticket with APP-011H, as ANL-012B Decisions needed item 3 did.
    - (b) Leave `resources` unchanged and accept a possible merge conflict.
    - Recommendation: (a). Changing `resources` of an approved ticket needs the owner's confirmation in the Log.
+   - Resolved 2026-12-08: (a). The owner chose the recommended option and confirmed adding `frontend-shell` to `resources` (relayed by the coordinating session; Log, 2026-12-08).
 2. **AC-04 before APP-011H.** "Given no crypto source is enabled" needs the source-aware rule that APP-011H adds.
    - (a) Until APP-011H, offer "Enable a source" when the document has no rows and no crypto balance snapshots, and "Import a file" when it has balance snapshots but no purchases. The page never reads source state, so data in the document always stays visible, which is the second half of AC-04. APP-011H later adds the source check. This is ANL-012B Decisions needed item 4 applied to Crypto.
    - (b) Add APP-011H to `depends_on` and wait.
    - Recommendation: (a).
+   - Resolved 2026-12-08: (a). Until APP-011H, the page chooses between "Enable a source" and "Import a file" from the document's contents only (relayed by the coordinating session).
 3. **What "source" means in the breakdown.** The contract has no source or provider field on a row. The nearest is the account `label`, from the user's mapping, which may name a provider.
    - (a) Use the account label as the source, shown only in the breakdown section. An account that holds two networks appears under both.
    - (b) Return to ANL-012A for a source (connection or plugin) field on each row.
    - Recommendation: (a). It needs no contract change, and the label is user data shown in the only place AC-05 allows.
+   - Resolved 2026-12-08: (a). The account `label` is the source, shown only in the breakdown section (relayed by the coordinating session).
 4. **Monthly spend and rate computed in the page.** The contract gives only overall `spending` and `purchase_rate`, but Expected behaviour asks for a monthly table of quantity, spend and rate.
    - (a) Derive the monthly rows in the page from `crypto.activities`, as Part A defines. Spend stays in each cost currency, with currencies never added together. The rate is spend ÷ quantity under the server's own eligibility rules (`cost_unavailable`, `cost_currency_mixed`, `cost_allocation_unresolved`). Monthly spend is not converted to the report currency, because that would need FX conversion in the browser.
    - (b) Return to ANL-012A for a server-side monthly aggregate in the report currency.
    - Recommendation: (a). It uses only contract fields and Decimal arithmetic, and it matches how `purchase_rate` stays in its cost currency.
+   - Resolved 2026-12-08: (a). The page derives the monthly rows from `crypto.activities`, per cost currency, with no FX conversion in the browser (relayed by the coordinating session).
 5. **Spending may count a split purchase twice (contract finding).** A BUY whose acquisition legs land in two positions gives two activity items that each carry the full cost. `crypto.spending` and each row's `cost` then include the cost twice (Context). This plan's monthly table counts each `economic_group_id` once, so in that case the monthly spend would be lower than the spending figure.
    - (a) Build as planned and file a follow-up bug ticket against the ANL-012A contract, to count a split purchase's cost once or mark it `cost_allocation_unresolved`. The page shows the server figure as returned.
    - (b) Wait for that fix before building this page.
    - Recommendation: (a). The page adds no arithmetic of its own to the server figure, and the follow-up fixes the figure for every page that shows it. This planning did not check whether a supported source produces such a purchase today.
+   - Resolved 2026-12-08: (a). Build as planned. The contract fix is filed as ANL-114 (`backlog`, awaiting the owner's Gate A): count a split purchase's cost once, or mark it `cost_allocation_unresolved` (relayed by the coordinating session).
 
 ### Choices for the owner (planner judgement; no answer needed unless you disagree)
 
@@ -401,10 +406,10 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 
 ## Handoff
 
-- State: Not started. Owner approved Gate A and released it on 2026-11-10. Waits only on ANL-012B.
-- Next step: After ANL-012B merges, add `/app/crypto` using its toolbar and a mocked `/api/v2/analysis/crypto`.
-- Verify: `npm --prefix frontend run build`; `npm --prefix frontend test`; `npm --prefix frontend run check:source`; `npm --prefix frontend run test:e2e`
-- Gotchas: The browser suite needs local port binding and a headless browser. If your sandbox has neither (see ENG-102), say so here and leave browser criteria unchecked.
+- State: Not started. Gate A approved 2026-11-10; ANL-012B is merged; the Build plan is written and Decisions needed items 1 to 5 are resolved (2026-12-08). Buildable once this plan is on `main`.
+- Next step: Run `python3 scripts/tickets.py spec ANL-012C`, claim with `--worktree` (holds `frontend-analysis`, `frontend-i18n`, `frontend-shell`), then build Part A of the Build plan: `btcQuantity` and `crypto-model.ts` with the unit cases.
+- Verify: `npm --prefix frontend run format:check`; `npm --prefix frontend run check:source`; `npm --prefix frontend test`; `npm --prefix frontend run build`; `npm --prefix frontend run test:e2e -- v2-crypto.spec.ts v2-shell.spec.ts v2-investments.spec.ts`
+- Gotchas: The browser suite needs local port binding and a headless browser. If your sandbox has neither (see ENG-102), say so here and leave browser criteria unchecked. `crypto.spending` may count a split purchase twice until ANL-114; show it as returned and do not correct it in the page.
 - Open questions: None.
 
 ## Log
@@ -416,3 +421,4 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 - 2026-11-18 claude-code/opus-5.5: ENG-113 migrated this ticket to the spec format without changing any wording: moved "Expected behaviour", "Scope", "Implementation notes" and "Visual direction" from Context into Requirements and numbered the acceptance criteria AC-ANL-012C-01 to 06. Spec hash sha256:55d2377916623369929ca3799242d0b00b39db2b573d474a9c02cec11e11984f, awaiting the owner's confirmation.
 - 2026-11-18 claude-code/opus-5.5: the owner confirmed the migrated text of this ticket in conversation with "Confirm all 29", the batch listed in ENG-113 decision 3; `spec_approved` records sha256:55d2377916623369929ca3799242d0b00b39db2b573d474a9c02cec11e11984f.
 - 2026-12-08 opencode/opus-5.5: wrote the Build plan from `main` at `f226563` in the plan pull request from branch `plan/anl-012c`. It adds Context findings, replaces the Plan steps and opens Decisions needed items 1 to 5 (the `frontend-shell` resource, AC-04 before APP-011H, the account label as the source, monthly figures derived in the page, and a possible double count of a split purchase in `spending`). Gated sections and front matter are unchanged; the spec hash still matches. A build waits for the owner's answers.
+- 2026-12-08 opencode/opus-5.5: recorded the owner's answers to Decisions needed items 1 to 5 of plan pull request #168 (https://github.com/gh-slee/kurafolio/pull/168), given on 2026-12-08 in the coordinating conversation and relayed by it: the owner chose the recommended option (a) of every item. Option (a) of each is now a decided rule. The owner confirmed the `resources` change, so `resources` now includes `frontend-shell`. Item 5 filed the contract follow-up ANL-114 as `backlog` without Gate A. Gated sections are unchanged; the spec hash still matches. Recorded in the planning branch `plan/anl-012c-decisions`.
