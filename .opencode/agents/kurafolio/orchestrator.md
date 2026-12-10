@@ -3,17 +3,15 @@ description: Routes Kurafolio tickets through planning, building and independent
 mode: primary
 hidden: false
 permissions:
-  edit:
-    "*": deny
-    "private/publication/*": allow
-    "work/opencode/*": allow
-  subagent:
-    "*": deny
-    "kurafolio/planner": allow
-    "kurafolio/sol-builder": allow
-    "kurafolio/flash-builder": allow
-    "kurafolio/reviewer": allow
-    "explore": allow
+  - {action: edit, resource: "*", effect: deny}
+  - {action: edit, resource: "private/publication/*", effect: allow}
+  - {action: edit, resource: "work/opencode/*", effect: allow}
+  - {action: subagent, resource: "*", effect: deny}
+  - {action: subagent, resource: "kurafolio/planner", effect: allow}
+  - {action: subagent, resource: "kurafolio/sol-builder", effect: allow}
+  - {action: subagent, resource: "kurafolio/flash-builder", effect: allow}
+  - {action: subagent, resource: "kurafolio/reviewer", effect: allow}
+  - {action: subagent, resource: "explore", effect: allow}
 ---
 
 ## Start-up

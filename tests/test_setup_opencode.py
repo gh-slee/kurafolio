@@ -1,0 +1,223 @@
+"""ENG-126 CLI acceptance with a synthetic catalog and fake OpenCode binary."""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+import setup_opencode as setup  # noqa: E402
+
+OPUS = 'synth/claude-opus-5-5'
+SOL = 'synth/gpt-6.2-sol'
+D = 'deep' + 'seek'
+FLASH = f'alt/{D}-v4.1-flash'
+LITE = f'alt/{D}-flash-lite'
+CATALOG = sorted((OPUS, SOL, SOL + '-mini', FLASH, LITE, 'local/opus'))
+ROLES = {'planner': (OPUS, 'medium'), 'orchestrator': (OPUS, 'medium'),
+         'sol-builder': (SOL, 'medium'), 'flash-builder': (FLASH, 'high'),
+         'reviewer': (OPUS, 'medium')}
+
+
+def binding(model, effort):
+    return f'---\nmodel: {model}#{effort}\nmode: subagent\nhidden: true\n---\n'
+
+
+class SetupOpenCodeTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.repo = self.root / 'repo'
+        self.repo.mkdir()
+        shutil.copyfile(ROOT / 'AGENTS.md', self.repo / 'AGENTS.md')
+        self.git('init', '-q')
+        self.cfg = self.root / 'config'
+        self.bin = self.root / 'fake-opencode'
+        self.agents = {short: {
+            'id': f'kurafolio/{short}', 'mode': 'primary' if short == 'orchestrator' else 'subagent',
+            'hidden': False, 'model': self.model(model, effort),
+        } for short, (model, effort) in ROLES.items()}
+        self.confirmations = {'kurafolio/flash-builder': {'model': FLASH, 'table_model': D + '-flash'}}
+        self.write_fake()
+
+    def git(self, *args):
+        subprocess.run(('git', *args), capture_output=True, cwd=self.repo, check=True)
+
+    @staticmethod
+    def model(reference, variant):
+        provider, name = reference.split('/', 1)
+        return {'providerID': provider, 'id': name, 'variant': variant}
+
+    @property
+    def binding_dir(self):
+        return self.cfg / 'agents' / 'kurafolio'
+
+    @property
+    def confirmation_file(self):
+        return self.cfg / 'kurafolio-roles.json'
+
+    def write_fake(self):
+        fixture = self.root / 'fixture.json'
+        fixture.write_text(json.dumps(list(self.agents.values())), encoding='utf-8')
+        self.bin.write_text(f'''#!{sys.executable}
+from pathlib import Path
+import sys
+args = sys.argv[1:]
+assert Path.cwd() == Path({str(self.repo)!r}).resolve()
+if args == ['debug', 'agents']:
+    print(Path({str(fixture)!r}).read_text())
+elif args == ['models']:
+    print(*{CATALOG!r}, sep='\\n')
+elif args == ['debug', 'paths', 'config']:
+    print({str(self.cfg)!r})
+else:
+    raise SystemExit(1)
+''', encoding='utf-8')
+        self.bin.chmod(0o700)
+
+    def write_confirmations(self):
+        self.confirmation_file.write_text(json.dumps({
+            'version': 1, 'confirmed': self.confirmations,
+        }), encoding='utf-8')
+
+    def complete(self):
+        self.binding_dir.mkdir(parents=True)
+        for name, (model, effort) in ROLES.items():
+            (self.binding_dir / (name + '.md')).write_text(binding(model, effort), encoding='utf-8')
+        self.write_confirmations()
+
+    def cli(self, *args, expected=0):
+        self.write_fake()
+        result = subprocess.run((sys.executable, str(ROOT / 'scripts/setup_opencode.py'),
+                                 '--opencode', str(self.bin), '--repo', str(self.repo), *args),
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        self.assertNotIn('Traceback', result.stderr)
+        return result.stdout
+
+    def test_ac_eng_126_03_and_04_parse_role_table(self):
+        roles = setup.parse_roles((self.repo / 'AGENTS.md').read_text(encoding='utf-8'))
+        self.assertEqual({r.agent_id: (r.table_model, r.effort) for r in roles}, {
+            'kurafolio/' + name: (D + '-flash' if name == 'flash-builder' else model.split('/')[1],
+                                 effort) for name, (model, effort) in ROLES.items()
+        })
+
+    def test_ac_eng_126_04_complete_setup(self):
+        self.complete()
+        self.assertEqual(json.loads(self.cli('--check', '--json'))['findings'], [])
+
+    def test_ac_eng_126_04_resolved_agent_findings(self):
+        self.complete()
+        cases = (
+            ('reviewer', None, 'missing-agent'),
+            ('planner', ('model', None), 'unbound-model'),
+            ('sol-builder', ('model', self.model('synth/gpt-9', 'medium')), 'unknown-model'),
+            ('flash-builder', ('model', self.model(FLASH, 'medium')), 'effort-mismatch'),
+            ('planner', ('model', self.model(SOL, 'medium')), 'unconfirmed-model'),
+            ('orchestrator', ('mode', 'subagent'), 'mode-mismatch'),
+            ('orchestrator', ('hidden', True), 'mode-mismatch'),
+        )
+        for name, change, code in cases:
+            with self.subTest(name=name, change=change):
+                original = self.agents[name].copy()
+                if change is None:
+                    del self.agents[name]
+                elif change[1] is None:
+                    del self.agents[name][change[0]]
+                else:
+                    self.agents[name][change[0]] = change[1]
+                output = self.cli('--check', expected=1)
+                self.assertIn(f'{code} kurafolio/{name}', output)
+                if code == 'effort-mismatch':
+                    self.assertIn('medium, expected high', output)
+                self.agents[name] = original
+
+    def test_ac_eng_126_04_confirmation_checks(self):
+        self.complete()
+        for record in ({}, {'kurafolio/flash-builder': {'model': FLASH, 'table_model': D + '-pro'}}):
+            self.confirmations = record
+            self.write_confirmations()
+            self.assertIn('unconfirmed-model kurafolio/flash-builder', self.cli('--check', expected=1))
+        self.confirmations = {'kurafolio/flash-builder': {'model': FLASH, 'table_model': D + '-flash'},
+                              'kurafolio/planner': {'model': 'local/opus', 'table_model': 'claude-opus-5-5'}}
+        self.write_confirmations()
+        self.agents['planner']['model'] = self.model('local/opus', 'medium')
+        self.cli('--check')
+        self.confirmation_file.write_text('{"version": 2}', encoding='utf-8')
+        self.assertIn('Malformed', self.cli('--check', expected=2))
+
+    def test_ac_eng_126_04_binding_content(self):
+        self.complete()
+        stale = self.binding_dir / 'stale.md'
+        stale.write_text(binding(OPUS, 'medium'), encoding='utf-8')
+        self.assertIn('stray-binding kurafolio/stale', self.cli('--check', expected=1))
+        stale.unlink()
+        planner = self.binding_dir / 'planner.md'
+        text = binding(OPUS, 'medium')
+        for bad in (text + 'body\n', text.replace('hidden:', 'prompt:\nhidden:'),
+                    text.replace('subagent', 'primary'), text.replace('true', 'false')):
+            with self.subTest(bad=bad):
+                planner.write_text(bad, encoding='utf-8')
+                self.assertIn('binding-content kurafolio/planner', self.cli('--check', expected=1))
+
+    def test_ac_eng_126_04_open_code_environment_errors(self):
+        args = ('--check', '--opencode', str(self.bin), '--repo', str(self.repo),
+                '--config-dir', str(self.cfg))
+        self.bin.unlink()
+        with patch('sys.stdout'):
+            self.assertEqual(setup.main(list(args)), 2)
+        for body in ('raise SystemExit(1)', 'print("not JSON")', 'import time; time.sleep(5)'):
+            self.bin.write_text(f'#!{sys.executable}\nimport sys\n'
+                                f'if sys.argv[1:] == ["models"]: print({OPUS!r})\n'
+                                f'else: {body}\n', encoding='utf-8')
+            self.bin.chmod(0o700)
+            with self.subTest(body=body), patch.object(setup, 'TIMEOUT', 1), patch('sys.stdout'):
+                self.assertEqual(setup.main(list(args)), 2)
+
+    def test_ac_eng_126_05_proposals_never_write(self):
+        for agent in self.agents.values():
+            del agent['model']
+        output = self.cli('--init', expected=1)
+        for name in ('orchestrator', 'planner', 'reviewer'):
+            self.assertIn(f'kurafolio/{name}: proposed: {OPUS}', output)
+        self.assertIn(f'kurafolio/sol-builder: proposed: {SOL}\n', output)
+        self.assertIn('kurafolio/flash-builder: no unique match:', output)
+        for model in (FLASH, LITE):
+            self.assertIn(model, output)
+        self.assertFalse(self.cfg.exists())
+
+    def test_ac_eng_126_05_exact_then_confirmed_apply(self):
+        self.cli('--init', '--apply', f'planner={OPUS}', expected=1)
+        self.assertEqual([path.name for path in self.binding_dir.iterdir()], ['planner.md'])
+        self.assertEqual((self.binding_dir / 'planner.md').read_bytes(), binding(OPUS, 'medium').encode())
+        self.assertFalse(self.confirmation_file.exists())
+        self.cli('--init', '--apply', f'kurafolio/flash-builder={FLASH}')
+        self.assertEqual((self.binding_dir / 'flash-builder.md').read_bytes(), binding(FLASH, 'high').encode())
+        self.assertEqual(json.loads(self.confirmation_file.read_text())['confirmed'], self.confirmations)
+        self.cli('--init', '--apply', 'reviewer=local/opus')
+        self.assertEqual(json.loads(self.confirmation_file.read_text())['confirmed']['kurafolio/flash-builder'],
+                         self.confirmations['kurafolio/flash-builder'])
+
+    def test_ac_eng_126_05_refuses_invalid_apply(self):
+        for argument in ('planner=synth/missing', f'judge={OPUS}', 'planner'):
+            with self.subTest(argument=argument):
+                self.cli('--init', '--apply', f'reviewer={OPUS}', argument, expected=2)
+                self.assertFalse(self.cfg.exists())
+
+    def test_ac_eng_126_05_refuses_repository_or_linked_worktree_target(self):
+        self.git('-c', 'user.name=Synthetic', '-c', 'user.email=test@example.invalid',
+                 'commit', '-qm', 'Initial', '--allow-empty')
+        linked = self.root / 'linked'
+        self.git('worktree', 'add', '-q', '--detach', str(linked))
+        for target in (self.repo / 'local-config', linked / 'local-config'):
+            self.cli('--init', '--apply', f'planner={OPUS}', '--config-dir', str(target), expected=2)
+            self.assertFalse(target.exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

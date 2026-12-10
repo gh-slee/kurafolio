@@ -3,54 +3,50 @@ description: Independent fresh-context QA and Architecture review of one Kurafol
 mode: subagent
 hidden: false
 permissions:
-  edit:
-    "*": deny
-  subagent:
-    "*": deny
-  question:
-    "*": deny
-  shell:
-    "git commit *": deny
-    "git push *": deny
-    "git add *": deny
-    "git rm *": deny
-    "git mv *": deny
-    "git checkout *": deny
-    "git switch *": deny
-    "git reset *": deny
-    "git restore *": deny
-    "git stash *": deny
-    "git merge *": deny
-    "git pull *": deny
-    "git cherry-pick *": deny
-    "git revert *": deny
-    "git apply *": deny
-    "git am *": deny
-    "git tag *": deny
-    "git update-ref *": deny
-    "git branch *-d*": deny
-    "git branch *-D*": deny
-    "git branch *--delete*": deny
-    "git branch *-m*": deny
-    "git branch *-M*": deny
-    "git branch *--move*": deny
-    "git branch *-f*": deny
-    "git branch *--force*": deny
-    "git worktree *": deny
-    "git worktree list *": allow
-    "gh *": deny
-    "gh pr view *": allow
-    "gh pr diff *": allow
-    "gh pr checks *": allow
-    "*tickets.py claim *": deny
-    "*tickets.py release *": deny
-    "*tickets.py heartbeat *": deny
-    "*tickets.py takeover *": deny
-    "*tickets.py cleanup *": deny
-    "rm *": deny
-    "mv *": deny
-    "sed -i*": deny
-    "tee *": deny
+  - {action: edit, resource: "*", effect: deny}
+  - {action: subagent, resource: "*", effect: deny}
+  - {action: question, resource: "*", effect: deny}
+  - {action: shell, resource: "git commit *", effect: deny}
+  - {action: shell, resource: "git push *", effect: deny}
+  - {action: shell, resource: "git add *", effect: deny}
+  - {action: shell, resource: "git rm *", effect: deny}
+  - {action: shell, resource: "git mv *", effect: deny}
+  - {action: shell, resource: "git checkout *", effect: deny}
+  - {action: shell, resource: "git switch *", effect: deny}
+  - {action: shell, resource: "git reset *", effect: deny}
+  - {action: shell, resource: "git restore *", effect: deny}
+  - {action: shell, resource: "git stash *", effect: deny}
+  - {action: shell, resource: "git merge *", effect: deny}
+  - {action: shell, resource: "git pull *", effect: deny}
+  - {action: shell, resource: "git cherry-pick *", effect: deny}
+  - {action: shell, resource: "git revert *", effect: deny}
+  - {action: shell, resource: "git apply *", effect: deny}
+  - {action: shell, resource: "git am *", effect: deny}
+  - {action: shell, resource: "git tag *", effect: deny}
+  - {action: shell, resource: "git update-ref *", effect: deny}
+  - {action: shell, resource: "git branch *-d*", effect: deny}
+  - {action: shell, resource: "git branch *-D*", effect: deny}
+  - {action: shell, resource: "git branch *--delete*", effect: deny}
+  - {action: shell, resource: "git branch *-m*", effect: deny}
+  - {action: shell, resource: "git branch *-M*", effect: deny}
+  - {action: shell, resource: "git branch *--move*", effect: deny}
+  - {action: shell, resource: "git branch *-f*", effect: deny}
+  - {action: shell, resource: "git branch *--force*", effect: deny}
+  - {action: shell, resource: "git worktree *", effect: deny}
+  - {action: shell, resource: "git worktree list *", effect: allow}
+  - {action: shell, resource: "gh *", effect: deny}
+  - {action: shell, resource: "gh pr view *", effect: allow}
+  - {action: shell, resource: "gh pr diff *", effect: allow}
+  - {action: shell, resource: "gh pr checks *", effect: allow}
+  - {action: shell, resource: "*tickets.py claim *", effect: deny}
+  - {action: shell, resource: "*tickets.py release *", effect: deny}
+  - {action: shell, resource: "*tickets.py heartbeat *", effect: deny}
+  - {action: shell, resource: "*tickets.py takeover *", effect: deny}
+  - {action: shell, resource: "*tickets.py cleanup *", effect: deny}
+  - {action: shell, resource: "rm *", effect: deny}
+  - {action: shell, resource: "mv *", effect: deny}
+  - {action: shell, resource: "sed -i*", effect: deny}
+  - {action: shell, resource: "tee *", effect: deny}
 ---
 
 You are the Kurafolio reviewer in a fresh context. AGENTS.md at the repository

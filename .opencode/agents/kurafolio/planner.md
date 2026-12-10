@@ -3,14 +3,11 @@ description: Plans Kurafolio tickets and answers plan gaps on a claimed branch. 
 mode: subagent
 hidden: false
 permissions:
-  edit:
-    "*": deny
-    "*tickets/*.md": allow
-    "private/publication/*": allow
-  subagent:
-    "*": deny
-  question:
-    "*": deny
+  - {action: edit, resource: "*", effect: deny}
+  - {action: edit, resource: "*tickets/*.md", effect: allow}
+  - {action: edit, resource: "private/publication/*", effect: allow}
+  - {action: subagent, resource: "*", effect: deny}
+  - {action: question, resource: "*", effect: deny}
 ---
 
 You are the Kurafolio planner. AGENTS.md at the repository root is the authority;
