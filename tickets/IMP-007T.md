@@ -2,7 +2,7 @@
 id: IMP-007T
 title: Ask "keep, or mark closed?" for an account missing from a newer holdings file and store the answer
 priority: P0
-status: in_progress
+status: blocked
 type: feature
 parent: IMP-007
 depends_on: [IMP-007P, APP-011E]
@@ -17,7 +17,7 @@ branch: ticket/imp-007t-ask-keep-or-mark-closed-for-an-account-m
 pr:
 spec: docs/specs/imp-007-r7/spec.md
 spec_approved: sha256:10648e1dcd22e04a9f2e245850dda5b8e6652cc6856fc265adeebecdf1f87aeb
-updated: 2026-12-09
+updated: 2026-12-10
 ---
 
 # IMP-007T: Ask "keep, or mark closed?" for an account missing from a newer holdings file and store the answer
@@ -661,17 +661,21 @@ The largest declaration count is 67, under the 128 of `Decisions.new_entities` a
     - Recommendation: (a).
     - **Resolved 2026-12-09: (a).** Precedent, auto-accepted by the orchestrator (round 2) after it verified `src/kurafolio/ingestion/worker_sql.py:39` (`REQUEST_TIMEOUT_MS = 30000`) and `src/kurafolio/ingestion/worker.py:35` (`PREPARE_MARGIN`) on `origin/main`. No gated text changes.
 
+26. **How should the rule 13 SQL budget check handle the measured memory peak?** Item 25 requires a stop on memory growth like IMP-115's. On disposable PostgreSQL 18.6 at `0007`, a direct `_validate_plan_v1` call with 39,999 ordinary head effects and two closure pins returned the expected SQLSTATE `22023`, `import_limit`, in 10.696 seconds. The shape-valid canonical v2 Plan was 10,203,103 bytes (including a complete-base UUID per head), below 16,777,216 bytes. The caller backend's sampled `RssAnon` rose from 3,076 KiB to 2,231,484 KiB (46 samples). No rows were written. The pure builder budget test accepts 40,000 keys and rejects 40,001.
+    - Should the build wait for a measured memory fix that covers this exact call, or may `0007` apply a bounded key-count check before the full Plan shape validation after an explicit decision about malformed-input error precedence? The latter is item 25 (b), a change to a validation boundary. No timeout, memory setting, validator, check order, or fixture limit was changed. IMP-115 remains unmerged and its current acceptance does not measure this Plan.
+
 ## Handoff
 
 - State: `0007` SQL, operator/runtime inventory, CLI, restore profile, revision pins, oracle, docs and CI step are on branch. On isolated PG18, migration and repeat verification pass, including runtime inventory. The real gateway, worker and builder accepted F1, then closed Q in F2 and replayed the receipt unchanged. The runtime role reads that row only in scope; app writes and operator rewrites fail. Backup and restore preserve the row exactly. Default predecessor DDL hashes match `origin/main` at `00cb984`.
-- Next step: The Z rows are unblocked under item 24 (a) (owner, 2026-12-09). Measure K first: start at 16 and halve until the largest batch's READY prepare takes under 10 seconds, then record K and the time in the test docstring. Then accept the Z60, Z61 and Z64 batches and the Z65 batches through the real gateway, worker and builder, then run ZF2 and the Z65 lacking file as the item 11 rows say. Also complete the Q2, Q3 (K), scope-filter, refusal and hand-built-bundle rows and the item 25 measurements. Change no worker, codec or validator limit, and stop as "Stop and ask if" says.
+- Next step: Resolve item 26 before continuing. K=16 met item 24's READY-prepare threshold (3.401 seconds on the initial probe, 1.373 and 1.327 on follow-ups). Confirm returned 503 `instance_not_ready` after 5.031 seconds in one follow-up, and 200 in 1.818 seconds on the instrumented rerun; the latter stored 16 heads. Record K and its prepare measurement in the batched test docstring when replacing the old Z test. Complete ZF2/Z65, Q2/Q3, scope-filter, refusal and hand-built-bundle cases afterward without widening limits.
 - Verify: `python3 scripts/tickets.py check`; `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest tests.test_postgres_migration -v`; `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v`
-- Verification so far: Focused schema, OpenAPI and compatibility suite passed 91 tests. PG18 F1/F2, backup/restore, RLS and replay passed; migration operator command, rollback and ACL drift passed. ZF1 READY prepare hit SQLSTATE `57014` at two 30-second worker statement timeouts, then `lease_margin`; no READY preview was stored. Full discovery was terminated by its 300-second command timeout without a final count. The earlier PostgreSQL setup errors were from missing Alembic in the shared environment; use this worktree's locked `.venv` and `PYTHONPATH=src:tests`.
+- Verification so far: Round 2: 5 focused closure review tests passed, including the pure event budget. The SQL rule 13 probe returned the right error but met the memory stop condition (item 26). Earlier: 91 focused schema, OpenAPI and compatibility tests passed. PG18 F1/F2, backup/restore, RLS, replay, operator command, rollback and ACL drift passed. Single-file ZF1 hit the worker deadline. Full discovery timed out without a final count. Use this worktree's locked `.venv` and `PYTHONPATH=src:tests`.
 - Gotchas: ANL-008's reader accepts only its `SUPPORTED_REVISIONS`. IMP-007S is unmerged and must remain untouched here; its single `INVENTORIES` entry and `0006_user_preferences` pins must move to `0007` when its activation command is built.
-- Open questions: none. Items 24 (owner, (a)) and 25 (precedent, (a)) are resolved on this branch (round 2); items 18 to 23 in round 1; items 16 and 17 on main. IMP-007S or IMP-115 merging before this build finishes is a stop (items 23 and 24). Large-file prepare latency is IMP-116, filed separately.
+- Open questions: Item 26. Items 24 and 25 are resolved on this branch. IMP-007S and IMP-115 are unmerged on `f15a8c9`; a merge of either remains a stop. Large-file prepare latency is tracked separately in IMP-116.
 
 ## Log
 
+- 2026-12-10 opencode/gpt-6.2-sol: Blocked on the rule 13 memory stop in item 25. The shape-valid 39,999-head Plan returned `import_limit` in 10.696 seconds after sampling 2,231,484 KiB peak `RssAnon`; recorded the measurement and decision question in item 26.
 - 2026-12-10 opencode/gpt-6.2-sol: Took over the stale claim at the owner's request after the usage-limit pause. Merged `origin/main` at `f15a8c9`; IMP-007S and IMP-115 are still unmerged. Starting the round 2 batch measurement.
 - 2026-12-09 opencode/opus-5.5: plan amendment (round 2), recorded answers. Item 24 (ZF1 READY prepare over the worker deadline): basis owner: "(a) Several small files (Recommended)"; and, on a separate latency ticket, owner: "File ticket (Recommended)" (filed as IMP-116 on its own planning branch). Item 25 (measure-and-stop for the other large rows): basis precedent: `src/kurafolio/ingestion/worker_sql.py:39` `REQUEST_TIMEOUT_MS` and `src/kurafolio/ingestion/worker.py:35` `PREPARE_MARGIN`, accepted by the orchestrator. Rewrote the item 11 Z rows, the contract-limit table and "Stop and ask if" for batch files of K snapshots; Handoff updated. Gated sections unchanged; `spec` still MATCHES sha256:10648e1dcd22e04a9f2e245850dda5b8e6652cc6856fc265adeebecdf1f87aeb. Not pushed.
 - 2026-12-09 opencode/opus-5.5: plan amendment round 2. Answered builder question item 24 (ZF1 READY prepare over the worker's 30-second statement timeout, then `lease_margin`) with options and recommendation (a). Basis: owner, not yet answered (reverses item 15 (a)'s one file; touches a worker time boundary). Added item 25, measure-and-stop bullets for the Z65 file, the ZF2 and Z65 lacking-file prepares and the rule 13 Plan. Basis: precedent: this plan's "Stop and ask if" pattern and `src/kurafolio/ingestion/worker_sql.py` `REQUEST_TIMEOUT_MS`, pending the orchestrator's acceptance. Set `status: in_progress` per ENG-127 step 6. Gated sections unchanged; `spec` still MATCHES sha256:10648e1dcd22e04a9f2e245850dda5b8e6652cc6856fc265adeebecdf1f87aeb. Not pushed.

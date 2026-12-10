@@ -195,6 +195,16 @@ def proposed_ready(pages):
 
 
 class ClosureReviewTests(unittest.TestCase):
+    def test_head_budget_counts_closure_pins(self):
+        """AC-IMP-007T-03: closure pins share the 40,000-key facts event budget."""
+        from kurafolio.ingestion.contracts import IngestionError
+        from kurafolio.ingestion.review_bundle import _head_budget
+
+        _head_budget(39_998, [2])
+        with self.assertRaises(IngestionError) as caught:
+            _head_budget(39_999, [2])
+        self.assertEqual(caught.exception.code, 'import_limit')
+
     def setUp(self):
         self.pages, self.review, self.plan, _ = oracle_basis('snapshot-historical-t1')
         self.decisions = ORACLE['snapshot-historical-t1-decisions.json']
