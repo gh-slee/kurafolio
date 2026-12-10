@@ -405,6 +405,82 @@ class ClosureImportPostgresTests(unittest.TestCase):
                 WHERE h.account_id=:id ORDER BY h.key_digest,l.source_revision_id,l.collection,l.local_id
             """, id=account).all()]
 
+    def assert_scoped_reader_and_immutable(self):
+        """AC-IMP-007T-07: scoped SELECT and no application DML."""
+        from sqlalchemy.exc import DBAPIError
+        from kurafolio.persistence.context import Database, execute
+
+        f = self.fixture
+        runtime = Database(f.configs['runtime'], schema_mode='ingestion')
+        gateway = Database(f.configs['identity'], schema_mode='ingestion')
+        self.addCleanup(runtime.close)
+        self.addCleanup(gateway.close)
+        other_tenant, other_portfolio = str(uuid.uuid4()), str(uuid.uuid4())
+        with f.owner.engine.begin() as conn:
+            execute(conn, 'INSERT INTO wl_pg.tenant_roots VALUES(:t,:p)', t=other_tenant, p=other_portfolio)
+            execute(conn, 'INSERT INTO wl_pg.portfolios(tenant_id,portfolio_id) VALUES(:t,:p)',
+                    t=other_tenant, p=other_portfolio)
+        query = 'SELECT count(*) FROM wl_ingestion.account_closures'
+        for tenant, portfolio, count in ((f.tenant, f.portfolio, 1), (other_tenant, other_portfolio, 0),
+                                         ('', '', 0)):
+            with runtime.engine.begin() as conn:
+                if tenant:
+                    execute(conn, "SELECT set_config('ledger.tenant_id',:t,true),set_config('ledger.portfolio_id',:p,true)",
+                            t=tenant, p=portfolio)
+                self.assertEqual(execute(conn, query).scalar_one(), count)
+        for query in ('INSERT INTO wl_ingestion.account_closures DEFAULT VALUES',
+                      'UPDATE wl_ingestion.account_closures SET closed_at=closed_at',
+                      'DELETE FROM wl_ingestion.account_closures'):
+            with self.assertRaises(DBAPIError) as error, runtime.engine.begin() as conn:
+                execute(conn, query)
+            self.assertEqual(error.exception.orig.sqlstate, '42501')
+        for database in (gateway, self.sql._database):
+            with self.assertRaises(DBAPIError) as error, database.engine.begin() as conn:
+                execute(conn, 'SELECT * FROM wl_ingestion.account_closures')
+            self.assertEqual(error.exception.orig.sqlstate, '42501')
+        for query in ('UPDATE wl_ingestion.account_closures SET closed_at=closed_at',
+                      'DELETE FROM wl_ingestion.account_closures'):
+            with self.assertRaises(DBAPIError) as error, f.owner.engine.begin() as conn:
+                execute(conn, query)
+            self.assertEqual(error.exception.orig.diag.message_primary, 'import_invalid')
+
+    def assert_restore_keeps_closure(self):
+        """AC-IMP-007T-09: actual pg_dump/pg_restore keeps the closure bytes."""
+        import psycopg
+        from psycopg import sql
+        from psycopg.conninfo import conninfo_to_dict, make_conninfo
+        from kurafolio.persistence.config import PostgresConfig
+        from kurafolio.persistence.context import Database, execute
+        from kurafolio.persistence.ingestion_restore import PROFILE_0007, backup_ingestion, restore_ingestion
+        from test_invite_status_postgres import InviteStatusPostgresTests
+
+        f = self.fixture
+        before = f.scalar('SELECT to_jsonb(c)::text FROM wl_ingestion.account_closures c')
+        roles = dict(runtime_role=f.fixture['runtime_role'], gateway_role=f.fixture['identity_role'],
+                     worker_role=f.worker_role)
+        target = 'wl_closure_restore_' + uuid.uuid4().hex[:12]
+        with psycopg.connect(**f.admin, autocommit=True) as conn:
+            conn.execute(sql.SQL('CREATE DATABASE {} OWNER {}').format(
+                sql.Identifier(target), sql.Identifier(f.fixture['migration_role'])))
+            conn.execute(sql.SQL('REVOKE CONNECT,TEMP ON DATABASE {} FROM PUBLIC').format(sql.Identifier(target)))
+        options = conninfo_to_dict(f.configs['migration'].conninfo)
+        target_config = PostgresConfig(make_conninfo(**dict(options, dbname=target)), pool_size=1)
+        backup = f.path / ('closures-backup-' + uuid.uuid4().hex[:8])
+        backup.mkdir(mode=0o700)
+        tools = InviteStatusPostgresTests.pg_tools(f)
+        with patch.dict(os.environ, {'PATH': str(tools) + os.pathsep + os.environ['PATH']}):
+            receipt = backup_ingestion(f.configs['migration'], backup.resolve(), roles)['manifest_sha256']
+            manifest = json.loads((backup / 'manifest.json').read_text())
+            self.assertEqual({key: manifest[key] for key in PROFILE_0007}, PROFILE_0007)
+            self.assertEqual(manifest['relations']['wl_ingestion.account_closures']['rows'], '1')
+            result = restore_ingestion(target_config, backup.resolve(), receipt, roles)
+        self.assertEqual(result, {'schema_revision': '0007_account_closures', 'ready': False, 'quarantined': True})
+        target_db = Database(target_config)
+        self.addCleanup(target_db.close)
+        with target_db.engine.begin() as conn:
+            self.assertEqual(execute(conn, 'SELECT to_jsonb(c)::text FROM wl_ingestion.account_closures c').scalar_one(),
+                             before)
+
     def test_ac_imp_007t_01_03_05_close_and_replay(self):
         f = self.fixture
         f1 = holdings_minimal('F1', [[('P', 'all', ('PA', 'PB')), ('Q', 'category', ('QA', 'QB'))]])
@@ -452,6 +528,8 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertEqual(fact[3], datetime.fromisoformat(closing['token']))
         self.assertEqual(json.loads(bytes(fact[4])), plan)
         self.assertEqual(set(fact[5]['changed_head_keys']), {head[0], plan['heads'][0]['key_digest']})
+        self.assert_restore_keeps_closure()
+        self.assert_scoped_reader_and_immutable()
 
     def test_ac_imp_007t_03_06_head_pin_boundaries(self):
         tickers = tuple(f'Z{i:02}' for i in range(1, 67))
