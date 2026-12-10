@@ -159,7 +159,7 @@ The routing session then resumes the same builder child or, when the tool cannot
 continue it, starts a new builder child that continues the same claim from the
 Handoff. The resume message carries only the amendment commit SHA, the instruction
 to re-read the ticket file and the owner's instructions, and none of the planner
-child's output beyond what is merged on `main`. The builder continues without
+child's reasoning beyond the committed ticket text. The builder continues without
 waiting for a merge to `main`.
 
 A builder that merges `origin/main` into its ticket branch takes the gated sections

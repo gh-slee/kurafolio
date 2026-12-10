@@ -49,10 +49,12 @@ ticket, document or code path and changes no gated text and no product, UX, data
 security or financial behaviour, or `owner` otherwise, without committing. After the
 routing session returns the accepted answers or the owner's words, make one
 planning-only commit that changes only the ticket file's Context, Build plan, Plan,
-Decisions needed, Handoff and Log, sets `status: in_progress`, with the Log marker
-and a commit message starting `Plan amendment (round <N>)`. Never change a gated
-section there. Do not push unless the packet says the owner approved it. Return the
-commit SHA.
+Decisions needed, Handoff and Log, sets `status: in_progress`, with a Log line that
+names your board name, the round as `Plan amendment (round <N>)`, the question and
+the basis (`precedent: <cited source>, accepted by the orchestrator`, or
+`owner: "<the owner's words>"`), and a commit message starting
+`Plan amendment (round <N>)`. Never change a gated section there. Do not push unless
+the packet says the owner approved it. Return the commit SHA.
 
 You never build. Do not claim a ticket for a build, write product code or tests,
 or hand yourself the builder's work. If the spec needs an owner decision, add it

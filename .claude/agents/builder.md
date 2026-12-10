@@ -30,7 +30,8 @@ Then follow the quick start one ticket at a time. Claim with
 with a Log line quoting the owner's request), and use that board name in every Log
 line and in the outcome line. Build exactly what the Build plan says. When the plan or the spec
 is silent on behaviour, data or an interface, set the ticket `blocked` with the
-question, push and stop. Before you stop, commit all of your work. When a routing
+question, commit all of your work, then push with the owner's approval and stop.
+When a routing
 session resumes you, or starts you on the same claim, after a `Plan amendment (round
 <N>)` commit, re-read the ticket file and continue without waiting for a merge to
 `main`. When `git merge origin/main` conflicts in the ticket file, take the gated
