@@ -2,7 +2,7 @@
 id: IMP-007T
 title: Ask "keep, or mark closed?" for an account missing from a newer holdings file and store the answer
 priority: P0
-status: blocked
+status: in_progress
 type: feature
 parent: IMP-007
 depends_on: [IMP-007P, APP-011E]
@@ -634,15 +634,17 @@ The largest declaration count is 67, under the 128 of `Decisions.new_entities` a
 
 ## Handoff
 
-- State: Item 18 and sweep items 19 to 23 are resolved in the Build plan (plan amendment round 1, 2026-12-09); the builder can resume at the `0007` SQL. F1, Q2, ZF1 and Z65 pass the unchanged Minimal codec and build `READY` with one declaration per proposed entity. Pure review tests cover absence, keep and close plans, mixed connections and versions, incomplete mappings, and the reopening time boundary.
-- Next step: After `git fetch origin`, first check that IMP-007S is still unmerged on `origin/main` (if it merged, stop per item 23). Implement `0007` per items 18 to 22: `ingestion_schema.policies_ddl(..., tables=...)`, `closure_schema` (`table_ddl`, `policies_ddl`, `trigger_ddl`, `phases`, `ddl(runtime_role, owner_role)`), `migrate_account_closures` passing `closures_operator_roles=(runtime_role, owner)`, the revision module's five-phase loop, then the SQL guards in the seven replaced functions, grants, operator and runtime inventory, restore profile and relations, `SUPPORTED_REVISIONS`, the oracle `revisions` entry (eight table keys) and inventory-test change, the CI step, the docs revision sentences and the pinned tests. Wire the fixtures through the real gateway and worker; later files select existing candidates by canonical UUID. Do not edit IMP-007S; state in the Handoff and PR that its served revision must move to `0007`.
+- State: `0007` table, policies, ordered revision phases and seven replacement SQL renderers are on branch. The default ingestion, invite-status and preferences function DDL and the default scoped policy DDL hash-match `origin/main` at `00cb984`. The new SQL has been rendered, not yet exercised on PostgreSQL.
+- Next step: Install the rendered revision on PG18 with an isolated synthetic fixture, execute the SQL paths, and freeze fresh and restored structure digests. Add the operator/runtime verifier, CLI, restore profile and relations, reader revision pin, oracle entry, CI, documentation and the planned PostgreSQL tests. Later files must select existing candidates by canonical UUID.
 - Verify: `python3 scripts/tickets.py check`; `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest tests.test_postgres_migration -v`; `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v`
 - Verification so far: Board check reports 162 tickets and no errors. Focused fixture and closure review tests: 5 passed. Ingestion discovery: 248 ran, 12 skipped, no failures. Opt-in `tests.test_postgres_migration`: 166 ran, two errors from `test-identity-environment` (exit 2); the two synthetic Docker fixtures were removed. No run exercised a `0007` migration. Use `PYTHONPATH=src:tests` for module-name invocations that import sibling test modules.
-- Gotchas: ANL-008's reader accepts only the revisions in its `SUPPORTED_REVISIONS` list; a new revision here must be added to it, as ANL-008's reader rule 1 says.
+- Gotchas: ANL-008's reader accepts only its `SUPPORTED_REVISIONS`. IMP-007S is unmerged and must remain untouched here; its single `INVENTORIES` entry and `0006_user_preferences` pins must move to `0007` when its activation command is built.
 - Open questions: none. Items 16 and 17 are resolved on main; items 18 to 23 are resolved on this branch (round 1). IMP-007S merging before this build finishes is a stop for the owner (item 23).
 
 ## Log
 
+- 2026-12-09 opencode/gpt-6.2-sol: Checkpointed the seven replacement renderers and revision phases. Default predecessor DDL hashes match `origin/main`.
+- 2026-12-09 opencode/gpt-6.2-sol: Resumed on the round 1 plan amendment after fetching and merging `origin/main` at `00cb984`. IMP-007S is still unmerged.
 - 2026-12-09 opencode/opus-5.5: plan amendment round 1 recorded on the ticket branch. Items 18 to 22 resolved (a) and item 23 resolved to its not-merged branch only. Basis: precedent, auto-accepted by orchestrator under owner override 2026-12-09. The Build plan for item 23 now forbids editing IMP-007S and makes an IMP-007S merge before this build finishes a stop for the owner; Handoff updated for the builder. Gated sections unchanged; `spec` still MATCHES sha256:10648e1dcd22e04a9f2e245850dda5b8e6652cc6856fc265adeebecdf1f87aeb. Not pushed.
 - 2026-12-09 opencode/opus-5.5: answered Decisions needed item 18 and added items 19 to 23 from a sweep of the unimplemented Build plan against `main` at `00cb984`. Under the owner's one-off override of 2026-12-09 ("Ticket branch (Recommended)"; "Precedent-only auto (Recommended)"), the amendment is committed on the ticket branch, not in a plan pull request, and was not pushed. All six recommendations are marked PRECEDENT; none is recorded as resolved. Only Context, Build plan, Decisions needed and Log changed; `spec` still MATCHES sha256:10648e1dcd22e04a9f2e245850dda5b8e6652cc6856fc265adeebecdf1f87aeb.
 - 2026-12-09 opencode/gpt-6.2-sol: Verified the pure closure review path and stopped at the revision's missing RLS role handoff. The approved spec and Build plan are unchanged.
