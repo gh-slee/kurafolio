@@ -25,6 +25,38 @@ CLAUDE_AGENTS = {
 }
 CODEX_BUILDER = '.codex/agents/builder.toml'
 
+# ENG-127: the kept invariants, the phrases it removes, and the loop's fixed phrases.
+KEEP_PHRASES = (
+    'A planner never builds and a builder never plans',
+    "A ticket's first Build plan merges to `main` before a build is claimed",
+    'A build branch never changes a gated section',
+)
+REMOVED_PHRASES = (
+    'planned and built in one session',
+    'planned and built in the same session',
+    'different orchestrator sessions',
+    'Only the owner answers.',
+)
+LOOP_PHRASES = (
+    'planning-only commit',
+    '`precedent`',
+    '`owner`',
+    'Plan amendment (round <N>)',
+    'resumes the same builder child',
+    'without waiting for a merge',
+    'three rounds',
+)
+# The Codex routing bullet on origin/main ac381f1, flattened; ENG-127 leaves it alone.
+CODEX_BULLET_ON_MAIN = (
+    '"pick up <ID>" starts the project `builder` agent. Codex loads it only when '
+    'the project or worktree is trusted; if it is not available, stop. A builder '
+    'given a ticket without a Build plan reports that it needs planning and does '
+    'not build it. Planning and review run in Claude Code. The agent file pins its '
+    'model, so for an override the owner starts the Codex session on the requested '
+    "model and effort; that session does the builder's work itself, following "
+    '`.codex/agents/builder.toml`, only when it runs the requested model. -'
+)
+
 
 def role_rows() -> list[dict[str, str]]:
     """Every row of the AGENTS.md "Models and roles" table, in order."""
@@ -107,7 +139,7 @@ class AgentDefinitionTests(unittest.TestCase):
         agents = self.flat(self.section((ROOT / 'AGENTS.md').read_text(encoding='utf-8'),
                                         '## Models and roles'))
         for phrase in ('starts the `orchestrator` agent', 'does none of a role\'s work',
-                       'fresh context', 'with the plan merged first',
+                       'fresh context', 'first Build plan merges to `main`',
                        'If a role agent or its model is missing, the session stops'):
             self.assertIn(phrase, agents)
         reviews = self.flat((ROOT / 'tickets/README.md').read_text(encoding='utf-8'))
@@ -116,6 +148,7 @@ class AgentDefinitionTests(unittest.TestCase):
         guide = (ROOT / 'docs/agent-development.md').read_text(encoding='utf-8')
         section = self.flat(guide.split('## OpenCode orchestration', 1)[1].split('\n## ', 1)[0])
         for topic in ('**Start.**', '**New ticket.**', '**Plan only.**', '**Approve and build.**',
+                      '**Plan gap during a build.**',
                       '**Resume.**', '**Inspect child results.**', '**Override the model.**',
                       '**Quota or provider failure.**', '**Fallback.**', '**Roll back.**',
                       '### Known limits'):
@@ -228,6 +261,20 @@ class AgentDefinitionTests(unittest.TestCase):
     def section(text: str, heading: str) -> str:
         return text.split(heading, 1)[1].split('\n## ', 1)[0]
 
+    @staticmethod
+    def bullet(text: str, start: str) -> str:
+        """The bullet starting with `start`, including its wrapped continuation lines."""
+        lines = text.splitlines()
+        for index, line in enumerate(lines):
+            if line.startswith(start):
+                collected = [line]
+                for follow in lines[index + 1:]:
+                    if not follow.strip() or not follow.startswith((' ', '\t')):
+                        break
+                    collected.append(follow)
+                return '\n'.join(collected)
+        raise AssertionError('No bullet starting with ' + start)
+
     def test_builders_mark_done_in_their_last_commit(self):
         """AC-ENG-120-01: the quick start, the spec guide and both builder files."""
         quick = (ROOT / 'tickets/README.md').read_text(encoding='utf-8')
@@ -263,6 +310,107 @@ class AgentDefinitionTests(unittest.TestCase):
             with self.subTest(file=name):
                 self.assertIn('ticket-only', flat)
                 self.assertIn('only exception', flat)
+
+    def test_plan_then_build_keeps_the_invariants(self):
+        """AC-ENG-127-01: the three documents state the kept rules and drop the old ban."""
+        for relative in ('AGENTS.md', 'tickets/README.md', 'docs/spec-development.md'):
+            text = self.flat((ROOT / relative).read_text(encoding='utf-8'))
+            with self.subTest(file=relative):
+                for phrase in KEEP_PHRASES:
+                    self.assertIn(phrase, text)
+                for phrase in REMOVED_PHRASES:
+                    self.assertNotIn(phrase, text)
+
+    def test_spec_and_role_routing_states_the_invariants(self):
+        """AC-ENG-127-01: the routing section keeps K1 to K3 and the gated-section ban."""
+        routing = self.flat(self.section((ROOT / 'AGENTS.md').read_text(encoding='utf-8'),
+                                         '## Spec and role routing'))
+        for phrase in (*KEEP_PHRASES, 'never change gated sections on a build branch'):
+            self.assertIn(phrase, routing)
+
+    def test_models_and_roles_routes_the_first_builder_child(self):
+        """AC-ENG-127-02: plan first, then the checks before the first builder child."""
+        section = self.flat(self.section((ROOT / 'AGENTS.md').read_text(encoding='utf-8'),
+                                         '## Models and roles'))
+        for phrase in ('`git show origin/main:tickets/<ID>.md`',
+                       'python3 scripts/tickets.py spec <ID> --base origin/main',
+                       'does not poll for the merge', 'new child session',
+                       "none of the planner child's output beyond what is merged on `main`",
+                       'ready-to-push', 'fresh context', "does none of a role's work",
+                       'If a role agent or its model is missing, the session stops'):
+            self.assertIn(phrase, section)
+
+    def test_tracked_orchestrator_prompt_carries_the_loop(self):
+        """AC-ENG-127-02 and AC-ENG-127-03: the tracked prompt once ENG-126 lands."""
+        prompt = ROOT / '.opencode/agents/kurafolio/orchestrator.md'
+        if not prompt.is_file():
+            self.skipTest('tracked orchestrator prompt arrives with ENG-126')
+        text = self.flat(prompt.read_text(encoding='utf-8'))
+        for phrase in ('`git show origin/main:tickets/<ID>.md`',
+                       'python3 scripts/tickets.py spec <ID> --base origin/main',
+                       'does not poll for the merge', 'new child session',
+                       "none of the planner child's output beyond what is merged on",
+                       *LOOP_PHRASES):
+            self.assertIn(phrase, text)
+
+    def test_plan_gap_loop_in_agents_and_spec_guide(self):
+        """AC-ENG-127-03: the amendment, its two classes, its marker and its bound."""
+        agents = self.flat(self.section((ROOT / 'AGENTS.md').read_text(encoding='utf-8'),
+                                        '## Models and roles'))
+        for phrase in (*LOOP_PHRASES, 'plan-gaps-during-a-build'):
+            self.assertIn(phrase, agents)
+        guide = (ROOT / 'docs/spec-development.md').read_text(encoding='utf-8')
+        self.assertIn('## Plan gaps during a build', guide)
+        section = self.flat(self.section(guide, '## Plan gaps during a build'))
+        for phrase in (*LOOP_PHRASES,
+                       'gated sections of the ticket file from `origin/main` unchanged',
+                       'git status --porcelain', 'status: in_progress',
+                       'accepted by the orchestrator', 'owner: "<the owner\'s words>"',
+                       'independent review'):
+            self.assertIn(phrase, section)
+
+    def test_ticket_guide_names_the_amendment_and_the_decision_maker(self):
+        """AC-ENG-127-04: the quick start, the section list and the Build plan bullet."""
+        text = (ROOT / 'tickets/README.md').read_text(encoding='utf-8')
+        decisions = self.flat(self.bullet(text, '- `## Decisions needed`'))
+        self.assertIn('`precedent`', decisions)
+        self.assertIn('routing session', decisions)
+        build_plan = self.flat(self.bullet(text, '- **Build plan.**'))
+        self.assertIn('planning-only amendment commit', build_plan)
+        self.assertIn('plan-gaps-during-a-build', build_plan)
+
+    def test_claude_role_files_describe_the_plan_gap_loop(self):
+        """AC-ENG-127-04: the planner answers a gap; the builder resumes and merges."""
+        planner = self.flat((ROOT / CLAUDE_AGENTS['planner']).read_text(encoding='utf-8'))
+        for phrase in ('Plan amendment (round <N>)', 'planning-only commit',
+                       '`precedent`', '`owner`', 'git status --porcelain',
+                       'You never build'):
+            self.assertIn(phrase, planner)
+        self.assertNotIn('You never plan', planner)
+        builder = self.flat((ROOT / CLAUDE_AGENTS['builder']).read_text(encoding='utf-8'))
+        for phrase in ('commit all of your work', 're-read the ticket file',
+                       'without waiting for a merge',
+                       'gated sections of the ticket file from `origin/main` unchanged',
+                       'You never plan'):
+            self.assertIn(phrase, builder)
+
+    def test_opencode_daily_use_describes_the_loop(self):
+        """AC-ENG-127-05: continuing in the same session and the bounded loop."""
+        guide = (ROOT / 'docs/agent-development.md').read_text(encoding='utf-8')
+        section = self.flat(guide.split('## OpenCode orchestration', 1)[1].split('\n## ', 1)[0])
+        for phrase in ('**Approve and build.**', '**Plan gap during a build.**',
+                       'same orchestrator session', 'three rounds', 'not enforcement'):
+            self.assertIn(phrase, section)
+
+    def test_claude_code_routing_matches_the_plan_gap_loop(self):
+        """AC-ENG-127-06: the Claude Code bullet routes the loop; Codex is unchanged."""
+        text = (ROOT / 'AGENTS.md').read_text(encoding='utf-8')
+        claude = self.flat(text.split('**Claude Code.**', 1)[1].split('**Codex.**', 1)[0])
+        for phrase in ('starts a new `builder` subagent that continues the same claim from the Handoff',
+                       'the same routing session may start the `builder` agent for that ticket'):
+            self.assertIn(phrase, claude)
+        codex = self.flat(text.split('**Codex.**', 1)[1].split('**OpenCode.**', 1)[0])
+        self.assertEqual(codex, CODEX_BULLET_ON_MAIN)
 
 
 if __name__ == '__main__':
