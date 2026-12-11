@@ -297,10 +297,16 @@ back over the tracked files.
   run that check. Run `--check` yourself before starting a newly configured session.
 - `opencode models` lists model IDs without variants. `--check` compares the
   bound effort with the role table but cannot prove the model supports it.
+- `--init` never proposes a model of OpenCode's built-in `opencode` provider;
+  it lists name matches from that provider on a separate line as hosted by
+  OpenCode, because their prompts leave your machine, and you can still choose
+  one with `--init --apply`.
 - A running OpenCode service can miss bindings written after it loaded its
   configuration. After `--init --apply` verifies the files in a fresh process,
   run `opencode reload` or restart OpenCode yourself before running `--check`.
-  `--check` reads the background service that the orchestrator actually uses.
+  `--check` reads the default background service, as plain `opencode` does;
+  sessions launched with `--standalone` or `--server` read a different runtime.
+  Plain `opencode debug agents` starts the background service if it is stopped.
 - The `precedent` class, the round count and the packet limits are instructions the
   orchestrator follows, not enforcement (ENG-125).
 - Claude Code may not continue the same `builder` subagent, so its routing session

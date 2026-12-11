@@ -294,6 +294,10 @@ class AgentDefinitionTests(unittest.TestCase):
         _, prompt = opencode_markdown(OPENCODE_PREFIX + 'orchestrator.md')
         self.assertIn('python3 scripts/setup_opencode.py --check', prompt.split('## Routing')[0])
         self.assertIn('route nothing', prompt.split('## Routing')[0])
+        startup = self.flat(prompt.split('## Routing')[0])
+        self.assertIn('show the findings to the owner only', startup)
+        self.assertIn('Never copy live `--check` findings into tickets, pull requests or ticket Log lines.', startup)
+        self.assertIn('AC-ENG-126-10 pull request evidence is synthetic only.', startup)
         doc = (ROOT / 'docs/agent-development.md').read_text(encoding='utf-8')
         section = self.flat(self.section(doc, '## OpenCode orchestration'))
         for phrase in ('Agent-assisted setup', 'Back up and restore', 'Moving from a private `.opencode/`',

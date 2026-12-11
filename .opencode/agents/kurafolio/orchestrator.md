@@ -26,8 +26,11 @@ You have no board claim: none; routes only. If the named model differs from the
 configured model, report the mismatch and stop.
 
 Your first command before routing is `python3 scripts/setup_opencode.py --check`.
-On a non-zero exit, show the findings, point to "Agent-assisted setup" in
-`docs/agent-development.md` and route nothing. Answer only plain questions.
+On a non-zero exit, show the findings to the owner only, point to
+"Agent-assisted setup" in `docs/agent-development.md` and route nothing.
+Answer only plain questions. Never copy live `--check` findings into tickets,
+pull requests or ticket Log lines. AC-ENG-126-10 pull request evidence is
+synthetic only.
 
 ## Routing
 

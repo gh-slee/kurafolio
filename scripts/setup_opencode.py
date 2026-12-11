@@ -14,7 +14,8 @@ import tempfile
 TIMEOUT = 60
 ROOT = Path(__file__).resolve().parents[1]
 AGENT_ID = re.compile(r'kurafolio/[a-z][a-z-]*')
-MODEL = re.compile(r'[\w.-]+/[\w./:-]+', re.ASCII)
+MODEL = re.compile(r'[A-Za-z0-9_.-]+/\S+')
+HOSTED_PROVIDER = 'opencode'
 RELOAD_HINT = ('If you changed bindings while OpenCode was running, run `opencode reload` '
                'or restart OpenCode, then run --check again.')
 APPLY_HINT = ('Bindings written and verified in a fresh OpenCode process. '
@@ -55,6 +56,7 @@ class Finding:
 class Proposal:
     exact: list[str]
     loose: list[str]
+    hosted: list[str]
 
 
 def normalize(name: str) -> tuple[str, ...]:
@@ -94,9 +96,11 @@ def parse_agents(debug_json: str) -> dict[str, Resolved]:
         raise ValueError('Expected an array from opencode debug agents')
     agents = {}
     for entry in entries:
-        if (not isinstance(entry, dict) or not isinstance(entry.get('id'), str)
-                or not isinstance(entry.get('mode'), str)
-                or type(entry.get('hidden')) is not bool or entry['id'] in agents):
+        agent_id = entry.get('id') if isinstance(entry, dict) else None
+        if not isinstance(agent_id, str) or not agent_id.startswith('kurafolio/'):
+            continue
+        if (not isinstance(entry.get('mode'), str)
+                or type(entry.get('hidden')) is not bool or agent_id in agents):
             raise ValueError('Invalid agent from opencode debug agents')
         model, variant = None, None
         if 'model' in entry:
@@ -109,7 +113,7 @@ def parse_agents(debug_json: str) -> dict[str, Resolved]:
             variant = binding.get('variant')
             if variant is not None and not isinstance(variant, str):
                 raise ValueError('Invalid variant from opencode debug agents')
-        agents[entry['id']] = Resolved(model, variant, entry['mode'], entry['hidden'])
+        agents[agent_id] = Resolved(model, variant, entry['mode'], entry['hidden'])
     return agents
 
 
@@ -153,7 +157,7 @@ def valid_binding(text: str) -> bool:
         if not sep or key not in {'model', 'mode', 'hidden'} or key in fields:
             return False
         fields[key] = value.strip()
-    model, sep, effort = fields.get('model', '').partition('#')
+    model, sep, effort = fields.get('model', '').rpartition('#')
     return (fields.get('mode') == 'subagent' and fields.get('hidden') == 'true'
             and bool(MODEL.fullmatch(model) and sep and re.fullmatch(r'[\w-]+', effort)))
 
@@ -197,15 +201,22 @@ def check(roles: list[Role], resolved: dict[str, Resolved], catalog: set[str],
 def propose(roles: list[Role], catalog: set[str]) -> dict[str, Proposal]:
     proposals = {}
     for role in roles:
-        exact, loose = [], []
+        key = normalize(role.table_model)
+        exact, loose, hosted = [], [], []
         for model in sorted(catalog):
-            if exact_match(role, model):
+            provider, _, name = model.partition('/')
+            tokens = normalize(name)
+            is_exact = tokens == key
+            remaining = iter(tokens)
+            if not is_exact and not all(token in remaining for token in key):
+                continue
+            if provider == HOSTED_PROVIDER:
+                hosted.append(model)
+            elif is_exact:
                 exact.append(model)
             else:
-                tokens = iter(normalize(model.partition('/')[2]))
-                if all(token in tokens for token in normalize(role.table_model)):
-                    loose.append(model)
-        proposals[role.agent_id] = Proposal(exact, loose)
+                loose.append(model)
+        proposals[role.agent_id] = Proposal(exact, loose, hosted)
     return proposals
 
 
@@ -313,7 +324,7 @@ def main(argv: list[str] | None = None) -> int:
                     label, candidates = 'proposed, needs your confirmation', proposal.loose
                 else:
                     label, candidates = 'no unique match', proposal.exact + proposal.loose
-                proposals[agent_id] = {'status': label, 'candidates': candidates}
+                proposals[agent_id] = {'status': label, 'candidates': candidates, 'hosted': proposal.hosted}
         hint = RELOAD_HINT if args.check and findings else APPLY_HINT if args.apply and not findings else None
         if args.json:
             report = {'findings': [asdict(item) for item in findings], 'proposals': proposals}
@@ -324,6 +335,9 @@ def main(argv: list[str] | None = None) -> int:
             for agent_id, proposal in proposals.items():
                 candidates = ', '.join(proposal['candidates']) or '(none)'
                 print(f"{agent_id}: {proposal['status']}: {candidates}")
+                if proposal['hosted']:
+                    hosted = ', '.join(proposal['hosted'])
+                    print(f'  hosted by OpenCode (prompts leave this machine), not proposed: {hosted}')
             for item in findings:
                 print(f'{item.code} {item.agent_id}: {item.detail}')
             if hint:

@@ -18,6 +18,9 @@ D = 'deep' + 'seek'
 FLASH = f'alt/{D}-v4.1-flash'
 LITE = f'alt/{D}-flash-lite'
 CATALOG = sorted((OPUS, SOL, SOL + '-mini', FLASH, LITE, 'local/opus'))
+HOSTED_OPUS = 'opencode/claude-opus-5-5'
+HOSTED_SOL = 'opencode/gpt-6.2-sol-mini'
+HOSTED_LINE = '  hosted by OpenCode (prompts leave this machine), not proposed: '
 ROLES = {'planner': (OPUS, 'medium'), 'orchestrator': (OPUS, 'medium'),
          'sol-builder': (SOL, 'medium'), 'flash-builder': (FLASH, 'high'),
          'reviewer': (OPUS, 'medium')}
@@ -39,6 +42,8 @@ class SetupOpenCodeTests(unittest.TestCase):
         self.cfg = self.root / 'config'
         self.bin = self.root / 'fake-opencode'
         self.log = self.root / 'argv.jsonl'
+        self.addCleanup(self.assert_no_service_calls)
+        self.catalog = list(CATALOG)
         self.stale_service = False
         self.agents = {short: {
             'id': f'kurafolio/{short}', 'mode': 'primary' if short == 'orchestrator' else 'subagent',
@@ -63,10 +68,8 @@ class SetupOpenCodeTests(unittest.TestCase):
     def confirmation_file(self):
         return self.cfg / 'kurafolio-roles.json'
 
-    def write_fake(self):
-        fixture = self.root / 'fixture.json'
-        fixture.write_text(json.dumps(list(self.agents.values())), encoding='utf-8')
-        self.bin.write_text(f'''#!{sys.executable}
+    def fake_prelude(self):
+        return f'''#!{sys.executable}
 import json
 from pathlib import Path
 import sys
@@ -74,6 +77,12 @@ args = sys.argv[1:]
 assert Path.cwd() == Path({str(self.repo)!r}).resolve()
 with Path({str(self.log)!r}).open('a') as log:
     log.write(json.dumps(args) + '\\n')
+'''
+
+    def write_fake(self):
+        fixture = self.root / 'fixture.json'
+        fixture.write_text(json.dumps(list(self.agents.values())), encoding='utf-8')
+        self.bin.write_text(self.fake_prelude() + f'''
 standalone = args[:1] == ['--standalone']
 if standalone:
     args = args[1:]
@@ -84,7 +93,7 @@ if args == ['debug', 'agents']:
             agent.pop('model', None)
     print(json.dumps(agents))
 elif args == ['models']:
-    print(*{CATALOG!r}, sep='\\n')
+    print(*{self.catalog!r}, sep='\\n')
 elif args == ['debug', 'paths', 'config']:
     print({str(self.cfg)!r})
 else:
@@ -105,7 +114,6 @@ else:
 
     def cli(self, *args, expected=0):
         self.write_fake()
-        self.log.unlink(missing_ok=True)
         result = subprocess.run((sys.executable, str(ROOT / 'scripts/setup_opencode.py'),
                                  '--opencode', str(self.bin), '--repo', str(self.repo), *args),
                                 capture_output=True, text=True, timeout=10)
@@ -118,7 +126,10 @@ else:
         return result.stdout
 
     def calls(self):
-        return [json.loads(line) for line in self.log.read_text().splitlines()]
+        return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    def assert_no_service_calls(self):
+        self.assertFalse({'reload', 'service'} & {arg for argv in self.calls() for arg in argv})
 
     def test_ac_eng_126_03_and_04_parse_role_table(self):
         roles = setup.parse_roles((self.repo / 'AGENTS.md').read_text(encoding='utf-8'))
@@ -131,6 +142,29 @@ else:
         self.complete()
         self.assertEqual(json.loads(self.cli('--check', '--json'))['findings'], [])
         self.assertEqual(self.calls(), [['debug', 'paths', 'config'], ['models'], ['debug', 'agents']])
+
+    def test_ac_eng_126_04_unrelated_agents_do_not_mask_role_bindings(self):
+        self.complete()
+        self.agents['other'] = {'id': 'other'}
+        self.agents['other-duplicate'] = {'id': 'other', 'hidden': 'not boolean'}
+        self.assertEqual(json.loads(self.cli('--check', '--json'))['findings'], [])
+        original = self.agents['planner'].copy()
+        del self.agents['planner']['hidden']
+        self.assertIn('Invalid agent', self.cli('--check', expected=2))
+        self.agents['planner'] = original
+        self.agents['planner-duplicate'] = original
+        self.assertIn('Invalid agent', self.cli('--check', expected=2))
+
+    def test_ac_eng_126_04_and_05_model_id_punctuation(self):
+        self.complete()
+        model = 'synth/opus@20250514+revision'
+        self.catalog.append(model)
+        self.cli('--check')
+        self.cli('--init')
+        self.agents['planner']['model'] = self.model(model, 'medium')
+        self.cli('--init', '--apply', f'planner={model}')
+        self.assertEqual((self.binding_dir / 'planner.md').read_bytes(), binding(model, 'medium').encode())
+        self.cli('--check')
 
     def test_ac_eng_126_04_stale_service_fails_with_reload_hint(self):
         self.complete()
@@ -203,7 +237,7 @@ else:
         with patch('sys.stdout'):
             self.assertEqual(setup.main(list(args)), 2)
         for body in ('raise SystemExit(1)', 'print("not JSON")', 'import time; time.sleep(5)'):
-            self.bin.write_text(f'#!{sys.executable}\nimport sys\n'
+            self.bin.write_text(self.fake_prelude() +
                                 f'if sys.argv[1:] == ["models"]: print({OPUS!r})\n'
                                 f'else: {body}\n', encoding='utf-8')
             self.bin.chmod(0o700)
@@ -221,6 +255,56 @@ else:
         for model in (FLASH, LITE):
             self.assertIn(model, output)
         self.assertFalse(self.cfg.exists())
+
+    def test_ac_eng_126_05_hosted_matches_are_listed_separately(self):
+        self.catalog.extend((HOSTED_OPUS, HOSTED_SOL))
+        for agent in self.agents.values():
+            del agent['model']
+        text = self.cli('--init', expected=1)
+        report = json.loads(self.cli('--init', '--json', expected=1))
+        for role in ('orchestrator', 'planner', 'reviewer'):
+            agent_id = f'kurafolio/{role}'
+            self.assertIn(f'{agent_id}: proposed: {OPUS}\n{HOSTED_LINE}{HOSTED_OPUS}\n', text)
+            self.assertEqual(report['proposals'][agent_id],
+                             {'status': 'proposed', 'candidates': [OPUS], 'hosted': [HOSTED_OPUS]})
+        self.assertIn(f'kurafolio/sol-builder: proposed: {SOL}\n{HOSTED_LINE}{HOSTED_SOL}\n', text)
+        self.assertEqual(report['proposals']['kurafolio/sol-builder'],
+                         {'status': 'proposed', 'candidates': [SOL], 'hosted': [HOSTED_SOL]})
+        self.assertEqual(report['proposals']['kurafolio/flash-builder'],
+                         {'status': 'no unique match', 'candidates': [LITE, FLASH], 'hosted': []})
+        self.assertEqual(text.count(HOSTED_LINE), 4)
+        self.assertFalse(self.cfg.exists())
+
+    def test_ac_eng_126_05_hosted_only_match_is_not_proposed(self):
+        self.catalog.remove(OPUS)
+        self.catalog.extend((HOSTED_OPUS, HOSTED_SOL))
+        for agent in self.agents.values():
+            del agent['model']
+        text = self.cli('--init', expected=1)
+        report = json.loads(self.cli('--init', '--json', expected=1))
+        for role in ('orchestrator', 'planner', 'reviewer'):
+            agent_id = f'kurafolio/{role}'
+            self.assertIn(f'{agent_id}: no unique match: (none)\n{HOSTED_LINE}{HOSTED_OPUS}\n', text)
+            self.assertEqual(report['proposals'][agent_id],
+                             {'status': 'no unique match', 'candidates': [], 'hosted': [HOSTED_OPUS]})
+        self.assertFalse(self.cfg.exists())
+
+    def test_ac_eng_126_04_and_05_explicit_hosted_choices_remain_valid(self):
+        self.complete()
+        self.catalog.extend((HOSTED_OPUS, HOSTED_SOL))
+        self.agents['planner']['model'] = self.model(HOSTED_OPUS, 'medium')
+        self.agents['sol-builder']['model'] = self.model(HOSTED_SOL, 'medium')
+        result = self.cli('--init', '--apply', f'planner={HOSTED_OPUS}', f'sol-builder={HOSTED_SOL}', '--json')
+        self.assertEqual(json.loads(result)['findings'], [])
+        self.assertEqual((self.binding_dir / 'planner.md').read_bytes(), binding(HOSTED_OPUS, 'medium').encode())
+        self.assertEqual((self.binding_dir / 'sol-builder.md').read_bytes(), binding(HOSTED_SOL, 'medium').encode())
+        self.assertEqual(json.loads(self.confirmation_file.read_text())['confirmed'], {
+            **self.confirmations, 'kurafolio/sol-builder': {'model': HOSTED_SOL, 'table_model': 'gpt-6.2-sol'},
+        })
+        self.agents['sol-builder']['model'] = self.model(SOL, 'medium')
+        (self.binding_dir / 'sol-builder.md').write_text(binding(SOL, 'medium'), encoding='utf-8')
+        self.write_confirmations()
+        self.assertEqual(json.loads(self.cli('--check', '--json'))['findings'], [])
 
     def test_ac_eng_126_05_exact_then_confirmed_apply(self):
         self.cli('--init', '--apply', f'planner={OPUS}', expected=1)
