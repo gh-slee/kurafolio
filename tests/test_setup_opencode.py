@@ -166,6 +166,11 @@ else:
         self.assertEqual((self.binding_dir / 'planner.md').read_bytes(), binding(model, 'medium').encode())
         self.cli('--check')
 
+    def test_ac_eng_126_04_rejects_variant_in_catalog_model_name(self):
+        with self.assertRaisesRegex(ValueError, 'Expected one provider/model per line'):
+            setup.parse_catalog('p/m#x\n')
+        self.assertFalse(setup.valid_binding(binding('p/m#x', 'medium')))
+
     def test_ac_eng_126_04_stale_service_fails_with_reload_hint(self):
         self.complete()
         self.stale_service = True

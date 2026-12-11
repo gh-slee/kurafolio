@@ -14,7 +14,7 @@ import tempfile
 TIMEOUT = 60
 ROOT = Path(__file__).resolve().parents[1]
 AGENT_ID = re.compile(r'kurafolio/[a-z][a-z-]*')
-MODEL = re.compile(r'[A-Za-z0-9_.-]+/\S+')
+MODEL = re.compile(r'[A-Za-z0-9_.-]+/[^\s#]+')
 HOSTED_PROVIDER = 'opencode'
 RELOAD_HINT = ('If you changed bindings while OpenCode was running, run `opencode reload` '
                'or restart OpenCode, then run --check again.')
