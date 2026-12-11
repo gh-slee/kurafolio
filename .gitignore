@@ -80,7 +80,23 @@ htmlcov/
 # A same-named directory must not open a subtree.
 /.claude/agents/*/
 /.codex/agents/*/
-/.opencode/
+# ENG-126: publish only the model-free OpenCode workflow.
+/.opencode/*
+!/.opencode/opencode.jsonc
+!/.opencode/agents/
+/.opencode/agents/*
+!/.opencode/agents/kurafolio/
+/.opencode/agents/kurafolio/*
+!/.opencode/agents/kurafolio/orchestrator.md
+!/.opencode/agents/kurafolio/planner.md
+!/.opencode/agents/kurafolio/reviewer.md
+/.opencode/agents/kurafolio/*/
+!/.opencode/prompts/
+/.opencode/prompts/*
+!/.opencode/prompts/builder.md
+# A same-named directory must not open a subtree.
+/.opencode/opencode.jsonc/
+/.opencode/prompts/builder.md/
 # Traverse only to the four reviewed public role skill files.
 /.agents/*
 !/.agents/skills/

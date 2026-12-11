@@ -129,10 +129,11 @@ These are the defaults; the owner can name another model for one request, as
 | Builder | Claude Code | Claude Sonnet 5.5 (`claude-sonnet-5-5`) | medium | `.claude/agents/builder.md` | `claude-code/sonnet-5.5` |
 | Builder | Codex | GPT-6.2 Sol (`gpt-6.2-sol`) | medium | `.codex/agents/builder.toml` | `codex/gpt-6.2-sol` |
 | Reviewer | Claude Code | Claude Opus 5.5 (`claude-opus-5-5`) | medium | `.claude/agents/reviewer.md` | `claude-code/opus-5.5` |
-| Planner | OpenCode | Claude Opus 5.5 (`claude-opus-5-5`) | medium | none; private `.opencode/` agent `planner` | `opencode/opus-5.5` |
-| Builder | OpenCode | GPT-6.2 Sol (`gpt-6.2-sol`) | medium | none; private `.opencode/` agent `sol-builder` | `opencode/gpt-6.2-sol` |
-| Builder | OpenCode | DeepSeek Flash | high | none; each user configures the model and effort | `opencode/deepseek-flash` |
-| Reviewer | OpenCode | Claude Opus 5.5 (`claude-opus-5-5`) | medium | none; private `.opencode/` agent `reviewer` | `opencode/opus-5.5` |
+| Planner | OpenCode | Claude Opus 5.5 (`claude-opus-5-5`) | medium | `.opencode/agents/kurafolio/planner.md` (`kurafolio/planner`) | `opencode/opus-5.5` |
+| Orchestrator | OpenCode | Claude Opus 5.5 (`claude-opus-5-5`) | medium | `.opencode/agents/kurafolio/orchestrator.md` (`kurafolio/orchestrator`) | none; routes only |
+| Builder | OpenCode | GPT-6.2 Sol (`gpt-6.2-sol`) | medium | `.opencode/opencode.jsonc` (`kurafolio/sol-builder`) | `opencode/gpt-6.2-sol` |
+| Builder | OpenCode | DeepSeek Flash | high | `.opencode/opencode.jsonc` (`kurafolio/flash-builder`) | `opencode/deepseek-flash` |
+| Reviewer | OpenCode | Claude Opus 5.5 (`claude-opus-5-5`) | medium | `.opencode/agents/kurafolio/reviewer.md` (`kurafolio/reviewer`) | `opencode/opus-5.5` |
 
 - The planner role plans and reviews. It never builds: it does not claim a ticket
   for a build or write its code, and it hands the build to a builder. A planner
@@ -200,16 +201,18 @@ Routing in each tool:
   effort; that session does the builder's work itself, following
   `.codex/agents/builder.toml`, only when it runs the requested model.
 - **OpenCode.** The primary interface. A session opened on the primary checkout
-  starts the `orchestrator` agent, which routes as the Claude Code session does and
-  does none of a role's work: `planner` and `reviewer` run as child sessions on
-  Claude Opus 5.5, and a build goes to one `sol-builder` (GPT-6.2 Sol) or
-  `flash-builder` (DeepSeek Flash) child session, chosen by tier, risk and how
+  starts the `kurafolio/orchestrator` agent, which first runs
+  `python3 scripts/setup_opencode.py --check` and stops routing if it fails.
+  It routes as the Claude Code session does and
+  does none of a role's work: `kurafolio/planner` and `kurafolio/reviewer` run as child sessions on
+  Claude Opus 5.5, and a build goes to one `kurafolio/sol-builder` (GPT-6.2 Sol) or
+  `kurafolio/flash-builder` (DeepSeek Flash) child session, chosen by tier, risk and how
   concrete the Build plan is. Each child is a separate session with a fresh context,
-  so a `reviewer` child meets the Reviews rule when the orchestrator gives it only the
+  so a `kurafolio/reviewer` child meets the Reviews rule when the orchestrator gives it only the
   ticket, the diff and the rules. One orchestrator session may carry a ticket from
   plan to finished build, and a ticket's first Build plan merges to `main` before a
   build is claimed. "pick up <ID>" on a ticket whose `origin/main` copy has no
-  Build plan starts a `planner` child that stops at `ready-to-push`. The orchestrator
+  Build plan starts a `kurafolio/planner` child that stops at `ready-to-push`. The orchestrator
   starts a builder child only after the owner says the plan pull request merged and,
   after `git fetch origin`, `git show origin/main:tickets/<ID>.md` shows the Build
   plan and `python3 scripts/tickets.py spec <ID> --base origin/main` prints
@@ -217,7 +220,7 @@ Routing in each tool:
   unchanged`; otherwise it reports what is missing, and it does not poll for the
   merge. The builder child is a new child session whose packet carries the ticket
   ID, the rules and the owner's instructions, and none of the planner child's output
-  beyond what is merged on `main`. On a blocked build a `planner` child answers in
+  beyond what is merged on `main`. On a blocked build a `kurafolio/planner` child answers in
   one planning-only commit on the ticket branch with the `Plan amendment (round
   <N>)` marker; the orchestrator accepts a `precedent` answer itself after checking
   the cited source on `origin/main`, asks the owner in the same session about every
@@ -226,11 +229,12 @@ Routing in each tool:
   one session it starts no further planner child and reports to the owner; [plan
   gaps during a build](docs/spec-development.md#plan-gaps-during-a-build) holds the
   full rule. For an owner
-  override, the orchestrator starts the same child on the requested model. The agent
-  files stay private in the ignored `.opencode/` directory because they carry
-  provider-specific model IDs; [agent development](docs/agent-development.md#opencode-orchestration)
-  describes them. If a role agent or its model is missing, the session stops and
-  says so. An OpenCode session without this configuration is a builder only: it
+  override, the orchestrator starts the same child on the requested model. The
+  workflow files are tracked without model bindings; each user binds models in
+  their global configuration as described in
+  [agent development](docs/agent-development.md#opencode-orchestration).
+  If a role agent or its model is missing, the session stops and says so.
+  An OpenCode session on any agent other than `kurafolio/orchestrator` is a builder only: it
   builds only when it runs DeepSeek Flash as its user configured it, or the model
   the owner named for the request; on another model it stops. Given a ticket
   without a Build plan, it reports that it needs planning and does not build it.
