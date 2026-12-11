@@ -8,13 +8,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from ..ingestion.activation_inputs import RECEIPT_MAX_AGE_SECONDS
 from ..ingestion.codec import sha256
 from ..ingestion.contracts import IngestionError
-from . import preferences_migration, preferences_schema
+from . import closure_migration, closure_schema
 from .context import execute
 from .errors import PersistenceError
 from .ingestion_migration import _checked_roles
 from .source_migration import _source_operator_lock
 
-INVENTORIES = {preferences_schema.REVISION: preferences_migration.verify_inventory}
+INVENTORIES = {closure_schema.REVISION: closure_migration.verify_inventory}
 _BUCKETS = ('read', 'control', 'raw', 'storage')
 _CATALOG_STATE = 'SELECT * FROM wl_ingestion.instance_state WHERE id=1'
 

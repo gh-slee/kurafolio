@@ -1,7 +1,7 @@
 # V2 CSV ingestion
 
 The explicit `ingestion` profile serves authenticated import control and history
-routes on PostgreSQL `0006_user_preferences`. Completing an import also needs
+routes on PostgreSQL `0007_account_closures`. Completing an import also needs
 instance activation, the upload handoff and the dedicated worker. This profile
 does not provide a new browser import workflow. Use
 the existing [daily source workflow](source-projections.md#default-daily-workflow)
