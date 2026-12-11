@@ -519,6 +519,7 @@ create_pr = true
                  '.opencode/agents/Kurafolio/planner.md', '.opencode/agents/kurafolio/nested/planner.md',
                  '.opencode/prompts/other.md', '.opencode/package.json',
                  '.opencode/node_modules/x/index.js', '.opencode/plugins/x.ts',
+                 '.opencode/opencode.jsonc/private.md', '.opencode/prompts/builder.md/private.md',
                  '.agents/agents/builder.toml', '.agents/skills/builder/SKILL.md')
         self.assert_private_agent_neighbours(paths)
         # On a case-insensitive filesystem, the case-variant planner above

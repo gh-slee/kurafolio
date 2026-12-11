@@ -94,6 +94,9 @@ htmlcov/
 !/.opencode/prompts/
 /.opencode/prompts/*
 !/.opencode/prompts/builder.md
+# A same-named directory must not open a subtree.
+/.opencode/opencode.jsonc/
+/.opencode/prompts/builder.md/
 # Traverse only to the four reviewed public role skill files.
 /.agents/*
 !/.agents/skills/
