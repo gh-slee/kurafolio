@@ -2,7 +2,7 @@
 id: IMP-007S
 title: Add an operator command that activates an ingestion instance
 priority: P0
-status: ready
+status: done
 type: feature
 parent: IMP-007
 depends_on: [IMP-007E, IMP-007F, IMP-108]
@@ -13,11 +13,11 @@ agent_tier: frontier
 gate: owner
 gate_approval: "owner 2026-11-21, Gate A on the text as written on PR #95's branch (Q31)"
 review: independent
-branch: 
-pr: 
+branch: ticket/imp-007s-add-an-operator-command-that-activates-a
+pr: https://github.com/gh-slee/kurafolio/pull/176
 spec: docs/specs/imp-007-r7/spec.md
 spec_approved: sha256:167663b2dd59da7a397217e95289901da086e266862c36f3b094266c4f213d31
-updated: 2026-12-08
+updated: 2026-12-09
 ---
 
 # IMP-007S: Add an operator command that activates an ingestion instance
@@ -334,11 +334,11 @@ Revert the commit. The change adds no table, column, function, grant or migratio
 - [x] Owner answered Decisions needed item 6 with option (a) (2026-12-08).
 - [x] Build plan amended for the lock-order problem (Decisions needed item 7), written for the recommended option (a) (2026-12-08).
 - [x] Owner answered Decisions needed item 7 with option (a) (2026-12-08).
-- [ ] `activation_inputs.py`: catalog, peer identity, worker checks, `check_receipt` (using IMP-108's `runtime_profile`); unit tests.
-- [ ] `ingestion_activation.py`: the six-step transaction with `fault` hooks.
-- [ ] `operator.py` and `__main__.py`: subcommand, arguments, refusal code.
-- [ ] `tests/test_postgres_ingestion_activation.py`: AC-01 to AC-05; CI wiring (AC-06).
-- [ ] Docs (AC-07).
+- [x] `activation_inputs.py`: catalog, peer identity, worker checks, `check_receipt` (using IMP-108's `runtime_profile`); unit tests.
+- [x] `ingestion_activation.py`: the six-step transaction with `fault` hooks.
+- [x] `operator.py` and `__main__.py`: subcommand, arguments, refusal code.
+- [x] `tests/test_postgres_ingestion_activation.py`: AC-01 to AC-05; CI wiring (AC-06).
+- [x] Docs (AC-07).
 
 ## Decisions needed
 
@@ -382,11 +382,11 @@ The planner wrote options for items 1 to 3 and added item 5 on 2026-11-29 from `
 
 ## Handoff
 
-- State: Filed on 2026-11-20; backlog, waiting for IMP-007E and IMP-007F, the owner's Gate A and a Build plan.
-- Next step: The planner reads the merged IMP-007E and IMP-007F code and writes options for Decisions needed items 1 to 3.
-- Verify: `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest tests.test_postgres_migration -v`
-- Gotchas: r7 sets `ready` only after native-control readiness, so a database-only check is not enough.
-- Open questions: Decisions needed items 1 to 4.
+- State: Draft PR #176 is open. Independent QA and Architecture both passed with no blocking findings. The approved round 1 repairs are complete locally.
+- Next step: Run publication and candidate image checks on the repair commit and post the approved review disposition on PR #176. Wait for separate approval before pushing the repair. Do not edit the PR description without approval.
+- Verify: Round 1: eight focused tests and seven isolated PostgreSQL activation tests passed without skips; the catalog-size regression also passed under `python -O`. Initial build: 256 unchanged ingestion regression tests passed without skips; foundation discovery ran 272 tests with 195 expected skips and no failures. Full discovery ran 1,825 tests with 384 skips, one failure and one error: the provider-reference check fails on unchanged `ANL-113.md`, and the source-import `stale_plan` error did not reproduce standalone on base or branch. The language check flagged two unchanged lines in `ANL-012C.md`.
+- Gotchas: Read the revision under the advisory lock before taking the source operator row locks. A disabled worker on a ready instance can be re-enabled with its exact registration; it cannot be swapped for another worker.
+- Open questions: No blocking findings or implementation decisions remain. F4 and A3–A5 are not addressed in this PR.
 
 ## Log
 
@@ -399,3 +399,10 @@ The planner wrote options for items 1 to 3 and added item 5 on 2026-11-29 from `
 - 2026-12-08 opencode/opus-5.5: recorded the owner's answer to Decisions needed item 6 in plan pull request #169. The orchestrator relayed the owner's answer from its conversation: "owner chose option (a) — accept only served revision `0006_user_preferences`". Item 6 is resolved with option (a); the Build plan was already written for (a) and is otherwise unchanged. Gated sections unchanged; the spec hash still matches sha256:167663b2dd59da7a397217e95289901da086e266862c36f3b094266c4f213d31.
 - 2026-12-08 opencode/opus-5.5: amended the Build plan in a plan pull request (branch `plan/imp-007s-lock-order`), from `main` at `fd4261f`, for the blocker the builder `opencode/gpt-6.2-sol` recorded on its ticket branch: `_source_operator_lock` ran before the revision check, so a valid `0001_foundation` database would get `migration_target_invalid` instead of `schema_unsupported`. Confirmed it against the merged code and found no other step with the same existence or lock-order problem. Added open Decisions needed item 7 with options, recommending (a), the order the merged migration commands use; rewrote Transaction step 1 for (a), marked pending the owner's answer; added AC-03 rows for `0001_foundation`, `0002_identity` and a `0001` database labelled `0006`, a negative case and two Stop and ask entries. Front matter, Handoff, Goal, Requirements and Acceptance criteria unchanged; the spec hash still matches sha256:167663b2dd59da7a397217e95289901da086e266862c36f3b094266c4f213d31.
 - 2026-12-08 opencode/opus-5.5: recorded the owner's answer to Decisions needed item 7 in the plan pull request on branch `plan/imp-007s-lock-order`. The orchestrator relayed it: asked "Where activation checks the recorded revision relative to the identity lock", the owner chose option (a), the order the merged migration commands use. Item 7 is resolved with option (a); the pending markers in the Build plan were removed and the Plan line ticked, with no other Build plan change. Gated sections unchanged; the spec hash still matches sha256:167663b2dd59da7a397217e95289901da086e266862c36f3b094266c4f213d31.
+- 2026-12-09 opencode/gpt-6.2-sol: claimed after checking the merged plan and spec. Blocked before implementation on the revision refusal and lock order in Decisions needed item 7. No Build plan, gated text or SQL changed.
+- 2026-12-09 opencode/gpt-6.2-sol: resumed after merging the approved lock-order amendment from origin/main.
+- 2026-12-09 opencode/gpt-6.2-sol: implemented the planned activation flow and verified the live HTTP transition and rollback on isolated PostgreSQL. Added exact acceptance IDs to the test docstrings.
+- 2026-12-09 opencode/gpt-6.2-sol: verified the item 3 boundary for a ready instance with a disabled worker: the same registration may be enabled again, but a different worker ID is refused.
+- 2026-12-09 opencode/gpt-6.2-sol: completed locked PostgreSQL regression verification (256 passed, no skips) and recorded the full-suite baseline failure and standalone-passing flake. No Build plan or gated text changed. Push, PR creation, and independent review are pending.
+- 2026-12-09 opencode/gpt-6.2-sol: Outcome: implemented by opencode/gpt-6.2-sol and independently reviewed by opencode/opus-5.5 (QA PASS, Architect PASS; no blocking findings). One repair round resolved F1/A1, F2 and A2; F3 confirms Decisions needed item 3(a). F4 and A3–A5 are not addressed in PR #176. The Build plan's regression command omits `tests` from `PYTHONPATH` (F4); no implementation decisions were missing.
+- 2026-12-10 opencode/gpt-6.2-sol: merged `origin/main` at `00cb984` to resolve the PR #176 workflow conflict. Kept activation and restore coverage; the foundation guard expects 197 skips (188 original, 7 activation, 2 restore). Status and PR URL are unchanged.
