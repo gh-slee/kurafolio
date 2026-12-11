@@ -156,6 +156,18 @@ def execute_command(args):
                            hashlib.sha256(key).hexdigest(), catalog)
         finally:
             database.close()
+    if args.action == 'operator' and args.operation == 'activate-ingestion':
+        from kurafolio.ingestion.activation_inputs import read_activation_inputs
+        from kurafolio.persistence.context import Database
+        from kurafolio.persistence.ingestion_activation import activate_ingestion
+
+        inputs = read_activation_inputs(args, private_bytes)
+        database = Database(PostgresConfig.from_secret_file(args.secret_file), schema_mode='ingestion')
+        try:
+            return activate_ingestion(database, runtime_role=args.runtime_role, gateway_role=args.identity_role,
+                                      worker_role=args.worker_role, **inputs)
+        finally:
+            database.close()
     source_action=args.action=='sources' or args.action=='operator' and args.operation=='migrate-sources'
     profile='sources' if source_action else getattr(args,'schema_profile','identity')
     store=IdentityStore(PostgresConfig.from_secret_file(args.secret_file),schema_mode=profile)
