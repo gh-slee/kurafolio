@@ -109,6 +109,7 @@ class ClosureFixtureAdmissionTests(unittest.TestCase):
 
 OPT_IN = os.environ.get('KURAFOLIO_INGESTION_TEST') == '1'
 ROOT = Path(__file__).resolve().parents[1]
+Z_BATCH_SIZE = 16
 
 
 @unittest.skipUnless(OPT_IN, 'Opt-in isolated account closures migration acceptance')
@@ -532,16 +533,58 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assert_restore_keeps_closure()
         self.assert_scoped_reader_and_immutable()
 
+    def wait_for_raw_window(self):
+        """Use ordinary quota windows, without modifying the clock or the quota."""
+        f = self.fixture
+        with f.owner.engine.begin() as conn:
+            seconds = f.execute(conn, """
+                SELECT GREATEST(0,EXTRACT(EPOCH FROM window_start+interval '300 seconds'
+                                       -pg_catalog.clock_timestamp()))
+                FROM wl_ingestion.quotas
+                WHERE tenant_id=:tenant AND portfolio_id=:portfolio AND bucket='raw' AND used_count>=10
+            """, tenant=f.tenant, portfolio=f.portfolio).scalar_one_or_none()
+        if seconds:
+            time.sleep(float(seconds))
+
+    def book_z_batches(self, tickers, counts):
+        accounts, assets, heads = {}, {}, set()
+        for n in counts:
+            for start in range(0, n, Z_BATCH_SIZE):
+                batch = tickers[start:min(start + Z_BATCH_SIZE, n)]
+                groups = [[(f'Z{n}', 'instruments', (ticker,))] for ticker in batch]
+                minimal = holdings_minimal(f'ZB{n}-{start}', groups)
+                existing = {('instrument', str(i)): assets[ticker]
+                            for i, ticker in enumerate(batch) if ticker in assets}
+                if n in accounts:
+                    existing['account', '0'] = accounts[n]
+                self.wait_for_raw_window()
+                mapped, _, review, plan = self.paid(minimal, existing=existing)
+                self.assertEqual(plan['version'], 1)
+                self.assertEqual(len(plan['new_entities']), 1 + len(batch) - len(existing))
+                self.assertTrue(all(r['choice'] == 'keep' for r in review['content']['rows']
+                                    if r['type'] == 'absent_account'))
+                accounts[n] = mapped['account', '0']
+                assets.update((ticker, mapped['instrument', str(i)]) for i, ticker in enumerate(batch))
+                head_keys = {h['key_digest'] for h in plan['heads']}
+                self.assertEqual(len(head_keys), len(batch))
+                self.assertTrue(heads.isdisjoint(head_keys))
+                heads.update(head_keys)
+                self.worker._cleanup_once()
+        self.assertEqual(self.reader_positions(), dict.fromkeys(heads, 1))
+        self.assertEqual(len(heads), sum(counts))
+        return accounts
+
     def test_ac_imp_007t_03_06_head_pin_boundaries(self):
-        """AC-IMP-007T-03, AC-IMP-007T-06: ZF1 and the 60/61/64-pin closure boundary."""
-        tickers = tuple(f'Z{i:02}' for i in range(1, 67))
-        grouped = [[(f'Z{n}', 'instruments', (ticker,))] for n in (60, 61, 64) for ticker in tickers[:n]]
-        mapped, _, _, first = self.paid(holdings_minimal('ZF1', grouped))
-        self.assertEqual(len(first['heads']), 185)
-        self.assertEqual(set(self.reader_positions().values()), {1})
-        accounts = [mapped['account', str(i)] for i in range(3)]
+        """AC-IMP-007T-03, AC-IMP-007T-06: 60/61/64 pins on PG18.6.
+
+        K=16; READY prepare 1.362/1.255/1.250 s, confirm 1.774/1.856/2.149 s.
+        """
+        tickers = tuple(f'Z{i:02}' for i in range(1, 66))
+        accounts = self.book_z_batches(tickers, (60, 61, 64))
+        self.wait_for_raw_window()
         _, _, review, _ = self.paid(holdings_minimal('ZF2', [[('Y', 'all', (tickers[64],))]], day=2),
-                                   closures=[{'account_id': account, 'choice': 'close'} for account in accounts])
+                                   closures=[{'account_id': account, 'choice': 'close'}
+                                             for account in accounts.values()])
         rows = {r['label']: r for r in review['content']['rows'] if r['type'] == 'absent_account'}
         self.assertEqual(set(rows), {'Synthetic Z60', 'Synthetic Z61', 'Synthetic Z64'})
         f = self.fixture
@@ -553,3 +596,32 @@ class ClosureImportPostgresTests(unittest.TestCase):
             raw = bytes(stored[row['account_id']])
             self.assertEqual(len(raw), 135 * n + 1)
             self.assertEqual(raw, encode(row['heads']))
+
+    def test_ac_imp_007t_06_65_heads_remain_keep_only(self):
+        """AC-IMP-007T-06: 65 heads are disclosed without pins and cannot close."""
+        account = self.book_z_batches(tuple(f'Z{i:02}' for i in range(1, 66)), (65,))[65]
+        mapped, _, review, plan = self.paid(holdings_minimal('Z65-lack', [[('Y', 'all', ('YA',))]], day=2))
+
+        def check_row(review):
+            row, = [r for r in review['content']['rows'] if r['type'] == 'absent_account']
+            self.assertEqual((row['account_id'], row['head_count'], row['position_count'], row['heads'], row['choice']),
+                             (account, 65, 65, [], 'keep'))
+
+        check_row(review)
+        self.assertEqual(plan['version'], 1)
+        self.assertEqual(self.fixture.scalar('SELECT count(*) FROM wl_ingestion.account_closures'), 0)
+        set_id, _ = self.upload(holdings_minimal('Z65-answer', [[('Y', 'all', ('YA',))]], day=3))
+        initial, _ = self.prepare(set_id)
+        close = {'account_id': account, 'choice': 'close'}
+        self.decide(set_id, initial, existing=mapped, closures=[close])
+        review, plan = self.prepare(set_id)
+        self.assertEqual((review['state'], plan), ('CONFLICT', None))
+        check_row(review)
+        refused, = [r['closure'] for r in review['content']['rows'] if r['type'] == 'closure_refused']
+        self.assertEqual(refused, close)
+        self.decide(set_id, review, existing=mapped, closures=[dict(close, choice='keep')])
+        review, plan = self.prepare(set_id)
+        self.assertEqual((review['state'], plan['version']), ('READY', 1))
+        check_row(review)
+        self.assertEqual(self.confirm(review, plan).status_code, 200)
+        self.assertEqual(self.fixture.scalar('SELECT count(*) FROM wl_ingestion.account_closures'), 0)
