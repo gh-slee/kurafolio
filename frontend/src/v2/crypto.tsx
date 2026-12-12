@@ -560,7 +560,9 @@ function Monthly({ doc, timeZone }: { doc: CryptoAnalysis; timeZone: string }) {
       id: "purchases",
       header: t("anl012c.purchasesWithCost"),
       cell: ({ row }) =>
-        `${row.original.costKnown} of ${row.original.purchases}`,
+        t("anl012c.costKnownOf")
+          .replace("{counted}", String(row.original.costKnown))
+          .replace("{total}", String(row.original.purchases)),
     },
     {
       id: "rate",

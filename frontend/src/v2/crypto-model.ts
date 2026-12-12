@@ -263,7 +263,7 @@ export function cumulativeQuantity(
       quantity: new AnalysisDecimal(activity.quantity),
     });
   }
-  dated.sort((a, b) => a.key - b.key || a.day.localeCompare(b.day));
+  dated.sort((a, b) => a.day.localeCompare(b.day) || a.key - b.key);
   const totals = new Map<string, InstanceType<typeof AnalysisDecimal>>();
   let running = new AnalysisDecimal(0);
   for (const item of dated) {
@@ -271,9 +271,10 @@ export function cumulativeQuantity(
     totals.set(item.day, running);
   }
   return {
-    points: [...totals.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([day, total]) => ({ day, total: total.toString() })),
+    points: [...totals.entries()].map(([day, total]) => ({
+      day,
+      total: total.toString(),
+    })),
     undated,
   };
 }

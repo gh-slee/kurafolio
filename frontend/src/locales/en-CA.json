@@ -783,12 +783,12 @@
   "anl012c.excluded.void.one": "1 voided record is not a purchase.",
   "anl012c.excluded.mirror": "{n} mirrored records are not purchases.",
   "anl012c.excluded.mirror.one": "1 mirrored record is not a purchase.",
-  "anl012c.excluded.not_acquisition": "{n} transfers or other activities that are not purchases",
-  "anl012c.excluded.not_acquisition.one": "1 transfer or other activity that is not a purchase",
-  "anl012c.excluded.non_crypto_purchase": "{n} purchases of other assets",
-  "anl012c.excluded.non_crypto_purchase.one": "1 purchase of another asset",
-  "anl012c.excluded.balance_observation": "{n} balance snapshots",
-  "anl012c.excluded.balance_observation.one": "1 balance snapshot",
+  "anl012c.excluded.not_acquisition": "{n} transfers or other activities that are not purchases.",
+  "anl012c.excluded.not_acquisition.one": "1 transfer or other activity that is not a purchase.",
+  "anl012c.excluded.non_crypto_purchase": "{n} purchases of other assets are not BTC-equivalent purchases.",
+  "anl012c.excluded.non_crypto_purchase.one": "1 purchase of another asset is not a BTC-equivalent purchase.",
+  "anl012c.excluded.balance_observation": "{n} balance snapshots are not purchases.",
+  "anl012c.excluded.balance_observation.one": "1 balance snapshot is not a purchase.",
   "anl012c.breakdown": "By source and network",
   "anl012c.bySource": "Value by source ({code})",
   "anl012c.byNetwork": "Value by network ({code})",
@@ -815,5 +815,6 @@
   "anl012c.date": "Date",
   "anl012c.quantityBtc": "Quantity (BTC)",
   "anl012c.networkBitcoin": "Bitcoin",
-  "anl012c.networkLiquid": "Liquid"
+  "anl012c.networkLiquid": "Liquid",
+  "anl012c.costKnownOf": "{counted} of {total}"
 }

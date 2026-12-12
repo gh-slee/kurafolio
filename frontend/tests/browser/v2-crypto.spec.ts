@@ -434,13 +434,18 @@ const keyFigures = (page: Page) =>
 const table = (page: Page, name: string) =>
   page.getByRole("table", { name, exact: true });
 
+const unexpectedRequests = new WeakMap<Page, string[]>();
 test.beforeEach(async ({ page }) => {
   const unexpected: string[] = [];
+  unexpectedRequests.set(page, unexpected);
   page.on("request", (request) => {
     const { pathname } = new URL(request.url());
-    if (/^\/api\/(v1\/|v2\/import)/.test(pathname)) unexpected.push(pathname);
+    if (/^\/api\/(v1\/|v2\/import|v2\/sources)/.test(pathname))
+      unexpected.push(pathname);
   });
-  page.on("close", () => expect(unexpected).toEqual([]));
+});
+test.afterEach(({ page }) => {
+  expect(unexpectedRequests.get(page)).toEqual([]);
 });
 
 test("AC-ANL-012C-01 shows the purchased quantity, figures and monthly rows", async ({
@@ -654,6 +659,83 @@ test("AC-ANL-012C-04 shows data without waiting for a source catalog", async ({
   expect(sourceRequests).toEqual([]);
 });
 
+test("AC-ANL-012C-04 retries a failed Crypto analysis", async ({ page }) => {
+  await mockCryptoPage(page, {
+    beforeAnalysis: async (route, count) => {
+      if (count === 1) {
+        await v2Error(route, 500, "internal_error");
+        return true;
+      }
+      return false;
+    },
+  });
+  await page.goto(crypto);
+  await expect(page.getByRole("alert")).toContainText(
+    "Couldn’t load the Crypto analysis.",
+  );
+  await page.getByRole("button", { name: "Try again", exact: true }).click();
+  await expect(headline(page)).toHaveText("CA$3,750.00");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("AC-ANL-012C-04 keeps the loading structure and never renders zero", async ({
+  page,
+}) => {
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await mockCryptoPage(page, {
+    beforeAnalysis: async (_route, count) => {
+      if (count === 1) await held;
+      return false;
+    },
+  });
+  await page.goto(crypto);
+  try {
+    const main = page.getByRole("main");
+    await expect(main.getByRole("heading", { level: 1 })).toHaveText("Crypto");
+    for (const name of [
+      "Value history",
+      "Key figures",
+      "By source and network",
+      "Cumulative acquisitions",
+      "Purchases by month",
+    ]) {
+      await expect(
+        main.getByRole("heading", { level: 2, name, exact: true }),
+      ).toBeVisible();
+    }
+    await expect(main.locator('[aria-busy="true"]')).toHaveCount(6);
+    expect(await main.innerText()).not.toContain("0");
+  } finally {
+    release();
+  }
+  await expect(headline(page)).toHaveText("CA$3,750.00");
+});
+
+test("AC-ANL-012C-04 keeps values and shows a stale alert after a failed refresh", async ({
+  page,
+}) => {
+  await mockCryptoPage(page, {
+    beforeAnalysis: async (route, count) => {
+      if (count === 2) {
+        await v2Error(route, 503, "instance_not_ready");
+        return true;
+      }
+      return false;
+    },
+  });
+  await page.goto(crypto);
+  await expect(headline(page)).toHaveText("CA$3,750.00");
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("Couldn’t refresh");
+  await expect(
+    page.getByText("Showing the last available values.", { exact: false }),
+  ).toBeVisible();
+  await expect(headline(page)).toHaveText("CA$3,750.00");
+});
+
 test("AC-ANL-012C-05 keeps provider names and banned wording out of every locale", async ({
   page,
 }) => {
@@ -785,5 +867,14 @@ test("AC-ANL-012C-06 is keyboard reachable, accessible, labeled and responsive",
         }),
       ).toBeVisible();
     }
+    const monthly = main.getByRole("table", {
+      name: catalog["anl012c.monthly"],
+      exact: true,
+    });
+    await expect(monthly).toContainText(
+      catalog["anl012c.costKnownOf"]
+        .replace("{counted}", "1")
+        .replace("{total}", "1"),
+    );
   }
 });

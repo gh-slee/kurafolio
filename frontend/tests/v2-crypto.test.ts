@@ -461,6 +461,37 @@ describe("crypto page model", () => {
     expect(cumulativeQuantity(undated, "UTC").undated).toBe(1);
   });
 
+  it("AC-ANL-012C-01 sums cumulative purchases in local day order", () => {
+    const doc = base();
+    doc.crypto.activities = [
+      activity(
+        "G1",
+        "BUY",
+        "X1",
+        "I-BTC",
+        "0.020",
+        money("2000.00", "CAD"),
+        "2026-10-20",
+      ),
+      activity(
+        "G2",
+        "BUY",
+        "X1",
+        "I-BTC",
+        "0.010",
+        money("1000.00", "CAD"),
+        "2026-10-19T23:00:00-04:00",
+      ),
+    ];
+    doc.crypto.btc_equivalent_purchased_quantity = "0.030";
+    const points = cumulativeQuantity(doc, "America/Toronto").points;
+    expect(points).toEqual([
+      { day: "2026-10-19", total: "0.01" },
+      { day: "2026-10-20", total: "0.03" },
+    ]);
+    eq(points.at(-1)?.total ?? null, "0.030");
+  });
+
   it("AC-ANL-012C-01 keeps a sale-only month in the monthly table", () => {
     const doc = base();
     doc.crypto.sales_counted = true;
