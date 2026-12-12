@@ -2,7 +2,7 @@
 id: ANL-012C
 title: Build the V2 Crypto page
 priority: P0
-status: ready
+status: in_progress
 type: feature
 parent: ANL-012
 depends_on: [ANL-012B, ANL-115]
@@ -13,11 +13,11 @@ agent_tier: standard
 gate: owner
 gate_approval: "owner 2026-11-10, V2 MVP scope as written in this ticket"
 review: independent
-branch:
+branch: ticket/anl-012c-build-the-v2-crypto-page
 pr:
 spec:
 spec_approved: sha256:55d2377916623369929ca3799242d0b00b39db2b573d474a9c02cec11e11984f
-updated: 2026-12-08
+updated: 2026-12-12
 ---
 
 # ANL-012C: Build the V2 Crypto page
@@ -449,8 +449,8 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 
 ## Handoff
 
-- State: Not started. Gate A approved 2026-11-10; ANL-012B is merged; the Build plan is written and Decisions needed items 1 to 5 are resolved (2026-12-08). Decisions needed items 6 to 8 are resolved (2026-12-08). The build waits for ANL-115 to merge.
-- Next step: Once ANL-115 is merged, run `python3 scripts/tickets.py spec ANL-012C`, claim with `--worktree` (holds `frontend-analysis`, `frontend-i18n`, `frontend-shell`), then build Part A of the Build plan: `btcQuantity` and `crypto-model.ts` with the unit cases.
+- State: Claimed by `opencode/deepseek-flash` (isolation `wl-anl-012c-054a`, port base 54300). Branch merged `origin/main` at `395af3f`; ANL-115 is merged and the generated contract has `btc_equivalent_purchased_quantity`. Building Part A.
+- Next step: `btcQuantity` and `crypto-model.ts` with the unit cases, then Parts B to E.
 - Verify: `npm --prefix frontend run format:check`; `npm --prefix frontend run check:source`; `npm --prefix frontend test`; `npm --prefix frontend run build`; `npm --prefix frontend run test:e2e -- v2-crypto.spec.ts v2-shell.spec.ts v2-investments.spec.ts`
 - Gotchas: The browser suite needs local port binding and a headless browser. If your sandbox has neither (see ENG-102), say so here and leave browser criteria unchecked. `crypto.spending` may count a split purchase twice until ANL-114; show it as returned and do not correct it in the page.
 - Open questions: None.
@@ -468,3 +468,4 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 - 2026-12-08 opencode/opus-5.5: amended the Build plan for the owner's direction 1 for the quantity figure ("plan ANL-012C (direction 1: ANL-012A adds a purchases-only total quantity)", relayed by the coordinating session). Filed the contract field as ANL-115 (`backlog`, awaiting Gate A), set `depends_on` to `[ANL-012B, ANL-115]` pending the owner's confirmation (Decisions needed item 8), and opened Decisions needed items 6 to 8. Gated sections are unchanged; the spec hash still matches. Plan pull request from branch `plan/anl-012c-acquired-total`.
 - 2026-12-08 opencode/opus-5.5: recorded the owner's answers to Decisions needed items 6 to 8 of plan pull request #173 (https://github.com/gh-slee/kurafolio/pull/173), "yes go rec" on 2026-12-08 in the coordinating conversation, relayed by it: option (a) of each is now a decided rule. The owner confirmed the `depends_on` change to `[ANL-012B, ANL-115]` and kept the Handoff edit. Gated sections are unchanged; the spec hash still matches. Recorded in the planning branch `plan/anl-012c-acquired-total`.
 - 2026-12-09 opencode/opus-5.5: rewrote the zh-TW and zh-CN regex literals in the AC-05 rows of the Build plan test tables as `\uXXXX` escapes of the same characters, with the English meaning beside them, so the ticket passes `scripts/check_language.py`. The test meaning is unchanged. Gated sections are unchanged; the spec hash still matches. Recorded in the planning branch `plan/anl-012c-acquired-total`.
+- 2026-12-12 opencode/deepseek-flash: claimed the build from `origin/main` at `395af3f`; merged `origin/main` into the ticket branch, taking its ticket file for the stale planning copy. Starting Part A.
