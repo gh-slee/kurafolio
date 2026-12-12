@@ -1,5 +1,6 @@
 """Synthetic holdings fixtures for the account closure acceptance cases."""
 import base64
+from collections import defaultdict
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -7,9 +8,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
+import select
 import subprocess
 import sys
+import threading
 import time
 from types import SimpleNamespace
 import unittest
@@ -33,6 +37,140 @@ PLAN_FIELDS = PLAN_BINDINGS | frozenset({
     'expected_mapping_generation', 'expires_at', 'inputs', 'pinned_sources', 'mappings',
     'new_entities', 'facts', 'heads',
 })
+
+
+class BackendMemory:
+    """Bracket each ingestion call and sample its PostgreSQL backend in flight."""
+
+    FUNCTION = re.compile(r'^\s*SELECT\s+wl_ingestion\.([a-z_0-9]+)\(', re.IGNORECASE)
+    CEILING_KIB = 1_048_576
+
+    def __init__(self, container, row):
+        self.row = row
+        self.calls = defaultdict(list)
+        self.active = {}
+        self.lock = threading.Lock()
+        self.pipe_lock = threading.Lock()
+        self.stop = threading.Event()
+        self.error = None
+        self.hooks = []
+        # Keep a single reader in the disposable container. A new docker exec
+        # per read can take longer than a short statement or a worker lease.
+        self.reader = subprocess.Popen(
+            ['docker', 'exec', '-i', container, 'sh', '-c', '''
+                while IFS= read -r pid; do
+                    awk '/^RssAnon:/ {print $2; found=1; exit}
+                         END {if (!found) print "missing"}' "/proc/$pid/status"
+                done
+            '''],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        )
+        self.sampler = threading.Thread(target=self.sample_active, daemon=True)
+        self.sampler.start()
+
+    def read(self, pid):
+        with self.pipe_lock:
+            self.reader.stdin.write(f'{pid}\n'.encode('ascii'))
+            self.reader.stdin.flush()
+            if not select.select([self.reader.stdout], [], [], 5)[0]:
+                raise RuntimeError(f'No RssAnon response for backend {pid}')
+            value = self.reader.stdout.readline().strip()
+            if not value.isdigit():
+                raise RuntimeError(f'No RssAnon reading for backend {pid}: {value!r}')
+            return int(value)
+
+    def sample_active(self):
+        try:
+            while not self.stop.wait(.02):
+                with self.lock:
+                    active = tuple(self.active.items())
+                for pid, call in active:
+                    peak = self.read(pid)
+                    with self.lock:
+                        if self.active.get(pid) is call:
+                            call.samples.append(peak)
+        except Exception as error:
+            self.error = error
+
+    def attach(self, engine, role):
+        from sqlalchemy import event
+
+        def checkout(dbapi, record, proxy):
+            with dbapi.cursor() as cursor:
+                cursor.execute('SELECT pg_catalog.pg_backend_pid()')
+                record.info['closure_sample_pid'] = cursor.fetchone()[0]
+            if not dbapi.autocommit:
+                dbapi.rollback()
+
+        def before(conn, cursor, statement, parameters, context, executemany):
+            match = self.FUNCTION.match(statement)
+            if match is None:
+                return
+            pid = conn.info['closure_sample_pid']
+            pre = self.read(pid)
+            call = SimpleNamespace(name=match[1], role=role, pid=pid, pre=pre,
+                                   started=time.monotonic(), samples=[])
+            context.closure_memory_call = call
+            with self.lock:
+                self.active[pid] = call
+
+        def finish(context, sqlstate=None):
+            call = getattr(context, 'closure_memory_call', None)
+            if call is None:
+                return
+            context.closure_memory_call = None
+            elapsed = time.monotonic() - call.started
+            post = self.read(call.pid)
+            with self.lock:
+                self.active.pop(call.pid)
+                peak = max(call.pre, post, *call.samples)
+            self.calls[call.pid].append((call.role, call.name, peak, elapsed, sqlstate))
+            print(f'RSS row={self.row} role={call.role} call={call.name} pid={call.pid} '
+                  f'pre_KiB={call.pre} post_KiB={post} samples={len(call.samples)} '
+                  f'peak_KiB={peak} elapsed={elapsed:.3f}s sqlstate={sqlstate}', flush=True)
+            if peak >= self.CEILING_KIB:
+                raise AssertionError(f'Item 29: backend {call.pid} reached {peak} KiB')
+
+        def after(conn, cursor, statement, parameters, context, executemany):
+            finish(context)
+
+        def error(context):
+            finish(context.execution_context, getattr(context.original_exception, 'sqlstate', None))
+
+        for name, listener in (('checkout', checkout), ('before_cursor_execute', before),
+                               ('after_cursor_execute', after), ('handle_error', error)):
+            event.listen(engine, name, listener)
+            self.hooks.append((engine, name, listener))
+
+    def assert_limits(self):
+        if self.error is not None:
+            raise AssertionError('Backend RSS sampling did not complete') from self.error
+        for pid, calls in self.calls.items():
+            peaks = [call[2] for call in calls]
+            earlier = max(peaks[:-3], default=0)
+            last = max(peaks[-3:])
+            print(f'RSS summary row={self.row} role={calls[0][0]} pid={pid} calls={len(calls)} '
+                  f'peak_KiB={max(peaks)} earlier_KiB={earlier} last_three_KiB={last}', flush=True)
+            if max(peaks) >= self.CEILING_KIB:
+                raise AssertionError(f'Item 29: backend {pid} exceeded the memory ceiling')
+            if earlier and last * 100 > earlier * 102:
+                raise AssertionError(f'Item 29: backend {pid} last-three peak {last} KiB vs earlier {earlier} KiB')
+
+    def close(self):
+        from sqlalchemy import event
+
+        for engine, name, listener in self.hooks:
+            event.remove(engine, name, listener)
+        self.stop.set()
+        self.sampler.join(6)
+        self.reader.stdin.close()
+        try:
+            self.reader.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.reader.kill()
+            self.reader.wait()
+        finally:
+            self.reader.stdout.close()
 
 
 @contextmanager
@@ -348,6 +486,26 @@ class ClosureImportPostgresTests(unittest.TestCase):
             'user': f.worker_role, 'password': 'example-worker-only'})), pool_size=1), schema_mode='ingestion')
         self.addCleanup(worker.close)
         self.sql = WorkerSQL(worker, f.worker_id)
+        self.memory = BackendMemory(f.fixture['container'], self._testMethodName)
+        self.addCleanup(self.memory.close)
+        self.addCleanup(self.memory.assert_limits)
+        self.memory.attach(self.gateway.database.engine, 'gateway')
+        self.memory.attach(worker.engine, 'worker')
+        self.basis_seconds = 0.0
+        call = self.sql.call
+
+        def measured_call(name, request, **kwargs):
+            if name != 'read_plan_basis_v1':
+                return call(name, request, **kwargs)
+            started = time.monotonic()
+            try:
+                return call(name, request, **kwargs)
+            finally:
+                self.basis_seconds += time.monotonic() - started
+                if self.basis_seconds > 30:
+                    raise AssertionError(f'Item 31: basis pages took {self.basis_seconds:.3f}s')
+
+        self.sql.call = measured_call
         journal = f.path / f'closure-journal-{uuid.uuid4().hex}'
         journal.mkdir(mode=0o700)
         self.journal = journal
@@ -405,8 +563,10 @@ class ClosureImportPostgresTests(unittest.TestCase):
 
     def prepare(self, set_id):
         f = self.fixture
+        self.basis_seconds = 0.0
         with self.assertLogs('kurafolio.ingestion.worker', level='INFO') as captured:
             outcome = self.worker._prepare_once()
+        print(f'Basis row={self._testMethodName} seconds={self.basis_seconds:.3f}', flush=True)
         self.assertEqual(outcome, 'prepared', captured.output)
         with f.owner.engine.begin() as conn:
             row = f.execute(conn, """
