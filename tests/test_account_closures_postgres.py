@@ -357,7 +357,11 @@ class ClosureMigrationPostgresTests(unittest.TestCase):
         self.roles = dict(runtime_role=f.runtime, gateway_role=f.gateway, worker_role=f.worker)
 
     def test_ac_imp_007t_03_rule_13_limit_precedes_shape(self):
-        """AC-IMP-007T-03: shared event budget and malformed Plan precedence."""
+        """AC-IMP-007T-03: shared event budget and malformed Plan precedence.
+
+        PG18.6 (seconds / peak KiB): (i) 2.765/237,616; (ii) 2.337/243,420;
+        (iii) 0.027/58,788; (iv) 0.024/50,096 (predecessor 0.047/21,420).
+        """
         import psycopg
 
         from kurafolio.persistence.closure_migration import migrate_account_closures
@@ -385,8 +389,8 @@ class ClosureMigrationPostgresTests(unittest.TestCase):
             db_error = None
             with direct_operator(f.config(name).conninfo) as conn:
                 pid = conn.execute('SELECT pg_catalog.pg_backend_pid()').fetchone()[0]
+                call = monitor.begin_call('operator', label, pid)
                 try:
-                    call = monitor.begin_call('operator', label, pid)
                     conn.execute("SELECT wl_ingestion._validate_plan_v1(%s::uuid,%s::uuid,%s::uuid,%s::bytea)",
                                  (seed['tenant_id'], seed['portfolio_id'], seed['set_id'], raw)).fetchone()
                 except psycopg.Error as error:
@@ -940,6 +944,83 @@ class ClosureImportPostgresTests(unittest.TestCase):
             """, tenant=f.tenant, portfolio=f.portfolio).scalar_one_or_none()
         if seconds:
             time.sleep(float(seconds))
+
+    def test_ac_imp_007t_03_06_partial_reopening(self):
+        """AC-IMP-007T-03, AC-IMP-007T-06: Q2 closes two heads and reopens one."""
+        f = self.fixture
+        mapped, _, _, _ = self.paid(holdings_minimal('Q2', [
+            [('Q2', 'category', ('Q2S',))], [('Q2', 'category', ('CAD',))],
+        ]))
+        account = mapped['account', '0']
+
+        def q_heads():
+            with f.owner.engine.begin() as conn:
+                return {scope: {'key_digest': key, 'revision_id': revision} for scope, key, revision in
+                        f.execute(conn, """
+                    SELECT (convert_from(scope_bytes,'UTF8')::jsonb)->>'category',
+                           key_digest,latest_revision_id::text
+                    FROM wl_ingestion.snapshot_heads WHERE account_id=:id
+                """, id=account)}
+
+        def absent(review):
+            row, = [row for row in review['content']['rows'] if row['type'] == 'absent_account']
+            self.assertEqual((row['account_id'], row['head_count'], row['position_count']), (account, 2, 2))
+            return row
+
+        def after_evidence(at):
+            seconds = datetime.fromisoformat(at['token']).timestamp() + 1 - time.time()
+            if seconds > 0:
+                time.sleep(seconds)
+
+        first = q_heads()
+        self.assertEqual(set(first), {'CASH', 'SECURITY'})
+        self.assertEqual(self.reader_positions(), {pin['key_digest']: 1 for pin in first.values()})
+        old_id, old_at = self.upload(holdings_minimal('Q2-old', [[('Q2', 'all', ('Q2S',))]], day=2))
+        old_review, _ = self.prepare(old_id)
+        self.assertEqual(old_review['state'], 'NEEDS_MAPPING')
+        after_evidence(old_at)
+        y_map, closed_at, review, plan = self.paid(
+            holdings_minimal('Q2-close', [[('Y2', 'all', ('Y2A',))]], day=3),
+            closures=[{'account_id': account, 'choice': 'close'}],
+        )
+        self.assertLess(old_at['token'], closed_at['token'])
+        pins = sorted(first.values(), key=lambda pin: pin['key_digest'])
+        row = absent(review)
+        self.assertEqual((row['choice'], row['heads']), ('close', pins))
+        self.assertEqual(plan['closures'][0]['heads'], pins)
+        self.assertEqual(bytes(f.scalar('SELECT heads_bytes FROM wl_ingestion.account_closures')), encode(pins))
+        closure_before = f.scalar('SELECT to_jsonb(c)::text FROM wl_ingestion.account_closures c')
+
+        after_evidence(closed_at)
+        _, cash_at, _, _ = self.paid(
+            holdings_minimal('Q2-cash', [[('Q2', 'category', ('CAD',))]], day=4),
+            existing={('account', '0'): account, ('instrument', '0'): mapped['instrument', '1']},
+        )
+        self.assertLess(closed_at['token'], cash_at['token'])
+        reopened = q_heads()
+        self.assertEqual(reopened['SECURITY'], first['SECURITY'])
+        self.assertEqual(reopened['CASH']['key_digest'], first['CASH']['key_digest'])
+        self.assertNotEqual(reopened['CASH']['revision_id'], first['CASH']['revision_id'])
+        self.assert_holdings_equivalent('Q2 partial reopening', expected_count=3)
+
+        next_id, _ = self.upload(holdings_minimal('Q2-lack', [[('Y2', 'all', ('Y2A',))]], day=5))
+        next_review, _ = self.prepare(next_id)
+        self.decide(next_id, next_review, existing=y_map)
+        next_review, next_plan = self.prepare(next_id)
+        self.assertEqual((next_review['state'], next_plan['version']), ('READY', 1))
+        row = absent(next_review)
+        self.assertEqual(row['heads'], sorted(reopened.values(), key=lambda pin: pin['key_digest']))
+
+        self.decide(old_id, old_review,
+                    existing={('account', '0'): account, ('instrument', '0'): mapped['instrument', '0']})
+        old_review, old_plan = self.prepare(old_id)
+        self.assertEqual((old_review['state'], old_plan), ('CONFLICT', None))
+        conflict, = [row['fact'] for row in old_review['content']['rows']
+                     if row['type'] == 'fact' and row['fact']['collection'] == 'snapshots']
+        self.assertEqual(conflict['required_decision'], 'unsupported')
+        self.assertEqual(self.confirm(old_review, None).json()['error']['code'], 'import_conflict')
+        self.assertEqual(q_heads(), reopened)
+        self.assertEqual(f.scalar('SELECT to_jsonb(c)::text FROM wl_ingestion.account_closures c'), closure_before)
 
     def book_z_batches(self, tickers, counts):
         accounts, assets, heads = {}, {}, set()
