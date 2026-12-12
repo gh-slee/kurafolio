@@ -130,5 +130,14 @@ export function useAnalysisDocument(
   );
   const errorCode =
     analysis.error instanceof V2Error ? analysis.error.code : null;
-  return { doc, analysis, toolbar, date, errorCode, refresh, timeZone };
+  return {
+    doc,
+    analysis,
+    toolbar,
+    date,
+    errorCode,
+    failed: analysis.isError,
+    refresh,
+    timeZone,
+  };
 }

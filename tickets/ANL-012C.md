@@ -385,12 +385,12 @@ export function excludedCounts(doc): { code: ExcludedCode; count: number }[];
 
 - [x] Owner answers Decisions needed items 1 to 5, and the answers merge to `main` (2026-12-08, option (a) of each).
 - [x] Owner answers Decisions needed items 6 to 8, and the answers merge to `main` (2026-12-08, option (a) of each).
-- [ ] ANL-115 (the purchased quantity in the contract) is merged.
-- [ ] Part A: `btcQuantity` and `crypto-model.ts` with unit tests.
-- [ ] Part B: `useAnalysisDocument`, page states and the shell route.
-- [ ] Part C: headline and key figures.
-- [ ] Part D: breakdown, cumulative acquisitions and purchases by month.
-- [ ] Part E: browser spec, shell spec, capture, screenshot and docs.
+- [x] ANL-115 (the purchased quantity in the contract) is merged.
+- [x] Part A: `btcQuantity` and `crypto-model.ts` with unit tests.
+- [x] Part B: `useAnalysisDocument`, page states and the shell route.
+- [x] Part C: headline and key figures.
+- [x] Part D: breakdown, cumulative acquisitions and purchases by month.
+- [x] Part E: browser spec, shell spec, capture, screenshot and docs.
 
 ## Decisions needed
 
@@ -449,10 +449,11 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 
 ## Handoff
 
-- State: Claimed by `opencode/deepseek-flash` (isolation `wl-anl-012c-054a`, port base 54300). Branch merged `origin/main` at `395af3f`; ANL-115 is merged and the generated contract has `btc_equivalent_purchased_quantity`. Building Part A.
-- Next step: run the full verification set, refresh the PR body and stop at `ready-to-push`.
-- Verify: `npm --prefix frontend run format:check`; `npm --prefix frontend run check:source`; `npm --prefix frontend test`; `npm --prefix frontend run build`; `npm --prefix frontend run test:e2e -- v2-crypto.spec.ts v2-shell.spec.ts v2-investments.spec.ts`
-- Gotchas: The browser suite needs local port binding and a headless browser. If your sandbox has neither (see ENG-102), say so here and leave browser criteria unchecked. `crypto.spending` may count a split purchase twice until ANL-114; show it as returned and do not correct it in the page.
+- State: Implementation complete and verified, ready to push. Claimed by `opencode/deepseek-flash` (isolation `wl-anl-012c-054a`, port base 54300) on `ticket/anl-012c-build-the-v2-crypto-page`. The branch merged `origin/main` at `395af3f`; the plan's Parts A to E are built.
+- Next step: the orchestrator pushes the branch, opens the PR from the drafted body and starts independent review. No independent review has run in this builder session.
+- Verify (all run in this worktree): `npm --prefix frontend run format:check` passed; `npm --prefix frontend run check:source` 66 files, 0 violations; `npm --prefix frontend test` 76 passed; `npm --prefix frontend run build` passed; the three browser specs passed 31 cases on port 54300 with the primary `.venv` Python; `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests` ran 1865 tests, OK with 386 skipped; `scripts/check_language.py` and `scripts/check_publication.py --worktree` passed.
+- Captures: `node frontend/scripts/capture-readme.mjs --v2-shell-only` produced `assets/readme/web-v2-crypto.png` at 1440 px from fixture C; the other V2 images were unchanged and the phone screenshot was restored after regeneration.
+- Gotchas: `crypto.spending` may count a split purchase twice until ANL-114; the page shows the server figure as returned and the monthly table counts each purchase group once. No Docker image check or PR publication has run yet.
 - Open questions: None.
 
 ## Log
@@ -471,3 +472,4 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 - 2026-12-12 opencode/deepseek-flash: claimed the build from `origin/main` at `395af3f`; merged `origin/main` into the ticket branch, taking its ticket file for the stale planning copy. Starting Part A.
 - 2026-12-12 opencode/deepseek-flash: Part A done: `btcQuantity`, `crypto-model.ts`, the en-CA/zh-TW/zh-CN `anl012c.*` catalog block, and `tests/v2-crypto.test.ts` (15 passing).
 - 2026-12-12 opencode/deepseek-flash: Parts B to E done: `analysis-page.tsx`, `crypto.tsx`, the shell route, `formatValue` on the chart tooltip, the browser spec, the shell fixture E mock, the README capture and docs. Focused browser run: 11 crypto cases + shell + Stock/Bond all passed; the screenshot was regenerated only as `assets/readme/web-v2-crypto.png`.
+- 2026-12-12 opencode/deepseek-flash: full frontend, browser, Python, language and publication checks passed; Handoff is ready-to-push. Independent review is NOT RUN because this builder session cannot start the reviewer.

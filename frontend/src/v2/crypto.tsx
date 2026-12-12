@@ -55,7 +55,7 @@ const percent = (value: string | null) => (value == null ? "—" : `${value}%`);
 
 export function CryptoPage({ me }: { me: Me }) {
   const { t } = useI18n();
-  const { doc, toolbar, date, errorCode, refresh, timeZone } =
+  const { doc, toolbar, date, errorCode, failed, refresh, timeZone } =
     useAnalysisDocument(me, "crypto", (data) =>
       data.rows
         .map((row) => row.value_as_of)
@@ -90,7 +90,7 @@ export function CryptoPage({ me }: { me: Me }) {
             }
           />
         )
-      ) : errorCode ? (
+      ) : failed ? (
         <PageError
           message={t(
             errorCode === "instance_not_ready"
