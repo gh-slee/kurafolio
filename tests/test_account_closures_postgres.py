@@ -23,6 +23,17 @@ from tests.test_ingestion_review_bundle import (
     ORACLE, oracle_basis, proposed_ready, replace_minimal, sequential_allocator,
 )
 
+PLAN_BINDINGS = frozenset({
+    'preview_id', 'expected_set_revision', 'expected_control_generation',
+    'decision_digest', 'review_content_digest',
+})
+PLAN_FIELDS = PLAN_BINDINGS | frozenset({
+    'version', 'authorities', 'parents', 'closures', 'tenant_id', 'realm_digest',
+    'incarnation', 'restore_epoch', 'portfolio_id', 'set_id', 'expected_accepted_generation',
+    'expected_mapping_generation', 'expires_at', 'inputs', 'pinned_sources', 'mappings',
+    'new_entities', 'facts', 'heads',
+})
+
 
 @contextmanager
 def direct_operator(conninfo):
@@ -439,6 +450,59 @@ class ClosureImportPostgresTests(unittest.TestCase):
                              json={'operation_id': operation or str(uuid.uuid4()), 'preview_digest': digest(plan)},
                              headers=f.headers)
 
+    def set_pins(self, set_id):
+        f = self.fixture
+        with f.owner.engine.begin() as conn:
+            return tuple(f.execute(conn, """
+                SELECT s.revision,r.control_generation,r.accepted_generation,r.mapping_generation
+                FROM wl_ingestion.sets s JOIN wl_ingestion.roots r USING (tenant_id,portfolio_id)
+                WHERE s.id=:id
+            """, id=set_id).one())
+
+    def assert_plan_bindings(self, set_id, review, plan, pins):
+        f = self.fixture
+        revision, control, accepted, mapping = map(str, pins)
+        self.assertEqual(set(plan) - PLAN_FIELDS, set(), 'Item 38: unlisted Plan fields')
+        self.assertEqual((review['set_revision'], review['control_generation'], review['accepted_generation'],
+                          review['mapping_generation']), (revision, control, accepted, mapping))
+        with f.owner.engine.begin() as conn:
+            raw, stored = f.execute(conn, """
+                SELECT canonical_bytes,digest FROM wl_ingestion.decisions
+                WHERE set_id=:id ORDER BY revision DESC LIMIT 1
+            """, id=set_id).one()
+        self.assertEqual(plan['set_id'], set_id)
+        self.assertEqual(plan['preview_id'], review['id'])
+        self.assertEqual(plan['expected_set_revision'], revision)
+        self.assertEqual(plan['expected_control_generation'], control)
+        self.assertEqual(plan['decision_digest'], stored)
+        self.assertEqual(stored, digest(json.loads(bytes(raw))))
+        self.assertEqual(plan['review_content_digest'], review['content_digest'])
+        self.assertEqual(review['content_digest'], digest(review['content']))
+        self.assertEqual(review['plan_digest'], digest(plan))
+        self.assertEqual((plan['expected_accepted_generation'], plan['expected_mapping_generation']),
+                         (accepted, mapping))
+
+    def normalized_holdings_plan(self, plan, booked_revisions):
+        """Identify this holdings fixture's new revision IDs, preserving all other IDs."""
+        allocated = {fact['accepted_revision_id'] for fact in plan['facts'] if fact['action'] != 'duplicate'}
+        self.assertTrue(allocated.isdisjoint(booked_revisions))
+        self.assertTrue(all(fact['economic_group_id'] is None for fact in plan['facts']))
+        for head in plan['heads']:
+            for key in ('prior_revision_id', 'next_revision_id', 'complete_base_id'):
+                self.assertIn(head[key], allocated | booked_revisions | {None})
+        ordinals = {}
+
+        def normalize(value):
+            if isinstance(value, dict):
+                return {key: normalize(value[key]) for key in sorted(value)}
+            if isinstance(value, list):
+                return [normalize(item) for item in value]
+            if isinstance(value, str) and value in allocated:
+                return ordinals.setdefault(value, len(ordinals) + 1)
+            return value
+
+        return encode(normalize({key: value for key, value in plan.items() if key not in PLAN_BINDINGS}))
+
     def paid(self, minimal, *, existing=None, closures=None, connection=None):
         set_id, evidence = self.upload(minimal, connection=connection)
         review, _ = self.prepare(set_id)
@@ -709,35 +773,68 @@ class ClosureImportPostgresTests(unittest.TestCase):
             self.assertEqual(raw, encode(row['heads']))
 
     def test_ac_imp_007t_06_65_heads_remain_keep_only(self):
-        """AC-IMP-007T-06: 65 heads are disclosed without pins and cannot close.
-
-        The PG18.6 run took 104.134 s. Worker prepare RssAnon peaked at
-        565,916 KiB and stayed flat across the final three measured calls.
-        """
+        """AC-IMP-007T-05, AC-IMP-007T-06: 65 heads are keep-only across re-decisions."""
+        f = self.fixture
         account = self.book_z_batches(tuple(f'Z{i:02}' for i in range(1, 66)), (65,))[65]
-        mapped, _, review, plan = self.paid(holdings_minimal('Z65-lack', [[('Y', 'all', ('YA',))]], day=2))
+        self.assert_holdings_equivalent('Z65', expected_count=65)
+        with f.owner.engine.begin() as conn:
+            booked_revisions = set(f.execute(conn, 'SELECT id::text FROM wl_ingestion.source_revisions').scalars())
+        set_id, _ = self.upload(holdings_minimal('Z65-lack', [[('Y', 'all', ('YA',))]], day=2))
+        head_count_sql = 'SELECT count(*) FROM wl_ingestion.snapshot_heads'
+
+        def step(before, revision=0, control=0):
+            actual = self.set_pins(set_id)
+            self.assertEqual(actual, (before[0] + revision, before[1] + control, *before[2:]),
+                             'Item 39: unlisted revision or generation delta')
+            self.assertEqual(f.scalar(head_count_sql), 65)
+            return actual
 
         def check_row(review):
             row, = [r for r in review['content']['rows'] if r['type'] == 'absent_account']
             self.assertEqual((row['account_id'], row['head_count'], row['position_count'], row['heads'], row['choice']),
                              (account, 65, 65, [], 'keep'))
 
-        check_row(review)
-        self.assertEqual(plan['version'], 1)
-        self.assertEqual(self.fixture.scalar('SELECT count(*) FROM wl_ingestion.account_closures'), 0)
-        self.assert_holdings_equivalent('Z65', expected_count=66)
-        set_id, _ = self.upload(holdings_minimal('Z65-answer', [[('Y', 'all', ('YA',))]], day=3))
-        initial, _ = self.prepare(set_id)
+        pins = self.set_pins(set_id)
+        initial, plan = self.prepare(set_id)
+        self.assertEqual((initial['state'], plan), ('NEEDS_MAPPING', None))
+        pins = step(pins)
         close = {'account_id': account, 'choice': 'close'}
-        self.decide(set_id, initial, existing=mapped, closures=[close])
+        self.decide(set_id, initial, closures=[close])
+        pins = step(pins, revision=1, control=1)
         review, plan = self.prepare(set_id)
+        pins = step(pins)
         self.assertEqual((review['state'], plan), ('CONFLICT', None))
         check_row(review)
         refused, = [r['closure'] for r in review['content']['rows'] if r['type'] == 'closure_refused']
         self.assertEqual(refused, close)
-        self.decide(set_id, review, existing=mapped, closures=[dict(close, choice='keep')])
-        review, plan = self.prepare(set_id)
-        self.assertEqual((review['state'], plan['version']), ('READY', 1))
-        check_row(review)
-        self.assertEqual(self.confirm(review, plan).status_code, 200)
-        self.assertEqual(self.fixture.scalar('SELECT count(*) FROM wl_ingestion.account_closures'), 0)
+        denied = self.confirm(review, None)
+        self.assertEqual(denied.json()['error']['code'], 'import_conflict')
+        pins = step(pins)
+
+        self.decide(set_id, review, closures=[dict(close, choice='keep')])
+        pins = step(pins, revision=1, control=1)
+        keep_review, keep_plan = self.prepare(set_id)
+        keep_pins = step(pins, revision=1)
+        self.assertEqual((keep_review['state'], keep_plan['version']), ('READY', 1))
+        self.assertNotIn('closures', keep_plan)
+        check_row(keep_review)
+        self.assertFalse(any(r['type'] == 'closure_refused' for r in keep_review['content']['rows']))
+        self.assert_plan_bindings(set_id, keep_review, keep_plan, keep_pins)
+
+        self.decide(set_id, keep_review)
+        pins = step(keep_pins, revision=1, control=1)
+        final_review, final_plan = self.prepare(set_id)
+        final_pins = step(pins, revision=1)
+        self.assertEqual((final_review['state'], final_plan['version']), ('READY', 1))
+        self.assertNotIn('closures', final_plan)
+        check_row(final_review)
+        self.assertFalse(any(r['type'] == 'closure_refused' for r in final_review['content']['rows']))
+        self.assert_plan_bindings(set_id, final_review, final_plan, final_pins)
+        self.assertEqual(self.normalized_holdings_plan(keep_plan, booked_revisions),
+                         self.normalized_holdings_plan(final_plan, booked_revisions))
+        self.assertLess(int(keep_review['set_revision']), final_pins[0])
+        self.assertEqual(self.confirm(final_review, final_plan).status_code, 200)
+        self.assertEqual(self.set_pins(set_id), (final_pins[0] + 1, final_pins[1],
+                                                final_pins[2] + 1, final_pins[3] + 1))
+        self.assertEqual(f.scalar('SELECT count(*) FROM wl_ingestion.account_closures'), 0)
+        self.assertEqual(f.scalar(head_count_sql), 66)
