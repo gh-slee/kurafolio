@@ -68,7 +68,9 @@ class IngestionContractTests(unittest.TestCase):
                       connection_id=pinned['connection_id'])
         closure = dict(common, closing_member_id=pinned['member_id'], closing_time=at, heads=pins[:64])
         self.assertEqual(closure, validate(closure, 'PlanClosure'))
-        self.assertEqual(8641, len(encode(pins[:64])))
+        for n, expected in ((60, 8101), (61, 8236), (64, 8641)):
+            with self.subTest(pins=n):
+                self.assertEqual(len(encode(pins[:n])), expected)
         with self.assertRaises(IngestionError):
             validate(dict(closure, heads=pins), 'PlanClosure')
         row = dict(common, type='absent_account', ordinal='0', last_snapshot_at=at,

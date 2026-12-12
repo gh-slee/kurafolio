@@ -913,6 +913,8 @@ class ClosureImportPostgresTests(unittest.TestCase):
         """AC-IMP-007T-03, AC-IMP-007T-06: ZF2 closes Z64 and Z1 together on PG18.6.
 
         K=16; READY prepare 1.362/1.255/1.250 s, confirm 1.774/1.856/2.149 s.
+        Bracketed ZF2 run: 36.121 s overall, 2.117 s maximum basis time,
+        worker/gateway peaks 561,480/438,968 KiB, equivalence 2.270/0.067 s.
         """
         f = self.fixture
         tickers = tuple(f'Z{i:02}' for i in range(1, 66))
@@ -952,6 +954,7 @@ class ClosureImportPostgresTests(unittest.TestCase):
 
         PG18.6 bracketed run passed in 41.869 s. Worker/gateway peaks were
         564,496/435,972 KiB; the gateway's earlier peak was 435,952 KiB.
+        Maximum basis time 2.195 s; holdings equivalence 2.355/0.069 s.
         """
         f = self.fixture
         account = self.book_z_batches(tuple(f'Z{i:02}' for i in range(1, 66)), (65,))[65]

@@ -287,6 +287,39 @@ class ClosureReviewTests(unittest.TestCase):
         self.assertEqual(refused['review']['state'], 'CONFLICT')
         self.assertEqual([r['closure'] for r in self.rows(refused, 'closure_refused')], v2['closures'])
 
+    def test_closes_with_60_61_and_64_sorted_head_pins(self):
+        """AC-IMP-007T-03: closure reviews and Plans retain the same bounded pins."""
+        for n, length in ((60, 8101), (61, 8236), (64, 8641)):
+            with self.subTest(heads=n):
+                self.setUp()
+                pins = []
+                for i in reversed(range(n)):
+                    head = self.add_head(key=f'{i:064x}')
+                    pins.append({k: head[k] for k in ('key_digest', 'revision_id')})
+                pins.reverse()
+                template = self.page('heads')
+                rows = template['rows']
+                start = self.pages.index(template)
+                chunks = [rows[i:i + 50] for i in range(0, len(rows), 50)]
+                cursor_keys = ('job_id', 'fence', 'set_revision', 'accepted_generation',
+                               'mapping_generation', 'control_generation')
+                self.pages[start:start + 1] = [
+                    dict(template, rows=chunk, next_cursor=None if i == len(chunks) - 1 else
+                         dict({k: template[k] for k in cursor_keys}, resource='heads',
+                              after_key=str(i), expires_at=self.at))
+                    for i, chunk in enumerate(chunks)
+                ]
+                closed = self.build(dict(self.decisions, version=2, closures=[
+                    {'account_id': self.account, 'choice': 'close'},
+                ]))
+                row, = self.rows(closed, 'absent_account')
+                self.assertEqual((row['head_count'], row['choice'], row['heads']), (n, 'close', pins))
+                self.assertEqual(closed['review']['state'], 'READY')
+                self.assertEqual(closed['plan']['version'], 2)
+                closure, = closed['plan']['closures']
+                self.assertEqual(closure['heads'], pins)
+                self.assertEqual(len(encode(closure['heads'])), length)
+
     def test_selected_head_version_and_ties(self):
         """AC-IMP-007T-01: compare acceptance time, revision UUID, then head key."""
         later = {**self.at, 'token': '2090-01-01T00:00:00+00:00'}
