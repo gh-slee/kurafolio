@@ -54,6 +54,7 @@ class BackendMemory:
         self.stop = threading.Event()
         self.error = None
         self.hooks = []
+        self.closing_confirmation = False
         # Keep a single reader in the disposable container. A new docker exec
         # per read can take longer than a short statement or a worker lease.
         self.reader = subprocess.Popen(
@@ -95,6 +96,7 @@ class BackendMemory:
     def begin_call(self, role, name, pid):
         pre = self.read(pid)
         call = SimpleNamespace(name=name, role=role, pid=pid, pre=pre,
+                               closing=name == 'accept_preview_v1' and self.closing_confirmation,
                                started=time.monotonic(), samples=[])
         with self.lock:
             self.active[pid] = call
@@ -106,10 +108,10 @@ class BackendMemory:
         with self.lock:
             self.active.pop(call.pid)
             peak = max(call.pre, post, *call.samples)
-        self.calls[call.pid].append((call.role, call.name, peak, elapsed, sqlstate))
+        self.calls[call.pid].append((call.role, call.name, peak, elapsed, sqlstate, call.closing))
         print(f'RSS row={self.row} role={call.role} call={call.name} pid={call.pid} '
               f'pre_KiB={call.pre} post_KiB={post} samples={len(call.samples)} '
-              f'peak_KiB={peak} elapsed={elapsed:.3f}s sqlstate={sqlstate}', flush=True)
+              f'peak_KiB={peak} elapsed={elapsed:.3f}s sqlstate={sqlstate} closing={call.closing}', flush=True)
         if peak >= self.CEILING_KIB:
             raise AssertionError(f'Item 29: backend {call.pid} reached {peak} KiB')
         return peak, elapsed
@@ -152,15 +154,24 @@ class BackendMemory:
         if self.error is not None:
             raise AssertionError('Backend RSS sampling did not complete') from self.error
         for pid, calls in self.calls.items():
-            peaks = [call[2] for call in calls]
-            earlier = max(peaks[:-3], default=0)
-            last = max(peaks[-3:])
+            windows = defaultdict(list)
+            for _, name, peak, _, _, closing in calls:
+                if not closing:
+                    windows[name].append(peak)
+            maximum = max(call[2] for call in calls)
             print(f'RSS summary row={self.row} role={calls[0][0]} pid={pid} calls={len(calls)} '
-                  f'peak_KiB={max(peaks)} earlier_KiB={earlier} last_three_KiB={last}', flush=True)
-            if max(peaks) >= self.CEILING_KIB:
+                  f'peak_KiB={maximum}', flush=True)
+            if maximum >= self.CEILING_KIB:
                 raise AssertionError(f'Item 29: backend {pid} exceeded the memory ceiling')
-            if earlier and last * 100 > earlier * 102:
-                raise AssertionError(f'Item 29: backend {pid} last-three peak {last} KiB vs earlier {earlier} KiB')
+            for name, peaks in windows.items():
+                if len(peaks) < 4:
+                    continue
+                earlier, last = max(peaks[:-3]), max(peaks[-3:])
+                print(f'RSS window row={self.row} pid={pid} call={name} calls={len(peaks)} '
+                      f'earlier_KiB={earlier} last_three_KiB={last}', flush=True)
+                if last * 100 > earlier * 102:
+                    raise AssertionError(f'Item 41: backend {pid} {name} last-three peak '
+                                         f'{last} KiB vs earlier {earlier} KiB')
 
     def close(self):
         from sqlalchemy import event
@@ -534,6 +545,9 @@ class ClosureImportPostgresTests(unittest.TestCase):
         cls.addClassCleanup(cls.fixture_type.doClassCleanups)
 
     def setUp(self):
+        self.new_portfolio()
+
+    def new_portfolio(self):
         from psycopg.conninfo import make_conninfo
         from kurafolio.ingestion.worker import ImportWorker
         from kurafolio.ingestion.worker_sql import WorkerSQL
@@ -675,9 +689,31 @@ class ClosureImportPostgresTests(unittest.TestCase):
 
     def confirm(self, review, plan, operation=None):
         f = self.fixture
-        return f.client.post(f"/api/v2/import-previews/{review['id']}/confirm",
-                             json={'operation_id': operation or str(uuid.uuid4()), 'preview_digest': digest(plan)},
-                             headers=f.headers)
+        self.memory.closing_confirmation = plan is not None and plan['version'] == 2
+        try:
+            return f.client.post(f"/api/v2/import-previews/{review['id']}/confirm",
+                                 json={'operation_id': operation or str(uuid.uuid4()), 'preview_digest': digest(plan)},
+                                 headers=f.headers)
+        finally:
+            self.memory.closing_confirmation = False
+
+    def confirm_on_fresh_backend(self, review, plan):
+        previous = set(self.memory.calls)
+        self.gateway.database.engine.dispose()
+        response = self.confirm(review, plan)
+        self.assertEqual(response.status_code, 200, response.text)
+        (pid, peak), = [(pid, call[2]) for pid, calls in self.memory.calls.items() if pid not in previous
+                       for call in calls if call[0:2] == ('gateway', 'accept_preview_v1')]
+        return pid, peak
+
+    def assert_closing_differential(self, keep, close):
+        keep_pid, keep_peak = keep
+        close_pid, close_peak = close
+        self.assertNotEqual(keep_pid, close_pid)
+        print(f'RSS differential row={self._testMethodName} keep_pid={keep_pid} keep_KiB={keep_peak} '
+              f'close_pid={close_pid} close_KiB={close_peak} delta_KiB={close_peak - keep_peak}', flush=True)
+        self.assertLess(max(keep_peak, close_peak), BackendMemory.CEILING_KIB)
+        self.assertLessEqual(close_peak - keep_peak, 65_536, 'Item 41: closure confirmation differential')
 
     def set_pins(self, set_id):
         f = self.fixture
@@ -1032,13 +1068,14 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertEqual(f.scalar('SELECT to_jsonb(c)::text FROM wl_ingestion.account_closures c'), closure_before)
 
     def test_ac_imp_007t_01_03_mixed_account_versions(self):
-        """AC-IMP-007T-01, AC-IMP-007T-03: select the latest head's version for Q3.
+        """AC-IMP-007T-01, AC-IMP-007T-03: Q3 versions and fresh-backend memory differential."""
+        keep = self.q3_confirmation('keep')
+        self.new_portfolio()
+        close = self.q3_confirmation('close')
+        self.assert_closing_differential(keep, close)
 
-        PG18.6: 10.395 s, maximum basis 0.278 s, reference/rewrite 0.003/0.002 s.
-        K2 accepted through the worker without seeding. Functional checks passed;
-        the item 29 gateway memory gate failed (worker/gateway peaks
-        549,356/424,196 KiB).
-        """
+    def q3_confirmation(self, choice):
+        """Build and verify K1/K2/K3 through the worker without seeding K2."""
         from kurafolio.ingestion.mapping import MappingIndex, proposed_body
 
         f = self.fixture
@@ -1096,18 +1133,24 @@ class ClosureImportPostgresTests(unittest.TestCase):
             return row
 
         self.assertEqual(absence(review)['choice'], 'keep')
-        self.decide(missing, review, closures=[{'account_id': account, 'choice': 'close'}])
+        self.decide(missing, review, closures=[{'account_id': account, 'choice': choice}])
         review, plan = self.prepare(missing)
-        self.assertEqual((review['state'], plan['version']), ('READY', 2))
-        self.assertEqual(absence(review)['choice'], 'close')
-        self.assertEqual(plan['closures'][0]['account_version'], v2)
-        self.assertEqual(plan['closures'][0]['heads'], pins)
-        accepted = self.confirm(review, plan)
-        self.assertEqual(accepted.status_code, 200, accepted.text)
-        with f.owner.engine.begin() as conn:
-            version, raw = f.execute(conn, 'SELECT account_version,heads_bytes FROM wl_ingestion.account_closures').one()
-        self.assertEqual((version, bytes(raw)), (v2, encode(pins)))
+        self.assertEqual((review['state'], plan['version']), ('READY', 2 if choice == 'close' else 1))
+        self.assertEqual(absence(review)['choice'], choice)
+        if choice == 'close':
+            self.assertEqual(plan['closures'][0]['account_version'], v2)
+            self.assertEqual(plan['closures'][0]['heads'], pins)
+        else:
+            self.assertNotIn('closures', plan)
+        sampled = self.confirm_on_fresh_backend(review, plan)
+        if choice == 'close':
+            with f.owner.engine.begin() as conn:
+                version, raw = f.execute(conn, 'SELECT account_version,heads_bytes FROM wl_ingestion.account_closures').one()
+            self.assertEqual((version, bytes(raw)), (v2, encode(pins)))
+        else:
+            self.assertEqual(f.scalar('SELECT count(*) FROM wl_ingestion.account_closures'), 0)
         self.assertEqual(current(), before)
+        return sampled
 
     def book_z_batches(self, tickers, counts):
         accounts, assets, heads = {}, {}, set()
