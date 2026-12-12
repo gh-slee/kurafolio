@@ -1267,65 +1267,86 @@ def _stream_authority_sql():
 
 
 _CURRENT_HOLDINGS_SQL = r"""
- SELECT h.key_digest,h.account_id,h.account_version,a.label,r.id AS revision_id,
-  snap.data->'as_of' AS as_of,r.created_at AS accepted_at,
-  CASE WHEN origin.connections=1 AND origin.all_pinned THEN origin.connection_id END AS connection_id,
-  positions.position_count,active.id AS closure_id,active.closed_at,active.closing_time
- FROM wl_ingestion.snapshot_heads h
- JOIN wl_ingestion.source_revisions r ON (r.tenant_id,r.portfolio_id,r.id)=
+ WITH hp_heads AS MATERIALIZED (
+  SELECT h.tenant_id,h.portfolio_id,h.key_digest,h.account_id,h.account_version,a.label,
+   r.id,r.input_id,r.created_at,pg_catalog.convert_from(r.typed_bytes,'UTF8')::jsonb AS data,
+   pg_catalog.convert_from(h.scope_bytes,'UTF8')::jsonb AS scope
+  FROM wl_ingestion.snapshot_heads h
+  JOIN wl_ingestion.source_revisions r ON (r.tenant_id,r.portfolio_id,r.id)=
    (h.tenant_id,h.portfolio_id,h.latest_revision_id)
- JOIN wl_pg.accounts a ON (a.tenant_id,a.portfolio_id,a.id,a.version)=
+  JOIN wl_pg.accounts a ON (a.tenant_id,a.portfolio_id,a.id,a.version)=
    (h.tenant_id,h.portfolio_id,h.account_id,h.account_version)
- CROSS JOIN LATERAL (SELECT pg_catalog.convert_from(r.typed_bytes,'UTF8')::jsonb AS data,
-   pg_catalog.convert_from(h.scope_bytes,'UTF8')::jsonb AS scope) snap
+  WHERE h.tenant_id=HOLDINGS_TENANT AND h.portfolio_id=HOLDINGS_PORTFOLIO AND h.fact_kind='holdings'
+ ), hp_booked AS MATERIALIZED (
+  WITH plan_documents AS MATERIALIZED (
+   SELECT ap.id,ap.created_at,pg_catalog.convert_from(ap.canonical_bytes,'UTF8')::jsonb AS data
+   FROM wl_ingestion.accepted_plans ap
+   WHERE (ap.tenant_id,ap.portfolio_id)=(HOLDINGS_TENANT,HOLDINGS_PORTFOLIO)
+  )
+  SELECT DISTINCT ON (f.value->>'accepted_revision_id')
+   f.value->>'accepted_revision_id' AS revision_id,f.value->'member_id' AS member_id,
+   d.data->'mappings' AS mappings
+  FROM plan_documents d
+  CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(d.data->'facts') WITH ORDINALITY f(value,ordinality)
+  WHERE f.value->>'action'<>'duplicate'
+  ORDER BY f.value->>'accepted_revision_id',d.created_at,d.id,f.ordinality
+ ), hp_lineage AS MATERIALIZED (
+  SELECT l.input_id,l.local_id,l.source_revision_id
+  FROM wl_ingestion.lineage l
+  WHERE (l.tenant_id,l.portfolio_id,l.collection)=(HOLDINGS_TENANT,HOLDINGS_PORTFOLIO,'records')
+ ), hp_positions AS MATERIALIZED (
+  WITH head_positions AS MATERIALIZED (
+   SELECT h.key_digest,h.account_id,h.scope,l.source_revision_id
+   FROM hp_heads h
+   CROSS JOIN LATERAL pg_catalog.jsonb_array_elements_text(h.data->'position_local_ids') p(local_id)
+   JOIN hp_lineage l ON (l.input_id,l.local_id)=(h.input_id,p.local_id)
+  ), position_documents AS MATERIALIZED (
+   SELECT pr.id,pg_catalog.convert_from(pr.typed_bytes,'UTF8')::jsonb AS typed
+   FROM wl_ingestion.source_revisions pr
+   JOIN (SELECT DISTINCT source_revision_id FROM head_positions) needed ON needed.source_revision_id=pr.id
+   WHERE (pr.tenant_id,pr.portfolio_id,pr.collection)=(HOLDINGS_TENANT,HOLDINGS_PORTFOLIO,'records')
+  )
+  SELECT h.key_digest,count(*) AS position_count
+  FROM head_positions h
+  JOIN position_documents pos ON pos.id=h.source_revision_id
+  JOIN hp_booked booked ON booked.revision_id=pos.id::text
+  CROSS JOIN LATERAL (
+   SELECT pg_catalog.jsonb_object_agg(m.value->>'entity_kind',m.value->'target')->'account' AS account,
+          pg_catalog.jsonb_object_agg(m.value->>'entity_kind',m.value->'target')->'instrument' AS instrument
+   FROM pg_catalog.jsonb_array_elements(booked.mappings) m(value)
+   WHERE m.value->'member_id'=booked.member_id AND (
+    (m.value->>'entity_kind'='account' AND m.value->'local_id'=pos.typed->'source_account_local_id')
+    OR (m.value->>'entity_kind'='instrument' AND m.value->'local_id'=pos.typed->'asset_local_id'))
+  ) mapped
+  JOIN wl_pg.instruments i ON (i.tenant_id,i.portfolio_id,i.id,i.version)=
+    (HOLDINGS_TENANT,HOLDINGS_PORTFOLIO,(mapped.instrument->>'id')::uuid,mapped.instrument->>'version')
+  WHERE pos.typed->>'record_type'='position' AND (mapped.account->>'id')::uuid=h.account_id AND (
+   h.scope->>'tag'='all' OR (h.scope->>'tag'='category' AND h.scope->>'category'=i.kind)
+   OR (h.scope->>'tag'='instruments' AND h.scope->'instrument_ids' ? i.id::text))
+  GROUP BY h.key_digest
+ )
+ SELECT h.key_digest,h.account_id,h.account_version,h.label,h.id AS revision_id,
+  h.data->'as_of' AS as_of,h.created_at AS accepted_at,
+  CASE WHEN origin.connections=1 AND origin.all_pinned THEN origin.connection_id END AS connection_id,
+  COALESCE(positions.position_count,0) AS position_count,active.id AS closure_id,active.closed_at,active.closing_time
+ FROM hp_heads h
+ LEFT JOIN hp_positions positions USING (key_digest)
  CROSS JOIN LATERAL (
   SELECT count(DISTINCT c.connection_id) AS connections,min(c.connection_id)::uuid AS connection_id,
    bool_and(c.connection_id IS NOT NULL) AS all_pinned
   FROM wl_ingestion.lineage l
   CROSS JOIN LATERAL (SELECT pg_catalog.convert_from(l.source_claim_bytes,'UTF8')::jsonb
      #>>'{source,connection_id}' AS connection_id) c
-  WHERE (l.tenant_id,l.portfolio_id,l.source_revision_id)=(h.tenant_id,h.portfolio_id,r.id)
+  WHERE (l.tenant_id,l.portfolio_id,l.source_revision_id)=(h.tenant_id,h.portfolio_id,h.id)
  ) origin
- CROSS JOIN LATERAL (
-  SELECT count(*) FILTER (WHERE (mapped.account->>'id')::uuid=h.account_id AND (
-   snap.scope->>'tag'='all' OR (snap.scope->>'tag'='category' AND snap.scope->>'category'=i.kind)
-   OR (snap.scope->>'tag'='instruments' AND snap.scope->'instrument_ids' ? i.id::text))) AS position_count
-  FROM pg_catalog.jsonb_array_elements_text(snap.data->'position_local_ids') p(local_id)
-  JOIN wl_ingestion.lineage l ON (l.tenant_id,l.portfolio_id,l.input_id,l.collection,l.local_id)=
-    (h.tenant_id,h.portfolio_id,r.input_id,'records',p.local_id)
-  JOIN wl_ingestion.source_revisions pr ON (pr.tenant_id,pr.portfolio_id,pr.id)=
-    (l.tenant_id,l.portfolio_id,l.source_revision_id)
-  CROSS JOIN LATERAL (SELECT pg_catalog.convert_from(pr.typed_bytes,'UTF8')::jsonb AS typed) pos
-  JOIN LATERAL (
-   SELECT d.data->'mappings' AS mappings,f.value->'member_id' AS member
-   FROM wl_ingestion.accepted_plans ap
-   CROSS JOIN LATERAL (SELECT pg_catalog.convert_from(ap.canonical_bytes,'UTF8')::jsonb AS data) d
-   CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(d.data->'facts') f(value)
-   WHERE (ap.tenant_id,ap.portfolio_id)=(h.tenant_id,h.portfolio_id)
-    AND f.value->>'accepted_revision_id'=pr.id::text AND f.value->>'action'<>'duplicate'
-   ORDER BY ap.created_at,ap.id LIMIT 1
-  ) booked ON true
-  CROSS JOIN LATERAL (
-   SELECT pg_catalog.jsonb_object_agg(m.value->>'entity_kind',m.value->'target')->'account' AS account,
-          pg_catalog.jsonb_object_agg(m.value->>'entity_kind',m.value->'target')->'instrument' AS instrument
-   FROM pg_catalog.jsonb_array_elements(booked.mappings) m(value)
-   WHERE m.value->'member_id'=booked.member AND (
-    (m.value->>'entity_kind'='account' AND m.value->'local_id'=pos.typed->'source_account_local_id')
-    OR (m.value->>'entity_kind'='instrument' AND m.value->'local_id'=pos.typed->'asset_local_id'))
-  ) mapped
-  JOIN wl_pg.instruments i ON (i.tenant_id,i.portfolio_id,i.id,i.version)=
-    (h.tenant_id,h.portfolio_id,(mapped.instrument->>'id')::uuid,mapped.instrument->>'version')
-  WHERE pr.collection='records' AND pos.typed->>'record_type'='position'
- ) positions
  LEFT JOIN LATERAL (
   SELECT c.id,c.closed_at,pg_catalog.convert_from(c.closing_time_bytes,'UTF8')::jsonb AS closing_time
   FROM wl_ingestion.account_closures c
   WHERE (c.tenant_id,c.portfolio_id,c.account_id)=(h.tenant_id,h.portfolio_id,h.account_id)
    AND pg_catalog.convert_from(c.heads_bytes,'UTF8')::jsonb @>
-    pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('key_digest',h.key_digest,'revision_id',r.id::text))
+    pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('key_digest',h.key_digest,'revision_id',h.id::text))
   ORDER BY c.created_at DESC,c.id DESC LIMIT 1
  ) active ON true
- WHERE h.tenant_id=HOLDINGS_TENANT AND h.portfolio_id=HOLDINGS_PORTFOLIO AND h.fact_kind='holdings'
 """
 
 # The same account grouping and selected-head order are used at prepare and confirmation.
