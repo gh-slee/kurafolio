@@ -910,35 +910,48 @@ class ClosureImportPostgresTests(unittest.TestCase):
         return accounts
 
     def test_ac_imp_007t_03_06_head_pin_boundaries(self):
-        """AC-IMP-007T-03, AC-IMP-007T-06: 60/61/64 pins on PG18.6.
+        """AC-IMP-007T-03, AC-IMP-007T-06: ZF2 closes Z64 and Z1 together on PG18.6.
 
         K=16; READY prepare 1.362/1.255/1.250 s, confirm 1.774/1.856/2.149 s.
         """
-        tickers = tuple(f'Z{i:02}' for i in range(1, 66))
-        accounts = self.book_z_batches(tickers, (60, 61, 64))
-        self.wait_for_raw_window()
-        _, _, review, _ = self.paid(holdings_minimal('ZF2', [[('Y', 'all', (tickers[64],))]], day=2),
-                                   closures=[{'account_id': account, 'choice': 'close'}
-                                             for account in accounts.values()])
-        rows = {r['label']: r for r in review['content']['rows'] if r['type'] == 'absent_account'}
-        self.assertEqual(set(rows), {'Synthetic Z60', 'Synthetic Z61', 'Synthetic Z64'})
         f = self.fixture
+        tickers = tuple(f'Z{i:02}' for i in range(1, 66))
+        accounts = self.book_z_batches(tickers, (64, 1))
+        self.assertEqual(f.scalar('SELECT count(*) FROM wl_ingestion.snapshot_heads'), 65)
+        self.assertEqual(f.scalar('SELECT count(*) FROM wl_pg.instruments'), 64)
+        self.assert_holdings_equivalent('Z64 before ZF2', expected_count=65)
+        generation = f.scalar('SELECT accepted_generation FROM wl_ingestion.roots')
+        self.wait_for_raw_window()
+        _, _, review, plan = self.paid(
+            holdings_minimal('ZF2', [[('Y', 'all', (tickers[64],))]], day=2),
+            closures=[{'account_id': account, 'choice': 'close'} for account in sorted(accounts.values())],
+        )
+        rows = [row for row in review['content']['rows'] if row['type'] == 'absent_account']
+        self.assertEqual([row['account_id'] for row in rows], sorted(accounts.values()))
+        self.assertEqual(plan['version'], 2)
+        self.assertEqual([closure['account_id'] for closure in plan['closures']], sorted(accounts.values()))
+        self.assertEqual(f.scalar('SELECT accepted_generation FROM wl_ingestion.roots'), generation + 1)
+        self.assertEqual(f.scalar('SELECT count(*) FROM wl_ingestion.snapshot_heads'), 66)
         with f.owner.engine.begin() as conn:
             stored = dict(f.execute(conn, "SELECT account_id::text,heads_bytes FROM wl_ingestion.account_closures").all())
-        for n in (60, 61, 64):
-            row = rows[f'Synthetic Z{n}']
-            self.assertEqual((row['head_count'], row['position_count']), (n, n))
-            raw = bytes(stored[row['account_id']])
-            self.assertEqual(len(raw), 135 * n + 1)
-            self.assertEqual(raw, encode(row['heads']))
+        self.assertEqual(set(stored), set(accounts.values()))
+        counts = {account: count for count, account in accounts.items()}
+        for row, closure in zip(rows, plan['closures'], strict=True):
+            account = row['account_id']
+            n = counts[account]
+            self.assertEqual((row['label'], row['head_count'], row['position_count'], row['choice']),
+                             (f'Synthetic Z{n}', n, n, 'close'))
+            self.assertEqual(row['heads'], sorted(row['heads'], key=lambda pin: pin['key_digest']))
+            self.assertEqual(closure['heads'], row['heads'])
+            raw = bytes(stored[account])
+            self.assertEqual(len(raw), 8641 if n == 64 else 136)
+            self.assertEqual(raw, encode(closure['heads']))
 
     def test_ac_imp_007t_06_65_heads_remain_keep_only(self):
         """AC-IMP-007T-05, AC-IMP-007T-06: 65 heads are keep-only across re-decisions.
 
-        PG18.6: reference/rewrite 2.288/0.069 s; maximum basis read 2.048 s.
-        Functional assertions passed. The 41.955 s measured run stopped at the
-        gateway memory check (item 40); sampled peaks were 560,568/443,224 KiB
-        for worker/gateway respectively.
+        PG18.6 bracketed run passed in 41.869 s. Worker/gateway peaks were
+        564,496/435,972 KiB; the gateway's earlier peak was 435,952 KiB.
         """
         f = self.fixture
         account = self.book_z_batches(tuple(f'Z{i:02}' for i in range(1, 66)), (65,))[65]
