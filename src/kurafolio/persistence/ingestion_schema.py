@@ -973,12 +973,20 @@ _ENTITY_BODY_SQL = r"""
 """.lstrip('\n')
 
 
+_CLOSURE_PLAN_BUDGET = r"""
+ IF payload->>'version'='2' THEN
+  IF (CASE WHEN pg_catalog.jsonb_typeof(payload->'heads')='array'
+       THEN pg_catalog.jsonb_array_length(payload->'heads') ELSE 0 END)
+   +(CASE WHEN pg_catalog.jsonb_typeof(payload->'closures')='array' THEN (
+      SELECT COALESCE(sum(CASE WHEN pg_catalog.jsonb_typeof(j.value->'heads')='array'
+       THEN pg_catalog.jsonb_array_length(j.value->'heads') ELSE 0 END),0)
+      FROM pg_catalog.jsonb_array_elements(payload->'closures') j(value)) ELSE 0 END)>40000 THEN
+   RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_limit'; END IF;
+ END IF;
+"""
+
 _CLOSURE_PLAN_BOUNDS = r"""
  IF payload->>'version'='2' THEN
-  IF pg_catalog.jsonb_array_length(payload->'heads')+(
-     SELECT sum(pg_catalog.jsonb_array_length(j.value->'heads'))
-     FROM pg_catalog.jsonb_array_elements(payload->'closures') j(value))>40000 THEN
-   RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_limit'; END IF;
   IF EXISTS (
    SELECT 1 FROM (
     SELECT j.value->>'account_id' AS account,
@@ -1039,7 +1047,7 @@ BEGIN
         schema=definition('Plan', profile=profile)) + ';\n'
     checked += "IF shape_status<>0 THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE=CASE WHEN shape_status=2 THEN 'import_limit' ELSE 'import_invalid' END; END IF;\n"
     if closures:
-        checked += _CLOSURE_PLAN_BOUNDS
+        checked = _CLOSURE_PLAN_BUDGET + checked + _CLOSURE_PLAN_BOUNDS
     body = r"""
  IF p_tenant IS NULL OR p_portfolio IS NULL OR p_set IS NULL OR
   payload->>'tenant_id' IS DISTINCT FROM p_tenant::text OR

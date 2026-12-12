@@ -92,6 +92,28 @@ class BackendMemory:
         except Exception as error:
             self.error = error
 
+    def begin_call(self, role, name, pid):
+        pre = self.read(pid)
+        call = SimpleNamespace(name=name, role=role, pid=pid, pre=pre,
+                               started=time.monotonic(), samples=[])
+        with self.lock:
+            self.active[pid] = call
+        return call
+
+    def end_call(self, call, sqlstate=None):
+        elapsed = time.monotonic() - call.started
+        post = self.read(call.pid)
+        with self.lock:
+            self.active.pop(call.pid)
+            peak = max(call.pre, post, *call.samples)
+        self.calls[call.pid].append((call.role, call.name, peak, elapsed, sqlstate))
+        print(f'RSS row={self.row} role={call.role} call={call.name} pid={call.pid} '
+              f'pre_KiB={call.pre} post_KiB={post} samples={len(call.samples)} '
+              f'peak_KiB={peak} elapsed={elapsed:.3f}s sqlstate={sqlstate}', flush=True)
+        if peak >= self.CEILING_KIB:
+            raise AssertionError(f'Item 29: backend {call.pid} reached {peak} KiB')
+        return peak, elapsed
+
     def attach(self, engine, role):
         from sqlalchemy import event
 
@@ -106,30 +128,14 @@ class BackendMemory:
             match = self.FUNCTION.match(statement)
             if match is None:
                 return
-            pid = conn.info['closure_sample_pid']
-            pre = self.read(pid)
-            call = SimpleNamespace(name=match[1], role=role, pid=pid, pre=pre,
-                                   started=time.monotonic(), samples=[])
-            context.closure_memory_call = call
-            with self.lock:
-                self.active[pid] = call
+            context.closure_memory_call = self.begin_call(role, match[1], conn.info['closure_sample_pid'])
 
         def finish(context, sqlstate=None):
             call = getattr(context, 'closure_memory_call', None)
             if call is None:
                 return
             context.closure_memory_call = None
-            elapsed = time.monotonic() - call.started
-            post = self.read(call.pid)
-            with self.lock:
-                self.active.pop(call.pid)
-                peak = max(call.pre, post, *call.samples)
-            self.calls[call.pid].append((call.role, call.name, peak, elapsed, sqlstate))
-            print(f'RSS row={self.row} role={call.role} call={call.name} pid={call.pid} '
-                  f'pre_KiB={call.pre} post_KiB={post} samples={len(call.samples)} '
-                  f'peak_KiB={peak} elapsed={elapsed:.3f}s sqlstate={sqlstate}', flush=True)
-            if peak >= self.CEILING_KIB:
-                raise AssertionError(f'Item 29: backend {call.pid} reached {peak} KiB')
+            self.end_call(call, sqlstate)
 
         def after(conn, cursor, statement, parameters, context, executemany):
             finish(context)
@@ -349,6 +355,60 @@ class ClosureMigrationPostgresTests(unittest.TestCase):
         self.addCleanup(self.fixture.doCleanups)
         f = self.fixture
         self.roles = dict(runtime_role=f.runtime, gateway_role=f.gateway, worker_role=f.worker)
+
+    def test_ac_imp_007t_03_rule_13_limit_precedes_shape(self):
+        """AC-IMP-007T-03: shared event budget and malformed Plan precedence."""
+        import psycopg
+
+        from kurafolio.persistence.closure_migration import migrate_account_closures
+
+        f = self.fixture
+        name, owner, catalog = f.target()
+        monitor = BackendMemory(f.fixture['container'], self._testMethodName)
+        self.addCleanup(monitor.close)
+        self.addCleanup(monitor.assert_limits)
+        seed = deepcopy(ORACLE['snapshot-seed-t2-plan.json'])
+        head = seed['heads'][0]
+        closure = {
+            'account_id': 'c0000000-0000-4000-8000-000000000001', 'account_version': 'a' * 64,
+            'closing_member_id': seed['inputs'][0]['member_id'],
+            'connection_id': seed['pinned_sources'][0]['connection_id'],
+            'closing_time': {'tag': 'instant', 'token': '2026-02-02T13:00:00+00:00',
+                             'zone': None, 'fractional_digits': 0},
+            'heads': [{'key_digest': f'{i:064x}', 'revision_id': head['next_revision_id']}
+                      for i in (39_999, 40_000)],
+        }
+
+        def probe(label, plan, code, *, peak_limit=BackendMemory.CEILING_KIB):
+            raw = encode(plan)
+            self.assertLess(len(raw), 16_777_216)
+            db_error = None
+            with direct_operator(f.config(name).conninfo) as conn:
+                pid = conn.execute('SELECT pg_catalog.pg_backend_pid()').fetchone()[0]
+                try:
+                    call = monitor.begin_call('operator', label, pid)
+                    conn.execute("SELECT wl_ingestion._validate_plan_v1(%s::uuid,%s::uuid,%s::uuid,%s::bytea)",
+                                 (seed['tenant_id'], seed['portfolio_id'], seed['set_id'], raw)).fetchone()
+                except psycopg.Error as error:
+                    db_error = error
+                peak, seconds = monitor.end_call(call, None if db_error is None else db_error.sqlstate)
+            self.assertIsNotNone(db_error, label)
+            self.assertEqual((db_error.sqlstate, db_error.diag.message_primary), ('22023', code), label)
+            self.assertLess(seconds, 30, label)
+            self.assertLess(peak, peak_limit, label)
+
+        def heads(n):
+            return [dict(head, key_digest=f'{i:064x}') for i in range(n)]
+
+        v1 = dict(seed, set_id='invalid', heads=heads(3))
+        probe('iv-predecessor', v1, 'import_invalid')
+        migrate_account_closures(owner, *f.roles, f.key, catalog)
+        v2 = dict(seed, version=2, mappings=[], new_entities=[], heads=heads(39_999), closures=[closure])
+        self.assertEqual(v2, validate(v2, 'Plan'))
+        for label, data in (('i', v2), ('ii', dict(v2, set_id='invalid'))):
+            probe(label, data, 'import_limit', peak_limit=524_288)
+        probe('iii', dict(v2, set_id='invalid', heads=heads(3)), 'import_invalid')
+        probe('iv', v1, 'import_invalid')
 
     def test_ac_imp_007t_09_transactional_install_and_inventory(self):
         from kurafolio.persistence import closure_migration as m, ingestion_migration
