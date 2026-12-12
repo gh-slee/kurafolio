@@ -2,7 +2,7 @@
 id: ANL-012C
 title: Build the V2 Crypto page
 priority: P0
-status: in_progress
+status: done
 type: feature
 parent: ANL-012
 depends_on: [ANL-012B, ANL-115]
@@ -14,6 +14,7 @@ gate: owner
 gate_approval: "owner 2026-11-10, V2 MVP scope as written in this ticket"
 review: independent
 branch: ticket/anl-012c-build-the-v2-crypto-page
+pr: https://github.com/gh-slee/kurafolio/pull/191
 pr:
 spec:
 spec_approved: sha256:55d2377916623369929ca3799242d0b00b39db2b573d474a9c02cec11e11984f
@@ -449,12 +450,11 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 
 ## Handoff
 
-- State: Review repair round 1 applied and verified, ready for re-review. Claimed by `opencode/deepseek-flash` (isolation `wl-anl-012c-054a`, port base 54300) on `ticket/anl-012c-build-the-v2-crypto-page`; the branch merged `origin/main` at `395af3f`.
-- Review: independent review found M1 to M3 and low items L2, L4 and L5; all are fixed on this branch. Re-review is pending. L1 (an optional extra theme-width or zh-TW axe pass) was not added because the existing light/dark width loop already exercises both themes and 375/1024 px; L3 was a no-change finding.
-- Next step: the orchestrator pushes the branch and requests re-review. No independent review has run again in this builder session.
-- Verify (all run in this worktree after the repair): `npm --prefix frontend run format:check` passed; `npm --prefix frontend run check:source` 66 files, 0 violations; `npm --prefix frontend test` 77 passed; `npm --prefix frontend run build` passed; the three browser specs passed 34 cases on port 54300 with the primary `.venv` Python; `scripts/check_language.py` and `scripts/check_publication.py --worktree` passed. Python was not rerun because no `src/` file changed; the earlier full run was 1865 tests, OK with 386 skipped.
-- Captures: `web-v2-crypto.png` is unchanged in content; the en-CA monthly cell still reads `1 of 1` after M1.
-- Gotchas: `crypto.spending` may count a split purchase twice until ANL-114; the page shows the server figure as returned and the monthly table counts each purchase group once. No PR publication has run.
+- State: Published as PR #191 on `ticket/anl-012c-build-the-v2-crypto-page`; the owner reviews and merges, then release the claim. Isolation `wl-anl-012c-054a`, port base 54300.
+- Review: independent review 1 at `9f55e25` requested M1 to M3 and L1 to L5; repair round 1 fixed the actionable items at `66407da`, and independent review 2 approved all six acceptance criteria. N1 (excluded-line sentence style) was fixed after approval as a string-only change and was not re-reviewed.
+- Verify: final `format:check`, `check:source`, frontend tests, build, the three browser specs, `check_language.py`, `check_publication.py --worktree`, `tickets.py spec` and `check_pr_image.py` all passed on the published head; the PR body records the exact head and image ID.
+- Captures: `assets/readme/web-v2-crypto.png` is unchanged in content by the N1 wording fix.
+- Gotchas: `crypto.spending` may count a split purchase twice until ANL-114; the page shows the server figure as returned and the monthly table counts each purchase group once.
 - Open questions: None.
 
 ## Log
@@ -478,3 +478,4 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 - 2026-12-12 opencode/deepseek-flash: Parts B to E done: `analysis-page.tsx`, `crypto.tsx`, the shell route, `formatValue` on the chart tooltip, the browser spec, the shell fixture E mock, the README capture and docs. Focused browser run: 11 crypto cases + shell + Stock/Bond all passed; the screenshot was regenerated only as `assets/readme/web-v2-crypto.png`.
 - 2026-12-12 opencode/deepseek-flash: full frontend, browser, Python, language and publication checks passed; Handoff is ready-to-push. Independent review is NOT RUN because this builder session cannot start the reviewer.
 - 2026-12-12 opencode/deepseek-flash: review repair round 1: M1-M3, L2, L4, L5 fixed. M1 added `anl012c.costKnownOf` in all three catalogs and the AC-06 zh assertion; M2 sums dated points by local day then instant and adds the day-boundary unit case; M3 adds failed-load, delayed-load and stale-refresh browser cases; L2 guards `/api/v2/sources` in an afterEach; L4 restores the three 2026-12-09 gpt-6.2-sol Log lines verbatim; L5 makes every excluded line a full sentence in all catalogs. L1 not added (existing light/dark 375/1024 loop already covers both); L3 unchanged by instruction.
+- 2026-12-12 opencode/deepseek-flash: outcome: implemented by opencode/deepseek-flash, reviewed by opencode/opus-5.5, one review repair round plus the N1 nit; nothing missing from the spec or Build plan; owner approved publication 2026-12-12.
