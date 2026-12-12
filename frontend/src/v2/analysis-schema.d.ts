@@ -229,6 +229,8 @@ export interface components {
              * @constant
              */
             basis: "acquisitions_assumed_held";
+            /** Btc Equivalent Purchased Quantity */
+            btc_equivalent_purchased_quantity: string | null;
             /** Btc Equivalent Quantity */
             btc_equivalent_quantity: string | null;
             /** Excluded */

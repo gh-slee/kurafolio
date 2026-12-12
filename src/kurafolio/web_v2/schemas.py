@@ -574,6 +574,7 @@ class CryptoDetail(Closed):
     basis: Literal['acquisitions_assumed_held']
     state: Literal['tracked', 'no_eligible_acquisitions']
     btc_equivalent_quantity: DecimalString | None
+    btc_equivalent_purchased_quantity: DecimalString | None
     purchases_counted: Count
     sales_counted: bool
     sales_counted_count: Count

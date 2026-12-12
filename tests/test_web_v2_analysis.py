@@ -322,6 +322,89 @@ class AnalysisDocumentTests(unittest.TestCase):
                 document('crypto', 'CAD', activities=purchases(), entities=current)
             self.assertEqual(caught.exception.code, 'projection_head_inconsistent')
 
+    def test_ac_01_purchased_quantity_in_every_currency(self):
+        """AC-ANL-115-01: counted BTC purchases sum to their exact quantity."""
+        for currency in ('CAD', 'USD', 'TWD'):
+            with self.subTest(currency=currency):
+                doc, _ = document('crypto', currency, activities=purchases())
+                detail = doc['crypto']
+                self.assertEqual(detail['btc_equivalent_purchased_quantity'], '0.030')
+                self.assertEqual(detail['btc_equivalent_quantity'], '0.030')
+
+    def test_ac_02_purchased_quantity_ignores_counted_sales(self):
+        """AC-ANL-115-02: sales reduce the tracked quantity, not the purchased total."""
+        for sold, tracked in (('0.005', '0.025'), ('0.040', None), ('0.030', '0.000')):
+            with self.subTest(sold=sold):
+                sale = purchase(12, sold, kind='SELL',
+                                legs=(fixture.Leg(EXCHANGE, BTC, -D(sold), 'OTHER'),))
+                doc, _ = document('crypto', 'CAD', activities=(*purchases(), sale))
+                detail = doc['crypto']
+                self.assertEqual(detail['btc_equivalent_purchased_quantity'], '0.030')
+                self.assertEqual(detail['btc_equivalent_quantity'], tracked)
+                self.assertTrue(detail['sales_counted'])
+                if tracked is None:
+                    self.assertIn('sales_exceed_purchases',
+                                  [gap['code'] for gap in doc['gaps']])
+
+    def test_ac_03_only_btc_equivalent_counted_buys_add_quantity(self):
+        """AC-ANL-115-03: LBTC counts and transfers, mirrors, observations and other coins do not."""
+        lbtc = replace(BTC, id=id_(21), symbol='LBTC', network='liquid')
+        lbtc_buy = fixture.buy(id_(12), '0.020', '1500', EXCHANGE, lbtc)
+        pair = (purchases()[0], lbtc_buy)
+        doc, _ = document('crypto', 'CAD', activities=pair)
+        self.assertEqual(doc['crypto']['btc_equivalent_purchased_quantity'], '0.030')
+
+        eth = replace(BTC, id=id_(22), symbol='ETH', network='ethereum')
+        ethereum_buy = fixture.buy(id_(13), '1.5', '700', EXCHANGE, eth)
+        balance = fixture.position('balance', BTC, '0.030', account=EXCHANGE)
+        broker_btc = fixture.position('broker-btc', BTC, '0.010', None, '700', 'CAD',
+                                      account=BROKER)
+        holdings = (fixture.head((balance,), EXCHANGE), fixture.head((broker_btc,), BROKER))
+        doc, _ = document('crypto', 'CAD', holdings, (
+            *pair, ethereum_buy, purchase(14, '0.030', kind='TRANSFER'),
+            purchase(15, '0.010', mirror=True), purchase(16, '0.010', status='pending')))
+        detail = doc['crypto']
+        self.assertEqual(detail['btc_equivalent_purchased_quantity'], '0.030')
+        self.assertEqual(detail['excluded']['not_acquisition'], 1)
+        self.assertEqual(detail['excluded']['balance_observation'], 1)
+        self.assertEqual(detail['excluded']['mirror'], 1)
+        self.assertEqual(detail['excluded']['pending'], 1)
+
+        unvalued = fixture.position('broker-btc', BTC, '0.010', None, '700', 'CAD',
+                                    account=BROKER, unsupported_reasons=('synthetic',))
+        doc, _ = document('crypto', 'CAD', (fixture.head((unvalued,), BROKER),), purchases())
+        self.assertIsNone(doc['crypto']['btc_equivalent_quantity'])
+        self.assertEqual(doc['crypto']['btc_equivalent_purchased_quantity'], '0.030')
+
+    def test_ac_04_split_purchase_legs_are_not_double_counted(self):
+        """AC-ANL-115-04: each acquisition leg adds its own quantity once."""
+        split = fixture.buy(id_(30), '0.030', '2100', EXCHANGE, BTC, legs=(
+            fixture.Leg(EXCHANGE, BTC, D('0.010'), 'ACQUISITION'),
+            fixture.Leg(BROKER, BTC, D('0.020'), 'ACQUISITION')))
+        doc, _ = document('crypto', 'CAD', activities=(split,))
+        detail = doc['crypto']
+        self.assertEqual(len(detail['activities']), 2)
+        self.assertEqual({item['economic_group_id'] for item in detail['activities']}, {id_(30)})
+        self.assertEqual(detail['btc_equivalent_purchased_quantity'], '0.030')
+
+    def test_ac_05_no_btc_equivalent_purchase_is_null(self):
+        """AC-ANL-115-05: a missing purchase is null, never zero."""
+        empty, _ = document('crypto', 'CAD')
+        self.assertIsNone(empty['crypto']['btc_equivalent_purchased_quantity'])
+        self.assertEqual(empty['crypto']['state'], 'no_eligible_acquisitions')
+
+        broker_btc = fixture.position('broker-btc', BTC, '0.010', None, '700', 'CAD',
+                                      account=BROKER)
+        held, _ = document('crypto', 'CAD', (fixture.head((broker_btc,), BROKER),))
+        self.assertEqual(held['crypto']['state'], 'tracked')
+        self.assertIsNone(held['crypto']['btc_equivalent_purchased_quantity'])
+
+        eth = replace(BTC, id=id_(31), symbol='ETH', network='ethereum')
+        coin, _ = document('crypto', 'CAD',
+                           activities=(fixture.buy(id_(32), '1.5', '700', EXCHANGE, eth),))
+        self.assertEqual(coin['crypto']['state'], 'tracked')
+        self.assertIsNone(coin['crypto']['btc_equivalent_purchased_quantity'])
+
 
 ROOT = Path(__file__).resolve().parents[1]
 ROUTES = [f'/api/v2/analysis/{scope}' for scope in MODELS]
@@ -544,8 +627,9 @@ class AnalysisHttpTests(unittest.TestCase):
             'CountedActivityRow': ('economic_group_id kind account_id instrument_id quantity cost '
                                    'occurred_at has_crypto_fee'),
             'PurchaseRate': 'status rate reasons',
-            'CryptoDetail': ('basis state btc_equivalent_quantity purchases_counted sales_counted '
-                             'sales_counted_count excluded activities spending purchase_rate'),
+            'CryptoDetail': ('basis state btc_equivalent_quantity btc_equivalent_purchased_quantity '
+                             'purchases_counted sales_counted sales_counted_count excluded activities '
+                             'spending purchase_rate'),
             'Error': 'error',
             'ErrorDetail': 'code message request_id',
         }
@@ -565,7 +649,7 @@ class AnalysisHttpTests(unittest.TestCase):
             'AnalysisRow': 'quantity value_converted cost_converted unrealized_gain_converted',
             'FxReference': 'per_pivot',
             'CountedActivityRow': 'quantity',
-            'CryptoDetail': 'btc_equivalent_quantity',
+            'CryptoDetail': 'btc_equivalent_quantity btc_equivalent_purchased_quantity',
         }
         for name, fields in decimal_fields.items():
             for field in fields.split():

@@ -655,6 +655,20 @@
             "title": "Basis",
             "type": "string"
           },
+          "btc_equivalent_purchased_quantity": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Btc Equivalent Purchased Quantity"
+          },
           "btc_equivalent_quantity": {
             "anyOf": [
               {
@@ -722,6 +736,7 @@
           "basis",
           "state",
           "btc_equivalent_quantity",
+          "btc_equivalent_purchased_quantity",
           "purchases_counted",
           "sales_counted",
           "sales_counted_count",
