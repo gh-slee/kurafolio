@@ -454,6 +454,36 @@ class ClosureImportPostgresTests(unittest.TestCase):
         finally:
             runtime.close()
 
+    def assert_holdings_equivalent(self, state):
+        from kurafolio.persistence.ingestion_schema import _current_holdings_sql
+
+        f = self.fixture
+        tenant, portfolio = 'CAST(:tenant AS uuid)', 'CAST(:portfolio AS uuid)'
+        scope = {'tenant': f.tenant, 'portfolio': f.portfolio}
+        reference = REFERENCE_CURRENT_HOLDINGS_SQL.replace('HOLDINGS_TENANT', tenant).replace(
+            'HOLDINGS_PORTFOLIO', portfolio)
+        measured = []
+        with f.owner.engine.begin() as conn:
+            self.assertIsNone(f.execute(conn, """
+                SELECT ap.id
+                FROM wl_ingestion.accepted_plans ap
+                CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(
+                    pg_catalog.convert_from(ap.canonical_bytes,'UTF8')::jsonb->'facts') f(value)
+                WHERE ap.tenant_id=:tenant AND ap.portfolio_id=:portfolio AND f.value->>'action'<>'duplicate'
+                GROUP BY ap.id,f.value->>'accepted_revision_id' HAVING count(*)>1
+                LIMIT 1
+            """, **scope).scalar_one_or_none(), 'Item 34: ambiguous booking in a single plan')
+            for fragment in (reference, _current_holdings_sql(tenant, portfolio)):
+                started = time.monotonic()
+                rows = f.execute(conn, f"""
+                    SELECT to_jsonb(h)::text FROM ({fragment}) h
+                    ORDER BY h.key_digest COLLATE "C"
+                """, **scope).scalars().all()
+                measured.append((time.monotonic() - started, encode([json.loads(row) for row in rows])))
+        print(f'Item 34 {state}: reference={measured[0][0]:.3f}s rewritten={measured[1][0]:.3f}s',
+              flush=True)
+        self.assertEqual(measured[0][1], measured[1][1], f'Item 34: holdings differ after {state}')
+
     def dump_account(self, account):
         f = self.fixture
         with f.owner.engine.begin() as conn:
@@ -593,6 +623,7 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertEqual(fact[3], datetime.fromisoformat(closing['token']))
         self.assertEqual(json.loads(bytes(fact[4])), plan)
         self.assertEqual(set(fact[5]['changed_head_keys']), {head[0], plan['heads'][0]['key_digest']})
+        self.assert_holdings_equivalent('F2')
         self.assert_restore_keeps_closure()
         self.assert_scoped_reader_and_immutable()
 
@@ -677,6 +708,7 @@ class ClosureImportPostgresTests(unittest.TestCase):
         check_row(review)
         self.assertEqual(plan['version'], 1)
         self.assertEqual(self.fixture.scalar('SELECT count(*) FROM wl_ingestion.account_closures'), 0)
+        self.assert_holdings_equivalent('Z65')
         set_id, _ = self.upload(holdings_minimal('Z65-answer', [[('Y', 'all', ('YA',))]], day=3))
         initial, _ = self.prepare(set_id)
         close = {'account_id': account, 'choice': 'close'}
