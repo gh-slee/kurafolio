@@ -128,3 +128,17 @@ export function newestSourceTime(tokens: string[]): string | null {
   }
   return newest?.token ?? null;
 }
+
+/**
+ * Exactly eight decimal places, no trimming, U+2212 for a negative; null or
+ * invalid gives "—". "0.030" gives "0.03000000".
+ */
+export function btcQuantity(value: string | null | undefined): string {
+  if (value == null) return "—";
+  try {
+    const fixed = new AnalysisDecimal(value).toFixed(8);
+    return fixed.startsWith("-") ? `−${fixed.slice(1)}` : fixed;
+  } catch {
+    return "—";
+  }
+}
