@@ -773,7 +773,13 @@ class ClosureImportPostgresTests(unittest.TestCase):
             self.assertEqual(raw, encode(row['heads']))
 
     def test_ac_imp_007t_06_65_heads_remain_keep_only(self):
-        """AC-IMP-007T-05, AC-IMP-007T-06: 65 heads are keep-only across re-decisions."""
+        """AC-IMP-007T-05, AC-IMP-007T-06: 65 heads are keep-only across re-decisions.
+
+        PG18.6: reference/rewrite 2.288/0.069 s; maximum basis read 2.048 s.
+        Functional assertions passed. The 41.955 s measured run stopped at the
+        gateway memory check (item 40); sampled peaks were 560,568/443,224 KiB
+        for worker/gateway respectively.
+        """
         f = self.fixture
         account = self.book_z_batches(tuple(f'Z{i:02}' for i in range(1, 66)), (65,))[65]
         self.assert_holdings_equivalent('Z65', expected_count=65)
