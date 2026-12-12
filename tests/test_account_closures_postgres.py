@@ -1032,7 +1032,13 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertEqual(f.scalar('SELECT to_jsonb(c)::text FROM wl_ingestion.account_closures c'), closure_before)
 
     def test_ac_imp_007t_01_03_mixed_account_versions(self):
-        """AC-IMP-007T-01, AC-IMP-007T-03: select the latest head's version for Q3."""
+        """AC-IMP-007T-01, AC-IMP-007T-03: select the latest head's version for Q3.
+
+        PG18.6: 10.395 s, maximum basis 0.278 s, reference/rewrite 0.003/0.002 s.
+        K2 accepted through the worker without seeding. Functional checks passed;
+        the item 29 gateway memory gate failed (worker/gateway peaks
+        549,356/424,196 KiB).
+        """
         from kurafolio.ingestion.mapping import MappingIndex, proposed_body
 
         f = self.fixture
