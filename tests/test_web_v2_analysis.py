@@ -564,7 +564,7 @@ class AnalysisHttpTests(unittest.TestCase):
                               stderr.getvalue())
 
     def test_ac_05_ingestion_only_openapi_matches_export(self):
-        """AC-ANL-012A-05: analysis paths and their component schemas match the export."""
+        """AC-ANL-012A-05 AC-ANL-115-06: analysis paths and schemas match the export."""
         from fastapi import FastAPI
         from kurafolio.ingestion.contracts import ROUTES as IMPORT_ROUTES
         frozen = json.loads(FIXED_SCHEMA.read_text())
@@ -587,7 +587,7 @@ class AnalysisHttpTests(unittest.TestCase):
                     self.assert_error(client.get(path + '?currency=CAD'), (404, 'not_found'))
 
     def test_ac_05_frozen_export_and_decimal_type_contract(self):
-        """AC-ANL-012A-05: fixed component field sets and explicit decimal string schemas."""
+        """AC-ANL-012A-05 AC-ANL-115-06: fixed field sets and explicit decimal string schemas."""
         with TemporaryDirectory() as directory:
             output = Path(directory) / 'schema.json'
             subprocess.run([sys.executable, str(ROOT / 'scripts/export_web_v2_analysis_schema.py'),
