@@ -1,5 +1,6 @@
 """Synthetic holdings fixtures for the account closure acceptance cases."""
 import base64
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
@@ -21,6 +22,16 @@ from kurafolio.ingestion.review_bundle import build_review_bundle
 from tests.test_ingestion_review_bundle import (
     ORACLE, oracle_basis, proposed_ready, replace_minimal, sequential_allocator,
 )
+
+
+@contextmanager
+def direct_operator(conninfo):
+    """Run diagnostic SQL on the disposable database, outside product pools."""
+    import psycopg
+
+    with psycopg.connect(conninfo) as conn:
+        conn.execute("SET LOCAL statement_timeout = '30s'")
+        yield conn
 
 
 REFERENCE_CURRENT_HOLDINGS_SQL = r"""
@@ -454,32 +465,33 @@ class ClosureImportPostgresTests(unittest.TestCase):
         finally:
             runtime.close()
 
-    def assert_holdings_equivalent(self, state):
+    def assert_holdings_equivalent(self, state, *, expected_count):
         from kurafolio.persistence.ingestion_schema import _current_holdings_sql
 
         f = self.fixture
-        tenant, portfolio = 'CAST(:tenant AS uuid)', 'CAST(:portfolio AS uuid)'
+        tenant, portfolio = '%(tenant)s::uuid', '%(portfolio)s::uuid'
         scope = {'tenant': f.tenant, 'portfolio': f.portfolio}
         reference = REFERENCE_CURRENT_HOLDINGS_SQL.replace('HOLDINGS_TENANT', tenant).replace(
             'HOLDINGS_PORTFOLIO', portfolio)
         measured = []
-        with f.owner.engine.begin() as conn:
-            self.assertIsNone(f.execute(conn, """
+        with direct_operator(f.configs['migration'].conninfo) as conn:
+            self.assertIsNone(conn.execute("""
                 SELECT ap.id
                 FROM wl_ingestion.accepted_plans ap
                 CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(
                     pg_catalog.convert_from(ap.canonical_bytes,'UTF8')::jsonb->'facts') f(value)
-                WHERE ap.tenant_id=:tenant AND ap.portfolio_id=:portfolio AND f.value->>'action'<>'duplicate'
+                WHERE ap.tenant_id=%(tenant)s AND ap.portfolio_id=%(portfolio)s AND f.value->>'action'<>'duplicate'
                 GROUP BY ap.id,f.value->>'accepted_revision_id' HAVING count(*)>1
                 LIMIT 1
-            """, **scope).scalar_one_or_none(), 'Item 34: ambiguous booking in a single plan')
+            """, scope).fetchone(), 'Item 34: ambiguous booking in a single plan')
             for fragment in (reference, _current_holdings_sql(tenant, portfolio)):
                 started = time.monotonic()
-                rows = f.execute(conn, f"""
+                rows = conn.execute(f"""
                     SELECT to_jsonb(h)::text FROM ({fragment}) h
                     ORDER BY h.key_digest COLLATE "C"
-                """, **scope).scalars().all()
-                measured.append((time.monotonic() - started, encode([json.loads(row) for row in rows])))
+                """, scope).fetchall()
+                measured.append((time.monotonic() - started, encode([json.loads(row) for row, in rows])))
+                self.assertEqual(len(rows), expected_count, f'Unexpected holdings count after {state}')
         print(f'Item 34 {state}: reference={measured[0][0]:.3f}s rewritten={measured[1][0]:.3f}s',
               flush=True)
         self.assertEqual(measured[0][1], measured[1][1], f'Item 34: holdings differ after {state}')
@@ -626,7 +638,7 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertEqual(fact[3], datetime.fromisoformat(closing['token']))
         self.assertEqual(json.loads(bytes(fact[4])), plan)
         self.assertEqual(set(fact[5]['changed_head_keys']), {head[0], plan['heads'][0]['key_digest']})
-        self.assert_holdings_equivalent('F2')
+        self.assert_holdings_equivalent('F2', expected_count=2)
         self.assert_restore_keeps_closure()
         self.assert_scoped_reader_and_immutable()
 
@@ -711,7 +723,7 @@ class ClosureImportPostgresTests(unittest.TestCase):
         check_row(review)
         self.assertEqual(plan['version'], 1)
         self.assertEqual(self.fixture.scalar('SELECT count(*) FROM wl_ingestion.account_closures'), 0)
-        self.assert_holdings_equivalent('Z65')
+        self.assert_holdings_equivalent('Z65', expected_count=66)
         set_id, _ = self.upload(holdings_minimal('Z65-answer', [[('Y', 'all', ('YA',))]], day=3))
         initial, _ = self.prepare(set_id)
         close = {'account_id': account, 'choice': 'close'}
