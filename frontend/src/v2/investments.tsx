@@ -236,7 +236,7 @@ export function InvestmentsPage({ me }: { me: Me }) {
   );
 }
 
-function FigureStatus({
+export function FigureStatus({
   label,
   reasons,
   timestamp,
@@ -264,7 +264,7 @@ function FigureStatus({
   );
 }
 
-function MoneyFigure({
+export function MoneyFigure({
   figure,
   currency,
 }: {

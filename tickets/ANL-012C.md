@@ -450,7 +450,7 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 ## Handoff
 
 - State: Claimed by `opencode/deepseek-flash` (isolation `wl-anl-012c-054a`, port base 54300). Branch merged `origin/main` at `395af3f`; ANL-115 is merged and the generated contract has `btc_equivalent_purchased_quantity`. Building Part A.
-- Next step: Part B: `useAnalysisDocument`, page states and the shell route; then Parts C to E.
+- Next step: run the full verification set, refresh the PR body and stop at `ready-to-push`.
 - Verify: `npm --prefix frontend run format:check`; `npm --prefix frontend run check:source`; `npm --prefix frontend test`; `npm --prefix frontend run build`; `npm --prefix frontend run test:e2e -- v2-crypto.spec.ts v2-shell.spec.ts v2-investments.spec.ts`
 - Gotchas: The browser suite needs local port binding and a headless browser. If your sandbox has neither (see ENG-102), say so here and leave browser criteria unchecked. `crypto.spending` may count a split purchase twice until ANL-114; show it as returned and do not correct it in the page.
 - Open questions: None.
@@ -470,3 +470,4 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 - 2026-12-09 opencode/opus-5.5: rewrote the zh-TW and zh-CN regex literals in the AC-05 rows of the Build plan test tables as `\uXXXX` escapes of the same characters, with the English meaning beside them, so the ticket passes `scripts/check_language.py`. The test meaning is unchanged. Gated sections are unchanged; the spec hash still matches. Recorded in the planning branch `plan/anl-012c-acquired-total`.
 - 2026-12-12 opencode/deepseek-flash: claimed the build from `origin/main` at `395af3f`; merged `origin/main` into the ticket branch, taking its ticket file for the stale planning copy. Starting Part A.
 - 2026-12-12 opencode/deepseek-flash: Part A done: `btcQuantity`, `crypto-model.ts`, the en-CA/zh-TW/zh-CN `anl012c.*` catalog block, and `tests/v2-crypto.test.ts` (15 passing).
+- 2026-12-12 opencode/deepseek-flash: Parts B to E done: `analysis-page.tsx`, `crypto.tsx`, the shell route, `formatValue` on the chart tooltip, the browser spec, the shell fixture E mock, the README capture and docs. Focused browser run: 11 crypto cases + shell + Stock/Bond all passed; the screenshot was regenerated only as `assets/readme/web-v2-crypto.png`.

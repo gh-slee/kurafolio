@@ -290,6 +290,7 @@ export type CryptoHolding = {
   gain: string | null;
   weight: string | null;
   asOf: string | null;
+  basis: string | null;
   reasons: Reason[];
   hasGaps: boolean;
 };
@@ -307,6 +308,7 @@ export function cryptoHoldings(doc: CryptoAnalysis): CryptoHolding[] {
     gain: row.unrealized_gain_converted,
     weight: share(row.value_converted, doc.value.known_subtotal),
     asOf: row.value_as_of,
+    basis: row.value_basis,
     reasons: [...new Set<Reason>([...row.codes, ...row.gaps])],
     hasGaps: row.gaps.length > 0,
   }));

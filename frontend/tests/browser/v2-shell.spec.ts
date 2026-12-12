@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import type { CryptoAnalysis } from "../../src/v2/crypto-model";
 import type { SecuritiesAnalysis } from "../../src/v2/investments-model";
 
 const destinations = [
@@ -84,6 +85,55 @@ async function mockV2(page: Page) {
   };
   await page.route("**/api/v2/analysis/securities?*", (route) =>
     route.fulfill({ json: empty }),
+  );
+  const cryptoEmpty = {
+    status: "unavailable",
+    known_subtotal: null,
+    complete_total: null,
+    counted_count: 0,
+    position_count: 0,
+    reasons: ["no_eligible_acquisitions"],
+  } satisfies CryptoAnalysis["value"];
+  const emptyCrypto: CryptoAnalysis = {
+    scope: "crypto",
+    contract_version: 1,
+    calculation_id: "synthetic-empty",
+    fact_generation: { accepted: "0", mapping: "0" },
+    valuation_time: "2026-12-01T15:00:00Z",
+    report_currency: "CAD",
+    references: {
+      btc: { status: "unavailable", as_of: null, price: null, source: null },
+      fx: [],
+      fx_pivot: "USD",
+    },
+    rows: [],
+    observations: [],
+    assumptions: [],
+    gaps: [],
+    lines: [{ asset_class: "crypto", native_known: [], value: cryptoEmpty }],
+    value: cryptoEmpty,
+    cost: cryptoEmpty,
+    unrealized_gain: cryptoEmpty,
+    crypto: {
+      basis: "acquisitions_assumed_held",
+      state: "no_eligible_acquisitions",
+      btc_equivalent_quantity: null,
+      btc_equivalent_purchased_quantity: null,
+      purchases_counted: 0,
+      sales_counted: false,
+      sales_counted_count: 0,
+      activities: [],
+      excluded: {},
+      spending: cryptoEmpty,
+      purchase_rate: {
+        status: "unavailable",
+        rate: null,
+        reasons: ["no_eligible_acquisitions"],
+      },
+    },
+  };
+  await page.route("**/api/v2/analysis/crypto?*", (route) =>
+    route.fulfill({ json: emptyCrypto }),
   );
 }
 
