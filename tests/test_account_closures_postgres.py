@@ -1068,7 +1068,12 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertEqual(f.scalar('SELECT to_jsonb(c)::text FROM wl_ingestion.account_closures c'), closure_before)
 
     def test_ac_imp_007t_01_03_mixed_account_versions(self):
-        """AC-IMP-007T-01, AC-IMP-007T-03: Q3 versions and fresh-backend memory differential."""
+        """AC-IMP-007T-01, AC-IMP-007T-03: Q3 versions and fresh-backend memory differential.
+
+        PG18.6: 26.648 s, maximum basis 0.177 s. Fresh keep/close peaks
+        391,472/395,144 KiB pass the differential. Per-function gateway and
+        worker windows failed the separate relative gate; see item 42.
+        """
         keep = self.q3_confirmation('keep')
         self.new_portfolio()
         close = self.q3_confirmation('close')
