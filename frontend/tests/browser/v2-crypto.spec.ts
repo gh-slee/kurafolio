@@ -573,7 +573,7 @@ test("AC-ANL-012C-02 keeps transfers and balance snapshots out of acquisitions",
     .locator("details")
     .filter({ hasText: "Not counted as purchases" });
   await expect(details).toContainText(
-    "2 transfers or other activities that are not purchases",
+    "2 transfers or other activities are not purchases",
   );
   await expect(details).toContainText("1 balance snapshot");
 });
