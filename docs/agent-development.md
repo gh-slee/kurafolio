@@ -77,8 +77,7 @@ inheritance or expose private data in a public/remote agent context.
 ## Model routing and agent files
 
 [AGENTS.md](../AGENTS.md#models-and-roles) names the planner, builder and reviewer
-models and how each tool routes a request. The repository publishes one agent file
-per role and tool, so routing does not depend on anyone's personal settings:
+models and how each tool routes a request. These files define the shared workflow:
 
 | File | Tool | Role |
 |---|---|---|
@@ -86,13 +85,16 @@ per role and tool, so routing does not depend on anyone's personal settings:
 | `.claude/agents/builder.md` | Claude Code | Builder |
 | `.claude/agents/reviewer.md` | Claude Code | Reviewer (no edit tools; its instructions forbid writing through the shell) |
 | `.codex/agents/builder.toml` | Codex | Builder |
+| `.opencode/opencode.jsonc` | OpenCode | Project defaults, guards and both builder agents |
+| `.opencode/agents/kurafolio/orchestrator.md` | OpenCode | Orchestrator |
+| `.opencode/agents/kurafolio/planner.md` | OpenCode | Planner |
+| `.opencode/agents/kurafolio/reviewer.md` | OpenCode | Independent reviewer |
+| `.opencode/prompts/builder.md` | OpenCode | Shared builder prompt |
 
-Each file pins a full model ID and an effort level, never a floating alias, and
-holds only role rules that point back to AGENTS.md. OpenCode has no tracked file:
-its agents name provider-specific model references, which depend on each user's
-providers, and no tracked file carries a provider-specific model ID. Keep such
-configuration in the ignored `.opencode/` directory or in user-level settings.
-[OpenCode orchestration](#opencode-orchestration) describes the expected layout.
+The Claude Code and Codex files pin full model IDs and effort levels. The
+OpenCode files track prompts and routing, but not model bindings or
+provider-specific configuration. Each user keeps those outside the repository;
+see [OpenCode orchestration](#opencode-orchestration).
 
 The pinned models are defaults. For one request the owner can name another model
 and effort, for example "build ENG-123 with opus high", under the rules in
@@ -144,7 +146,7 @@ For Codex, start a session in a trusted checkout and ask the `builder` agent the
 ## OpenCode orchestration
 
 Since ENG-124, OpenCode is the primary interface. One routing session, the
-`orchestrator`, runs every role of [Models and roles](../AGENTS.md#models-and-roles)
+`kurafolio/orchestrator`, runs every other OpenCode role from [Models and roles](../AGENTS.md#models-and-roles)
 in child sessions, so nobody has to carry specs, results and review findings between
 tools by hand. The workflow itself does not change: tickets, Gate A, a ticket's
 first Build plan merged before a build, claims and worktrees, independent review,
@@ -154,25 +156,32 @@ ticket from plan to finished build.
 
 ### Configuration
 
-The agent files live in the ignored `.opencode/` directory of the primary checkout,
-because they name provider-specific model references. OpenCode V2 finds that
-directory from the primary checkout and from any worktree under `work/worktrees/`.
-Each user writes their own copy with this layout:
-
-| Agent | Mode | Model | Role and permission guards |
-|---|---|---|---|
-| `orchestrator` | primary, the project's `default_agent` | Claude Opus 5.5, medium | Routing session. Edit tool limited to ignored scratch paths; may start only the four role agents and `explore`. |
-| `planner` | subagent | Claude Opus 5.5, medium | Planner. Edit tool limited to `tickets/*.md` and ignored PR-body drafts; configured without subagent access. |
-| `sol-builder` | subagent | GPT-6.2 Sol, medium | Builder for frontier, high-risk or hard tickets. Edit tool limited to `work/worktrees/`. |
-| `flash-builder` | subagent | DeepSeek Flash, high | Builder for routine, well-specified tickets. Same limits as `sol-builder`. |
-| `reviewer` | subagent | Claude Opus 5.5, medium | Independent reviewer. Edit tool denied; the literal forms of mutating Git, `gh` and claim commands are denied. |
+1. **Tracked workflow.** The five reviewed `.opencode/` files define the agents,
+   prompts and permissions without model bindings. `kurafolio/orchestrator` is
+   the visible primary and project default. `kurafolio/planner`,
+   `kurafolio/sol-builder`, `kurafolio/flash-builder` and `kurafolio/reviewer` are
+   visible subagents in this project. The
+   [role table](../AGENTS.md#models-and-roles) sets the expected models and efforts.
+2. **Per-person bindings.** `python3 scripts/setup_opencode.py --init` proposes
+   matches from `opencode models` without writing. After you confirm the choices,
+   run `--init --apply ROLE=PROVIDER/MODEL ...`. Each binding is an
+   `agents/kurafolio/<role>.md` file under the global config directory. It holds
+   only YAML frontmatter with `model: <provider>/<model>#<effort>`,
+   `mode: subagent` and `hidden: true`. OpenCode combines it with the project agent;
+   the project's mode, visibility and prompt win here. The private
+   `kurafolio-roles.json` records confirmations for non-exact model names. OpenCode
+   does not read that file. `--init --apply` verifies the written bindings in a
+   fresh standalone OpenCode process. It does not refresh the background service.
+3. **Per-device credentials.** Configure providers and run `opencode auth login`
+   yourself on each device. Credentials and provider configuration do not belong
+   in the project or the binding files.
 
 Project-wide rules in `.opencode/opencode.jsonc` ask the owner before the literal
 `git push`, `gh pr create`, `gh pr edit`, `gh pr comment` and `gh api` commands, and
 deny the literal forms of force-pushes, ref deletion, rebases, `gh pr merge` and
-releases. Find each model reference with
-`opencode models` and the variants with the model catalog; do not copy another
-user's provider names. Check the result with `opencode debug agents`.
+releases. Run `python3 scripts/setup_opencode.py --check` to compare the resolved
+agents and catalog with the role table before routing. Exit 0 means the check
+passed; 1 means findings or unbound roles; 2 means setup or environment error.
 
 These permissions are best-effort safeguards against accidents, not a security
 boundary. OpenCode checks the edit, subagent and question rules on its own tools,
@@ -190,12 +199,44 @@ agents following AGENTS.md and on the owner reviewing what was pushed. Everythin
 in the agent prompts, such as "never plan" or "send the reviewer no builder
 reasoning", is an instruction the model follows.
 
+### Agent-assisted setup
+
+Start `opencode --agent build` in the checkout and paste:
+
+> Run `python3 scripts/setup_opencode.py --check`. If it fails, run
+> `python3 scripts/setup_opencode.py --init` and show me its proposal. For every
+> role it could not match, show me the candidate models it lists and ask me which
+> to use; never choose for me. After I confirm, run `--init --apply` with exactly
+> the roles and models I confirmed and show me its result. When it passes, tell
+> me to run `opencode reload` or restart OpenCode myself; after I say I have, run
+> `--check` again and show the result. Do not edit any file in the repository,
+> do not run `opencode reload`, `opencode service` or `opencode auth login`
+> yourself, and do not print credentials.
+
+### Back up and restore
+
+Keep `<config>/agents/kurafolio/*.md` and `<config>/kurafolio-roles.json`
+wherever you store private backups. Find `<config>` with `opencode debug paths config`.
+Credentials stay in OpenCode's data directory and are never part of this backup.
+On another device, set up providers and credentials separately. Copy the bindings
+and confirmation file back, reload or restart OpenCode if it is running, and
+run `--check`. Alternatively, build new bindings with `--init`.
+
+### Moving from a private `.opencode/`
+
+Before pulling this change, move your private `.opencode/` directory out of the
+checkout: Git may overwrite ignored files at the new tracked paths. Pull, run
+`--init` and confirm your choices, reload or restart OpenCode, then run `--check`.
+Once satisfied, delete the old copy. Do not copy the old project configuration
+back over the tracked files.
+
 ### Daily use
 
 - **Start.** Run `opencode` in the primary checkout. The session opens on the
-  `orchestrator`; its first line states its model. Start sessions in the primary
-  checkout, not in a worktree, because the edit limits are relative to it.
-- **New ticket.** Describe the work. The orchestrator has the `planner` file a ticket
+  `kurafolio/orchestrator`; its first line states its model and its first command
+  checks the bindings. It routes nothing if that check fails. Start sessions in
+  the primary checkout because the edit limits are relative to it.
+- **New ticket.** Describe the work. The orchestrator has `kurafolio/planner` file a ticket
   with proposed Goal, Requirements and Acceptance criteria and asks for Gate A.
 - **Plan only.** Say `plan <ID>` (or `plan` for the `next --plan` queue). The planner
   prepares one planning branch and PR body and stops at `ready-to-push`.
@@ -204,12 +245,12 @@ reasoning", is an instruction the model follows.
   session that the plan pull request is merged (or say `pick up <ID>` in a new
   session); the orchestrator runs the `git show origin/main:tickets/<ID>.md` and
   `python3 scripts/tickets.py spec <ID> --base origin/main` checks and starts the
-  builder only when they pass. The orchestrator picks `flash-builder` or `sol-builder` from the
+  builder only when they pass. The orchestrator picks `kurafolio/flash-builder` or `kurafolio/sol-builder` from the
   ticket's tier, risk and Build plan, the builder claims and builds in its worktree,
-  the orchestrator checks the evidence, asks you before each push, runs the `reviewer`
+  the orchestrator checks the evidence, asks you before each push, runs `kurafolio/reviewer`
   for an independent ticket and sends findings back to the builder.
 - **Plan gap during a build.** The builder blocks, commits its work and returns. A
-  `planner` child proposes an answer; you are asked in the same session about every
+  `kurafolio/planner` child proposes an answer; you are asked in the same session about every
   `owner`-class answer or one the orchestrator cannot verify, and about any
   gated-section change, which leaves the loop for a plan pull request. The amendment
   commit lands on the ticket branch and the builder continues; after three rounds the
@@ -232,9 +273,9 @@ reasoning", is an instruction the model follows.
 - **Fallback.** The Claude Code and Codex agent files stay in place. Say
   `pick up <ID>` in Claude Code, or start the Codex `builder`, exactly as before;
   the ticket's Handoff is the shared resume point, and `takeover` moves a stale claim.
-- **Roll back.** Rename or delete `.opencode/` in the primary checkout. OpenCode then
-  falls back to the user's global configuration, and the Claude Code and Codex
-  routing above applies unchanged.
+- **Roll back.** Start OpenCode with `--agent build` to bypass project routing, or
+  delete the private binding files to unbind the roles. Revert the tracked workflow
+  with a normal revert PR. Claude Code and Codex routing is unchanged.
 
 ### Known limits
 
@@ -247,6 +288,25 @@ reasoning", is an instruction the model follows.
 - A child's own model line is not proof. Some models omit it or answer "not stated";
   the child session's stored model is the evidence.
 - Permissions are best-effort guards, not enforcement; see [Configuration](#configuration).
+- Role resolution is fail-open without a binding. In OpenCode 2.4.4, a child
+  without a bound model used the session's chosen model, the global default, or,
+  with neither set, a hosted fallback that sent its prompt off the machine. It
+  did not reliably inherit the parent's model or report the missing binding.
+  The orchestrator's first-command check is an instruction, not enforcement:
+  the orchestrator has already started, and invoking a child directly does not
+  run that check. Run `--check` yourself before starting a newly configured session.
+- `opencode models` lists model IDs without variants. `--check` compares the
+  bound effort with the role table but cannot prove the model supports it.
+- `--init` never proposes a model of OpenCode's built-in `opencode` provider;
+  it lists name matches from that provider on a separate line as hosted by
+  OpenCode, because their prompts leave your machine, and you can still choose
+  one with `--init --apply`.
+- A running OpenCode service can miss bindings written after it loaded its
+  configuration. After `--init --apply` verifies the files in a fresh process,
+  run `opencode reload` or restart OpenCode yourself before running `--check`.
+  `--check` reads the default background service, as plain `opencode` does;
+  sessions launched with `--standalone` or `--server` read a different runtime.
+  Plain `opencode debug agents` starts the background service if it is stopped.
 - The `precedent` class, the round count and the packet limits are instructions the
   orchestrator follows, not enforcement (ENG-125).
 - Claude Code may not continue the same `builder` subagent, so its routing session
@@ -295,7 +355,7 @@ Each references the single shared AGENTS.md and the canonical
 authorized SDD stage. Discovery is availability, not approval to implement,
 delegate or start four agents. No global configuration or runtime AI is required.
 
-Only these four exact `.agents/skills/<role>/SKILL.md` files and the four agent
+Only these four exact `.agents/skills/<role>/SKILL.md` files and the nine agent
 files in [Model routing and agent files](#model-routing-and-agent-files) have Git
 traversal and publication exceptions. Everything else under `.agents/`, `.claude/`,
 `.codex/` and `.opencode/`, private overrides and local planning artifacts remain
@@ -303,7 +363,7 @@ outside the public allowlist. Do not
 add a broad exception or `agents/openai.yaml`. Git ignore matching can vary with
 filesystem case behavior and `core.ignorecase`; ignoring alone is never publication
 authorization. The guard requires literal allowlisted paths and actual component
-spelling. Worktree inspection reads the eight
+spelling. Worktree inspection reads those
 candidates only after checking every component for regular-file/directory safety;
 symlinks, including dangling file or ancestor links, fail before reading targets.
 Index and reachable-history checks still reject forbidden force-added content,
