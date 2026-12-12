@@ -105,7 +105,7 @@ A V2 user lands on Home to see what they track and what to do next, and opens To
 ## Build plan
 
 - Based on: `main` at `8c1d185`. ANL-012A and ANL-012B are merged. ANL-012C, ANL-115, APP-011H, MKT-009B, MKT-009D and RPT-013B are not.
-- Status: written for the recommended option (a) of each of Decisions needed items 1 to 5. Those items wait for the owner. Until the owner answers them and the answers merge to `main`, this ticket cannot be claimed.
+- Status: on 2026-12-11 the owner chose option (a) of each of Decisions needed items 1 to 5, so this plan implements those options as decided rules. `frontend-shell` is in `resources`, with the owner's confirmation in the Log. The ticket can be claimed once this plan (PR #187) is merged to `main` and ANL-012C is merged with the pieces listed under "Wait for ANL-012C".
 - Wait for ANL-012C: `depends_on` holds this ticket until ANL-012C is `done`. Before Part A, check on `origin/main` that ANL-012C shipped what this plan reuses (Context, "Dependencies"): `useAnalysisDocument` in `analysis-page.tsx`, exported `FigureStatus` and `MoneyFigure`, `btcQuantity`, and the `/app/crypto` mount and crypto mock in `v2-shell.spec.ts`. If a name or signature differs, follow "Stop and ask if".
 - Shape: two pages, Home at `/app` and Total at `/app/total`, built only from the merged `/api/v2/analysis/total`, `/api/v2/analysis/crypto` (times only, Decisions needed item 5) and `/api/v2/me/preferences` routes, the ANL-012B toolbar and the ANL-012C hook. A pure model module holds every derivation so Vitest can test it without a DOM. No backend, contract or generated-type change.
 - Build order: Part A (pure model and unit tests), Part B (data and page states), Part C (Home), Part D (Total), Part E (browser specs, shell spec, captures and docs). One pull request.
@@ -347,7 +347,7 @@ export function hasCryptoRows(doc: TotalAnalysis): boolean;   // any row with as
 
 ## Plan
 
-- [ ] Owner answers Decisions needed items 1 to 5, and the answers merge to `main`.
+- [x] Owner answers Decisions needed items 1 to 5 (2026-12-11, option (a) of each).
 - [ ] ANL-012C is merged, and the pieces this plan reuses are on `main`.
 - [ ] Part A: `total-model.ts`, the type-only widening and unit tests.
 - [ ] Part B: hook widening, crypto times query, page states and the shell routes.
@@ -400,11 +400,11 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 
 ## Handoff
 
-- State: Not started. Gate A approved 2026-11-10. The Build plan is written (2026-12-11) and waits for the owner's answers to Decisions needed items 1 to 5. The build also waits for ANL-012C to merge.
-- Next step: Once the answers and ANL-012C are on `main`, run `python3 scripts/tickets.py spec ANL-012D`, check the ANL-012C pieces listed under "Wait for ANL-012C", claim with `--worktree` and build Part A: `total-model.ts` with the unit cases.
+- State: Not started. Gate A approved 2026-11-10. The Build plan is written, and the owner answered Decisions needed items 1 to 5 on 2026-12-11 (option (a) of each). A build waits only for plan PR #187 to merge to `main` and for ANL-012C to merge with the pieces listed under "Wait for ANL-012C".
+- Next step: Once PR #187 and ANL-012C are on `main`, run `python3 scripts/tickets.py spec ANL-012D`, check the ANL-012C pieces listed under "Wait for ANL-012C", claim with `--worktree` and build Part A: `total-model.ts` with the unit cases.
 - Verify: `npm --prefix frontend run format:check`; `npm --prefix frontend run check:source`; `npm --prefix frontend test`; `npm --prefix frontend run build`; `npm --prefix frontend run test:e2e -- v2-home.spec.ts v2-total.spec.ts v2-shell.spec.ts v2-investments.spec.ts v2-crypto.spec.ts`
 - Gotchas: The browser suite needs local port binding and a headless browser. If your sandbox has neither (see ENG-102), say so here and leave browser criteria unchecked. The crypto route is read for transaction times only; never show its amounts.
-- Open questions: Decisions needed items 1 to 5.
+- Open questions: None.
 
 ## Log
 
