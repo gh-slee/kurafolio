@@ -6,7 +6,7 @@ status: ready
 type: feature
 parent: ANL-012
 depends_on: [ANL-012C]
-resources: [frontend-analysis, frontend-i18n]
+resources: [frontend-analysis, frontend-i18n, frontend-shell]
 risk: medium
 size: M
 agent_tier: standard
@@ -357,31 +357,36 @@ export function hasCryptoRows(doc: TotalAnalysis): boolean;   // any row with as
 
 ## Decisions needed
 
-The owner recorded Gate A on this ticket on 2026-11-10. These items come from planning against the merged contract on 2026-12-11. The Build plan is written for the recommended option of each; none is decided yet.
+The owner recorded Gate A on this ticket on 2026-11-10. These items come from planning against the merged contract on 2026-12-11. The Build plan is written for the recommended option of each. On 2026-12-11 the owner chose option (a) of every item (relayed by the coordinating session), so each is now a decided rule.
 
 1. **The `frontend-shell` resource.** Mounting Home and Total edits `frontend/src/v2/shell.tsx`. APP-011H holds `frontend-shell` and edits the same file. This ticket lists only `frontend-analysis` and `frontend-i18n`.
    - (a) Add `frontend-shell` to `resources`, so `claim` serializes this ticket with APP-011H, as ANL-012B item 3 and ANL-012C item 1 did.
    - (b) Leave `resources` unchanged and accept a possible merge conflict.
    - Recommendation: (a). Changing `resources` of an approved ticket needs the owner's confirmation in the Log.
+   - Resolved 2026-12-11: (a). The owner confirmed adding `frontend-shell` to `resources` (owner, 2026-12-11, relayed by the coordinating session).
 2. **Total's value history before MKT-009D.** The Requirements ask for "value history with observation and revaluation distinguished", and the history caption. No series exists until MKT-009D.
    - (a) Apply ANL-012B Decisions needed item 2: the section shows its empty state with no range buttons, and the "not a return" caption appears with the chart. The page-level check of the history line moves to MKT-009D, which "draws whatever series the contract returns" on Total (MKT-009D Context).
    - (b) Return a series contract to ANL-012A first. That reopens a merged contract.
    - (c) Plot the snapshot dates from `observations` now. Observations carry no value, so the page would have to compute one, which the contract does not support.
    - Recommendation: (a). It keeps the three pages on one skeleton and shows nothing invented. The owner confirms that (a) meets the history line for now.
+   - Resolved 2026-12-11: (a). Total's value history shows the empty state until MKT-009D, as ANL-012B item 2 settled (owner, 2026-12-11, relayed by the coordinating session).
 3. **Bitcoin in "allocation by currency".** A crypto row's native value is in the quote currency, so grouping by that currency lists Bitcoin as USD.
    - (a) Group crypto by its asset: BTC-equivalent rows under "BTC (crypto)", other coins under their symbol. Securities and cash group by their native currency.
    - (b) Group every row by its native value currency, so Bitcoin counts as USD.
    - (c) Leave crypto out of the currency view, with a note that it is shown under asset class.
    - Recommendation: (a). Holding Bitcoin is not holding US dollars, (a) keeps the three views summing to the same amount, and it needs no contract change.
+   - Resolved 2026-12-11: (a). BTC-equivalent holdings group as "BTC (crypto)" and other coins by their symbol (owner, 2026-12-11, relayed by the coordinating session).
 4. **What "source coverage" shows.** The contract has no source or plugin field, and an account seen only in `observations` has no label.
    - (a) Per class, "{counted} of {positions} holdings valued" from `lines`. Then one row per account that has holdings: its label, the classes it holds, its newest snapshot date with coverage in words, its latest transaction time (item 5) and "{valued} of {holdings}". Accounts with only a snapshot are counted in one line, not listed.
    - (b) Return to ANL-012A for a per-source coverage field (source, last import, coverage), and wait.
    - Recommendation: (a). It uses only contract fields, shows what is missing in words and needs no new contract.
+   - Resolved 2026-12-11: (a). A per-class valued count and one row per labelled account; accounts with only a snapshot are counted, not listed (owner, 2026-12-11, relayed by the coordinating session).
 5. **Where purchase times come from.** Home's "last source update" and the coverage table need the newest transaction time for accounts tracked by purchase records. The total document has none; a crypto row's `value_as_of` is the quote time.
    - (a) When the total document has a crypto row, read `/api/v2/analysis/crypto` with the Crypto page's query key and use only `activities[].account_id` and `occurred_at`. Its amounts are never shown or used, and a failed read shows "—".
    - (b) Use snapshot dates only. A user who tracks only purchases sees "—" for "Holdings updated".
    - (c) File a contract ticket for ANL-012A to add the newest source time per account to the total route, and wait for it.
    - Recommendation: (a). It meets the Home line with no contract change and shares the Crypto page's cache. (c) is cleaner but blocks this MVP page on a new contract ticket.
+   - Resolved 2026-12-11: (a). The pages read `/api/v2/analysis/crypto` for `activities[].account_id` and `occurred_at` only; its amounts are never shown or used (owner, 2026-12-11, relayed by the coordinating session).
 
 ### Choices for the owner (planner judgement; no answer needed unless you disagree)
 
@@ -410,3 +415,4 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 - 2026-11-18 claude-code/opus-5.5: ENG-113 migrated this ticket to the spec format without changing any wording: moved "Expected behaviour", "Scope", "Implementation notes" and "Visual direction" from Context into Requirements and numbered the acceptance criteria AC-ANL-012D-01 to 06. Spec hash sha256:9ec8c0bf66ad2592e749a91dc7b86a4d526ba0a2d8dc537c8561ec29f9c517fc, awaiting the owner's confirmation.
 - 2026-11-18 claude-code/opus-5.5: the owner confirmed the migrated text of this ticket in conversation with "Confirm all 29", the batch listed in ENG-113 decision 3; `spec_approved` records sha256:9ec8c0bf66ad2592e749a91dc7b86a4d526ba0a2d8dc537c8561ec29f9c517fc.
 - 2026-12-11 opencode/opus-5.5: wrote the first Build plan from `main` at `8c1d185` for the owner's request "plan ANL-012D", in the plan pull request from branch `plan/anl-012d`. It adds Context findings, replaces the Plan steps and opens Decisions needed items 1 to 5 (the `frontend-shell` resource, the value history before MKT-009D, Bitcoin in the currency view, what source coverage shows, and reading transaction times from the crypto route). Gated sections and front matter are unchanged; the spec hash still matches. A build waits for the owner's answers and for ANL-012C.
+- 2026-12-11 opencode/opus-5.5: the plan pull request is #187 (https://github.com/gh-slee/kurafolio/pull/187). Recorded the owner's answers to Decisions needed items 1 to 5, given on 2026-12-11 to the coordinating session and relayed by it: option (a) of every item, and no objection to planner choices 1 to 7. Option (a) of each is now a decided rule. The owner confirmed the `resources` change, so `resources` now includes `frontend-shell`. Gated sections are unchanged; the spec hash still matches.
