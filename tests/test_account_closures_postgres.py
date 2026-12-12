@@ -1015,8 +1015,8 @@ class ClosureImportPostgresTests(unittest.TestCase):
                     existing={('account', '0'): account, ('instrument', '0'): mapped['instrument', '0']})
         old_review, old_plan = self.prepare(old_id)
         self.assertEqual((old_review['state'], old_plan), ('CONFLICT', None))
-        conflict, = [row['fact'] for row in old_review['content']['rows']
-                     if row['type'] == 'fact' and row['fact']['collection'] == 'snapshots']
+        conflict, = [row for row in old_review['content']['rows']
+                     if row['type'] == 'fact' and row['collection'] == 'snapshots']
         self.assertEqual(conflict['required_decision'], 'unsupported')
         self.assertEqual(self.confirm(old_review, None).json()['error']['code'], 'import_conflict')
         self.assertEqual(q_heads(), reopened)
