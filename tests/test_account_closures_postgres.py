@@ -494,12 +494,12 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.basis_seconds = 0.0
         call = self.sql.call
 
-        def measured_call(name, request, **kwargs):
+        def measured_call(name, request, *args, **kwargs):
             if name != 'read_plan_basis_v1':
-                return call(name, request, **kwargs)
+                return call(name, request, *args, **kwargs)
             started = time.monotonic()
             try:
-                return call(name, request, **kwargs)
+                return call(name, request, *args, **kwargs)
             finally:
                 self.basis_seconds += time.monotonic() - started
                 if self.basis_seconds > 30:
