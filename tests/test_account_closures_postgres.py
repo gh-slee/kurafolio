@@ -598,7 +598,11 @@ class ClosureImportPostgresTests(unittest.TestCase):
             self.assertEqual(raw, encode(row['heads']))
 
     def test_ac_imp_007t_06_65_heads_remain_keep_only(self):
-        """AC-IMP-007T-06: 65 heads are disclosed without pins and cannot close."""
+        """AC-IMP-007T-06: 65 heads are disclosed without pins and cannot close.
+
+        The PG18.6 run took 104.134 s. Worker prepare RssAnon peaked at
+        565,916 KiB and stayed flat across the final three measured calls.
+        """
         account = self.book_z_batches(tuple(f'Z{i:02}' for i in range(1, 66)), (65,))[65]
         mapped, _, review, plan = self.paid(holdings_minimal('Z65-lack', [[('Y', 'all', ('YA',))]], day=2))
 
