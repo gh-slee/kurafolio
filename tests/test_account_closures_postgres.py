@@ -48,6 +48,7 @@ class BackendMemory:
     def __init__(self, container, row):
         self.row = row
         self.calls = defaultdict(list)
+        self.batches = defaultdict(list)
         self.active = {}
         self.lock = threading.Lock()
         self.pipe_lock = threading.Lock()
@@ -154,24 +155,29 @@ class BackendMemory:
         if self.error is not None:
             raise AssertionError('Backend RSS sampling did not complete') from self.error
         for pid, calls in self.calls.items():
-            windows = defaultdict(list)
-            for _, name, peak, _, _, closing in calls:
-                if not closing:
-                    windows[name].append(peak)
             maximum = max(call[2] for call in calls)
             print(f'RSS summary row={self.row} role={calls[0][0]} pid={pid} calls={len(calls)} '
                   f'peak_KiB={maximum}', flush=True)
             if maximum >= self.CEILING_KIB:
                 raise AssertionError(f'Item 29: backend {pid} exceeded the memory ceiling')
-            for name, peaks in windows.items():
-                if len(peaks) < 4:
-                    continue
-                earlier, last = max(peaks[:-3]), max(peaks[-3:])
-                print(f'RSS window row={self.row} pid={pid} call={name} calls={len(peaks)} '
-                      f'earlier_KiB={earlier} last_three_KiB={last}', flush=True)
-                if last * 100 > earlier * 102:
-                    raise AssertionError(f'Item 41: backend {pid} {name} last-three peak '
-                                         f'{last} KiB vs earlier {earlier} KiB')
+        for pid, peaks in self.batches.items():
+            if len(peaks) < 4:
+                continue
+            earlier, last = max(peaks[:-3]), max(peaks[-3:])
+            print(f'RSS batches row={self.row} pid={pid} peaks_KiB={peaks} '
+                  f'earlier_KiB={earlier} last_three_KiB={last}', flush=True)
+            if last * 100 > earlier * 102:
+                raise AssertionError(f'Item 42: backend {pid} last-three batch peak '
+                                     f'{last} KiB vs earlier {earlier} KiB')
+
+    @contextmanager
+    def repeated_batch(self):
+        previous = {pid: len(calls) for pid, calls in self.calls.items()}
+        yield
+        for pid, calls in self.calls.items():
+            batch = calls[previous.get(pid, 0):]
+            if batch:
+                self.batches[pid].append(max(call[2] for call in batch))
 
     def close(self):
         from sqlalchemy import event
@@ -1169,7 +1175,8 @@ class ClosureImportPostgresTests(unittest.TestCase):
                 if n in accounts:
                     existing['account', '0'] = accounts[n]
                 self.wait_for_raw_window()
-                mapped, _, review, plan = self.paid(minimal, existing=existing)
+                with self.memory.repeated_batch():
+                    mapped, _, review, plan = self.paid(minimal, existing=existing)
                 self.assertEqual(plan['version'], 1)
                 self.assertEqual(len(plan['new_entities']), 1 + len(batch) - len(existing))
                 self.assertTrue(all(r['choice'] == 'keep' for r in review['content']['rows']
