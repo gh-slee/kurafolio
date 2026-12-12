@@ -48,7 +48,11 @@ all work there, never in the primary checkout. Then:
    approval, do not build; tell the owner. If the Build plan or the spec is silent on
    behaviour, data or an interface you need, write the question under Decisions
    needed, set `status: blocked`, commit, push, tell the owner and stop. Keep the
-   claim. Do not guess.
+   claim. Do not guess. When a routing session started you, commit all of your work
+   before you return to it; a `planner` child may then add a planning-only commit on
+   your branch, and the routing session resumes you or starts a new builder on the
+   same claim. Re-read the ticket file and continue without waiting for a merge to
+   `main`.
 2. Set `status: in_progress`, `branch:` (your ticket branch) and `updated:`, add a Log line, and commit.
 3. Work through the Plan checkboxes. After each meaningful step, update Handoff,
    commit (WIP commits are fine on a ticket branch; the owner squashes them at
@@ -218,7 +222,9 @@ The body must contain `## Goal`, `## Acceptance criteria`, `## Plan` and `## Han
 - `## Build plan`: the design a builder follows (below).
 - `## Plan`: checkbox steps small enough for one session each.
 - `## Decisions needed`: required when `status: blocked`. Each question gives options
-  and a recommendation. Only the owner answers.
+  and a recommendation. The owner answers, except that during a build the routing
+  session may accept a planner's `precedent` answer
+  ([Plan gaps during a build](../docs/spec-development.md#plan-gaps-during-a-build)).
 - `## Handoff`: the resume point (format below).
 - `## Log`: append-only dated lines, `YYYY-MM-DD agent: what happened`.
 
@@ -244,8 +250,13 @@ In short:
   ticket needs the owner's confirmation in its Log.
 - **Build plan.** The planner writes one for every ticket, of every tier, once the
   ticket's dependencies have merged, from the merged code. Its depth follows the
-  [tier](#capability-tiers). It merges to `main` before a build is claimed; no ticket
-  is planned and built in one session. `python3 scripts/tickets.py next --plan`
+  [tier](#capability-tiers). A ticket's first Build plan merges to `main` before a
+  build is claimed. A planner never builds and a builder never plans, and each runs
+  in its own child session; one routing session may start both for the same ticket.
+  A build branch never changes a gated section. During a build, a `planner` child
+  may make a planning-only amendment commit on a claimed ticket's branch, as
+  [Plan gaps during a build](../docs/spec-development.md#plan-gaps-during-a-build)
+  says. `python3 scripts/tickets.py next --plan`
   lists tickets that need one. `next` marks a ticket of any tier without one
   `no build plan`; a builder skips it and reports it as needing planning. Only one planning session works at a time. It
   plans one or more tickets on its own branch from `origin/main` without claiming

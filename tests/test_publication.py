@@ -477,11 +477,14 @@ create_pr = true
         self.assertFalse(guard.scan_history(self.root, all_history=True)['passed'])
 
     def test_exact_agent_definitions_are_public_and_not_ignored(self):
-        """AC-ENG-115-06: the four role agent files are public, not ignored, and audited."""
+        """AC-ENG-115-06, AC-ENG-126-06: only the nine role files are public."""
         self.write('.gitignore', (SCRIPTS.parent / '.gitignore').read_text())
         self.assertEqual(guard.PUBLIC_AGENT_DEFINITIONS, {
             '.claude/agents/planner.md', '.claude/agents/builder.md',
-            '.claude/agents/reviewer.md', '.codex/agents/builder.toml'})
+            '.claude/agents/reviewer.md', '.codex/agents/builder.toml',
+            '.opencode/opencode.jsonc', '.opencode/prompts/builder.md',
+            '.opencode/agents/kurafolio/orchestrator.md', '.opencode/agents/kurafolio/planner.md',
+            '.opencode/agents/kurafolio/reviewer.md'})
         for relative in sorted(guard.PUBLIC_AGENT_DEFINITIONS):
             self.assertTrue(guard.path_allowed(relative), relative)
             self.write(relative, 'name = "synthetic"\n')
@@ -501,7 +504,7 @@ create_pr = true
         self.assertTrue(guard.scan_history(self.root, all_history=True)['passed'])
 
     def test_agent_definition_exception_rejects_neighbours(self):
-        """AC-ENG-115-06: the rest of .claude/, .codex/, .agents/ and .opencode/ stays private."""
+        """AC-ENG-115-06, AC-ENG-126-06: neighboring agent files stay private."""
         self.run_git('config', 'core.ignorecase', 'false')
         self.write('.gitignore', (SCRIPTS.parent / '.gitignore').read_text())
         paths = ('.claude/settings.json', '.claude/settings.local.json', '.claude/agents/other.md',
@@ -512,7 +515,23 @@ create_pr = true
                  '.codex/config.toml', '.codex/agents/other.toml', '.codex/agents/builder.md',
                  '.codex/agents/builder.toml/private.toml', '.codex/skills/example/SKILL.md',
                  '.opencode/agents/builder.md', '.opencode/opencode.json',
+                 '.opencode/agents/kurafolio/other.md', '.opencode/agents/kurafolio/planner.md.bak',
+                 '.opencode/agents/Kurafolio/planner.md', '.opencode/agents/kurafolio/nested/planner.md',
+                 '.opencode/prompts/other.md', '.opencode/package.json',
+                 '.opencode/node_modules/x/index.js', '.opencode/plugins/x.ts',
+                 '.opencode/opencode.jsonc/private.md', '.opencode/prompts/builder.md/private.md',
                  '.agents/agents/builder.toml', '.agents/skills/builder/SKILL.md')
+        self.assert_private_agent_neighbours(paths)
+        # On a case-insensitive filesystem, the case-variant planner above
+        # and this same-name directory cannot coexist in a worktree.
+        self.assert_private_agent_neighbours(('.opencode/agents/kurafolio/planner.md/private.md',))
+        allowed = '.claude/agents/builder.md'
+        for malformed in ('./' + allowed, '/' + allowed, allowed.replace('/', '//', 1),
+                          allowed.replace('/agents/', '/agents/../agents/'), allowed.replace('/', '\\'),
+                          allowed + '/', '.Claude/agents/builder.md', '.codex/agents/Builder.toml'):
+            self.assertFalse(guard.path_allowed(malformed), malformed)
+
+    def assert_private_agent_neighbours(self, paths):
         for relative in paths:
             self.assertFalse(guard.path_allowed(relative), relative)
             self.write(relative, '# Private synthetic instruction\n')
@@ -525,22 +544,18 @@ create_pr = true
         self.assertFalse(result['passed'])
         self.assertTrue(set(paths) <= {row['path'] for row in result['violations']})
         self.run_git('commit', '-m', 'Synthetic forbidden agent tool files')
-        self.run_git('rm', '-r', '-q', '--', '.claude', '.codex', '.opencode', '.agents')
+        self.run_git('rm', '-q', '--', *paths)
         self.run_git('commit', '-m', 'Remove forbidden fixtures')
         self.assertTrue(guard.scan_staged(self.root)['passed'])
         result = guard.scan_history(self.root, all_history=True)
         self.assertFalse(result['passed'])
         self.assertTrue(set(paths) <= {row['path'] for row in result['violations']})
-        allowed = '.claude/agents/builder.md'
-        for malformed in ('./' + allowed, '/' + allowed, allowed.replace('/', '//', 1),
-                          allowed.replace('/agents/', '/agents/../agents/'), allowed.replace('/', '\\'),
-                          allowed + '/', '.Claude/agents/builder.md', '.codex/agents/Builder.toml'):
-            self.assertFalse(guard.path_allowed(malformed), malformed)
 
     def test_agent_definition_symlinks_and_secrets_fail(self):
-        """AC-ENG-115-06: agent files get the role-skill link checks and the content scan."""
+        """AC-ENG-115-06, AC-ENG-126-06: detect symlinks and secrets at allowed paths."""
         read_bytes = Path.read_bytes
-        for relative in ('.claude/agents/planner.md', '.codex/agents/builder.toml'):
+        opencode = '.opencode/agents/kurafolio/planner.md'
+        for relative in ('.claude/agents/planner.md', '.codex/agents/builder.toml', opencode):
             with self.subTest(relative=relative):
                 root_dir = self.root / relative.split('/')[0]
                 if root_dir.exists():
@@ -550,7 +565,7 @@ create_pr = true
                 self.write('private/target.md', 'Synthetic private target')
                 link.symlink_to(self.root / 'private/target.md')
                 def safe_read(path):
-                    if path.relative_to(self.root).parts[0] in {'.claude', '.codex', 'private'}:
+                    if path.relative_to(self.root).parts[0] in {'.claude', '.codex', '.opencode', 'private'}:
                         raise AssertionError('Unsafe agent target was read')
                     return read_bytes(path)
                 with mock.patch.object(Path, 'read_bytes', safe_read):
@@ -558,15 +573,17 @@ create_pr = true
                 self.assertIn(relative, {row['path'] for row in result['violations']})
         shutil.rmtree(self.root / '.claude')
         shutil.rmtree(self.root / '.codex')
+        shutil.rmtree(self.root / '.opencode')
         self.write('.claude/agents/builder.md', 'Read /Users/' + 'example/notes.md first.\n')
         self.write('.codex/agents/builder.toml', 'token = "ghp_' + 'A' * 30 + '"\n')
+        self.write(opencode, 'token = "ghp_' + 'B' * 30 + '"\n')
         self.assertFalse(guard.scan_worktree(self.root)['passed'])
-        self.run_git('add', '--', '.claude/agents/builder.md', '.codex/agents/builder.toml')
+        self.run_git('add', '--', '.claude/agents/builder.md', '.codex/agents/builder.toml', opencode)
         result = guard.scan_staged(self.root)
         self.assertEqual({row['path'] for row in result['violations']},
-                         {'.claude/agents/builder.md', '.codex/agents/builder.toml'})
+                         {'.claude/agents/builder.md', '.codex/agents/builder.toml', opencode})
         self.run_git('commit', '-m', 'Synthetic leaking agent files')
-        self.run_git('rm', '-r', '-q', '--', '.claude', '.codex')
+        self.run_git('rm', '-r', '-q', '--', '.claude', '.codex', '.opencode')
         self.run_git('commit', '-m', 'Remove them')
         self.assertFalse(guard.scan_history(self.root, all_history=True)['passed'])
 

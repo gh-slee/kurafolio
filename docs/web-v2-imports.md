@@ -1,9 +1,9 @@
 # V2 CSV ingestion
 
 The explicit `ingestion` profile serves authenticated import control and history
-routes on PostgreSQL `0004`. CSV upload, instance activation and the dedicated
-worker remain separate delivery stages, so this is not a complete import service
-or a new browser import workflow. Use
+routes on PostgreSQL `0006_user_preferences`. Completing an import also needs
+instance activation, the upload handoff and the dedicated worker. This profile
+does not provide a new browser import workflow. Use
 the existing [daily source workflow](source-projections.md#default-daily-workflow)
 for tracking and reports. Existing Web/CLI workspaces remain on SQLite.
 
@@ -586,8 +586,11 @@ separately retained receipt. Use an independently empty UTF-8 PostgreSQL 18
 database owned by the operator. Revoke `CONNECT` and `TEMPORARY` from
 `PUBLIC` and remove application `CREATE` privileges before running the command.
 Only the operator and trusted cluster administrators may have access, and no
-other session may be connected. The role names referenced by restored RLS
-policies must match the source.
+other session may be connected. Server processes without a session user, such
+as autovacuum workers, do not count. Every other client session counts,
+including another session from the operator, as do replication connections and
+background workers. The role names referenced by restored RLS policies must
+match the source.
 
 The command verifies the archive before loading it, checks accepted records
 and installed definitions, and rotates the realm. Old sessions and leases lose
@@ -596,8 +599,23 @@ raw reservations pending launcher cleanup. Both readiness flags stay off and
 the connection fence remains in place. If finalization fails or is interrupted,
 retain the target under isolation. Use `--resume-loaded` with the original
 receipt to retry verification and finalization after a completed archive load.
-If the target cannot be verified, start with a different empty database. The
-verified snapshot excludes subsequent accepted writes. This workflow is for
+If the target cannot be verified, start with a different empty database.
+
+The restore commits the loaded, rotated and quarantined data in one transaction
+and checks it again in a second transaction. The `restore_required` error alone
+does not tell you whether quarantine committed. Check the target's database
+comment for the restore marker. If the marker is still set, use
+`--resume-loaded` with the original receipt after resolving the refusal.
+
+A refusal after quarantine commits leaves the restored schemas present, the
+marker cleared, and both readiness flags off. If the restored schemas are
+present and there is no restore marker, neither `restore-ingestion` nor
+`--resume-loaded` will accept that target again. Keep it isolated, end any
+session that connected, and restore the same backup with the same receipt
+into a new empty database. Drop the refused target after any inspection. Do
+not serve or activate it.
+
+The verified snapshot excludes subsequent accepted writes. This workflow is for
 synthetic database acceptance. Application artifacts and production restore
 remain separate.
 
@@ -611,7 +629,8 @@ exact installed inventory and all three roles without operator privileges.
 
 An unactivated `ingestion` instance can pass `/readyz`: readiness checks the schema,
 grants, identity realm and catalog. Import routes return `instance_not_ready` (503)
-until IMP-007S activates the instance. Completing an import also needs the
+until the operator runs [`activate-ingestion`](web-v2-import-worker.md#activate-an-instance).
+Completing an import also needs the
 dedicated worker and the separately configured upload route below. The JSON
 routes do not start a parser or launch work themselves. The source routes are
 also available on `ingestion`.
@@ -769,13 +788,14 @@ To enable handoff, give `serve` all six flags on `--schema-profile ingestion`:
 Issue the API certificate with exactly one DNS name matching the worker's
 `api_tls.peer_dns` and one URI, `urn:wealth-ledger:instance:<instance_id>:peer:api`.
 Sign it with the CA the worker trusts. Without the six flags, authorized uploads
-return `import_runner_unavailable` before reservation or body read. Instance
-activation (IMP-007S) is still needed before uploads can succeed on a real instance.
+return `import_runner_unavailable` before reservation or body read. The instance
+must also be [activated](web-v2-import-worker.md#activate-an-instance).
 
 ## Remaining acceptance
 
-Instance activation (IMP-007S) and native discovery in the contained parser
-child (IMP-007Z) remain unfinished. End-to-end acceptance must exercise atomic
+Activation does not finalize a restore, rotate credentials or deactivate an
+instance. Native discovery in the contained parser child (IMP-007Z) remains
+unfinished. End-to-end acceptance must exercise atomic
 effects, replay, shared capacity, races, cleanup, effective Linux containment
 and receipt history after authorized activation.
 
