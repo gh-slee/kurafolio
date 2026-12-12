@@ -912,6 +912,7 @@ The largest declaration count of one set is K + 1, at most 17 (a first batch dec
 
 ## Log
 
+- 2026-12-12 opencode/gpt-6.2-sol: Added the Q3 mixed-version acceptance sequence, attempting K2's same-UUID proposed account version through the worker before considering the specified seed fallback. Running it with bracketed PostgreSQL measurement.
 - 2026-12-12 opencode/gpt-6.2-sol: Resumed at `efd10da`, fetched `c5c14cd`, and confirmed IMP-115 is unmerged. Z65 passed the complete bracketed memory check; Z64+ZF2, pure pin cases, rule 13, and Q2 are verified. Q3 (K) is next.
 - 2026-12-12 opencode/gpt-6.2-sol: Three schema checks and the gated rule 13 test passed. Cases (i)/(ii) returned `import_limit` at 237,616/243,420 KiB, below 512 MiB; cases (iii)/(iv) returned `import_invalid`, matching the predecessor for v1. Added the Q2 close, partial reopen, and older new-scope refusal path for measured verification.
 - 2026-12-12 opencode/gpt-6.2-sol: Moved the v2 budget count before the Plan shape check, after the checked-byte boundary. Added the four direct PostgreSQL cases and the predecessor comparison for malformed v1. Running migration and rule 13 verification before Q2.

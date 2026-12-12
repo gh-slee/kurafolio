@@ -640,7 +640,7 @@ class ClosureImportPostgresTests(unittest.TestCase):
             """, id=set_id).one()
         return json.loads(bytes(row[0])), json.loads(bytes(row[1])) if row[1] is not None else None
 
-    def decide(self, set_id, review, *, existing=None, closures=None):
+    def decide(self, set_id, review, *, existing=None, closures=None, proposed=None):
         chosen = {}
         existing = existing or {}
         for row in review['content']['rows']:
@@ -655,6 +655,11 @@ class ClosureImportPostgresTests(unittest.TestCase):
         sources = {(r['entity_kind'], r['local_id']) for r in review['content']['rows']
                    if r['type'] == 'source_entity'}
         self.assertEqual(set(chosen), sources)
+        if proposed:
+            self.assertLessEqual(set(proposed), sources)
+            for key, target in proposed.items():
+                self.assertEqual(target['mode'], 'proposed')
+                chosen[key] = dict(chosen[key], target=target)
         candidates = list(chosen.values())
         decisions = {'version': 1, 'expected_set_revision': review['set_revision'],
                      'operation_id': str(uuid.uuid4()), 'authorities': [], 'parents': [],
@@ -946,7 +951,11 @@ class ClosureImportPostgresTests(unittest.TestCase):
             time.sleep(float(seconds))
 
     def test_ac_imp_007t_03_06_partial_reopening(self):
-        """AC-IMP-007T-03, AC-IMP-007T-06: Q2 closes two heads and reopens one."""
+        """AC-IMP-007T-03, AC-IMP-007T-06: Q2 closes two heads and reopens one.
+
+        PG18.6: 11.133 s; worker/gateway peaks 549,864/432,836 KiB,
+        maximum basis 0.219 s, reference/rewrite equivalence 0.007/0.003 s.
+        """
         f = self.fixture
         mapped, _, _, _ = self.paid(holdings_minimal('Q2', [
             [('Q2', 'category', ('Q2S',))], [('Q2', 'category', ('CAD',))],
@@ -1021,6 +1030,78 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertEqual(self.confirm(old_review, None).json()['error']['code'], 'import_conflict')
         self.assertEqual(q_heads(), reopened)
         self.assertEqual(f.scalar('SELECT to_jsonb(c)::text FROM wl_ingestion.account_closures c'), closure_before)
+
+    def test_ac_imp_007t_01_03_mixed_account_versions(self):
+        """AC-IMP-007T-01, AC-IMP-007T-03: select the latest head's version for Q3."""
+        from kurafolio.ingestion.mapping import MappingIndex, proposed_body
+
+        f = self.fixture
+        first = holdings_minimal('K1', [[('Q3', 'category', ('Q3S',))]])
+        first['accounts'][0]['label'] = 'Synthetic Q3 original'
+        mapped, first_at, _, first_plan = self.paid(first)
+        account = mapped['account', '0']
+        v1 = next(m['target']['version'] for m in first_plan['mappings'] if m['entity_kind'] == 'account')
+        booked_at = f.scalar('SELECT max(created_at) FROM wl_ingestion.source_revisions')
+        seconds = booked_at.timestamp() + 1 - time.time()
+        if seconds > 0:
+            time.sleep(seconds)
+
+        second = holdings_minimal('K2', [[('Q3', 'category', ('CAD',))]], day=2)
+        second['accounts'][0]['label'] = 'Synthetic Q3 renamed'
+        second_id, second_at = self.upload(second)
+        self.assertLess(first_at['token'], second_at['token'])
+        review, _ = self.prepare(second_id)
+        self.assertEqual(review['state'], 'NEEDS_MAPPING')
+        member = next(row['member_id'] for row in review['content']['rows'] if row['type'] == 'source_entity')
+        v2 = digest(proposed_body(second, 'account', '0', account, f.tenant, f.portfolio, MappingIndex([], member)))
+        self.assertNotEqual(v1, v2)
+        self.decide(second_id, review, proposed={
+            ('account', '0'): {'id': account, 'version': v2, 'mode': 'proposed'},
+        })
+        review, plan = self.prepare(second_id)
+        self.assertEqual(review['state'], 'READY')
+        accepted = self.confirm(review, plan)
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+
+        def current():
+            with f.owner.engine.begin() as conn:
+                return f.execute(conn, """
+                    SELECT convert_from(scope_bytes,'UTF8')::jsonb->>'category',account_version,
+                           key_digest,latest_revision_id::text,to_jsonb(h)::text
+                    FROM wl_ingestion.snapshot_heads h WHERE account_id=:id ORDER BY key_digest COLLATE "C"
+                """, id=account).all()
+
+        before = current()
+        self.assertEqual({row[0]: row[1] for row in before}, {'SECURITY': v1, 'CASH': v2})
+        pins = [{'key_digest': row[2], 'revision_id': row[3]} for row in before]
+        self.assert_holdings_equivalent('Q3 after K2', expected_count=2)
+        self.assertEqual(self.reader_positions(), {pin['key_digest']: 1 for pin in pins})
+        missing, _ = self.upload(holdings_minimal('K3', [[('Y3', 'all', ('Y3A',))]], day=3))
+        review, _ = self.prepare(missing)
+        self.decide(missing, review)
+        review, plan = self.prepare(missing)
+        self.assertEqual((review['state'], plan['version']), ('READY', 1))
+
+        def absence(preview):
+            row, = [row for row in preview['content']['rows'] if row['type'] == 'absent_account']
+            self.assertEqual(tuple(row[k] for k in ('account_id', 'account_version', 'label', 'last_snapshot_at',
+                                                   'head_count', 'position_count', 'heads')),
+                             (account, v2, 'Synthetic Q3 renamed', second['snapshots'][0]['as_of'], 2, 2, pins))
+            return row
+
+        self.assertEqual(absence(review)['choice'], 'keep')
+        self.decide(missing, review, closures=[{'account_id': account, 'choice': 'close'}])
+        review, plan = self.prepare(missing)
+        self.assertEqual((review['state'], plan['version']), ('READY', 2))
+        self.assertEqual(absence(review)['choice'], 'close')
+        self.assertEqual(plan['closures'][0]['account_version'], v2)
+        self.assertEqual(plan['closures'][0]['heads'], pins)
+        accepted = self.confirm(review, plan)
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        with f.owner.engine.begin() as conn:
+            version, raw = f.execute(conn, 'SELECT account_version,heads_bytes FROM wl_ingestion.account_closures').one()
+        self.assertEqual((version, bytes(raw)), (v2, encode(pins)))
+        self.assertEqual(current(), before)
 
     def book_z_batches(self, tickers, counts):
         accounts, assets, heads = {}, {}, set()
