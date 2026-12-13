@@ -1076,9 +1076,8 @@ class ClosureImportPostgresTests(unittest.TestCase):
     def test_ac_imp_007t_01_03_mixed_account_versions(self):
         """AC-IMP-007T-01, AC-IMP-007T-03: Q3 versions and fresh-backend memory differential.
 
-        PG18.6: 26.648 s, maximum basis 0.177 s. Fresh keep/close peaks
-        391,472/395,144 KiB pass the differential. Per-function gateway and
-        worker windows failed the separate relative gate; see item 42.
+        PG18.6 final rule: fresh keep/close peaks 391,168/395,140 KiB
+        pass the differential; gateway and worker peaks stayed below 1 GiB.
         """
         keep = self.q3_confirmation('keep')
         self.new_portfolio()
@@ -1235,9 +1234,9 @@ class ClosureImportPostgresTests(unittest.TestCase):
     def test_ac_imp_007t_06_65_heads_remain_keep_only(self):
         """AC-IMP-007T-05, AC-IMP-007T-06: 65 heads are keep-only across re-decisions.
 
-        PG18.6 bracketed run passed in 41.869 s. Worker/gateway peaks were
-        564,496/435,972 KiB; the gateway's earlier peak was 435,952 KiB.
-        Maximum basis time 2.195 s; holdings equivalence 2.355/0.069 s.
+        PG18.6 final rule: functional checks passed, worker/gateway peaks
+        were 564,808/441,588 KiB, and maximum basis time was 2.685 s.
+        Gateway repeated-batch peaks exceeded the 2% gate (item 43).
         """
         f = self.fixture
         account = self.book_z_batches(tuple(f'Z{i:02}' for i in range(1, 66)), (65,))[65]
