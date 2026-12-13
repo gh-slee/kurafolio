@@ -1197,6 +1197,8 @@ class ClosureImportPostgresTests(unittest.TestCase):
         """AC-IMP-007T-03, AC-IMP-007T-06: ZF2 closes Z64 and Z1 together on PG18.6.
 
         K=16; READY prepare 1.362/1.255/1.250 s, confirm 1.774/1.856/2.149 s.
+        Round 16: keep twin passed with 393,356 KiB on its fresh gateway.
+        The close twin's first batch timed out before ZF2 (item 44).
         """
         keep = self.zf2_confirmation('keep')
         self.new_portfolio()
