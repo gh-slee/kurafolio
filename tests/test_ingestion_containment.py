@@ -25,7 +25,7 @@ from kurafolio.data_sources.contract_v1 import installation_id, primitive
 from kurafolio.ingestion.codec import decode, digest, encode, sha256, validate
 from kurafolio.ingestion.discovery import admit_parser2
 from kurafolio.ingestion.launcher import Launcher
-from kurafolio.ingestion.launcher_engine import ENTRY, ENVIRONMENT, PROFILE, DockerEngine
+from kurafolio.ingestion.launcher_engine import ENVIRONMENT, PROFILE, DockerEngine
 from kurafolio.ingestion.runner_client import unpack_result
 from kurafolio.source_builtin import registrations
 
@@ -123,25 +123,6 @@ def docker(*args, timeout=60):
     return result.stdout
 
 
-class _ChildEngine(DockerEngine):
-    """The real engine, with the local child image ID mapped to its digest.
-
-    Built images have no registry RepoDigest, so only the digest lookup is
-    adapted; create, start, inspect and remove stay the production calls.
-    """
-
-    def __init__(self, image):
-        super().__init__()
-        self._image = image
-
-    def image(self, reference):
-        return self._image
-
-    def create(self, *, reference, labels, entry=ENTRY):
-        # A local candidate has no registry reference; start it by image ID.
-        return super().create(reference=self._image, labels=labels, entry=entry)
-
-
 @unittest.skipUnless(ENABLED, 'Explicit real launcher containment required')
 class LauncherContainmentTests(unittest.TestCase):
     """AC-IMP-007F-02, AC-IMP-007F-03 and AC-IMP-007F-06 on a real engine."""
@@ -201,7 +182,7 @@ class LauncherContainmentTests(unittest.TestCase):
                          {'/tmp': 'rw,noexec,nosuid,nodev,size=33554432,uid=10001,gid=10001'})
 
     def test_ac_02_real_child_parses_the_two_public_examples(self):
-        """AC-IMP-007F-02: the default entry point parses both examples."""
+        """AC-IMP-007F-02, AC-IMP-116-01: the pinned child parses both examples."""
         image = os.environ.get('KURAFOLIO_LAUNCHER_CHILD_IMAGE', '')
         if not image:
             self.skipTest('KURAFOLIO_LAUNCHER_CHILD_IMAGE is required')
@@ -256,11 +237,11 @@ class LauncherContainmentTests(unittest.TestCase):
                        / 'examples/data' / filename).read_bytes()
                 self.assertEqual(inputs['examples/data/' + filename]['sha256'], sha256(raw))
                 self.assertEqual(inputs['examples/data/' + filename]['bytes'], len(raw))
-                config = SimpleNamespace(instance_id='70000000-0000-4000-8000-000000000002',
+                config = SimpleNamespace(instance_id=str(uuid.uuid4()),
                     credential_epoch='1', journal_directory=journal,
-                    image_repository='kurafolio-child', profiles_file=profiles,
+                    profiles_file=profiles,
                     bind_address='127.0.0.1', bind_port=0, server_tls=None)
-                engine = _ChildEngine(image)
+                engine = DockerEngine()
                 launcher = Launcher(config, engine)
                 meta = validate({'version': 1, 'operation': 'start',
                     'job_id': job_id, 'member_id': member_id,
@@ -442,6 +423,15 @@ class LauncherContainmentTests(unittest.TestCase):
 
 
 class DocumentationTests(unittest.TestCase):
+    def test_ac_imp_116_05_local_image_identity_is_documented(self):
+        root = Path(__file__).resolve().parents[1] / 'docs'
+        worker = (root / 'web-v2-import-worker.md').read_text()
+        sources = (root / 'web-v2-sources.md').read_text()
+        self.assertIn("docker image inspect --format '{{.Id}}'", worker)
+        self.assertNotIn('RepoDigests', worker)
+        self.assertNotIn('not a production launcher reference', worker)
+        self.assertIn('`execution_image_digest` is the local image ID', sources)
+
     def test_ac_09_containment_matrix_names_both_platforms_and_tests(self):
         """AC-IMP-007F-09: the table is present, with both platform columns."""
         text = (Path(__file__).resolve().parents[1]
