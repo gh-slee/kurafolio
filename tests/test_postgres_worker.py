@@ -365,7 +365,9 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
         from kurafolio.persistence import schema as foundation, identity_schema, source_schema
 
         cls.failure_seen = True
-        cls.directory = tempfile.TemporaryDirectory(prefix='wl-imp-007f-worker-pg-' + uuid.uuid4().hex[:8])
+        isolation = os.environ.get('KURAFOLIO_TEST_ISOLATION', 'wl-imp-007f-worker')
+        claim_port = os.environ.get('KURAFOLIO_TEST_PORT')
+        cls.directory = tempfile.TemporaryDirectory(prefix=isolation + '-pg-')
         cls.addClassCleanup(cls.directory.cleanup)
         secret = Path(cls.directory.name) / 'bootstrap.txt'
         descriptor = os.open(secret, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -373,19 +375,21 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
             stream.write(secrets.token_urlsafe(32) + '\n')
         cls.secret = secret.read_text().strip()
         cls.owner = uuid.uuid4().hex
-        cls.container = 'wl007f-worker-' + cls.owner[:12]
+        cls.container = isolation + '-worker-' + cls.owner[:12]
         cls.addClassCleanup(cls.remove_owned_container)
         cls.addClassCleanup(cls.report_memory_diagnostics)
-        requested = int(os.environ.get('KURAFOLIO_PORT_BASE', '54200'))
+        requested = int(claim_port or os.environ.get('KURAFOLIO_PORT_BASE', '54200'))
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
             try:
                 probe.bind(('127.0.0.1', requested))
             except OSError:
+                if claim_port:
+                    raise
                 probe.bind(('127.0.0.1', 0))
             port = probe.getsockname()[1]
         cls.port = port
         result = cls.command(['docker', 'run', '-d', '--pull', 'never', '--name', cls.container,
-            '--label', 'kurafolio.test=ingestion-worker',
+            '--label', 'kurafolio.test=' + ('imp-116' if isolation.startswith('wl-imp-116-') else 'ingestion-worker'),
             '--label', 'kurafolio.test-owner=' + cls.owner,
             '--publish', '127.0.0.1:' + str(port) + ':5432',
             '--memory', cls.MEMORY, '--cpus', '1', '--pids-limit', '128',
