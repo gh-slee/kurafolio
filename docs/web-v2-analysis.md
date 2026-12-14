@@ -51,7 +51,10 @@ information with account and instrument IDs where applicable.
 
 On the crypto route, `crypto` gives the tracking basis and state, the
 BTC-equivalent quantity, counted purchases and sales, exclusions, eligible
-activities, a spending figure and a weighted purchase rate. Each activity
+activities, a spending figure and a weighted purchase rate. It also gives
+`btc_equivalent_purchased_quantity`, the BTC-equivalent quantity of the counted
+purchases alone without subtracting sales. It is null when there is no
+BTC-equivalent purchase; it is never zero for "no purchases". Each activity
 lists its economic group, kind, account, instrument, quantity, cost, source
 time and crypto fee flag. The rate uses eligible BTC-equivalent buys with
 known costs in a single currency and no duplicate economic group. The rate

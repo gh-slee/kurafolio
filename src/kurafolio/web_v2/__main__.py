@@ -26,7 +26,7 @@ def parser():
     serve.add_argument('--no-reference-fetch', action='store_true')
     for name in HANDOFF_FLAGS:
         serve.add_argument('--handoff-' + name, type=Path if name.endswith('-file') else str)
-    for action,operations in [('operator',['migrate-identity','migrate-sources','migrate-ingestion','migrate-invite-status','migrate-preferences','backup-ingestion','restore-ingestion']),('identity',['status','finalize-restore']),
+    for action,operations in [('operator',['migrate-identity','migrate-sources','migrate-ingestion','activate-ingestion','migrate-invite-status','migrate-preferences','backup-ingestion','restore-ingestion']),('identity',['status','finalize-restore']),
                                ('sources',['status','catalog-apply','finalize-restore']),
                                ('setup',['arm','revoke']),('invite',['issue','revoke']),
                                ('account',['reset-password','disable','enable'])]:
@@ -34,14 +34,19 @@ def parser():
         for operation in operations:
             item=group.add_parser(operation)
             item.add_argument('--secret-file',required=True,type=Path)
-            if operation in {'migrate-identity','migrate-sources','migrate-ingestion','migrate-invite-status','migrate-preferences','finalize-restore'} or action=='sources':
+            if operation in {'migrate-identity','migrate-sources','migrate-ingestion','activate-ingestion','migrate-invite-status','migrate-preferences','finalize-restore'} or action=='sources':
                 item.add_argument('--runtime-role',required=True)
                 item.add_argument('--identity-role',required=True)
                 item.add_argument('--key-file',required=True,type=Path)
             if action in {'setup','invite','account'} or action=='identity' and operation=='status':
                 item.add_argument('--schema-profile',choices=['identity','sources','ingestion'],default='identity')
-            if operation in {'migrate-ingestion','migrate-invite-status','migrate-preferences','backup-ingestion','restore-ingestion'}:
+            if operation in {'migrate-ingestion','activate-ingestion','migrate-invite-status','migrate-preferences','backup-ingestion','restore-ingestion'}:
                 item.add_argument('--worker-role',required=True)
+            if operation == 'activate-ingestion':
+                for name in ('wrapper-profiles-file', 'native-readiness-file'):
+                    item.add_argument('--'+name, required=True, type=Path)
+                for name in ('instance-id', 'worker-id', 'credential-epoch'):
+                    item.add_argument('--'+name, required=True)
             if operation in {'backup-ingestion','restore-ingestion'}:
                 item.add_argument('--runtime-role',required=True)
                 item.add_argument('--identity-role',required=True)
@@ -117,7 +122,7 @@ def main(argv=None):
                    'password_input_required','password_confirmation_failed','migration_target_invalid',
                    'migration_role_required','schema_unsupported','restore_required','counter_exhausted',
                    'stale_generation','setup_closed','setup_already_armed','setup_not_active','operator_not_found',
-                   'invite_not_active','setup_required','instance_not_ready'}
+                   'invite_not_active','setup_required','instance_not_ready','native_readiness_failed'}
         result={'error':code if code in permitted else 'operation_failed'}
         if isinstance(error,OperatorError) and error.record_id:
             result.update(record_id=error.record_id,revoked=error.resolved,needs_reconciliation=not error.resolved)

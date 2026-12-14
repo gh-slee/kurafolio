@@ -104,13 +104,18 @@ PUBLIC_ROLE_SKILLS = frozenset({
     '.agents/skills/kurafolio-fullstack-developer/SKILL.md',
     '.agents/skills/kurafolio-qa-automation/SKILL.md',
 })
-# Exact reviewed role agent files (ENG-115). Everything else under .claude/,
+# Exact reviewed role agent files (ENG-115 and ENG-126). Everything else under .claude/,
 # .codex/ and .opencode/ stays private.
 PUBLIC_AGENT_DEFINITIONS = frozenset({
     '.claude/agents/planner.md',
     '.claude/agents/builder.md',
     '.claude/agents/reviewer.md',
     '.codex/agents/builder.toml',
+    '.opencode/opencode.jsonc',
+    '.opencode/agents/kurafolio/orchestrator.md',
+    '.opencode/agents/kurafolio/planner.md',
+    '.opencode/agents/kurafolio/reviewer.md',
+    '.opencode/prompts/builder.md',
 })
 # Public files under otherwise private roots; each is inspected by exact path.
 PUBLIC_EXACT_PRIVATE_ROOT_FILES = PUBLIC_ROLE_SKILLS | PUBLIC_AGENT_DEFINITIONS

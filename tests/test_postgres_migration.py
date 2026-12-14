@@ -1475,10 +1475,14 @@ class IngestionRestoreFencePostgresTests(unittest.TestCase):
         """AC-IMP-114-02: A visible autovacuum worker does not prevent quarantine."""
         import psycopg
 
+        from kurafolio.persistence import ingestion_restore
         from kurafolio.persistence.context import execute
 
+        self.addCleanup(self._reset_autovacuum)
+        target_fence = ingestion_restore._target_fence
         with self._backed_up_target() as (_, target, restore):
             observed = []
+            checked = []
 
             def fault(phase):
                 if phase != 'before_final_verification':
@@ -1514,8 +1518,19 @@ class IngestionRestoreFencePostgresTests(unittest.TestCase):
                     self.assertEqual(row, (None, None))
                 observed.append(worker[0])
 
-            self.assertEqual(restore(fault=fault), self.QUARANTINED)
+            def verify_fence_activity(conn):
+                target_fence(conn)
+                if observed:
+                    # The fence just read activity in this transaction. Reuse its snapshot.
+                    checked.append(execute(conn, """
+                        SELECT a.pid FROM pg_catalog.pg_stat_activity a
+                        WHERE a.datname = pg_catalog.current_database() AND a.pid = :pid
+                    """, pid=observed[0]).scalar_one_or_none())
+
+            with patch.object(ingestion_restore, '_target_fence', verify_fence_activity):
+                self.assertEqual(restore(fault=fault), self.QUARANTINED)
             self.assertEqual(len(observed), 1)
+            self.assertEqual(checked, observed, 'Autovacuum worker was absent from the final fence snapshot')
         with self.owner(target).engine.begin() as conn:
             self.assertEqual(execute(conn, 'SELECT version_num FROM wl_pg.alembic_version').scalars().all(),
                              [self.REVISION])
@@ -1563,6 +1578,20 @@ class IngestionRestoreFencePostgresTests(unittest.TestCase):
                 if phase == 'after_restore_verification':
                     self.assertIsNotNone(marker)
                     self.assertEqual(epoch, source_epoch)
+                    with psycopg.connect(**dict(self.admin, dbname='postgres'), autocommit=True) as admin:
+                        deadline = time.monotonic() + 10
+                        while time.monotonic() < deadline:
+                            has_sessions = admin.execute("""
+                                SELECT EXISTS (
+                                    SELECT 1 FROM pg_catalog.pg_stat_activity
+                                    WHERE datname = %s AND usesysid IS NOT NULL
+                                )
+                            """, (target,)).fetchone()[0]
+                            if not has_sessions:
+                                break
+                            time.sleep(min(0.2, max(0, deadline - time.monotonic())))
+                        else:
+                            self.fail('Target still had a session with a session user after 10 seconds')
                     self.assertEqual(restore(resume=True), self.QUARANTINED)
                 else:
                     self.assertIsNone(marker)
