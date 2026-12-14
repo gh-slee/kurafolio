@@ -356,7 +356,7 @@ class ClosureFixtureAdmissionTests(unittest.TestCase):
 OPT_IN = os.environ.get('KURAFOLIO_INGESTION_TEST') == '1'
 ROOT = Path(__file__).resolve().parents[1]
 Z_BATCH_SIZE = 16
-ZF2_BATCH_SIZE = 16
+ZF2_BATCH_SIZE = 8
 
 
 class TwinCalibrationMiss(AssertionError):
@@ -1220,9 +1220,16 @@ class ClosureImportPostgresTests(unittest.TestCase):
     def test_ac_imp_007t_03_06_head_pin_boundaries(self):
         """AC-IMP-007T-03, AC-IMP-007T-06: ZF2 closes Z64 and Z1 together on PG18.6.
 
-        K=16; READY prepare 1.362/1.255/1.250 s, confirm 1.774/1.856/2.149 s.
-        Round 16: keep twin passed with 393,356 KiB on its fresh gateway.
-        The close twin's first batch timed out before ZF2 (item 44).
+        K=8, nine batches per twin. Prepare maximum 2.497 s; batch
+        confirmation seconds in booking order (keep / close):
+        1. 0.956, 0.976, 0.734, 0.522, 0.497, 0.508, 0.496, 0.541, 0.102 /
+           0.957, 0.725, 0.719, 1.070, 0.590, 0.509, 0.553, 0.690, 0.082.
+        2. 1.171, 0.654, 0.782, 0.496, 0.531, 0.501, 0.503, 0.572, 0.102 /
+           0.853, 0.853, 0.722, 0.548, 0.536, 0.533, 0.524, 0.557, 0.083.
+        3. 1.357, 0.640, 0.695, 0.492, 0.504, 0.504, 0.540, 0.571, 0.107 /
+           0.989, 0.671, 0.749, 0.610, 0.516, 0.620, 0.545, 0.540, 0.095.
+        Fresh closing differentials: +6,760, +4,472 and +6,592 KiB.
+        Peak worker/gateway RSS: 562,760/442,184 KiB. Three runs: 257.487 s.
         """
         keep = self.zf2_confirmation('keep')
         self.memory.assert_limits()
