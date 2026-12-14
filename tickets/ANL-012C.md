@@ -15,10 +15,9 @@ gate_approval: "owner 2026-11-10, V2 MVP scope as written in this ticket"
 review: independent
 branch: ticket/anl-012c-build-the-v2-crypto-page
 pr: https://github.com/gh-slee/kurafolio/pull/191
-pr:
 spec:
 spec_approved: sha256:55d2377916623369929ca3799242d0b00b39db2b573d474a9c02cec11e11984f
-updated: 2026-12-12
+updated: 2026-12-13
 ---
 
 # ANL-012C: Build the V2 Crypto page
@@ -450,9 +449,9 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 
 ## Handoff
 
-- State: Published as PR #191 on `ticket/anl-012c-build-the-v2-crypto-page`; the owner reviews and merges, then release the claim. Isolation `wl-anl-012c-054a`, port base 54300.
+- State: PR #191 is open on `ticket/anl-012c-build-the-v2-crypto-page`. `opencode/gpt-6.2-sol` took over to publish the ticket closeout after the previous builder's provider failure. Keep the claim through owner review and merge. Isolation `wl-anl-012c-054a`, port base 54300.
 - Review: independent review 1 at `9f55e25` requested M1 to M3 and L1 to L5; repair round 1 fixed the actionable items at `66407da`, and independent review 2 approved all six acceptance criteria. N1 (excluded-line sentence style) was fixed after approval as a string-only change and was not re-reviewed.
-- Verify: final `format:check`, `check:source`, frontend tests, build, the three browser specs, `check_language.py`, `check_publication.py --worktree`, `tickets.py spec` and `check_pr_image.py` all passed on the published head; the PR body records the exact head and image ID.
+- Verify: the prior builder ran the frontend checks, build and three browser specs after N1 at `386d0d7`. The closeout changes only this ticket. Run the spec, board, PR ticket and candidate image checks before publication; the PR body records the final head and image ID.
 - Captures: `assets/readme/web-v2-crypto.png` is unchanged in content by the N1 wording fix.
 - Gotchas: `crypto.spending` may count a split purchase twice until ANL-114; the page shows the server figure as returned and the monthly table counts each purchase group once.
 - Open questions: None.
@@ -478,4 +477,5 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 - 2026-12-12 opencode/deepseek-flash: Parts B to E done: `analysis-page.tsx`, `crypto.tsx`, the shell route, `formatValue` on the chart tooltip, the browser spec, the shell fixture E mock, the README capture and docs. Focused browser run: 11 crypto cases + shell + Stock/Bond all passed; the screenshot was regenerated only as `assets/readme/web-v2-crypto.png`.
 - 2026-12-12 opencode/deepseek-flash: full frontend, browser, Python, language and publication checks passed; Handoff is ready-to-push. Independent review is NOT RUN because this builder session cannot start the reviewer.
 - 2026-12-12 opencode/deepseek-flash: review repair round 1: M1-M3, L2, L4, L5 fixed. M1 added `anl012c.costKnownOf` in all three catalogs and the AC-06 zh assertion; M2 sums dated points by local day then instant and adds the day-boundary unit case; M3 adds failed-load, delayed-load and stale-refresh browser cases; L2 guards `/api/v2/sources` in an afterEach; L4 restores the three 2026-12-09 gpt-6.2-sol Log lines verbatim; L5 makes every excluded line a full sentence in all catalogs. L1 not added (existing light/dark 375/1024 loop already covers both); L3 unchanged by instruction.
-- 2026-12-12 opencode/deepseek-flash: outcome: implemented by opencode/deepseek-flash, reviewed by opencode/opus-5.5, one review repair round plus the N1 nit; nothing missing from the spec or Build plan; owner approved publication 2026-12-12.
+- 2026-12-13 opencode/gpt-6.2-sol: took over from opencode/deepseek-flash after a provider failure. Owner request (translated): “Take over with sol-builder” (GPT-6.2 Sol, medium effort).
+- 2026-12-13 opencode/gpt-6.2-sol: outcome: implemented by opencode/deepseek-flash and reviewed by opencode/opus-5.5, with one repair round plus the N1 wording fix. Nothing missing from the spec or Build plan. Publication completed by opencode/gpt-6.2-sol after the opencode/deepseek-flash provider failure.
