@@ -679,6 +679,79 @@ class ClosureImportPostgresTests(unittest.TestCase):
             """, id=set_id).one()
         return json.loads(bytes(row[0])), json.loads(bytes(row[1])) if row[1] is not None else None
 
+    def reject_hand_built(self, set_id, variants, *, allow_original=True, python=False, build=None):
+        """Send each variant on the live prepare lease without replacing a product validator."""
+        from kurafolio.ingestion import review_bundle
+        from kurafolio.ingestion.approval import validate_review_bundle
+        from kurafolio.ingestion.contracts import IngestionError
+        from kurafolio.ingestion.worker_sql import WorkerCallError
+
+        f = self.fixture
+        call = self.sql.call
+        observed = []
+        with f.owner.engine.begin() as conn:
+            stages = {member: bytes(raw) for member, raw in f.execute(conn, """
+                SELECT member_id::text,minimal_bytes FROM wl_ingestion.stages WHERE set_id=:id
+            """, id=set_id)}
+
+        def previews():
+            with f.owner.engine.begin() as conn:
+                return f.execute(conn, 'SELECT count(*) FROM wl_ingestion.previews WHERE set_id=:id',
+                                 id=set_id).scalar_one()
+
+        before = previews()
+
+        def intercept(name, request, raw=None, **kwargs):
+            if name != 'prepare_preview_v1':
+                return call(name, request, raw, **kwargs)
+            baseline = json.loads(raw)
+            for label, mutate in variants:
+                bundle = deepcopy(baseline)
+                mutate(bundle)
+                review, plan = bundle['review'], bundle['plan']
+                for i, row in enumerate(review['content']['rows']):
+                    row['ordinal'] = str(i)
+                review['content_digest'] = digest(review['content'])
+                if plan is not None:
+                    plan['review_content_digest'] = review['content_digest']
+                review['plan_digest'] = None if plan is None else digest(plan)
+                forged = encode(bundle)
+                local_code = None
+                if python:
+                    try:
+                        validate_review_bundle(forged, stages=stages)
+                    except IngestionError as error:
+                        local_code = error.code
+                try:
+                    call(name, dict(request, request_id=str(uuid.uuid4()), payload_bytes=len(forged),
+                                    bundle_digest=hashlib.sha256(forged).hexdigest()), forged, **kwargs)
+                except WorkerCallError as error:
+                    observed.append((label, error.code, local_code, previews()))
+                else:
+                    observed.append((label, 'accepted', local_code, previews()))
+                    raise WorkerCallError('import_invalid')
+            if not allow_original:
+                raise WorkerCallError('import_invalid')
+            return call(name, request, raw, **kwargs)
+
+        with patch.object(self.sql, 'call', intercept), patch.object(
+                review_bundle, 'build_review_bundle', build or review_bundle.build_review_bundle):
+            if allow_original:
+                result = self.prepare(set_id)
+            else:
+                self.basis_seconds = 0.0
+                with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+                    self.assertEqual(self.worker._prepare_once(), 'refused')
+                result = None
+        self.assertEqual(observed, [(label, 'import_invalid', 'import_invalid' if python else None, before)
+                                    for label, _ in variants])
+        return result
+
+    @staticmethod
+    def bundle_row(bundle, kind):
+        row, = [row for row in bundle['review']['content']['rows'] if row['type'] == kind]
+        return row
+
     def decide(self, set_id, review, *, existing=None, closures=None, proposed=None, omit=()):
         chosen = {}
         existing = existing or {}
@@ -1068,7 +1141,22 @@ class ClosureImportPostgresTests(unittest.TestCase):
         for set_id, at, initial in old:
             self.assertLess(at['token'], closing['token'])
             self.decide(set_id, initial, existing=q)
-            review, plan = self.prepare(set_id)
+            forged = {}
+
+            def build_with_counterexample(pages, **kwargs):
+                baseline = build_review_bundle(pages, **kwargs)
+                open_pages = deepcopy(pages)
+                for page in open_pages:
+                    for row in page['rows']:
+                        if row['kind'] == 'holdings_head' and row['account_id'] == account:
+                            row['closure'] = None
+                forged.update(build_review_bundle(open_pages, **kwargs))
+                self.assertEqual(forged['review']['state'], 'READY')
+                return baseline
+
+            review, plan = self.reject_hand_built(
+                set_id, [('older holdings READY', lambda bundle: bundle.update(forged))],
+                build=build_with_counterexample)
             self.assertEqual((review['state'], plan), ('CONFLICT', None))
             rows = review['content']['rows']
             fact, = [row for row in rows if row['type'] == 'fact' and row['collection'] == 'snapshots']
@@ -1377,6 +1465,43 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertEqual(self.confirm(review, plan).json()['error']['code'], 'import_stale')
         self.assertEqual(self.fixture.scalar('SELECT count(*) FROM wl_ingestion.account_closures'), 0)
 
+    def test_ac_imp_007t_06_rejects_hand_built_mapping_and_coverage_rows(self):
+        """AC-IMP-007T-06: SQL refuses fabricated rows before storing a preview."""
+        f = self.fixture
+        _, p, q, _, _ = self.fixture_s()
+        account = q['account', '0']
+        answer = {'account_id': account, 'choice': 'close'}
+        set_id, _ = self.upload(self.p_file())
+        initial, _ = self.prepare(set_id)
+        self.decide(set_id, initial, existing=p, closures=[answer])
+
+        def cover_p(bundle):
+            row = self.bundle_row(bundle, 'absent_account')
+            row['account_id'] = p['account', '0']
+            bundle['plan']['closures'][0]['account_id'] = p['account', '0']
+
+        closing, plan = self.reject_hand_built(set_id, [('covered P closure', cover_p)])
+        self.assertEqual((closing['state'], plan['version']), ('READY', 2))
+        absent = deepcopy(self.bundle_row({'review': closing}, 'absent_account'))
+        self.decide(set_id, closing, existing=p, closures=[answer], omit=[('account', '0')])
+
+        def add_row(bundle, row):
+            bundle['review']['content']['rows'].append(deepcopy(row))
+
+        def conflict(bundle, with_absence):
+            bundle['review']['state'] = 'CONFLICT'
+            if with_absence:
+                add_row(bundle, absent)
+
+        review, plan = self.reject_hand_built(set_id, [
+            ('unmapped refusal', lambda bundle: add_row(bundle, {'type': 'closure_refused', 'closure': answer})),
+            ('unmapped absence', lambda bundle: add_row(bundle, absent)),
+            ('unmapped conflict', lambda bundle: conflict(bundle, False)),
+            ('unmapped conflict with absence', lambda bundle: conflict(bundle, True)),
+        ])
+        self.assertEqual((review['state'], plan), ('NEEDS_MAPPING', None))
+        self.assertEqual(f.scalar('SELECT count(*) FROM wl_ingestion.account_closures'), 0)
+
     def wait_for_raw_window(self):
         """Use ordinary quota windows, without modifying the clock or the quota."""
         f = self.fixture
@@ -1542,7 +1667,14 @@ class ClosureImportPostgresTests(unittest.TestCase):
 
         self.assertEqual(absence(review)['choice'], 'keep')
         self.decide(missing, review, closures=[{'account_id': account, 'choice': choice}])
-        review, plan = self.prepare(missing)
+        if choice == 'close':
+            review, plan = self.reject_hand_built(missing, [
+                ('wrong version in review', lambda bundle:
+                 self.bundle_row(bundle, 'absent_account').update(account_version=v1)),
+                ('wrong version in Plan', lambda bundle: bundle['plan']['closures'][0].update(account_version=v1)),
+            ])
+        else:
+            review, plan = self.prepare(missing)
         self.assertEqual((review['state'], plan['version']), ('READY', 2 if choice == 'close' else 1))
         self.assertEqual(absence(review)['choice'], choice)
         if choice == 'close':
@@ -1640,7 +1772,15 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.decide(set_id, first, closures=[
             {'account_id': account, 'choice': choice} for account in sorted(accounts.values())
         ])
-        review, plan = self.prepare(set_id)
+        if choice == 'close':
+            def omit_pins(bundle):
+                row = next(r for r in bundle['review']['content']['rows']
+                           if r['type'] == 'absent_account' and r['account_id'] == accounts[64])
+                row['heads'] = []
+
+            review, plan = self.reject_hand_built(set_id, [('missing Z64 pins', omit_pins)], python=True)
+        else:
+            review, plan = self.prepare(set_id)
         self.assertEqual(review['state'], 'READY')
         rows = [row for row in review['content']['rows'] if row['type'] == 'absent_account']
         self.assertEqual([row['account_id'] for row in rows], sorted(accounts.values()))
@@ -1727,7 +1867,26 @@ class ClosureImportPostgresTests(unittest.TestCase):
 
         self.decide(set_id, keep_review)
         pins = step(keep_pins, revision=1, control=1)
-        final_review, final_plan = self.prepare(set_id)
+        with f.owner.engine.begin() as conn:
+            too_many = [dict(row) for row in f.execute(conn, """
+                SELECT key_digest,latest_revision_id::text AS revision_id
+                FROM wl_ingestion.snapshot_heads WHERE account_id=:id ORDER BY key_digest COLLATE "C"
+            """, id=account).mappings()]
+
+        def overlarge_closure(bundle):
+            row = self.bundle_row(bundle, 'absent_account')
+            plan = bundle['plan']
+            plan.update(version=2, closures=[{
+                **{key: row[key] for key in ('account_id', 'account_version', 'connection_id')},
+                'heads': too_many, 'closing_member_id': plan['inputs'][0]['member_id'],
+                'closing_time': row['last_snapshot_at'],
+            }])
+
+        final_review, final_plan = self.reject_hand_built(set_id, [
+            ('Z65 close', lambda bundle: self.bundle_row(bundle, 'absent_account').update(choice='close')),
+            ('Z65 truncated pins', lambda bundle: self.bundle_row(bundle, 'absent_account').update(heads=too_many[:64])),
+            ('65 pins in a closure', overlarge_closure),
+        ], python=True)
         final_pins = step(pins, revision=1)
         self.assertEqual((final_review['state'], final_plan['version']), ('READY', 1))
         self.assertNotIn('closures', final_plan)

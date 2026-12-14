@@ -969,6 +969,7 @@ The largest declaration count of one set is K + 1, at most 17 (a first batch dec
 
 ## Log
 
+- 2026-12-14 opencode/gpt-6.2-sol: Added the hand-built bundle probes at the live prepare boundary, preserving canonical digests and authenticated pins. The cases cover covered-account closure, incomplete mapping states, older snapshot acceptance, wrong Q3 versions, and Z pin limits. Checking the smaller SQL refusal rows first.
 - 2026-12-14 opencode/gpt-6.2-sol: Took over the stale claim at the owner's request, verified `ingestion-operator`, and confirmed IMP-115 remains unmerged at `9d8e94e`. Recovered the completed ZF2 K=8 twin and acceptance results through `524ea12`, including both refusal tests; updated the Handoff before continuing.
 - 2026-12-13 opencode/gpt-6.2-sol: AC-01 and AC-02 passed in 15.826 s, including F3 activity and the C1+C3 set. Added the remaining real-path closure refusals and the intervening-acceptance stale check. Measuring those before hand-built bundles.
 - 2026-12-13 opencode/gpt-6.2-sol: The Q9 scope-filter row passed in 11.521 s with all constraints active; worker/gateway peaks were 559,344/418,288 KiB. Added and am checking the exact AC-01 default row and the AC-02 C2, activity-only and mixed-member cases.
