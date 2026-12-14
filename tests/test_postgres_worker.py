@@ -515,8 +515,13 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
         plan, pin, seed, catalog = self.create_seed(projection=projection)
         if image_digest is not None:
             wrappers = encode([self._wrapper_for_image(image_digest)])
-            seed += ("UPDATE wl_ingestion.instance_state SET wrapper_catalog_bytes=decode('"
-                     + wrappers.hex() + "','hex'),wrapper_catalog_digest='" + sha256(wrappers) + "';")
+            # Set the synthetic catalog before enabling the transition guard,
+            # which correctly refuses to replace a ready catalog.
+            assert seed.endswith(self.TRANSITION_TRIGGERS)
+            seed = (seed.removesuffix(self.TRANSITION_TRIGGERS)
+                    + "UPDATE wl_ingestion.instance_state SET wrapper_catalog_bytes=decode('"
+                    + wrappers.hex() + "','hex'),wrapper_catalog_digest='" + sha256(wrappers) + "';"
+                    + self.TRANSITION_TRIGGERS)
         raw = ('synthetic,raw\n' + self.owner + '\n').encode()
         token_digest = sha256(bytes.fromhex('ab' * 32))
         # The set is committed here, so the deferred installation FK is checked
