@@ -35,7 +35,7 @@ from kurafolio.ingestion import runner_client
 from kurafolio.ingestion.codec import digest as digest_body, encode, sha256, validate
 from kurafolio.ingestion.contracts import IngestionError
 from kurafolio.ingestion.worker import ImportWorker
-from kurafolio.ingestion.launcher_engine import ENTRY, DockerEngine
+from kurafolio.ingestion.launcher_engine import DockerEngine
 from kurafolio.ingestion.launcher_journal import LauncherJournal
 from kurafolio.ingestion.worker_journal import WorkerJournal
 from kurafolio.ingestion.worker_sql import WorkerCallError, WorkerSQL
@@ -117,20 +117,6 @@ def _crash_child(conninfo, journal_directory, realm, metadata, context, raw, pro
 
 
 
-class _MappedEngine(DockerEngine):
-    """DockerEngine with the reviewed fake digest mapped to one real image."""
-
-    def __init__(self, image_id, reference):
-        super().__init__()
-        self.image_id = image_id
-        self.real_reference = reference
-
-    def image(self, value):
-        return self.image_id
-
-    def create(self, *, reference, labels, entry=ENTRY):
-        return super().create(reference=self.real_reference, labels=labels, entry=entry)
-
 def _paused_worker_child(conninfo, marker, results, claim, admit, finish, token, minimal):
     from kurafolio.persistence.config import PostgresConfig
     from kurafolio.persistence.context import Database
@@ -150,11 +136,11 @@ def _paused_worker_child(conninfo, marker, results, claim, admit, finish, token,
     Path(results).write_text(json.dumps(codes))
 
 
-def _launcher_child(config, start, context, raw, marker, entry, image_id, real_reference):
+def _launcher_child(config, start, context, raw, marker, entry):
     """Start one real container, publish its handle, then wait to be killed."""
     from kurafolio.ingestion.launcher import Launcher
 
-    launcher = Launcher(config, _MappedEngine(image_id, real_reference))
+    launcher = Launcher(config)
     launcher.entry = entry
     status = launcher.start(start, context, raw)
     Path(marker).write_text(json.dumps({'handle': status['handle'],
@@ -520,9 +506,13 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
         return database, name
 
     def seed(self, database_name, *, count=1, login_role=None, bind=True,
-             projection='parser2-minimal-v1'):
+             projection='parser2-minimal-v1', image_digest=None):
         """Commit one bound native set and return its worker-visible context."""
         plan, pin, seed, catalog = self.create_seed(projection=projection)
+        if image_digest is not None:
+            wrappers = encode([self._wrapper_for_image(image_digest)])
+            seed += ("UPDATE wl_ingestion.instance_state SET wrapper_catalog_bytes=decode('"
+                     + wrappers.hex() + "','hex'),wrapper_catalog_digest='" + sha256(wrappers) + "';")
         raw = ('synthetic,raw\n' + self.owner + '\n').encode()
         token_digest = sha256(bytes.fromhex('ab' * 32))
         # The set is committed here, so the deferred installation FK is checked
@@ -598,8 +588,17 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
         instance._executor = _Inline()
         return instance
 
-    def profile(self, context):
+    @staticmethod
+    def _wrapper_for_image(image_digest):
         value = deepcopy(ORACLE['wrapper-parser2.json'])
+        if image_digest != value['image_digest']:
+            value['image_digest'] = image_digest
+            value.pop('profile_digest')
+            value['profile_digest'] = digest_body(value)
+        return value
+
+    def profile(self, context):
+        value = self._wrapper_for_image(context['image_digest'])
         assert value['installation_id'] == context['installation_id']
         assert value['profile_digest'] == context['wrapper_profile_digest']
         assert context['format_version'] in value['format_versions']
@@ -875,10 +874,10 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
             profiles = Path(root) / 'profiles.json'
             profiles.write_text(json.dumps([profile])); os.chmod(profiles, 0o600)
             config = SimpleNamespace(instance_id=self.INCARNATION, credential_epoch='1',
-                journal_directory=journal, image_repository='kurafolio-child',
+                journal_directory=journal,
                 profiles_file=profiles, bind_address='127.0.0.1', bind_port=0,
                 server_tls=None)
-            launcher = Launcher(config, _MappedEngine(child_image, child_image))
+            launcher = Launcher(config)
             self.addCleanup(launcher.stop)
             worker = self.worker(database, worker_dir, realm, launcher, [profile],
                                  [(install, descriptor)])
@@ -1366,17 +1365,16 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
         self.assertEqual(out['STATE'], out['AFTER'])
 
     def test_ac_03_launcher_kill_under_postgres_and_docker_reconciles(self):
-        """AC-IMP-007F-03: a killed launcher leaves no container and purges once."""
+        """AC-IMP-007F-03, AC-IMP-116-04: recovery with the pinned local ID."""
         import subprocess
         from types import SimpleNamespace
         from kurafolio.ingestion.launcher import Launcher
 
         digest = subprocess.check_output(
-            ['docker', 'image', 'inspect', '--format', '{{index .RepoDigests 0}}', self.IMAGE],
-            text=True).strip()
-        repository, _, _ = digest.partition('@sha256:')
+            ['docker', 'image', 'inspect', '--format', '{{.Id}}', self.IMAGE],
+            text=True).strip().removeprefix('sha256:')
         database, name = self.fresh_database()
-        plan, pin, catalog, raw, context_bytes, member_id = self.seed(name)
+        plan, pin, catalog, raw, context_bytes, member_id = self.seed(name, image_digest=digest)
         context = json.loads(context_bytes)
         realm = self.realm(name)
         with tempfile.TemporaryDirectory(prefix='wl-imp-007f-launcher-') as launcher_root, \
@@ -1389,7 +1387,7 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
             profiles.write_text(json.dumps([self.profile(context)]))
             os.chmod(profiles, 0o600)
             config = SimpleNamespace(instance_id=self.INCARNATION, credential_epoch='1',
-                                     journal_directory=journal, image_repository=repository,
+                                     journal_directory=journal,
                                      profiles_file=profiles, bind_address='127.0.0.1',
                                      bind_port=0, server_tls=None)
             instance = self.INCARNATION
@@ -1417,7 +1415,7 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
             child = multiprocessing.get_context('fork').Process(
                 target=_launcher_child,
                 args=(config, start, context_bytes, raw, marker,
-                      ('/bin/sh', '-c', 'sleep 30'), context['image_digest'], digest))
+                      ('/bin/sh', '-c', 'sleep 30')))
             child.start()
             self.addCleanup(lambda: child.is_alive() and child.kill())
             deadline = time.monotonic() + 30
@@ -1432,7 +1430,7 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
             child.kill()
             child.join(10)
             self.assertEqual(-signal.SIGKILL, child.exitcode)
-            restarted = Launcher(config, _MappedEngine(context['image_digest'], digest))
+            restarted = Launcher(config)
             self.assertIsNone(DockerEngine().inspect(record.engine_id))
             recovered = LauncherJournal(journal).get(start['job_id'], '1')
             self.assertEqual(('finished', 'cancelled', True),
@@ -1457,30 +1455,18 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
         self.assertEqual(0, launcher_remaining)
 
     def test_ac_06_real_launcher_wall_limit_finishes_rejected(self):
-        """AC-IMP-007F-06: a real launcher limit ends with a rejected member."""
+        """AC-IMP-007F-06, AC-IMP-116-04: real limit with the pinned local ID."""
         import subprocess
         from types import SimpleNamespace
         from kurafolio.ingestion.launcher import Launcher
 
         digest = subprocess.check_output(
-            ['docker', 'image', 'inspect', '--format', '{{index .RepoDigests 0}}', self.IMAGE],
-            text=True).strip()
-        repository, _, _ = digest.partition('@sha256:')
+            ['docker', 'image', 'inspect', '--format', '{{.Id}}', self.IMAGE],
+            text=True).strip().removeprefix('sha256:')
         database, name = self.fresh_database()
-        plan, pin, catalog, raw, context_bytes, member_id = self.seed(name)
+        plan, pin, catalog, raw, context_bytes, member_id = self.seed(name, image_digest=digest)
         context = json.loads(context_bytes)
         realm = self.realm(name)
-        class TestEngine(DockerEngine):
-            def __init__(self, reference):
-                super().__init__()
-                self.reference = reference
-
-            def image(self, reference):
-                return context['image_digest']
-
-            def create(self, *, reference, labels, entry=ENTRY):
-                return super().create(reference=self.reference, labels=labels, entry=entry)
-
         with tempfile.TemporaryDirectory(prefix='wl-imp-007f-launcher-') as launcher_directory, \
                 tempfile.TemporaryDirectory(prefix='wl-imp-007f-worker-') as worker_directory:
             os.chmod(launcher_directory, 0o700)
@@ -1492,9 +1478,9 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
             os.chmod(profiles, 0o600)
             config = SimpleNamespace(instance_id=self.INCARNATION, credential_epoch='1',
                                      journal_directory=journal,
-                                     image_repository=repository, profiles_file=profiles,
+                                     profiles_file=profiles,
                                      bind_address='127.0.0.1', bind_port=0, server_tls=None)
-            launcher = Launcher(config, _MappedEngine(context['image_digest'], digest))
+            launcher = Launcher(config)
             launcher.entry = ('/bin/sh', '-c', 'sleep 20')
             self.addCleanup(launcher.stop)
             deadline = _instant(datetime.now(UTC) + timedelta(seconds=40))
@@ -1860,10 +1846,10 @@ class WorkerPostgresTests(pg.IngestionAppendOnlyPostgresTests):
                     profiles.write_text(json.dumps([profile]))
                     os.chmod(profiles, 0o600)
                     config = SimpleNamespace(instance_id=self.INCARNATION, credential_epoch='1',
-                        journal_directory=journal, image_repository='kurafolio-child',
+                        journal_directory=journal,
                         profiles_file=profiles, bind_address='127.0.0.1', bind_port=0,
                         server_tls=None)
-                    launcher = Launcher(config, _MappedEngine(child_image, child_image))
+                    launcher = Launcher(config)
                     self.addCleanup(launcher.stop)
                     worker = self._prepare_worker(database, worker_dir, realm, launcher, profile,
                                                   install, descriptor)
