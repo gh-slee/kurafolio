@@ -968,6 +968,7 @@ The largest declaration count of one set is K + 1, at most 17 (a first batch dec
 
 ## Log
 
+- 2026-12-13 opencode/gpt-6.2-sol: Five gated Fixture S, Q2, item 16 and AC-05 tests passed in 47.005 s. Added the separate Q9 storage seed with the category scope and worker-format lineage. Running the scope-filter row with all migrated guards active.
 - 2026-12-13 opencode/gpt-6.2-sol: Seven pure pin and builder tests passed again. Added the second Fixture S connection, the old existing/new-scope and newer F4/F7 reopening cases, and a close-to-keep stale-confirmation case. Checking AC-03, Q2, item 16 and AC-05 on isolated PostgreSQL.
 - 2026-12-13 opencode/gpt-6.2-sol: Selected K=8 after three consecutive full twin runs. The ZF2 confirmations used fresh backends and passed the RSS differential each time. Recorded all 54 timings; resuming the smaller acceptance rows.
 - 2026-12-13 opencode/gpt-6.2-sol: K=16 did not calibrate: the first cold keep-twin batch prepared in 2.255 s but confirmed in 4.241 s (HTTP 200). Halved to K=8 without retrying K=16. Calibration output is in `work/imp-007t-round17-calibration.log`.

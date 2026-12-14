@@ -1120,6 +1120,120 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertEqual(response.json()['error']['code'], 'import_stale')
         self.assertEqual(self.fixture.scalar('SELECT count(*) FROM wl_ingestion.account_closures'), 0)
 
+    def seed_scope_exclusion(self, f1_account):
+        """Seed the otherwise inadmissible head scope, with all storage guards active."""
+        from kurafolio.ingestion.mapping import MappingIndex, proposed_body
+        from kurafolio.ingestion.reconciliation import financial_projection, source_revision_key
+
+        f = self.fixture
+        scope = {'tenant_id': f.tenant, 'portfolio_id': f.portfolio}
+        recorded_scope = {'tag': 'category', 'category': 'SECURITY', 'instrument_ids': []}
+        minimal = holdings_minimal('Q9', [[('Q9', 'all', ('Q9A', 'Q9B', 'CAD'))]])
+        account, member, input_id, plan_id, receipt_id, preview_id = (str(uuid.uuid4()) for _ in range(6))
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        with f.owner.engine.begin() as conn:
+            def insert(table, document):
+                values = scope | document
+                columns = ','.join(values)
+                binds = ','.join(':' + key for key in values)
+                f.execute(conn, f'INSERT INTO {table}({columns}) VALUES({binds})', **values)
+
+            prior = f.execute(conn, """
+                SELECT l.source_claim_bytes,p.canonical_bytes
+                FROM wl_ingestion.snapshot_heads h
+                JOIN wl_ingestion.lineage l ON l.source_revision_id=h.latest_revision_id
+                JOIN wl_ingestion.accepted_plans p ON EXISTS (
+                    SELECT 1 FROM jsonb_array_elements(convert_from(p.canonical_bytes,'UTF8')::jsonb->'facts') x
+                    WHERE x->>'accepted_revision_id'=h.latest_revision_id::text)
+                WHERE h.account_id=:account AND l.collection='snapshots'
+            """, account=f1_account).one()
+            claim = json.loads(bytes(prior[0]))
+            connection = claim['source']['connection_id']
+            self.assertEqual(connection, f.connection['id'])
+            source_scope = scope | {'connection_id': connection}
+            plan = json.loads(bytes(prior[1]))
+            pin = dict(plan['pinned_sources'][0], member_id=member)
+            mappings = []
+            for kind, local, entity_id in [
+                ('account', '0', account),
+                *(('instrument', asset['local_id'], str(uuid.uuid4())) for asset in minimal['assets']),
+            ]:
+                body = proposed_body(minimal, kind, local, entity_id, f.tenant, f.portfolio,
+                                     MappingIndex(mappings, member))
+                version = digest(body)
+                mappings.append(dict(member_id=member, entity_kind=kind, local_id=local,
+                                     target=dict(mode='existing', id=entity_id, version=version)))
+                values = dict(id=entity_id, version=version, body=encode(body).decode())
+                if kind == 'account':
+                    insert('wl_pg.accounts', values | {key: body[key] for key in ('category', 'role', 'label')})
+                else:
+                    insert('wl_pg.instruments', values | {key: body[key] for key in (
+                        'kind', 'currency', 'ticker', 'mic', 'symbol', 'network', 'settlement_identity'
+                    )} | {'identifiers': encode(body['identifiers']).decode()})
+            input_row = dict(id=input_id, codec='minimal-evidence-v1', canonical_bytes=encode(minimal),
+                             digest=digest(minimal), raw_digest='1' * 64, discovery_digest='2' * 64,
+                             installation_id=pin['installation_id'], created_at=now)
+            insert('wl_ingestion.accepted_inputs', input_row)
+            effects = []
+            index = MappingIndex(mappings, member)
+            for collection in ('records', 'coverage', 'snapshots'):
+                for typed in minimal[collection]:
+                    local = typed['local_id']
+                    revision = str(uuid.uuid4())
+                    key = source_revision_key(minimal, collection, local, **source_scope)
+                    key['source']['connection_id'] = claim['source']['connection_id']
+                    material = digest(financial_projection(minimal, collection, local, index, scope=source_scope))
+                    effects.append(dict(member_id=member, accepted_revision_id=revision, action='append',
+                                        collection=collection, local_id=local, economic_group_id=None,
+                                        financial_digest=material, parent_revision_id=None))
+                    insert('wl_ingestion.source_revisions', dict(
+                        id=revision, source_key=digest(key['source']), source_revision=key['revision'],
+                        financial_digest=material, source_change='original', accepted_change='original',
+                        parent_id=None, input_id=input_id, collection=collection, local_id=local,
+                        typed_bytes=encode(typed), typed_digest=digest(typed), created_at=now))
+                    insert('wl_ingestion.lineage', dict(
+                        source_revision_id=revision, raw_digest=input_row['raw_digest'], installation_id=pin['installation_id'],
+                        evidence_digest=digest(typed), input_id=input_id, collection=collection, local_id=local,
+                        source_claim_bytes=encode(key)))
+            [snapshot] = [fact['accepted_revision_id'] for fact in effects if fact['collection'] == 'snapshots']
+            head = digest(dict(version=1, **scope, account_id=account, record_kind='holdings',
+                               instrument_scope=recorded_scope))
+            plan.update(set_id=str(uuid.uuid4()), preview_id=preview_id, pinned_sources=[pin], mappings=mappings,
+                        new_entities=[], authorities=[], parents=[], facts=effects, heads=[
+                            dict(kind='snapshot', key_digest=head, prior_revision_id=None, next_revision_id=snapshot,
+                                 complete_base_id=snapshot, active=True)],
+                        inputs=[dict(member_id=member, stage_digest=input_row['digest'],
+                                     raw_digest=input_row['raw_digest'], discovery_digest=input_row['discovery_digest'])])
+            insert('wl_ingestion.accepted_plans', dict(
+                id=plan_id, preview_id=preview_id, codec='acceptance-plan-v1', canonical_bytes=encode(plan),
+                digest=digest(plan), receipt_id=receipt_id, created_at=now))
+            realm = f.execute(conn, 'SELECT incarnation,restore_epoch FROM wl_pg.instance_state WHERE id=1').mappings().one()
+            insert('wl_ingestion.receipts', dict(
+                id=receipt_id, **realm, operation_id=str(uuid.uuid4()), operation_kind='ACCEPT',
+                request_digest='3' * 64, preview_id=preview_id, accepted_plan_id=plan_id,
+                plan_digest=digest(plan), result_bytes=encode({}), created_at=now))
+            insert('wl_ingestion.snapshot_heads', dict(
+                key_digest=head, account_id=account, account_version=mappings[0]['target']['version'],
+                fact_kind='holdings', scope_bytes=encode(recorded_scope), latest_revision_id=snapshot,
+                complete_base_revision_id=snapshot))
+        return account, head
+
+    def test_ac_imp_007t_01_scope_filter_on_seeded_head(self):
+        """AC-IMP-007T-01: a stored SECURITY scope excludes a CASH position."""
+        _, p, q, _, _ = self.fixture_s()
+        account, head = self.seed_scope_exclusion(q['account', '0'])
+        self.assertEqual(self.reader_positions()[head], 2)
+        self.assert_holdings_equivalent('Q9 scope-filter seed', expected_count=4)
+        _, _, review, plan = self.prepare_holdings(self.p_file(), p)
+        self.assertEqual((review['state'], plan['version']), ('READY', 1))
+        absent = [row for row in review['content']['rows'] if row['type'] == 'absent_account']
+        self.assertEqual([row['account_id'] for row in absent], sorted((account, q['account', '0'])))
+        self.assertTrue(all((row['head_count'], row['position_count'], row['choice']) == (1, 2, 'keep')
+                            for row in absent))
+        seeded = next(row for row in absent if row['account_id'] == account)
+        self.assertEqual(seeded['label'], 'Synthetic Q9')
+        self.assertEqual(seeded['heads'][0]['key_digest'], head)
+
     def wait_for_raw_window(self):
         """Use ordinary quota windows, without modifying the clock or the quota."""
         f = self.fixture
