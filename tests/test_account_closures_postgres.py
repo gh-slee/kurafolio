@@ -604,15 +604,27 @@ class ClosureImportPostgresTests(unittest.TestCase):
 
     def upload(self, minimal, *, connection=None):
         """From the real gateway's reserve/bind through admitted synthetic Minimal bytes."""
+        result, (at,) = self.upload_files([(minimal, connection)])
+        return result['id'], at
+
+    def upload_files(self, files):
         f = self.fixture
         body = deepcopy(f.create_body)
         body['operation_id'] = str(uuid.uuid4())
-        if connection:
-            body['members'][0]['connection_id'] = connection
+        declared = body['members'][0]
+        body['members'] = [dict(declared, connection_id=connection or declared['connection_id'])
+                           for _, connection in files]
         response = f.client.post('/api/v2/import-sets', json=body, headers=f.headers)
         self.assertEqual(response.status_code, 201, response.text)
         result = response.json()
-        ids = {'set_id': result['id'], 'member_id': result['members'][0]['id']}
+        evidence = []
+        for (minimal, _), expected, member in zip(files, body['members'], result['members'], strict=True):
+            self.assertEqual(member['connection_id'], expected['connection_id'])
+            evidence.append(self.stage_member(result, member, minimal))
+        return result, evidence
+
+    def stage_member(self, result, member, minimal):
+        ids = {'set_id': result['id'], 'member_id': member['id']}
         def gate(body):
             return self.gateway.call('reserve_member_v1', self.principal, ids | body,
                                      deadline=time.monotonic() + 30)
@@ -650,7 +662,7 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.worker = self.worker_type(SimpleNamespace(realm_digest=metadata['realm_digest'],
                                                        journal_directory=self.journal, credential_epoch='1'),
                                        sql=self.sql, profiles=[], descriptors=[])
-        return ids['set_id'], evidence_at
+        return evidence_at
 
     def prepare(self, set_id):
         f = self.fixture
@@ -670,17 +682,23 @@ class ClosureImportPostgresTests(unittest.TestCase):
     def decide(self, set_id, review, *, existing=None, closures=None, proposed=None):
         chosen = {}
         existing = existing or {}
-        for row in review['content']['rows']:
+        rows = review['content']['rows']
+        multi = len({row['member_id'] for row in rows if row['type'] == 'source_entity'}) > 1
+
+        def entity_key(row):
+            local = (row['entity_kind'], row['local_id'])
+            return (row['member_id'], *local) if multi else local
+
+        for row in rows:
             if row['type'] != 'target_candidate':
                 continue
             c = row['candidate']
-            key = (c['entity_kind'], c['local_id'])
+            key = entity_key(c)
             target_id = existing.get(key)
             if ((target_id is None and c['target']['mode'] == 'proposed')
                     or (target_id == c['target']['id'] and c['target']['mode'] == 'existing')):
                 chosen[key] = c
-        sources = {(r['entity_kind'], r['local_id']) for r in review['content']['rows']
-                   if r['type'] == 'source_entity'}
+        sources = {entity_key(row) for row in rows if row['type'] == 'source_entity'}
         self.assertEqual(set(chosen), sources)
         if proposed:
             self.assertLessEqual(set(proposed), sources)
@@ -1233,6 +1251,68 @@ class ClosureImportPostgresTests(unittest.TestCase):
         seeded = next(row for row in absent if row['account_id'] == account)
         self.assertEqual(seeded['label'], 'Synthetic Q9')
         self.assertEqual(seeded['heads'][0]['key_digest'], head)
+
+    def test_ac_imp_007t_01_default_keep_on_fixture_s(self):
+        """AC-IMP-007T-01: F2 asks only about Q and defaults to keep."""
+        f = self.fixture
+        first, p, q, _, _ = self.fixture_s()
+        _, _, review, plan = self.prepare_holdings(self.p_file(), p)
+        self.assertEqual((review['state'], plan['version']), ('READY', 1))
+        [row] = [r for r in review['content']['rows'] if r['type'] == 'absent_account']
+        with f.owner.engine.begin() as conn:
+            key, revision, version = f.execute(conn, """
+                SELECT key_digest,latest_revision_id::text,account_version
+                FROM wl_ingestion.snapshot_heads WHERE account_id=:id
+            """, id=q['account', '0']).one()
+        self.assertEqual(row, {
+            'type': 'absent_account', 'ordinal': row['ordinal'], 'choice': 'keep',
+            'account_id': q['account', '0'], 'account_version': version, 'label': 'Synthetic Q',
+            'connection_id': f.connection['id'], 'last_snapshot_at': first['snapshots'][0]['as_of'],
+            'head_count': 1, 'position_count': 2, 'heads': [{'key_digest': key, 'revision_id': revision}],
+        })
+        self.assertEqual(self.reader_positions()[key], 2)
+
+    def test_ac_imp_007t_02_connection_activity_and_set_scope(self):
+        """AC-IMP-007T-02: C2-only, activity-only, and cross-member coverage suppress Q."""
+        first, p, q, c2, r = self.fixture_s()
+
+        def no_questions(review, plan):
+            self.assertEqual((review['state'], plan['version']), ('READY', 1))
+            self.assertFalse(any(row['type'] == 'absent_account' for row in review['content']['rows']))
+
+        _, _, review, plan = self.prepare_holdings(
+            holdings_minimal('G2', [[('R', 'all', ('RA',))]], day=2), r, connection=c2)
+        no_questions(review, plan)
+
+        activity = deepcopy(ORACLE['minimal-parser2.json'])
+        activity['accounts'] = deepcopy(first['accounts'])
+        activity['assets'] = deepcopy(first['assets'][:1])
+        activity['coverage'][0].update(kind='activity', scope_id='F3-activity')
+        activity['records'][0].update(
+            kind='TRANSFER', source_type='transfer', source_kind='activity', lifecycle=None,
+            acquisition_cost=None, acquisition_cost_cad=None,
+            legs=[dict(account_local_id='0', asset_local_id='0', quantity='-1', role='TRANSFER'),
+                  dict(account_local_id='1', asset_local_id='0', quantity='1', role='TRANSFER')],
+        )
+        _, _, review, plan = self.prepare_holdings(activity, {
+            ('account', '0'): p['account', '0'], ('account', '1'): q['account', '0'],
+            ('instrument', '0'): p['instrument', '0'],
+        })
+        no_questions(review, plan)
+
+        c3 = self.new_connection('Synthetic C3')
+        mixed, _ = self.upload_files([
+            (self.p_file(), None),
+            (holdings_minimal('H', [[('Q', 'category', ('QA', 'QB'))]], day=2), c3),
+        ])
+        initial, _ = self.prepare(mixed['id'])
+        self.assertEqual(initial['state'], 'NEEDS_MAPPING')
+        existing = {}
+        for member, mapped in zip(mixed['members'], (p, q), strict=True):
+            existing.update({(member['id'], *key): value for key, value in mapped.items()})
+        self.decide(mixed['id'], initial, existing=existing)
+        review, plan = self.prepare(mixed['id'])
+        no_questions(review, plan)
 
     def wait_for_raw_window(self):
         """Use ordinary quota windows, without modifying the clock or the quota."""
