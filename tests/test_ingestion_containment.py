@@ -424,6 +424,7 @@ class LauncherContainmentTests(unittest.TestCase):
 
 class DocumentationTests(unittest.TestCase):
     def test_ac_imp_116_05_local_image_identity_is_documented(self):
+        """AC-IMP-116-05: operator docs and the r7 supplement name the same ID."""
         root = Path(__file__).resolve().parents[1] / 'docs'
         worker = (root / 'web-v2-import-worker.md').read_text()
         sources = (root / 'web-v2-sources.md').read_text()
@@ -431,6 +432,9 @@ class DocumentationTests(unittest.TestCase):
         self.assertNotIn('RepoDigests', worker)
         self.assertNotIn('not a production launcher reference', worker)
         self.assertIn('`execution_image_digest` is the local image ID', sources)
+        supplement = (root / 'specs/imp-007-r7-image-identity/README.md').read_text()
+        for expected in ('../imp-007-r7/README.md', 'IMP-116', 'local image `Id`'):
+            self.assertIn(expected, supplement)
 
     def test_ac_09_containment_matrix_names_both_platforms_and_tests(self):
         """AC-IMP-007F-09: the table is present, with both platform columns."""
