@@ -1001,6 +1001,7 @@ class ClosureImportPostgresTests(unittest.TestCase):
         from psycopg import sql
         from psycopg.conninfo import conninfo_to_dict, make_conninfo
         from kurafolio.persistence.config import PostgresConfig
+        from kurafolio.persistence.closure_migration import verify_inventory
         from kurafolio.persistence.context import Database, execute
         from kurafolio.persistence.ingestion_restore import PROFILE_0007, backup_ingestion, restore_ingestion
         from test_invite_status_postgres import InviteStatusPostgresTests
@@ -1029,6 +1030,8 @@ class ClosureImportPostgresTests(unittest.TestCase):
         target_db = Database(target_config)
         self.addCleanup(target_db.close)
         with target_db.engine.begin() as conn:
+            self.assertEqual(verify_inventory(conn, **roles, quarantined=True),
+                             {'schema_revision': '0007_account_closures', 'functions': 71})
             self.assertEqual(execute(conn, 'SELECT to_jsonb(c)::text FROM wl_ingestion.account_closures c').scalar_one(),
                              before)
 
@@ -1303,8 +1306,7 @@ class ClosureImportPostgresTests(unittest.TestCase):
             self.assertEqual(plan['restore_epoch'], instance[1])
             self.assertEqual(plan['realm_digest'], digest(instance.realm))
             self.assertEqual(plan['realm_digest'], set_row.realm_digest)
-            self.assertEqual(datetime.fromisoformat(plan['expires_at']['token']),
-                             set_row.expires_at.replace(microsecond=0))
+            self.assertEqual(datetime.fromisoformat(plan['expires_at']['token']), set_row.expires_at)
             member = f.execute(conn, """
                 SELECT m.id::text AS member_id,m.connection_id::text,m.connection_version,
                        m.connection_generation::text,m.enablement_generation::text,m.availability_generation::text,
@@ -1551,6 +1553,19 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertEqual((review['state'], plan['version']), ('READY', 2))
         [row] = [row for row in review['content']['rows'] if row['type'] == 'absent_account']
         self.assertEqual((row['account_id'], row['choice']), (account, 'close'))
+        with f.owner.engine.begin() as conn:
+            decision = json.loads(bytes(f.execute(conn, """
+                SELECT canonical_bytes FROM wl_ingestion.decisions WHERE set_id=:id
+                ORDER BY revision DESC LIMIT 1
+            """, id=set_id).scalar_one()))
+        decision.update(operation_id=str(uuid.uuid4()), expected_set_revision=review['set_revision'],
+                        closures=decision['closures'] * 2)
+        validate(decision, 'Decisions')
+        pins = self.set_pins(set_id)
+        result = f.client.put(f'/api/v2/import-sets/{set_id}/decisions',
+                              json={'set_id': set_id, 'decisions': decision}, headers=f.headers)
+        self.assertEqual(result.json()['error']['code'], 'import_invalid')
+        self.assertEqual(self.set_pins(set_id), pins)
         response = self.confirm(review, plan)
         self.assertEqual(response.status_code, 200, response.text)
         _, _, review, plan = self.prepare_holdings(

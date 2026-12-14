@@ -611,6 +611,12 @@ greater revision UUID, then the greater head key. The row lists the heads and
 their revisions in key order, up to 64 heads. Above that limit it still shows
 the counts, but offers only keep and does not list the pins.
 
+The count uses positions referenced by each head's current accepted snapshot.
+Each position must map to that account and match the head's stored scope: all
+instruments, the specified instrument category, or one of the specified instrument
+IDs. Counts are summed across heads; they are not a count of distinct instruments
+across the account.
+
 Keep is the default and adds no fact or generation change. A decision for an
 account that is not absent, or a close decision above the head limit, produces a
 `closure_refused` row and prevents confirmation. Changing a decision makes the
