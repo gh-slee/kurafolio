@@ -939,26 +939,61 @@ class ClosureImportPostgresTests(unittest.TestCase):
             self.assertEqual(execute(conn, 'SELECT to_jsonb(c)::text FROM wl_ingestion.account_closures c').scalar_one(),
                              before)
 
+    def new_connection(self, label):
+        f = self.fixture
+        realm = f.client.get('/api/v2/sources').json()['realm']
+        response = f.client.post('/api/v2/source-connections', json={
+            'operation_id': str(uuid.uuid4()), 'expected_revision': '0', 'expected_realm': realm,
+            'plugin_id': 'synthetic.qa', 'capability': 'FILE_IMPORT', 'installation_id': f.installation,
+            'display_label': label, 'parser_source_alias': None,
+        }, headers=f.headers)
+        self.assertEqual(response.status_code, 201, response.text)
+        return response.json()['resource']['id']
+
+    @staticmethod
+    def after_evidence(at):
+        seconds = datetime.fromisoformat(at['token']).timestamp() + 1 - time.time()
+        if seconds > 0:
+            time.sleep(seconds)
+
+    def fixture_s(self):
+        first = holdings_minimal('F1', [[('P', 'all', ('PA', 'PB')), ('Q', 'category', ('QA', 'QB'))]])
+        mapped, evidence_at, _, _ = self.paid(first)
+        other = self.new_connection('Synthetic C2')
+        r_map, _, _, _ = self.paid(holdings_minimal('G1', [[('R', 'all', ('RA',))]]), connection=other)
+        self.after_evidence(evidence_at)
+        p = {key: mapped[key] for key in (('account', '0'), ('instrument', '0'), ('instrument', '1'))}
+        q = {('account', '0'): mapped['account', '1'],
+             ('instrument', '0'): mapped['instrument', '2'], ('instrument', '1'): mapped['instrument', '3']}
+        return first, p, q, other, r_map
+
+    def prepare_holdings(self, minimal, existing, *, closures=None, connection=None):
+        set_id, at = self.upload(minimal, connection=connection)
+        initial, initial_plan = self.prepare(set_id)
+        self.assertEqual((initial['state'], initial_plan), ('NEEDS_MAPPING', None))
+        self.decide(set_id, initial, existing=existing, closures=closures)
+        review, plan = self.prepare(set_id)
+        return set_id, at, review, plan
+
+    @staticmethod
+    def p_file(name='F2', *, day=2):
+        return holdings_minimal(name, [[('P', 'all', ('PA', 'PB'))]], day=day)
+
     def test_ac_imp_007t_01_03_05_close_and_replay(self):
         """AC-IMP-007T-01, AC-IMP-007T-03, AC-IMP-007T-05: closure and receipt replay."""
         f = self.fixture
-        f1 = holdings_minimal('F1', [[('P', 'all', ('PA', 'PB')), ('Q', 'category', ('QA', 'QB'))]])
-        mapped, _, _, _ = self.paid(f1)
-        account = mapped['account', '1']
+        f1, p, q, _, _ = self.fixture_s()
+        account = q['account', '0']
         before = self.dump_account(account)
         self.assertTrue(before)
         reader = self.reader_positions()
-        self.assertEqual(sorted(reader.values()), [2, 2])
+        self.assertEqual(sorted(reader.values()), [1, 2, 2])
         generation = f.scalar('SELECT accepted_generation FROM wl_ingestion.roots')
         with f.owner.engine.begin() as conn:
             head = f.execute(conn, """SELECT key_digest,latest_revision_id::text FROM wl_ingestion.snapshot_heads
                                       WHERE account_id=:id""", id=account).one()
-        target, closing = self.upload(holdings_minimal('F2', [[('P', 'all', ('PA', 'PB'))]], day=2))
-        initial, _ = self.prepare(target)
-        self.decide(target, initial, existing={key: mapped[key] for key in (
-            ('account', '0'), ('instrument', '0'), ('instrument', '1'))},
-            closures=[{'account_id': account, 'choice': 'close'}])
-        review, plan = self.prepare(target)
+        _, closing, review, plan = self.prepare_holdings(
+            self.p_file(), p, closures=[{'account_id': account, 'choice': 'close'}])
         absent, = [row for row in review['content']['rows'] if row['type'] == 'absent_account']
         self.assertEqual((absent['label'], absent['position_count'], absent['head_count'], absent['choice']),
                          ('Synthetic Q', 2, 1, 'close'))
@@ -987,9 +1022,103 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertEqual(fact[3], datetime.fromisoformat(closing['token']))
         self.assertEqual(json.loads(bytes(fact[4])), plan)
         self.assertEqual(set(fact[5]['changed_head_keys']), {head[0], plan['heads'][0]['key_digest']})
-        self.assert_holdings_equivalent('F2', expected_count=2)
+        self.assert_holdings_equivalent('F2', expected_count=3)
         self.assert_restore_keeps_closure()
         self.assert_scoped_reader_and_immutable()
+
+    def test_ac_imp_007t_06_new_scope_reopening(self):
+        """AC-IMP-007T-06: old existing/new-scope files cannot reopen; F7 can."""
+        f = self.fixture
+        _, p, q, _, _ = self.fixture_s()
+        account = q['account', '0']
+        old = []
+        for label, scope in (('B', 'category'), ('B2', 'all')):
+            set_id, at = self.upload(holdings_minimal(label, [[('Q', scope, ('QA', 'QB'))]], day=2))
+            review, _ = self.prepare(set_id)
+            self.assertEqual(review['state'], 'NEEDS_MAPPING')
+            old.append((set_id, at, review))
+        self.after_evidence(old[-1][1])
+        _, closing, review, plan = self.prepare_holdings(
+            self.p_file(day=3), p, closures=[{'account_id': account, 'choice': 'close'}])
+        self.assertEqual((review['state'], plan['version']), ('READY', 2))
+        response = self.confirm(review, plan)
+        self.assertEqual(response.status_code, 200, response.text)
+        closure = f.scalar('SELECT to_jsonb(c)::text FROM wl_ingestion.account_closures c')
+        before = self.dump_account(account)
+        for set_id, at, initial in old:
+            self.assertLess(at['token'], closing['token'])
+            self.decide(set_id, initial, existing=q)
+            review, plan = self.prepare(set_id)
+            self.assertEqual((review['state'], plan), ('CONFLICT', None))
+            rows = review['content']['rows']
+            fact, = [row for row in rows if row['type'] == 'fact' and row['collection'] == 'snapshots']
+            self.assertEqual(fact['required_decision'], 'unsupported')
+            self.assertFalse(any(row['type'] == 'head' for row in rows))
+            self.assertEqual(self.confirm(review, None).json()['error']['code'], 'import_conflict')
+            self.assertEqual(self.dump_account(account), before)
+            self.assertEqual(f.scalar('SELECT to_jsonb(c)::text FROM wl_ingestion.account_closures c'), closure)
+
+        self.after_evidence(closing)
+        _, at, review, plan = self.prepare_holdings(
+            holdings_minimal('F7', [[('Q', 'all', ('QA', 'QB'))]], day=4), q)
+        self.assertLess(closing['token'], at['token'])
+        self.assertEqual(review['state'], 'READY')
+        head, = plan['heads']
+        self.assertIsNone(head['prior_revision_id'])
+        response = self.confirm(review, plan)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assert_holdings_equivalent('F7', expected_count=4)
+        _, _, review, plan = self.prepare_holdings(self.p_file('F7-lack', day=5), p)
+        self.assertEqual((review['state'], plan['version']), ('READY', 1))
+        absent, = [row for row in review['content']['rows'] if row['type'] == 'absent_account']
+        self.assertEqual((absent['account_id'], absent['head_count'], absent['position_count']), (account, 2, 4))
+        positions = self.reader_positions()
+        self.assertEqual([positions[pin['key_digest']] for pin in absent['heads']], [2, 2])
+        self.assertEqual(f.scalar('SELECT to_jsonb(c)::text FROM wl_ingestion.account_closures c'), closure)
+
+    def test_ac_imp_007t_06_existing_head_reopens(self):
+        """AC-IMP-007T-06: F4 reopens Q's existing scope and F5 asks again."""
+        f = self.fixture
+        _, p, q, _, _ = self.fixture_s()
+        account = q['account', '0']
+        _, closing, review, plan = self.prepare_holdings(
+            self.p_file(), p, closures=[{'account_id': account, 'choice': 'close'}])
+        head, = plan['closures'][0]['heads']
+        response = self.confirm(review, plan)
+        self.assertEqual(response.status_code, 200, response.text)
+        closure = f.scalar('SELECT to_jsonb(c)::text FROM wl_ingestion.account_closures c')
+        self.after_evidence(closing)
+        _, at, _, reopen = self.paid(
+            holdings_minimal('F4', [[('Q', 'category', ('QA',))]], day=3),
+            existing={('account', '0'): account, ('instrument', '0'): q['instrument', '0']})
+        self.assertLess(closing['token'], at['token'])
+        advanced, = reopen['heads']
+        self.assertEqual((advanced['key_digest'], advanced['prior_revision_id']),
+                         (head['key_digest'], head['revision_id']))
+        _, _, review, plan = self.prepare_holdings(self.p_file('F5', day=4), p)
+        self.assertEqual((review['state'], plan['version']), ('READY', 1))
+        row, = [r for r in review['content']['rows'] if r['type'] == 'absent_account']
+        self.assertEqual((row['account_id'], row['head_count'], row['position_count']),
+                         (account, 1, 1))
+        self.assertEqual(row['heads'], [dict(key_digest=head['key_digest'],
+                                             revision_id=advanced['next_revision_id'])])
+        self.assertEqual(f.scalar('SELECT to_jsonb(c)::text FROM wl_ingestion.account_closures c'), closure)
+
+    def test_ac_imp_007t_05_redecision_fences_closing_preview(self):
+        """AC-IMP-007T-05: a keep decision makes the preceding close preview stale."""
+        _, p, q, _, _ = self.fixture_s()
+        account = q['account', '0']
+        close = {'account_id': account, 'choice': 'close'}
+        set_id, _, old, old_plan = self.prepare_holdings(self.p_file(), p, closures=[close])
+        self.assertEqual((old['state'], old_plan['version']), ('READY', 2))
+        self.decide(set_id, old, existing=p, closures=[dict(close, choice='keep')])
+        current, plan = self.prepare(set_id)
+        self.assertEqual((current['state'], plan['version']), ('READY', 1))
+        absent, = [row for row in current['content']['rows'] if row['type'] == 'absent_account']
+        self.assertEqual((absent['account_id'], absent['choice']), (account, 'keep'))
+        response = self.confirm(old, old_plan)
+        self.assertEqual(response.json()['error']['code'], 'import_stale')
+        self.assertEqual(self.fixture.scalar('SELECT count(*) FROM wl_ingestion.account_closures'), 0)
 
     def wait_for_raw_window(self):
         """Use ordinary quota windows, without modifying the clock or the quota."""
