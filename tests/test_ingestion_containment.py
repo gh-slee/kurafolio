@@ -132,17 +132,17 @@ class LauncherContainmentTests(unittest.TestCase):
         cls.base = os.environ.get('KURAFOLIO_LAUNCHER_BASE_IMAGE')
         if not cls.base or not cls.base.startswith('sha256:'):
             raise AssertionError('KURAFOLIO_LAUNCHER_BASE_IMAGE must be an immutable image ID')
-        isolation = os.environ.get('KURAFOLIO_TEST_ISOLATION', 'wl-imp-007f-containment')
-        cls.directory = tempfile.TemporaryDirectory(prefix=isolation + '-')
+        isolation = os.environ.get('KURAFOLIO_TEST_ISOLATION')
+        cls.directory = tempfile.TemporaryDirectory(prefix=(isolation or 'wl-imp-007f-containment') + '-')
         cls.addClassCleanup(cls.directory.cleanup)
         context = Path(cls.directory.name)
         (context / 'probe.py').write_text(PROBE)
-        tag = isolation + ':containment-base'
-        probe = isolation + ':containment-probe'
+        tag = isolation + ':containment-base' if isolation else 'kurafolio-launcher-base:test'
+        probe = isolation + ':containment-probe' if isolation else 'kurafolio-launcher-probe:test'
         docker('tag', cls.base, tag)
         cls.addClassCleanup(docker, 'image', 'rm', tag)
         (context / 'Dockerfile').write_text('FROM ' + tag + '\nCOPY probe.py /probe.py\n')
-        labels = ('--label', 'kurafolio.test=imp-116') if isolation.startswith('wl-imp-116-') else ()
+        labels = ('--label', 'kurafolio.test=imp-116') if (isolation or '').startswith('wl-imp-116-') else ()
         docker('build', '--network', 'none', *labels, '-t', probe, str(context))
         cls.image = json.loads(docker('image', 'inspect', '--format', '{{json .Id}}', probe))
         cls.engine = DockerEngine()

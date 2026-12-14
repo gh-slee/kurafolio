@@ -61,6 +61,7 @@ def _image_id(reference):
 
 
 def setUpModule():
+    global _CONTEXT_MANIFEST
     if not DOCKER:
         return
     isolation = _isolation()
@@ -68,10 +69,17 @@ def setUpModule():
     try:
         _image_id(tag)
     except subprocess.CalledProcessError:
-        context = ROOT / 'work' / f'{isolation}-child-context'
+        work = ROOT / 'work'
+        work.mkdir(exist_ok=True)
+        directory = tempfile.TemporaryDirectory(prefix=isolation + '-child-', dir=work)
+        unittest.addModuleCleanup(directory.cleanup)
+        context = Path(directory.name) / 'context'
         _command(sys.executable, 'scripts/docker_context.py', '--output', str(context))
         _docker('build', '--label', LABEL, '--tag', tag, str(context), timeout=1800)
         unittest.addModuleCleanup(_docker, 'image', 'rm', _image_id(tag))
+    else:
+        context = ROOT / 'work' / f'{isolation}-child-context'
+    _CONTEXT_MANIFEST = context / 'context-manifest.json'
 
 
 def _source_descriptors(raw, image):
@@ -115,6 +123,7 @@ class ConfigFixture:
 
 class ImageIdentityTests(ConfigFixture, unittest.TestCase):
     def test_ac_imp_116_02_classic_and_containerd_inspect_shapes(self):
+        """AC-IMP-116-02: inspect and resolve IDs without using RepoDigests."""
         for image, repo_digests in (('c' * 64, []), ('d' * 64, ['r@sha256:' + 'd' * 64])):
             with self.subTest(repo_digests=repo_digests):
                 ref = 'sha256:' + image
@@ -133,6 +142,7 @@ class ImageIdentityTests(ConfigFixture, unittest.TestCase):
                                      [call.args for call in run.call_args_list])
 
     def test_ac_imp_116_03_repository_config_and_malformed_ids_are_refused(self):
+        """AC-IMP-116-03: reject repository config and malformed local references."""
         self.configure([profile()])
         config = json.loads(self.config.read_bytes())
         self.config.write_bytes(codec.encode({**config, 'image_repository': 'synthetic/old'}))
@@ -149,6 +159,7 @@ class ImageIdentityTests(ConfigFixture, unittest.TestCase):
             run.assert_not_called()
 
     def test_ac_imp_116_04_runtime_profile_digest_is_unchanged(self):
+        """AC-IMP-116-04: runtime profile digest has the approved literal value."""
         self.assertEqual('c145b9dd96ceb96f8fcdcc9ead48b7a08941e0bdca6267f302f2a263650e6bfb',
                          runtime_profile_digest())
 
@@ -167,10 +178,9 @@ class DockerFixture(ConfigFixture):
         self.digest = self.image.removeprefix('sha256:')
         self.configure([profile(image_digest=self.digest)], port=self.port)
         self.artifact = self.root / 'source-content.json'
-        context = ROOT / 'work' / f'{self.isolation}-child-context' / 'context-manifest.json'
         with self.catalog_cleanup_checked():
             _command(sys.executable, 'scripts/postgres.py', 'test-source-artifact',
-                     '--image', self.image, '--context-manifest', str(context),
+                     '--image', self.image, '--context-manifest', str(_CONTEXT_MANIFEST),
                      '--output', str(self.artifact))
         self.descriptors = _source_descriptors(self.artifact.read_bytes(), self.image)
 
@@ -218,6 +228,7 @@ class DockerImageIdentityTests(DockerFixture, unittest.TestCase):
         self.track_launchers()
 
     def test_ac_imp_116_01_catalog_proof_launcher_check_and_readiness(self):
+        """AC-IMP-116-01: prove and check the same source-only child, then probe it."""
         raw = self.artifact.read_bytes()
         with self.catalog_cleanup_checked():
             for descriptor in self.descriptors:
@@ -235,6 +246,7 @@ class DockerImageIdentityTests(DockerFixture, unittest.TestCase):
         self.check_readiness()
 
     def test_ac_imp_116_03_absent_image_refuses_all_paths_without_pull(self):
+        """AC-IMP-116-03: the absent ID never triggers a pull or a receipt."""
         absent = uuid.uuid4().hex + uuid.uuid4().hex
         ref = 'sha256:' + absent
         self.configure([profile(image_digest=absent)], port=self.port)
@@ -269,6 +281,7 @@ class DockerImageIdentityTests(DockerFixture, unittest.TestCase):
                         self.fail('Docker attempted to pull a missing bare image ID; stop')
 
     def test_ac_imp_116_03_moved_tag_and_wrong_artifact_cannot_redirect_proof_or_run(self):
+        """AC-IMP-116-03: moved tags cannot select different image content."""
         other = f'kurafolio-test-{self.isolation}:mismatch'
         context = self.root / 'mismatch'
         context.mkdir()
@@ -320,6 +333,7 @@ class ImageIdentityActivationTests(DockerFixture, unittest.TestCase):
     initialize_identity = activation_harness.ActivationPostgresTests.initialize_identity
 
     def test_ac_imp_116_01_real_catalog_and_activation_clis_use_one_local_id(self):
+        """AC-IMP-116-01: activate against the real catalog and readiness receipt."""
         from kurafolio.persistence.context import execute
         from kurafolio.persistence.ingestion_migration import migrate_ingestion
         from kurafolio.persistence.invite_status_migration import migrate_invite_status
