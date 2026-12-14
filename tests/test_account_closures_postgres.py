@@ -356,6 +356,11 @@ class ClosureFixtureAdmissionTests(unittest.TestCase):
 OPT_IN = os.environ.get('KURAFOLIO_INGESTION_TEST') == '1'
 ROOT = Path(__file__).resolve().parents[1]
 Z_BATCH_SIZE = 16
+ZF2_BATCH_SIZE = 16
+
+
+class TwinCalibrationMiss(AssertionError):
+    """A ZF2 calibration candidate exceeded the item 27 timing targets."""
 
 
 @unittest.skipUnless(OPT_IN, 'Opt-in isolated account closures migration acceptance')
@@ -543,6 +548,8 @@ class ClosureMigrationPostgresTests(unittest.TestCase):
 
 @unittest.skipUnless(OPT_IN, 'Opt-in isolated account closures import acceptance')
 class ClosureImportPostgresTests(unittest.TestCase):
+    twin_batch_size = ZF2_BATCH_SIZE
+    calibrate_twin = False
     @classmethod
     def setUpClass(cls):
         from test_postgres_import_routes import ImportRoutesPostgresTests
@@ -774,14 +781,19 @@ class ClosureImportPostgresTests(unittest.TestCase):
 
         return encode(normalize({key: value for key, value in plan.items() if key not in PLAN_BINDINGS}))
 
-    def paid(self, minimal, *, existing=None, closures=None, connection=None):
+    def paid(self, minimal, *, existing=None, closures=None, connection=None, timing=None):
         set_id, evidence = self.upload(minimal, connection=connection)
         review, _ = self.prepare(set_id)
         self.assertEqual(review['state'], 'NEEDS_MAPPING')
         mapped = self.decide(set_id, review, existing=existing, closures=closures)
+        started = time.monotonic()
         review, plan = self.prepare(set_id)
+        prepared = time.monotonic() - started
         self.assertEqual(review['state'], 'READY')
+        started = time.monotonic()
         response = self.confirm(review, plan)
+        if timing is not None:
+            timing(prepared, time.monotonic() - started, response.status_code)
         self.assertEqual(response.status_code, 200, response.text)
         return mapped, evidence, review, plan
 
@@ -1162,13 +1174,16 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertEqual(current(), before)
         return sampled
 
-    def book_z_batches(self, tickers, counts):
-        self.assertGreaterEqual(sum((n + Z_BATCH_SIZE - 1) // Z_BATCH_SIZE for n in counts), 5,
+    def book_z_batches(self, tickers, counts, *, batch_size=Z_BATCH_SIZE, twin=None):
+        batch_count = sum((n + batch_size - 1) // batch_size for n in counts)
+        self.assertGreaterEqual(batch_count, 5,
                                 'Item 43: fewer than five batches at the measured K')
+        if twin is not None:
+            print(f'ZF2 twin={twin} K={batch_size} batches={batch_count}', flush=True)
         accounts, assets, heads = {}, {}, set()
         for n in counts:
-            for start in range(0, n, Z_BATCH_SIZE):
-                batch = tickers[start:min(start + Z_BATCH_SIZE, n)]
+            for start in range(0, n, batch_size):
+                batch = tickers[start:min(start + batch_size, n)]
                 groups = [[(f'Z{n}', 'instruments', (ticker,))] for ticker in batch]
                 minimal = holdings_minimal(f'ZB{n}-{start}', groups)
                 existing = {('instrument', str(i)): assets[ticker]
@@ -1176,8 +1191,17 @@ class ClosureImportPostgresTests(unittest.TestCase):
                 if n in accounts:
                     existing['account', '0'] = accounts[n]
                 self.wait_for_raw_window()
+
+                def timed(prepare, confirm, status):
+                    report = (f'ZF2 twin={twin} K={batch_size} Z{n}/{start} '
+                              f'prepare={prepare:.3f}s confirm={confirm:.3f}s HTTP={status}')
+                    print(report, flush=True)
+                    if self.calibrate_twin and (status == 503 or prepare >= 10 or confirm >= 2.5):
+                        raise TwinCalibrationMiss(report)
+
                 with self.memory.repeated_batch():
-                    mapped, _, review, plan = self.paid(minimal, existing=existing)
+                    mapped, _, review, plan = self.paid(minimal, existing=existing,
+                                                       timing=timed if twin is not None else None)
                 self.assertEqual(plan['version'], 1)
                 self.assertEqual(len(plan['new_entities']), 1 + len(batch) - len(existing))
                 self.assertTrue(all(r['choice'] == 'keep' for r in review['content']['rows']
@@ -1201,6 +1225,9 @@ class ClosureImportPostgresTests(unittest.TestCase):
         The close twin's first batch timed out before ZF2 (item 44).
         """
         keep = self.zf2_confirmation('keep')
+        self.memory.assert_limits()
+        self.sql._database.close()
+        self.assertTrue(self.fixture.doCleanups(), 'Could not dispose the keep twin')
         self.new_portfolio()
         close = self.zf2_confirmation('close')
         self.assert_closing_differential(keep, close)
@@ -1208,7 +1235,7 @@ class ClosureImportPostgresTests(unittest.TestCase):
     def zf2_confirmation(self, choice):
         f = self.fixture
         tickers = tuple(f'Z{i:02}' for i in range(1, 66))
-        accounts = self.book_z_batches(tickers, (64, 1))
+        accounts = self.book_z_batches(tickers, (64, 1), batch_size=self.twin_batch_size, twin=choice)
         self.assertEqual(f.scalar('SELECT count(*) FROM wl_ingestion.snapshot_heads'), 65)
         self.assertEqual(f.scalar('SELECT count(*) FROM wl_pg.instruments'), 64)
         self.assert_holdings_equivalent('Z64 before ZF2', expected_count=65)
