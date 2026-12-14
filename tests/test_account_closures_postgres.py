@@ -679,7 +679,7 @@ class ClosureImportPostgresTests(unittest.TestCase):
             """, id=set_id).one()
         return json.loads(bytes(row[0])), json.loads(bytes(row[1])) if row[1] is not None else None
 
-    def decide(self, set_id, review, *, existing=None, closures=None, proposed=None):
+    def decide(self, set_id, review, *, existing=None, closures=None, proposed=None, omit=()):
         chosen = {}
         existing = existing or {}
         rows = review['content']['rows']
@@ -700,6 +700,8 @@ class ClosureImportPostgresTests(unittest.TestCase):
                 chosen[key] = c
         sources = {entity_key(row) for row in rows if row['type'] == 'source_entity'}
         self.assertEqual(set(chosen), sources)
+        for key in omit:
+            del chosen[key]
         if proposed:
             self.assertLessEqual(set(proposed), sources)
             for key, target in proposed.items():
@@ -1313,6 +1315,67 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.decide(mixed['id'], initial, existing=existing)
         review, plan = self.prepare(mixed['id'])
         no_questions(review, plan)
+
+    def assert_closure_refused(self, review, plan, account):
+        self.assertEqual((review['state'], plan), ('CONFLICT', None))
+        rows = review['content']['rows']
+        [refused] = [row['closure'] for row in rows if row['type'] == 'closure_refused']
+        self.assertEqual(refused, {'account_id': account, 'choice': 'close'})
+        self.assertFalse(any(row['type'] == 'absent_account' and row['account_id'] == account for row in rows))
+        self.assertEqual(self.confirm(review, None).json()['error']['code'], 'import_conflict')
+
+    def test_ac_imp_007t_06_closure_refusals_and_mapping_gate(self):
+        """AC-IMP-007T-06: invalid closure choices wait until mapping is complete."""
+        f = self.fixture
+        _, p, q, _, r = self.fixture_s()
+        account = q['account', '0']
+        unknown = str(uuid.uuid4())
+        set_id, _ = self.upload(self.p_file())
+        review, _ = self.prepare(set_id)
+        self.assertEqual(review['state'], 'NEEDS_MAPPING')
+
+        def review_keys(preview, plan):
+            self.assertEqual((preview['state'], plan), ('NEEDS_MAPPING', None))
+            rows = preview['content']['rows']
+            self.assertLessEqual({row['type'] for row in rows}, {'source_entity', 'target_candidate', 'diagnostic'})
+            return [(row['type'], *(item.get(key) for key in ('member_id', 'entity_kind', 'local_id')))
+                    for row in rows for item in [row.get('candidate', row)]]
+
+        self.decide(set_id, review, existing=p, omit=[('account', '0')])
+        review, plan = self.prepare(set_id)
+        v1 = review_keys(review, plan)
+        for target in (account, unknown):
+            self.decide(set_id, review, existing=p, closures=[{'account_id': target, 'choice': 'close'}],
+                        omit=[('account', '0')])
+            review, plan = self.prepare(set_id)
+            self.assertEqual(review_keys(review, plan), v1)
+        for target in (unknown, p['account', '0'], r['account', '0']):
+            self.decide(set_id, review, existing=p, closures=[{'account_id': target, 'choice': 'close'}])
+            review, plan = self.prepare(set_id)
+            self.assert_closure_refused(review, plan, target)
+        self.assertEqual(f.scalar('SELECT count(*) FROM wl_ingestion.account_closures'), 0)
+        self.decide(set_id, review, existing=p, closures=[{'account_id': account, 'choice': 'close'}])
+        review, plan = self.prepare(set_id)
+        self.assertEqual((review['state'], plan['version']), ('READY', 2))
+        [row] = [row for row in review['content']['rows'] if row['type'] == 'absent_account']
+        self.assertEqual((row['account_id'], row['choice']), (account, 'close'))
+        response = self.confirm(review, plan)
+        self.assertEqual(response.status_code, 200, response.text)
+        _, _, review, plan = self.prepare_holdings(
+            self.p_file('F6', day=3), p, closures=[{'account_id': account, 'choice': 'close'}])
+        self.assert_closure_refused(review, plan, account)
+        self.assertEqual(f.scalar('SELECT count(*) FROM wl_ingestion.account_closures'), 1)
+
+    def test_ac_imp_007t_06_intervening_coverage_stales_closure(self):
+        """AC-IMP-007T-06: accepting B before A makes A's closure stale."""
+        _, p, q, _, _ = self.fixture_s()
+        account = q['account', '0']
+        _, _, review, plan = self.prepare_holdings(
+            self.p_file('A'), p, closures=[{'account_id': account, 'choice': 'close'}])
+        self.assertEqual((review['state'], plan['version']), ('READY', 2))
+        self.paid(holdings_minimal('B', [[('Q', 'category', ('QA', 'QB'))]], day=3), existing=q)
+        self.assertEqual(self.confirm(review, plan).json()['error']['code'], 'import_stale')
+        self.assertEqual(self.fixture.scalar('SELECT count(*) FROM wl_ingestion.account_closures'), 0)
 
     def wait_for_raw_window(self):
         """Use ordinary quota windows, without modifying the clock or the quota."""
