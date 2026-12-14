@@ -1,6 +1,6 @@
 """Synthetic holdings fixtures for the account closure acceptance cases."""
 import base64
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -1227,6 +1227,110 @@ class ClosureImportPostgresTests(unittest.TestCase):
         response = self.confirm(old, old_plan)
         self.assertEqual(response.json()['error']['code'], 'import_stale')
         self.assertEqual(self.fixture.scalar('SELECT count(*) FROM wl_ingestion.account_closures'), 0)
+
+    def test_ac_imp_007t_04_keep_decisions_have_equal_booking_effects(self):
+        """AC-IMP-007T-04: compare v1, empty v2, and explicit keep in fresh tenants."""
+        baseline = self.book_f2_without_closure('v1')
+        for mode in ('empty', 'keep'):
+            with self.subTest(decisions=mode):
+                self.new_portfolio()
+                self.assertEqual(self.book_f2_without_closure(mode), baseline)
+
+    def book_f2_without_closure(self, mode):
+        f = self.fixture
+        _, p, q, _, _ = self.fixture_s()
+        account = q['account', '0']
+        closures = {'v1': None, 'empty': [], 'keep': [{'account_id': account, 'choice': 'keep'}]}[mode]
+        set_id, _, review, plan = self.prepare_holdings(self.p_file(), p, closures=closures)
+        self.assertEqual((review['state'], plan['version']), ('READY', 1))
+        self.assertNotIn('closures', plan)
+        row = self.bundle_row({'review': review}, 'absent_account')
+        self.assertEqual((row['account_id'], row['choice']), (account, 'keep'))
+        pins = self.set_pins(set_id)
+        self.assert_plan_bindings(set_id, review, plan, pins)
+        self.assert_f2_fixture_bindings(set_id, plan, closures)
+
+        response = self.confirm(review, plan)
+        self.assertEqual(response.status_code, 200, response.text)
+        _, _, accepted, mapped = self.set_pins(set_id)
+        self.assertEqual(f.scalar('SELECT count(*) FROM wl_ingestion.account_closures'), 0)
+        with f.owner.engine.begin() as conn:
+            digest_, canonical, payload = f.execute(conn, """
+                SELECT p.digest,p.canonical_bytes,convert_from(o.payload_bytes,'UTF8')::jsonb
+                FROM wl_ingestion.accepted_plans p JOIN wl_ingestion.outbox o USING (receipt_id)
+                WHERE p.preview_id=:preview
+            """, preview=review['id']).one()
+            self.assertEqual((digest_, bytes(canonical)), (digest(plan), encode(plan)))
+            for fact in plan['facts']:
+                stored = f.execute(conn, """
+                    SELECT collection,local_id,financial_digest,parent_id::text
+                    FROM wl_ingestion.source_revisions WHERE id=:id
+                """, id=fact['accepted_revision_id']).one()
+                self.assertEqual(tuple(stored), tuple(fact[k] for k in (
+                    'collection', 'local_id', 'financial_digest', 'parent_revision_id')))
+            for head in plan['heads']:
+                stored = f.execute(conn, """
+                    SELECT latest_revision_id::text,complete_base_revision_id::text
+                    FROM wl_ingestion.snapshot_heads WHERE key_digest=:key
+                """, key=head['key_digest']).one()
+                self.assertEqual(tuple(stored), (head['next_revision_id'], head['complete_base_id']))
+        keys = payload['changed_head_keys']
+        self.assertEqual(sorted(keys), sorted({head['key_digest'] for head in plan['heads']}))
+        self.assertEqual((plan['authorities'], plan['parents']), ([], []))
+        return (
+            Counter((x['collection'], x['local_id'], x['action'], x['parent_revision_id'] is not None)
+                    for x in plan['facts']),
+            Counter((x['kind'], x['active'], x['prior_revision_id'] is not None) for x in plan['heads']),
+            Counter((x['entity_kind'], x['local_id'], x['target']['mode']) for x in plan['mappings']),
+            len(plan['new_entities']), accepted - pins[2], mapped - pins[3], len(keys),
+        )
+
+    def assert_f2_fixture_bindings(self, set_id, plan, closures):
+        from kurafolio.persistence.identity_schema import realm
+
+        f = self.fixture
+        with f.owner.engine.begin() as conn:
+            instance = f.execute(conn, f"""
+                SELECT st.incarnation::text,st.restore_epoch::text,{realm()} AS realm
+                FROM wl_pg.instance_state st WHERE id=1
+            """).one()
+            set_row = f.execute(conn, """
+                SELECT realm_digest,expires_at FROM wl_ingestion.sets WHERE id=:id
+            """, id=set_id).one()
+            self.assertEqual(plan['tenant_id'], f.tenant)
+            self.assertEqual(plan['portfolio_id'], f.portfolio)
+            self.assertEqual(plan['incarnation'], instance[0])
+            self.assertEqual(plan['restore_epoch'], instance[1])
+            self.assertEqual(plan['realm_digest'], digest(instance.realm))
+            self.assertEqual(plan['realm_digest'], set_row.realm_digest)
+            self.assertEqual(datetime.fromisoformat(plan['expires_at']['token']),
+                             set_row.expires_at.replace(microsecond=0))
+            member = f.execute(conn, """
+                SELECT m.id::text AS member_id,m.connection_id::text,m.connection_version,
+                       m.connection_generation::text,m.enablement_generation::text,m.availability_generation::text,
+                       m.installation_id,m.wrapper_profile_digest,m.format_version,m.context_digest,
+                       m.stage_digest,m.raw_digest,s.minimal_bytes
+                FROM wl_ingestion.members m JOIN wl_ingestion.stages s
+                  ON (s.set_id,s.member_id,s.digest)=(m.set_id,m.id,m.stage_digest)
+                WHERE m.set_id=:id
+            """, id=set_id).mappings().one()
+            decision = json.loads(bytes(f.execute(conn, """
+                SELECT canonical_bytes FROM wl_ingestion.decisions WHERE set_id=:id
+                ORDER BY revision DESC LIMIT 1
+            """, id=set_id).scalar_one()))
+        provenance = json.loads(bytes(member['minimal_bytes']))['provenance']
+        self.assertEqual(plan['inputs'], [{
+            'member_id': member['member_id'], 'stage_digest': member['stage_digest'],
+            'raw_digest': member['raw_digest'], 'discovery_digest': provenance['discovery_sha256'],
+        }])
+        self.assertEqual(plan['pinned_sources'], [{
+            key: value for key, value in member.items() if key not in ('stage_digest', 'raw_digest', 'minimal_bytes')
+        }])
+        self.assertTrue(all(fact['member_id'] == member['member_id'] for fact in plan['facts']))
+        self.assertEqual(decision['version'], 1 if closures is None else 2)
+        self.assertEqual(decision.get('closures'), closures)
+        for key in ('mappings', 'new_entities', 'authorities', 'parents'):
+            self.assertEqual(plan[key], decision[key])
 
     def seed_scope_exclusion(self, f1_account):
         """Seed the otherwise inadmissible head scope, with all storage guards active."""
