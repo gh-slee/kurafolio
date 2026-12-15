@@ -524,8 +524,12 @@ image/independent evidence and actual merged CI remain separate acceptance gates
 
 The `postgres-ingestion` CI job pulls the image pinned in
 `IngestionAppendOnlyPostgresTests.IMAGE`, sets `KURAFOLIO_INGESTION_TEST=1` and runs
-`test_postgres_migration.py`, so every pull request that changes a path outside `tickets/` runs the real ingestion SQL fragment tests. Every step that runs an opt-in suite in `docker-foundation`,
-`postgres-foundation`, `postgres-ingestion`, `postgres-identity` and
+`test_postgres_migration.py`, so every pull request that changes a path outside
+`tickets/` runs the real ingestion SQL fragment tests. The separate
+`postgres-closures` job uses the same pinned image and
+`KURAFOLIO_INGESTION_TEST=1` to run the `0007` closure suite.
+Every step that runs an opt-in suite in `docker-foundation`,
+`postgres-foundation`, `postgres-ingestion`, `postgres-closures`, `postgres-identity` and
 `postgres-sources` goes through `scripts/run_gated_tests.py`. The script runs
 `python -m unittest -v` with the given arguments and fails when the suite reports
 a skip count other than `--expect-skipped`, when no test runs, or when every test
