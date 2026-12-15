@@ -634,6 +634,12 @@ time across the account's current heads, including when the new observation
 uses a different scope. A head still pointing to a named revision stays closed.
 An account with any reopened head can be asked about again.
 
+Under rule 9, re-uploading an older holdings file after an account was marked
+closed currently yields a `CONFLICT` review with an `unsupported` snapshot,
+even if the file is an exact duplicate or the historical snapshot would change
+nothing. The SQL guard skips those facts; the review intentionally remains
+stricter for now. IMP-118 tracks allowing these no-change re-uploads to pass.
+
 The live `account-closures-v1` contract overlays `Decisions`, `Plan`, `BasisRow`
 and `PreviewRow` and adds `ClosureDecision`, `HeadPin` and `PlanClosure`.
 `definition(..., profile="live")` sees the overlay; the default `r7` profile
