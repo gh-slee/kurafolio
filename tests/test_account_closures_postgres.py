@@ -918,6 +918,8 @@ class ClosureImportPostgresTests(unittest.TestCase):
                   0007: 0.341, 0.301, 0.306, 0.298, 0.300, 0.292, 0.166.
         Heads 0006: 0.219, 0.222, 0.041; 0007: 0.248, 0.257, 0.251, 0.242, 0.091.
         0007 total 3.216 s; additional heads time 0.607 s (allowed 0.617 s).
+        Separate bracketed 0006 booking run, seven batches: gateway peak
+        428,816 KiB (+0.021% warmed growth), worker 549,804 KiB (flat).
         """
         from kurafolio.persistence.ingestion_schema import _current_holdings_sql
 
