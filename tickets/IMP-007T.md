@@ -14,10 +14,10 @@ gate: owner
 gate_approval: "owner 2026-12-05, Gate A on the item 11 (a) wording as written on PR #153's branch"
 review: independent
 branch: ticket/imp-007t-ask-keep-or-mark-closed-for-an-account-m
-pr:
+pr: https://github.com/gh-slee/kurafolio/pull/192
 spec: docs/specs/imp-007-r7/spec.md
 spec_approved: sha256:10648e1dcd22e04a9f2e245850dda5b8e6652cc6856fc265adeebecdf1f87aeb
-updated: 2026-12-10
+updated: 2026-12-15
 ---
 
 # IMP-007T: Ask "keep, or mark closed?" for an account missing from a newer holdings file and store the answer
@@ -969,7 +969,8 @@ The largest declaration count of one set is K + 1, at most 17 (a first batch dec
 ## Handoff
 
 - State: `0007` SQL, operator/runtime inventory, CLI, restore profile, revision pins, oracle, docs and CI step are on branch. On isolated PG18, migration and repeat verification pass, including runtime inventory. The real gateway, worker and builder accepted F1, then closed Q in F2 and replayed the receipt unchanged. The runtime role reads that row only in scope; app writes and operator rewrites fail. Backup and restore preserve the row exactly. Default predecessor DDL hashes match `origin/main` at `00cb984`.
-- Next step: The unchanged full-discovery rerun passed. Run the image gate on this clean commit and validate the canonical PR body under `private/publication/`. No push or PR action is authorized. Keep the ticket `in_progress` with no `pr:` value until there is a real PR URL; independent review is still pending.
+- Next step: PR #192 is open at implementation commit `a00fbf4`. The orchestrator pushes this ticket-only checkpoint and starts independent QA and Architect review. No repair findings have been returned; keep `in_progress` until there are repairs outstanding or the reviewed branch is ready for the owner. The builder does not push this checkpoint.
+- Pre-PR evidence: the image gate passed on `a00fbf48400284aad6a5510d59cec300324a2a60`. The isolated candidate verified health, browser assets, anonymous API HTTP 401, and worker startup. The canonical PR body passed structural validation. Independent review and remote CI results are not yet recorded.
 - Verify: `python3 scripts/tickets.py check`; `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest tests.test_postgres_migration -v`; `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v`
 - Handoff Verify and remaining gated checks passed: migration 175/175 in 139.800 s; ingestion discovery 258 in 44.075 s (246 passed, 12 opt-in skips); combined activation 15/15 in 27.371 s; preferences 18/18 in 35.921 s, including the `0006` restore; worker 30 in 40.570 s (28 passed, two real-child skips without `KURAFOLIO_LAUNCHER_CHILD_IMAGE`). No failures. Commands and output are in `work/imp-007t-round18-{board,migration,ingestion,activation,preferences,worker}.log`.
 - Full discovery: first run 1,897 tests in 779.649 s (1,491 passed, 405 skipped, one failure). `test_ac_07_worker_sql_lines_are_fixed` rejects the substring `565`, which occurred in its random request UUID; the log contained only the function, UUID and fixed code, not the synthetic error text. The test and `worker_sql.py` are identical to `origin/main`. The isolated rerun passed (one test, no skips). Full discovery then passed unchanged: 1,897 tests in 772.387 s, 1,492 passed, 405 skipped and no failures. Optional integration tests stayed off in discovery; gated results are above. Outgoing publication scan against `origin/main` passed.
@@ -992,6 +993,7 @@ The largest declaration count of one set is K + 1, at most 17 (a first batch dec
 
 ## Log
 
+- 2026-12-15 opencode/gpt-6.2-sol: Outcome checkpoint: implemented by `opencode/gpt-6.2-sol`, published by the orchestrator in PR #192. Independent QA and Architect review by `opencode/opus-5.5` are pending; zero repair rounds completed. Build-plan gaps and measurement rules were resolved through round 18, including AC-04's per-run identity bindings and the distinction between builder calibration and CI verification. No known unresolved plan gap.
 - 2026-12-15 opencode/gpt-6.2-sol: Full discovery passed on the unchanged rerun (1,492 passed, 405 skipped). Committed the final verification checkpoint before the candidate image check; no pushes or PR actions.
 - 2026-12-15 opencode/gpt-6.2-sol: Recorded the full-suite failure caused by an inherited random request-ID assertion. The same test passed on a focused rerun. No unrelated test was changed or excluded; repeating full discovery unchanged.
 - 2026-12-15 opencode/gpt-6.2-sol: Handoff Verify and the activation, preferences and worker runs passed. Recorded the optional ingestion and launcher-child skips. Starting full discovery before the final image gate.
