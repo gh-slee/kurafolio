@@ -381,8 +381,9 @@ class ClosureMigrationPostgresTests(unittest.TestCase):
     def test_ac_imp_007t_03_rule_13_limit_precedes_shape(self):
         """AC-IMP-007T-03: shared event budget and malformed Plan precedence.
 
-        PG18.6 (seconds / peak KiB): (i) 2.765/237,616; (ii) 2.337/243,420;
-        (iii) 0.027/58,788; (iv) 0.024/50,096 (predecessor 0.047/21,420).
+        PG18.6 full run (seconds / peak KiB): (i) 3.533/243,416;
+        (ii) 3.113/243,416; (iii) 0.038/59,968; (iv) 0.032/50,684
+        (predecessor 0.038/33,792).
         """
         import psycopg
 
@@ -910,6 +911,13 @@ class ClosureImportPostgresTests(unittest.TestCase):
 
         PG18.6 reference/rewrite: F2 0.003/0.001 s; item 31's 108 heads
         8.786/0.009 s, measured after rebuilding and migrating the same fixture.
+        Item 31 basis pages, 0006/0007 seconds respectively:
+        inputs 0.009/0.081, entities 0.013/0.016, mappings 0.007/0.007,
+        authorities 0.003/0.006, decisions 0.003/0.004, context 0.010/0.009.
+        Revisions 0006: 0.313, 0.290, 0.284, 0.289, 0.305, 0.305, 0.155;
+                  0007: 0.341, 0.301, 0.306, 0.298, 0.300, 0.292, 0.166.
+        Heads 0006: 0.219, 0.222, 0.041; 0007: 0.248, 0.257, 0.251, 0.242, 0.091.
+        0007 total 3.216 s; additional heads time 0.607 s (allowed 0.617 s).
         """
         from kurafolio.persistence.ingestion_schema import _current_holdings_sql
 
@@ -1076,7 +1084,10 @@ class ClosureImportPostgresTests(unittest.TestCase):
         return holdings_minimal(name, [[('P', 'all', ('PA', 'PB'))]], day=day)
 
     def test_ac_imp_007t_01_03_05_close_and_replay(self):
-        """AC-IMP-007T-01, AC-IMP-007T-03, AC-IMP-007T-05: closure and receipt replay."""
+        """AC-IMP-007T-01, AC-IMP-007T-03, AC-IMP-007T-05: closure and receipt replay.
+
+        PG18.6 peak gateway/worker RSS: 432,080/561,036 KiB.
+        """
         f = self.fixture
         f1, p, q, _, _ = self.fixture_s()
         account = q['account', '0']
@@ -1123,7 +1134,10 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assert_scoped_reader_and_immutable()
 
     def test_ac_imp_007t_06_new_scope_reopening(self):
-        """AC-IMP-007T-06: old existing/new-scope files cannot reopen; F7 can."""
+        """AC-IMP-007T-06: old existing/new-scope files cannot reopen; F7 can.
+
+        PG18.6 peak gateway/worker RSS: 430,616/548,672 KiB.
+        """
         f = self.fixture
         _, p, q, _, _ = self.fixture_s()
         account = q['account', '0']
@@ -1188,7 +1202,10 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertEqual(f.scalar('SELECT to_jsonb(c)::text FROM wl_ingestion.account_closures c'), closure)
 
     def test_ac_imp_007t_06_existing_head_reopens(self):
-        """AC-IMP-007T-06: F4 reopens Q's existing scope and F5 asks again."""
+        """AC-IMP-007T-06: F4 reopens Q's existing scope and F5 asks again.
+
+        PG18.6 peak gateway/worker RSS: 430,700/561,252 KiB.
+        """
         f = self.fixture
         _, p, q, _, _ = self.fixture_s()
         account = q['account', '0']
@@ -1216,7 +1233,10 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertEqual(f.scalar('SELECT to_jsonb(c)::text FROM wl_ingestion.account_closures c'), closure)
 
     def test_ac_imp_007t_05_redecision_fences_closing_preview(self):
-        """AC-IMP-007T-05: a keep decision makes the preceding close preview stale."""
+        """AC-IMP-007T-05: a keep decision makes the preceding close preview stale.
+
+        PG18.6 peak gateway/worker RSS: 413,824/559,580 KiB.
+        """
         _, p, q, _, _ = self.fixture_s()
         account = q['account', '0']
         close = {'account_id': account, 'choice': 'close'}
@@ -1232,7 +1252,10 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertEqual(self.fixture.scalar('SELECT count(*) FROM wl_ingestion.account_closures'), 0)
 
     def test_ac_imp_007t_04_keep_decisions_have_equal_booking_effects(self):
-        """AC-IMP-007T-04: compare v1, empty v2, and explicit keep in fresh tenants."""
+        """AC-IMP-007T-04: compare v1, empty v2, and explicit keep in fresh tenants.
+
+        PG18.6 peak gateway/worker RSS across the three runs: 431,792/559,336 KiB.
+        """
         baseline = self.book_f2_without_closure('v1')
         for mode in ('empty', 'keep'):
             with self.subTest(decisions=mode):
@@ -1433,7 +1456,10 @@ class ClosureImportPostgresTests(unittest.TestCase):
         return account, head
 
     def test_ac_imp_007t_01_scope_filter_on_seeded_head(self):
-        """AC-IMP-007T-01: a stored SECURITY scope excludes a CASH position."""
+        """AC-IMP-007T-01: a stored SECURITY scope excludes a CASH position.
+
+        PG18.6 peak gateway/worker RSS: 415,100/562,004 KiB.
+        """
         _, p, q, _, _ = self.fixture_s()
         account, head = self.seed_scope_exclusion(q['account', '0'])
         self.assertEqual(self.reader_positions()[head], 2)
@@ -1449,7 +1475,10 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertEqual(seeded['heads'][0]['key_digest'], head)
 
     def test_ac_imp_007t_01_default_keep_on_fixture_s(self):
-        """AC-IMP-007T-01: F2 asks only about Q and defaults to keep."""
+        """AC-IMP-007T-01: F2 asks only about Q and defaults to keep.
+
+        PG18.6 peak gateway/worker RSS: 415,100/561,012 KiB.
+        """
         f = self.fixture
         first, p, q, _, _ = self.fixture_s()
         _, _, review, plan = self.prepare_holdings(self.p_file(), p)
@@ -1469,7 +1498,10 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertEqual(self.reader_positions()[key], 2)
 
     def test_ac_imp_007t_02_connection_activity_and_set_scope(self):
-        """AC-IMP-007T-02: C2-only, activity-only, and cross-member coverage suppress Q."""
+        """AC-IMP-007T-02: C2-only, activity-only, and cross-member coverage suppress Q.
+
+        PG18.6 peak gateway/worker RSS: 415,100/562,532 KiB.
+        """
         first, p, q, c2, r = self.fixture_s()
 
         def no_questions(review, plan):
@@ -1519,7 +1551,10 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertEqual(self.confirm(review, None).json()['error']['code'], 'import_conflict')
 
     def test_ac_imp_007t_06_closure_refusals_and_mapping_gate(self):
-        """AC-IMP-007T-06: invalid closure choices wait until mapping is complete."""
+        """AC-IMP-007T-06: invalid closure choices wait until mapping is complete.
+
+        PG18.6 peak gateway/worker RSS: 433,276/563,368 KiB.
+        """
         f = self.fixture
         _, p, q, _, r = self.fixture_s()
         account = q['account', '0']
@@ -1574,7 +1609,10 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertEqual(f.scalar('SELECT count(*) FROM wl_ingestion.account_closures'), 1)
 
     def test_ac_imp_007t_06_intervening_coverage_stales_closure(self):
-        """AC-IMP-007T-06: accepting B before A makes A's closure stale."""
+        """AC-IMP-007T-06: accepting B before A makes A's closure stale.
+
+        PG18.6 peak gateway/worker RSS: 430,548/561,468 KiB.
+        """
         _, p, q, _, _ = self.fixture_s()
         account = q['account', '0']
         _, _, review, plan = self.prepare_holdings(
@@ -1585,7 +1623,10 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertEqual(self.fixture.scalar('SELECT count(*) FROM wl_ingestion.account_closures'), 0)
 
     def test_ac_imp_007t_06_rejects_hand_built_mapping_and_coverage_rows(self):
-        """AC-IMP-007T-06: SQL refuses fabricated rows before storing a preview."""
+        """AC-IMP-007T-06: SQL refuses fabricated rows before storing a preview.
+
+        PG18.6 peak gateway/worker RSS: 412,492/560,204 KiB.
+        """
         f = self.fixture
         _, p, q, _, _ = self.fixture_s()
         account = q['account', '0']
@@ -1639,6 +1680,7 @@ class ClosureImportPostgresTests(unittest.TestCase):
 
         PG18.6: 11.133 s; worker/gateway peaks 549,864/432,836 KiB,
         maximum basis 0.219 s, reference/rewrite equivalence 0.007/0.003 s.
+        Full-run peak gateway/worker RSS: 432,280/553,080 KiB.
         """
         f = self.fixture
         mapped, _, _, _ = self.paid(holdings_minimal('Q2', [
@@ -1718,8 +1760,8 @@ class ClosureImportPostgresTests(unittest.TestCase):
     def test_ac_imp_007t_01_03_mixed_account_versions(self):
         """AC-IMP-007T-01, AC-IMP-007T-03: Q3 versions and fresh-backend memory differential.
 
-        PG18.6 final rule: fresh keep/close peaks 391,168/395,140 KiB
-        pass the differential; gateway and worker peaks stayed below 1 GiB.
+        PG18.6 full-run keep/close peaks: 395,392/395,324 KiB.
+        Peak gateway/worker RSS across both twins: 406,700/555,620 KiB.
         """
         keep = self.q3_confirmation('keep')
         self.new_portfolio()
@@ -1867,6 +1909,8 @@ class ClosureImportPostgresTests(unittest.TestCase):
            0.989, 0.671, 0.749, 0.610, 0.516, 0.620, 0.545, 0.540, 0.095.
         Fresh closing differentials: +6,760, +4,472 and +6,592 KiB.
         Peak worker/gateway RSS: 562,760/442,184 KiB. Three runs: 257.487 s.
+        Full-run peak gateway/worker RSS: 441,076/565,084 KiB; fresh
+        differential +4,396 KiB; both twins plateaued over the final batches.
         """
         keep = self.zf2_confirmation('keep')
         self.memory.assert_limits()
@@ -1936,6 +1980,8 @@ class ClosureImportPostgresTests(unittest.TestCase):
         were 564,808/441,588 KiB, and maximum basis time was 2.685 s.
         Re-asserting the recorded batch series under item 43 gave +0.055%
         for the gateway and +0.213% for the worker, below 2%.
+        Full-run peak gateway/worker RSS: 445,688/565,336 KiB; final-three
+        batch growth 0% gateway and +0.067% worker.
         """
         f = self.fixture
         account = self.book_z_batches(tuple(f'Z{i:02}' for i in range(1, 66)), (65,))[65]

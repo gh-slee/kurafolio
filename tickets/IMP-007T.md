@@ -988,6 +988,7 @@ The largest declaration count of one set is K + 1, at most 17 (a first batch dec
 
 ## Log
 
+- 2026-12-15 opencode/gpt-6.2-sol: Recorded per-row RSS, rule 13 timings and the earlier 108-head basis timings in the test docstrings. Started the canonical PR body under ignored `private/publication/`; final evidence is pending.
 - 2026-12-15 opencode/gpt-6.2-sol: The first item 31 memory launch ran zero tests because Docker Desktop was stopped. Started the local Docker daemon and verified server version 29.6.1. Relaunching the synthetic fixture; no measurement or failed import was retried.
 - 2026-12-14 opencode/gpt-6.2-sol: Took over the stale claim at the owner's request and verified `ingestion-operator`. Merged `origin/main` at `9d8e94e`; IMP-115 remains unmerged. Recovered the complete round 18 closure run (20/20, 420.006 s) and recorded its RSS and differential evidence.
 - 2026-12-14 opencode/gpt-6.2-sol: Checkpointed 18 passing focused tests and the in-progress gated closure run before the remaining verification.
