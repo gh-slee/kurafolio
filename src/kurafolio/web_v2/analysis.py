@@ -198,11 +198,16 @@ def _references(snapshot):
     return {'btc': btc, 'fx_pivot': 'USD', 'fx': fx}
 
 
-def _purchase_rate(purchases, rows):
+def _btc_purchases(purchases, rows):
+    """BUY items whose (account, instrument) is a BTC-equivalent crypto row."""
     btc_positions = {(row.document['account']['id'], row.document['instrument']['id'])
                      for row in rows if row.document['btc_equivalent']}
-    btc = [activity for activity in purchases
-           if (activity.account_id, activity.instrument_id) in btc_positions]
+    return [activity for activity in purchases
+            if (activity.account_id, activity.instrument_id) in btc_positions]
+
+
+def _purchase_rate(purchases, rows):
+    btc = _btc_purchases(purchases, rows)
     costs = [activity.cost for activity in btc if activity.cost is not None]
     currencies = {cost.currency for cost in costs}
     quantity = sum((activity.quantity for activity in btc), Decimal(0))
@@ -225,6 +230,7 @@ def _purchase_rate(purchases, rows):
 def _crypto_detail(calculation, rows, counted, currency, fx):
     summary = calculation.crypto
     purchases = [item for item in counted if item.kind == 'BUY']
+    btc = _btc_purchases(purchases, rows)
     spending = []
     for activity in purchases:
         if activity.cost is None:
@@ -236,6 +242,8 @@ def _crypto_detail(calculation, rows, counted, currency, fx):
         'basis': summary.basis,
         'state': 'tracked' if rows else 'no_eligible_acquisitions',
         'btc_equivalent_quantity': _decimal(summary.btc_equivalent_quantity) if rows else None,
+        'btc_equivalent_purchased_quantity': (
+            _decimal(sum((item.quantity for item in btc), Decimal(0))) if btc else None),
         'purchases_counted': summary.purchases_counted,
         'sales_counted': summary.sales_counted,
         'sales_counted_count': summary.sales_counted_count,
