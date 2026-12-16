@@ -14,7 +14,7 @@ import uuid
 
 from ..domain.canonical_v1 import DecimalTokenV1
 from ..domain.validation_v1 import DomainValidationError, decimal_parts_v1
-from .contracts import (CORE_NAMES, IngestionError, MAX_COUNTER,
+from .contracts import (CORE_NAMES_LIVE, IngestionError, MAX_COUNTER,
                         MAX_MINIMAL, MAX_PLAN, MAX_ROWS, definition)
 
 
@@ -72,7 +72,7 @@ def _reference(ref, namespace):
 def _shape(value, schema, namespace, path):
     if '$ref' in schema:
         name, ns = _reference(schema['$ref'], namespace)
-        _shape(value, definition(name, ns), ns, path)
+        _shape(value, definition(name, ns, profile='live'), ns, path)
         if ns == 'core':
             _scalar(name, value, path)
         return
@@ -266,10 +266,10 @@ def _claim(value, path):
 def validate(value, name, *, namespace=None):
     """Validate an in-memory DTO; returned value is an isolated admitted copy."""
     if namespace is None:
-        namespace = 'core' if name in CORE_NAMES else 'wire'
+        namespace = 'core' if name in CORE_NAMES_LIVE else 'wire'
     # The canonical encoder bounds nesting and forbids floats in dict/list callers too.
     value = _load(encode(value), MAX_PLAN)
-    _shape(value, definition(name, namespace), namespace, '$')
+    _shape(value, definition(name, namespace, profile='live'), namespace, '$')
     if namespace == 'core':
         _scalar(name, value, '$')
     if name == 'Minimal' and namespace == 'core':

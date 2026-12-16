@@ -345,7 +345,7 @@ SYNTHETIC_ZONE_BODY = {'locale': 'zh-TW', 'time_zone': 'Asia/Taipei', 'reporting
 @unittest.skipUnless(os.environ.get('KURAFOLIO_INGESTION_TEST') == '1' and importlib.util.find_spec('fastapi'),
                      'Opt-in isolated ingestion PostgreSQL HTTP acceptance')
 class PreferencesIngestionHttpTests(unittest.TestCase):
-    """Serve create_app on the ingestion profile at 0006; the fixture comes from the import-route tests."""
+    """Serve create_app on the current ingestion profile using the import-route fixture."""
     @classmethod
     def setUpClass(cls):
         # Imported here, after the skip guard: the default suites import this module.
@@ -457,7 +457,7 @@ class PreferencesIngestionHttpTests(unittest.TestCase):
         self.assertIn('revision_conflict', schemas['ErrorDetail']['properties']['code']['enum'])
 
     def test_ac_06_a_database_left_at_0005_is_refused_until_it_is_upgraded(self):
-        """AC-APP-011E-06: Auth raises IdentityError on 0005; the same target serves again at 0006."""
+        """AC-APP-011E-06: Auth refuses 0005; the same target serves again at 0007."""
         from kurafolio.persistence.identity import IdentityError
         from kurafolio.web_v2.auth import Auth
         with self.owner.engine.begin() as conn:
@@ -467,5 +467,5 @@ class PreferencesIngestionHttpTests(unittest.TestCase):
                 Auth(self.settings)
         finally:
             with self.owner.engine.begin() as conn:
-                self.execute(conn, "UPDATE wl_pg.alembic_version SET version_num='0006_user_preferences'")
+                self.execute(conn, "UPDATE wl_pg.alembic_version SET version_num='0007_account_closures'")
         self.assertEqual(self.alpha.get('/readyz').status_code, 200)

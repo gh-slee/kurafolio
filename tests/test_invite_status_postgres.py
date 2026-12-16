@@ -462,7 +462,7 @@ class InviteStatusHttpTests(unittest.TestCase):
         self.assertEqual((response.status_code, response.json()), (200, {'status': 'expired'}))
 
     def test_ac_01_a_database_left_at_0004_is_refused_until_it_is_upgraded(self):
-        """AC-APP-011I-01: a 0004 or 0005 database is refused by the ingestion profile (0006) until it is upgraded."""
+        """AC-APP-011I-01: the ingestion profile refuses 0004 and 0005 until upgraded."""
         import psycopg
         from psycopg import sql
         from psycopg.conninfo import make_conninfo
@@ -500,11 +500,13 @@ class InviteStatusHttpTests(unittest.TestCase):
         with self.assertRaises(IdentityError):
             create_app(settings)
         migrate_invite_status(database, *roles, key, empty)
-        # APP-011E: the profile now serves 0006, so a 0005 database is still refused.
+        # The profile now serves 0007, so a 0005 database is still refused.
         with self.assertRaises(IdentityError):
             create_app(settings)
         from kurafolio.persistence.preferences_migration import migrate_preferences
         migrate_preferences(database, *roles, key, empty)
+        from kurafolio.persistence.closure_migration import migrate_account_closures
+        migrate_account_closures(database, *roles, key, empty)
         client = TestClient(create_app(settings), base_url='http://localhost')
         client.__enter__()
         self.addCleanup(client.__exit__, None, None, None)
