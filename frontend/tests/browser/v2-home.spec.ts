@@ -174,6 +174,24 @@ test("AC-ANL-012D-05 Home keeps values during a failed refresh and retries both 
   await expect.poll(() => cryptoReads).toEqual(["CAD", "CAD", "CAD"]);
 });
 
+test("AC-ANL-012D-05 P, then Refresh answers 503", async ({ page }) => {
+  await mockTotal(page, {
+    document: totalP,
+    beforeTotal: async (route, count) => count === 2 && unavailable(route),
+  });
+  await page.goto(homeUrl);
+  const main = page.getByRole("main");
+  const partial = main.getByText("Partial", { exact: true });
+  await expect(partial).toBeVisible();
+  await main.getByRole("button", { name: "Refresh" }).click();
+  await expect(main.getByRole("alert")).toHaveText(
+    catalogs["en-CA"]["anl012b.refreshFailed"],
+  );
+  await expect(main.getByText("CA$4,750.00", { exact: true })).toBeVisible();
+  await expect(partial).toHaveCount(1);
+  await expect(partial).toBeVisible();
+});
+
 test("AC-ANL-012D-06 Home is keyboard accessible in both themes and widths", async ({
   page,
 }) => {

@@ -2,7 +2,7 @@
 id: ANL-012D
 title: Build the V2 Total page and Home
 priority: P0
-status: in_progress
+status: in_review
 type: feature
 parent: ANL-012
 depends_on: [ANL-012C]
@@ -428,7 +428,8 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 - State: Parts A–E implemented on the existing claim (`wl-anl-012d-3a8f`, port base `45000`). Home and Total use the same document, and the crypto read supplies activity times only. No publication was approved; `pr:` stays blank, and the ticket is not yet at owner review.
 - Developer verification: Focused Vitest passed 24 tests; full Vitest passed 86 tests across 11 files. Format, source and production build checks passed. Python 3.12.2 ran 1,897 tests (`OK (skipped=405)`); skips were opt-in acceptance environments. The spec hash still matches. The five browser specs passed all 55 tests after correcting the Node JSON imports and test selectors; see ignored `work/browser-final.log` for the rerun after the coverage layout change.
 - Visual evidence: Reviewed the two new synthetic captures at native resolution (1440 × 900 and 1440 × 2590) and the recaptured dark-mode phone menu (375 × 812). The corrected phone capture is unchanged from the base. The capture receipt records zero external requests and zero browser errors.
-- Next step: Run the pre-PR image gate on this clean commit and complete the ignored PR draft (`work/pr-body.md`) with local evidence. The orchestrator owns independent review. Only record `done` and the actual PR URL before owner review, once publication is approved and the PR exists.
+- Review: Fresh-context review by `opencode/opus-5.5` requested changes on `5d15c85`. The repair keeps Home's partial marker visible on refresh errors, gives Total two dedicated locale keys, and adds four browser cases. Verification is outstanding. F4 is unchanged because the plan does not decide how to group converted-only rows; no change was requested for F6.
+- Next step: Verify the repair, update `work/pr-body.md` with independent review and local evidence, and run the image gate on the final commit. The orchestrator owns re-review. Record `done` and the actual PR URL only once publication is approved and the PR exists.
 - Gotcha: Daily history is intentionally empty until MKT-009D. The crypto route is read for transaction times only; never show its amounts.
 - Open questions: none. Q1 and Q2 were resolved in round 1 and Q3 to Q6 in round 2; see Decisions needed, "Open build questions".
 

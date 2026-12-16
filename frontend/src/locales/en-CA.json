@@ -825,6 +825,7 @@
   "anl012d.unsupported": "Other holdings",
   "anl012d.notTracked": "Not tracked yet",
   "anl012d.sourceUpdated": "Holdings updated {time}",
+  "anl012d.sourceUpdatedLabel": "Holdings updated",
   "anl012d.estimate": "Includes estimates",
   "anl012d.totalValue": "Total value",
   "anl012d.knownValue": "Known value",
@@ -842,6 +843,7 @@
   "anl012d.coverageUnknown": "coverage unknown",
   "anl012d.latestTransaction": "Latest transaction",
   "anl012d.valued": "Valued",
+  "anl012d.valuedOf": "{valued} of {holdings}",
   "anl012d.snapshotOnly": "{n} more accounts have a snapshot with nothing counted.",
   "anl012d.snapshotOnlyOne": "1 more account has a snapshot with nothing counted."
 }

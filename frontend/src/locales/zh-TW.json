@@ -825,6 +825,7 @@
   "anl012d.unsupported": "其他持倉",
   "anl012d.notTracked": "尚未追蹤",
   "anl012d.sourceUpdated": "持倉更新於 {time}",
+  "anl012d.sourceUpdatedLabel": "持倉更新於",
   "anl012d.estimate": "包含估算",
   "anl012d.totalValue": "總價值",
   "anl012d.knownValue": "已知價值",
@@ -842,6 +843,7 @@
   "anl012d.coverageUnknown": "涵蓋範圍不明",
   "anl012d.latestTransaction": "最近交易",
   "anl012d.valued": "已估值",
+  "anl012d.valuedOf": "{holdings} 筆中 {valued} 筆",
   "anl012d.snapshotOnly": "另有 {n} 個帳戶有快照，但未計入任何持倉。",
   "anl012d.snapshotOnlyOne": "另有 1 個帳戶有快照，但未計入任何持倉。"
 }

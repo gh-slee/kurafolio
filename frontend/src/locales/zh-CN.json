@@ -825,6 +825,7 @@
   "anl012d.unsupported": "其他持仓",
   "anl012d.notTracked": "尚未跟踪",
   "anl012d.sourceUpdated": "持仓更新于 {time}",
+  "anl012d.sourceUpdatedLabel": "持仓更新于",
   "anl012d.estimate": "包含估算",
   "anl012d.totalValue": "总价值",
   "anl012d.knownValue": "已知价值",
@@ -842,6 +843,7 @@
   "anl012d.coverageUnknown": "覆盖范围不明",
   "anl012d.latestTransaction": "最近交易",
   "anl012d.valued": "已估值",
+  "anl012d.valuedOf": "{holdings} 笔中 {valued} 笔",
   "anl012d.snapshotOnly": "另有 {n} 个账户有快照，但未计入任何持仓。",
   "anl012d.snapshotOnlyOne": "另有 1 个账户有快照，但未计入任何持仓。"
 }

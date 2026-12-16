@@ -53,27 +53,26 @@ export function HomePage({ me }: { me: Me }) {
               )}
             </span>
           </div>
-          {failed ? (
+          {failed && (
             <p role="alert" className="analysis-feedback">
               {t("anl012b.refreshFailed")}
             </p>
-          ) : (
-            summary.status && (
-              <details className="analysis-status">
-                <summary>
-                  {t(
-                    summary.status.kind === "partial"
-                      ? "anl012b.partial"
-                      : "anl012d.estimate",
-                  )}
-                </summary>
-                <ul>
-                  {summary.status.reasons.map((reason) => (
-                    <li key={reason}>{t(reasonMessage(reason))}</li>
-                  ))}
-                </ul>
-              </details>
-            )
+          )}
+          {summary.status && (
+            <details className="analysis-status">
+              <summary>
+                {t(
+                  summary.status.kind === "partial"
+                    ? "anl012b.partial"
+                    : "anl012d.estimate",
+                )}
+              </summary>
+              <ul>
+                {summary.status.reasons.map((reason) => (
+                  <li key={reason}>{t(reasonMessage(reason))}</li>
+                ))}
+              </ul>
+            </details>
           )}
           <div className="analysis-home-action">
             <Button

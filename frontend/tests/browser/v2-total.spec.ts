@@ -10,7 +10,7 @@ import {
   totalUrl,
   unavailable,
 } from "./total-browser";
-import { totalE, totalP, totalS } from "./total-fixtures";
+import { totalE, totalO, totalP, totalS } from "./total-fixtures";
 
 const heading = (page: Page) => page.locator(".analysis-headline");
 const main = (page: Page) => page.getByRole("main");
@@ -32,6 +32,51 @@ test("AC-ANL-012D-01 Total first use has only an enable action and no figure", a
   await expect(
     main(page).getByRole("link", { name: "Enable a source" }),
   ).toHaveAttribute("href", "/app/sources");
+  await expect(main(page).locator("a, button")).toHaveCount(1);
+  await expect(main(page).locator(".analysis-toolbar")).toHaveCount(0);
+  await expect(main(page)).not.toContainText(/CA\$|0\.00|\$0/);
+  expect(cryptoReads).toEqual([]);
+});
+
+test("AC-ANL-012D-01 pending Total shows its structure but no zero", async ({
+  page,
+}) => {
+  const hold = gate();
+  await mockTotal(page, {
+    document: totalE,
+    beforeTotal: async () => {
+      await hold.promise;
+      return false;
+    },
+  });
+  try {
+    await page.goto(totalUrl);
+    await expect(main(page).getByRole("heading", { level: 1 })).toHaveText(
+      "Total",
+    );
+    await expect(main(page).getByRole("heading", { level: 2 })).toHaveCount(6);
+    await expect(main(page).locator('[aria-busy="true"]')).toHaveCount(7);
+    await expect(
+      main(page).getByRole("combobox", { name: "Reporting currency" }),
+    ).toBeDisabled();
+    await expect(main(page)).not.toContainText("0");
+  } finally {
+    hold.resolve();
+  }
+  await expect(main(page).getByRole("link")).toHaveText("Enable a source");
+});
+
+test("AC-ANL-012D-01 Total snapshot-only state offers only the import action", async ({
+  page,
+}) => {
+  const { cryptoReads } = await mockTotal(page, { document: totalO });
+  await page.goto(totalUrl);
+  await expect(main(page)).toContainText(
+    catalogs["en-CA"]["anl012d.noHoldings"],
+  );
+  await expect(
+    main(page).getByRole("link", { name: "Import a file" }),
+  ).toHaveAttribute("href", "/app/import");
   await expect(main(page).locator("a, button")).toHaveCount(1);
   await expect(main(page).locator(".analysis-toolbar")).toHaveCount(0);
   await expect(main(page)).not.toContainText(/CA\$|0\.00|\$0/);
@@ -133,6 +178,59 @@ test("AC-ANL-012D-05 Total labels a known subtotal without a fabricated gain per
   await expect(main(page)).toContainText("Securities: 1 of 2 holdings valued");
   const classRow = row(page, "Value by asset class (CAD)", "Securities");
   await expect(classRow).toContainText("Partial");
+});
+
+test("AC-ANL-012D-05 Total shows Not available when no holdings can be valued", async ({
+  page,
+}) => {
+  await mockTotal(page, {
+    document: () => {
+      const doc = totalP();
+      const unavailableValue = {
+        ...doc.value,
+        status: "unavailable",
+        known_subtotal: null,
+        counted_count: 0,
+      } as const;
+      return {
+        ...doc,
+        value: unavailableValue,
+        unrealized_gain: { ...unavailableValue, position_count: 3 },
+        lines: doc.lines.map((line) => ({
+          ...line,
+          native_known: [],
+          value: {
+            ...unavailableValue,
+            position_count: line.value.position_count,
+          },
+        })),
+        rows: doc.rows.map((row) => ({
+          ...row,
+          value: null,
+          value_converted: null,
+          value_basis: null,
+          value_as_of: null,
+          unrealized_gain: null,
+          unrealized_gain_converted: null,
+          gaps: ["value_unavailable"],
+        })),
+        gaps: doc.rows.map((row) => ({
+          account_id: row.account.id,
+          instrument_id: row.instrument.id,
+          code: "value_unavailable",
+        })),
+      };
+    },
+  });
+  await page.goto(totalUrl);
+  await expect(heading(page)).toContainText("Known value");
+  await expect(heading(page)).not.toContainText("Total value");
+  const figure = heading(page).locator(".analysis-headline-value");
+  await expect(figure.getByText("—", { exact: true })).toBeVisible();
+  await expect(
+    figure.getByText("Not available", { exact: true }),
+  ).toBeVisible();
+  await expect(figure).not.toContainText(/CA\$|0\.00|\$0/);
 });
 
 test("AC-ANL-012D-05 Total keeps values through updating and stale states", async ({

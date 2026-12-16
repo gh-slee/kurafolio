@@ -142,7 +142,6 @@ function TotalFigures({
   const cash = lines.find((line) => line.assetClass === "cash");
   const figures = keyFigures(doc);
   const currency = doc.report_currency;
-  const sourceUpdate = t("anl012d.sourceUpdated");
   return (
     <>
       <div className="analysis-headline">
@@ -194,7 +193,7 @@ function TotalFigures({
             </dd>
           </div>
           <div>
-            <dt>{sourceUpdate.replace("{time}", "").trim()}</dt>
+            <dt>{t("anl012d.sourceUpdatedLabel")}</dt>
             <dd>{date(homeSummary(doc, activities).sourceTime)}</dd>
           </div>
         </dl>
@@ -570,9 +569,9 @@ function Coverage({
       header: t("anl012d.valued"),
       enableSorting: false,
       cell: ({ row: { original } }) =>
-        t("anl012c.costKnownOf")
-          .replace("{counted}", String(original.valued))
-          .replace("{total}", String(original.holdings)),
+        t("anl012d.valuedOf")
+          .replace("{valued}", String(original.valued))
+          .replace("{holdings}", String(original.holdings)),
     },
   ];
   return (
