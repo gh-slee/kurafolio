@@ -82,6 +82,10 @@ cd ..
 node frontend/scripts/capture-readme.mjs
 ```
 
+On Node 22.12 through 22.17, add `--experimental-strip-types` after `node`
+when running the capture script. The script shares the typed fixtures used by
+the browser tests.
+
 To refresh only the empty-portfolio guidance without rewriting unrelated gallery
 images, use `node frontend/scripts/capture-readme.mjs --first-run-only`. The same
 isolated fixture, origin/portfolio and blank-password guards apply; provenance is
