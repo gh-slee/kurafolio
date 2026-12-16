@@ -495,6 +495,9 @@ try {
         json: { authenticated: true, csrf_token: "0".repeat(64) },
       }),
     );
+    await v2.route(origin + "/api/v2/auth/activity", (route) =>
+      route.fulfill({ status: 204 }),
+    );
     await v2.route(origin + "/api/v2/me", (route) =>
       route.fulfill({
         json: {
@@ -595,6 +598,7 @@ try {
     await v2.getByText("CA$4,750.00", { exact: true }).waitFor();
     await v2.getByRole("button", { name: "Menu", exact: true }).click();
     await v2.getByRole("dialog", { name: "Menu" }).waitFor();
+    await expect(v2).toHaveURL(origin + "/app");
     await shot("web-v2-shell-phone.png");
     await v2.close();
   }
