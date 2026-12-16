@@ -136,7 +136,7 @@ def grants(conn, runtime_role, gateway_role, worker_role):
         execute(conn, f"GRANT EXECUTE ON FUNCTION {ingestion.signature(name)} TO {worker}")
 
 
-def verify_functions(conn, *, revision=ingestion.REVISION, extra=None):
+def verify_functions(conn, *, revision=ingestion.REVISION, extra=None, replaced=None):
     """Check inherited and ingestion function definitions against the source.
 
     A later revision passes its own literal and the expected tuples of the functions
@@ -167,6 +167,9 @@ def verify_functions(conn, *, revision=ingestion.REVISION, extra=None):
     declarations = {item["name"]: item for item in ingestion.inventory()["functions"]}
     if new.keys() != declarations.keys():
         raise PersistenceError("migration_target_invalid")
+    replaced = {} if replaced is None else replaced
+    if not replaced.keys() <= new.keys():
+        raise PersistenceError("migration_target_invalid")
     rows = execute(conn, """
         SELECT n.nspname AS schema_name,p.proname AS name,p.proargnames AS names,
                pg_catalog.oidvectortypes(p.proargtypes) AS arguments,
@@ -192,6 +195,8 @@ def verify_functions(conn, *, revision=ingestion.REVISION, extra=None):
         config = tuple(value.replace(" ", "") for value in row["config"] or ())
         if key in extra:
             expected = extra[key]
+        elif schema == ingestion.SCHEMA and name in replaced:
+            expected = replaced[name]
         elif schema == ingestion.SCHEMA:
             declaration = declarations.get(name)
             if declaration is None:
@@ -331,7 +336,7 @@ EXPECTED_RESTORED_STRUCTURE_SHA256 = "7008e006523e3bb88f72b7816061f4658f1eade299
 
 
 def verify_grants(conn, runtime_role, gateway_role, worker_role, *, quarantined=False, owner=None,
-                  extra_gateway=()):
+                  extra_gateway=(), extra_read=()):
     """Reject extra ACLs, grant options, role powers, or missing grants."""
     from . import identity_schema
     from .context import execute
@@ -361,6 +366,7 @@ def verify_grants(conn, runtime_role, gateway_role, worker_role, *, quarantined=
     ):
         expected.update((namespace, "function", name, role, "EXECUTE") for name in names)
     expected.update((namespace, "function", name, gateway_role, "EXECUTE") for namespace, name in extra_gateway)
+    expected.update((namespace, "table", name, runtime_role, "SELECT") for namespace, name in extra_read)
     if quarantined:
         expected.clear()
     rows = execute(conn, """

@@ -232,8 +232,9 @@ def signature(name):
 # check shape/scalars, not local graph, current authority or acceptance effects.
 # No SQL function is installed or granted by this renderer.
 class _SchemaPredicate:
-    def __init__(self):
+    def __init__(self, *, profile='r7'):
         self.ordinal = 0
+        self.profile = profile
 
     @staticmethod
     def literal(value):
@@ -241,7 +242,7 @@ class _SchemaPredicate:
 
     def compile(self, value='payload', schema=None, namespace='core', trail=()):
         from ..ingestion.contracts import definition
-        schema = definition('Minimal') if schema is None else schema
+        schema = definition('Minimal', profile=self.profile) if schema is None else schema
         allowed = {'$ref', 'additionalProperties', 'anyOf', 'enum', 'items', 'maxItems',
                    'maxLength', 'maximum', 'minItems', 'minimum', 'pattern', 'properties', 'required', 'type'}
         if schema.keys() - allowed:
@@ -252,7 +253,7 @@ class _SchemaPredicate:
                 'wire-contracts.json': 'wire', 'frozen-shapes.json': 'frozen'}[prefix]
             if (name, namespace) in trail:
                 raise ValueError('Recursive source schema')
-            return self.compile(value, definition(name, namespace), namespace,
+            return self.compile(value, definition(name, namespace, profile=self.profile), namespace,
                                 (*trail, (name, namespace)))
         if 'anyOf' in schema:
             return '(COALESCE((' + ' OR '.join(self.compile(value, x, namespace, trail)
@@ -445,12 +446,12 @@ class _MinimalErrorPredicate(_MinimalScalarPredicate):
 
     def status(self, value='payload', schema=None, namespace='core', trail=()):
         from ..ingestion.contracts import definition
-        schema = definition('Minimal') if schema is None else schema
+        schema = definition('Minimal', profile=self.profile) if schema is None else schema
         self.compile(value, schema, namespace, trail)
         if '$ref' in schema:
             prefix, name = schema['$ref'].split('#/$defs/', 1)
             namespace = namespace if not prefix else {'codec-schema.json': 'core', 'wire-contracts.json': 'wire', 'frozen-shapes.json': 'frozen'}[prefix]
-            state = self.status(value, definition(name, namespace), namespace, (*trail, (name, namespace)))
+            state = self.status(value, definition(name, namespace, profile=self.profile), namespace, (*trail, (name, namespace)))
             extra = self.scalar(name, value) if namespace == 'core' else None
             if extra is None:
                 return state
@@ -972,7 +973,52 @@ _ENTITY_BODY_SQL = r"""
 """.lstrip('\n')
 
 
-def plan_validator_ddl():
+_CLOSURE_PLAN_BUDGET = r"""
+ IF payload->>'version'='2' THEN
+  IF (CASE WHEN pg_catalog.jsonb_typeof(payload->'heads')='array'
+       THEN pg_catalog.jsonb_array_length(payload->'heads') ELSE 0 END)
+   +(CASE WHEN pg_catalog.jsonb_typeof(payload->'closures')='array' THEN (
+      SELECT COALESCE(sum(CASE WHEN pg_catalog.jsonb_typeof(j.value->'heads')='array'
+       THEN pg_catalog.jsonb_array_length(j.value->'heads') ELSE 0 END),0)
+      FROM pg_catalog.jsonb_array_elements(payload->'closures') j(value)) ELSE 0 END)>40000 THEN
+   RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_limit'; END IF;
+ END IF;
+"""
+
+_CLOSURE_PLAN_BOUNDS = r"""
+ IF payload->>'version'='2' THEN
+  IF EXISTS (
+   SELECT 1 FROM (
+    SELECT j.value->>'account_id' AS account,
+     pg_catalog.lag(j.value->>'account_id') OVER (ORDER BY j.ordinal) AS previous
+    FROM pg_catalog.jsonb_array_elements(payload->'closures') WITH ORDINALITY j(value,ordinal)
+   ) ordered WHERE ordered.account COLLATE "C"<=ordered.previous COLLATE "C"
+  ) OR EXISTS (
+   SELECT 1 FROM pg_catalog.jsonb_array_elements(payload->'closures') j(value)
+   CROSS JOIN LATERAL (
+    SELECT p.value->>'key_digest' AS digest,
+     pg_catalog.lag(p.value->>'key_digest') OVER (ORDER BY p.ordinal) AS previous
+    FROM pg_catalog.jsonb_array_elements(j.value->'heads') WITH ORDINALITY p(value,ordinal)
+   ) pins WHERE pins.digest COLLATE "C"<=pins.previous COLLATE "C"
+          OR EXISTS(SELECT 1 FROM pg_catalog.jsonb_array_elements(payload->'heads') h(value)
+                     WHERE h.value->>'key_digest'=pins.digest)
+  ) THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_invalid'; END IF;
+ END IF;
+"""
+
+_CLOSURE_PLAN_MEMBERS = r"""
+ IF EXISTS(
+  SELECT 1 FROM pg_catalog.jsonb_array_elements(payload->'closures') c(value)
+  WHERE staged->(c.value->>'closing_member_id')->'provenance'->'evidence_at'
+        IS DISTINCT FROM c.value->'closing_time'
+   OR NOT EXISTS(SELECT 1 FROM pg_catalog.jsonb_array_elements(payload->'pinned_sources') p(value)
+    WHERE p.value->'member_id'=c.value->'closing_member_id'
+      AND p.value->'connection_id'=c.value->'connection_id')
+ ) THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_invalid'; END IF;
+"""
+
+
+def plan_validator_ddl(*, closures=False):
     """Render Plan checks against stored stages, member pins and entity bodies.
 
     Call only under the operation's authenticated locks. This read-only helper
@@ -996,8 +1042,12 @@ DECLARE payload jsonb;shape_status integer;cursor integer;depth integer:=0;
  edit record;
 BEGIN
 """
-    checked = 'shape_status:=' + _MinimalErrorPredicate().status(schema=definition('Plan')) + ';\n'
+    profile = 'live' if closures else 'r7'
+    checked = 'shape_status:=' + _MinimalErrorPredicate(profile=profile).status(
+        schema=definition('Plan', profile=profile)) + ';\n'
     checked += "IF shape_status<>0 THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE=CASE WHEN shape_status=2 THEN 'import_limit' ELSE 'import_invalid' END; END IF;\n"
+    if closures:
+        checked = _CLOSURE_PLAN_BUDGET + checked + _CLOSURE_PLAN_BOUNDS
     body = r"""
  IF p_tenant IS NULL OR p_portfolio IS NULL OR p_set IS NULL OR
   payload->>'tenant_id' IS DISTINCT FROM p_tenant::text OR
@@ -1156,6 +1206,8 @@ END $plan$;
 REVOKE ALL ON FUNCTION wl_ingestion._validate_plan_v1(uuid,uuid,uuid,bytea) FROM PUBLIC;
 """
     tail = tail.replace(' RETURN payload;', _plan_local_relations_sql() + '\n RETURN payload;')
+    if closures:
+        tail = tail.replace(' RETURN payload;', _CLOSURE_PLAN_MEMBERS + ' RETURN payload;')
     return header + _checked_bytes_sql(16777216) + checked + body + _plan_material_sql() + tail
 
 
@@ -1222,7 +1274,124 @@ def _stream_authority_sql():
         'RIGHT_END_LEFT_START', _minimal_order_sql('rhs_end', 'lhs_start'))
 
 
-def reference_validator_ddl():
+_CURRENT_HOLDINGS_SQL = r"""
+ WITH hp_heads AS MATERIALIZED (
+  SELECT h.tenant_id,h.portfolio_id,h.key_digest,h.account_id,h.account_version,a.label,
+   r.id,r.input_id,r.created_at,pg_catalog.convert_from(r.typed_bytes,'UTF8')::jsonb AS data,
+   pg_catalog.convert_from(h.scope_bytes,'UTF8')::jsonb AS scope
+  FROM wl_ingestion.snapshot_heads h
+  JOIN wl_ingestion.source_revisions r ON (r.tenant_id,r.portfolio_id,r.id)=
+   (h.tenant_id,h.portfolio_id,h.latest_revision_id)
+  JOIN wl_pg.accounts a ON (a.tenant_id,a.portfolio_id,a.id,a.version)=
+   (h.tenant_id,h.portfolio_id,h.account_id,h.account_version)
+  WHERE h.tenant_id=HOLDINGS_TENANT AND h.portfolio_id=HOLDINGS_PORTFOLIO AND h.fact_kind='holdings'
+ ), hp_booked AS MATERIALIZED (
+  WITH plan_documents AS MATERIALIZED (
+   SELECT ap.id,ap.created_at,pg_catalog.convert_from(ap.canonical_bytes,'UTF8')::jsonb AS data
+   FROM wl_ingestion.accepted_plans ap
+   WHERE (ap.tenant_id,ap.portfolio_id)=(HOLDINGS_TENANT,HOLDINGS_PORTFOLIO)
+  )
+  SELECT DISTINCT ON (f.value->>'accepted_revision_id')
+   f.value->>'accepted_revision_id' AS revision_id,f.value->'member_id' AS member_id,
+   d.data->'mappings' AS mappings
+  FROM plan_documents d
+  CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(d.data->'facts') WITH ORDINALITY f(value,ordinality)
+  WHERE f.value->>'action'<>'duplicate'
+  ORDER BY f.value->>'accepted_revision_id',d.created_at,d.id,f.ordinality
+ ), hp_lineage AS MATERIALIZED (
+  SELECT l.input_id,l.local_id,l.source_revision_id
+  FROM wl_ingestion.lineage l
+  WHERE (l.tenant_id,l.portfolio_id,l.collection)=(HOLDINGS_TENANT,HOLDINGS_PORTFOLIO,'records')
+ ), hp_positions AS MATERIALIZED (
+  WITH head_positions AS MATERIALIZED (
+   SELECT h.key_digest,h.account_id,h.scope,l.source_revision_id
+   FROM hp_heads h
+   CROSS JOIN LATERAL pg_catalog.jsonb_array_elements_text(h.data->'position_local_ids') p(local_id)
+   JOIN hp_lineage l ON (l.input_id,l.local_id)=(h.input_id,p.local_id)
+  ), position_documents AS MATERIALIZED (
+   SELECT pr.id,pg_catalog.convert_from(pr.typed_bytes,'UTF8')::jsonb AS typed
+   FROM wl_ingestion.source_revisions pr
+   JOIN (SELECT DISTINCT source_revision_id FROM head_positions) needed ON needed.source_revision_id=pr.id
+   WHERE (pr.tenant_id,pr.portfolio_id,pr.collection)=(HOLDINGS_TENANT,HOLDINGS_PORTFOLIO,'records')
+  )
+  SELECT h.key_digest,count(*) AS position_count
+  FROM head_positions h
+  JOIN position_documents pos ON pos.id=h.source_revision_id
+  JOIN hp_booked booked ON booked.revision_id=pos.id::text
+  CROSS JOIN LATERAL (
+   SELECT pg_catalog.jsonb_object_agg(m.value->>'entity_kind',m.value->'target')->'account' AS account,
+          pg_catalog.jsonb_object_agg(m.value->>'entity_kind',m.value->'target')->'instrument' AS instrument
+   FROM pg_catalog.jsonb_array_elements(booked.mappings) m(value)
+   WHERE m.value->'member_id'=booked.member_id AND (
+    (m.value->>'entity_kind'='account' AND m.value->'local_id'=pos.typed->'source_account_local_id')
+    OR (m.value->>'entity_kind'='instrument' AND m.value->'local_id'=pos.typed->'asset_local_id'))
+  ) mapped
+  JOIN wl_pg.instruments i ON (i.tenant_id,i.portfolio_id,i.id,i.version)=
+    (HOLDINGS_TENANT,HOLDINGS_PORTFOLIO,(mapped.instrument->>'id')::uuid,mapped.instrument->>'version')
+  WHERE pos.typed->>'record_type'='position' AND (mapped.account->>'id')::uuid=h.account_id AND (
+   h.scope->>'tag'='all' OR (h.scope->>'tag'='category' AND h.scope->>'category'=i.kind)
+   OR (h.scope->>'tag'='instruments' AND h.scope->'instrument_ids' ? i.id::text))
+  GROUP BY h.key_digest
+ )
+ SELECT h.key_digest,h.account_id,h.account_version,h.label,h.id AS revision_id,
+  h.data->'as_of' AS as_of,h.created_at AS accepted_at,
+  CASE WHEN origin.connections=1 AND origin.all_pinned THEN origin.connection_id END AS connection_id,
+  COALESCE(positions.position_count,0) AS position_count,active.id AS closure_id,active.closed_at,active.closing_time
+ FROM hp_heads h
+ LEFT JOIN hp_positions positions USING (key_digest)
+ CROSS JOIN LATERAL (
+  SELECT count(DISTINCT c.connection_id) AS connections,min(c.connection_id)::uuid AS connection_id,
+   bool_and(c.connection_id IS NOT NULL) AS all_pinned
+  FROM wl_ingestion.lineage l
+  CROSS JOIN LATERAL (SELECT pg_catalog.convert_from(l.source_claim_bytes,'UTF8')::jsonb
+     #>>'{source,connection_id}' AS connection_id) c
+  WHERE (l.tenant_id,l.portfolio_id,l.source_revision_id)=(h.tenant_id,h.portfolio_id,h.id)
+ ) origin
+ LEFT JOIN LATERAL (
+  SELECT c.id,c.closed_at,pg_catalog.convert_from(c.closing_time_bytes,'UTF8')::jsonb AS closing_time
+  FROM wl_ingestion.account_closures c
+  WHERE (c.tenant_id,c.portfolio_id,c.account_id)=(h.tenant_id,h.portfolio_id,h.account_id)
+   AND pg_catalog.convert_from(c.heads_bytes,'UTF8')::jsonb @>
+    pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('key_digest',h.key_digest,'revision_id',h.id::text))
+  ORDER BY c.created_at DESC,c.id DESC LIMIT 1
+ ) active ON true
+"""
+
+# The same account grouping and selected-head order are used at prepare and confirmation.
+_HOLDINGS_ACCOUNTS_SQL = r"""
+ SELECT h.account_id,
+  (pg_catalog.array_agg(h.account_version ORDER BY h.accepted_at DESC,h.revision_id DESC,h.key_digest DESC))[1]
+    AS account_version,
+  (pg_catalog.array_agg(h.label ORDER BY h.accepted_at DESC,h.revision_id DESC,h.key_digest DESC))[1] AS label,
+  (pg_catalog.array_agg(h.as_of ORDER BY h.accepted_at DESC,h.revision_id DESC,h.key_digest DESC))[1] AS as_of,
+  count(*) AS head_count,sum(h.position_count)::bigint AS position_count,
+  min(h.connection_id::text)::uuid AS connection_id,count(DISTINCT h.connection_id) AS connection_count,
+  bool_and(h.connection_id IS NOT NULL) AS all_pinned,bool_and(h.closure_id IS NOT NULL) AS closed,
+  max(h.closed_at) AS closed_at,
+  CASE WHEN count(*)<=64 THEN pg_catalog.jsonb_agg(
+   pg_catalog.jsonb_build_object('key_digest',h.key_digest,'revision_id',h.revision_id::text)
+   ORDER BY h.key_digest COLLATE "C") ELSE '[]'::jsonb END AS heads
+ FROM holdings h GROUP BY h.account_id
+"""
+
+
+def _current_holdings_sql(tenant, portfolio):
+    return _CURRENT_HOLDINGS_SQL.replace('HOLDINGS_TENANT', tenant).replace('HOLDINGS_PORTFOLIO', portfolio)
+
+
+_REFERENCES_CLOSURES_SQL = r"""
+ IF payload->>'version'='2' AND EXISTS (
+  WITH holdings AS (CURRENT_HOLDINGS), accounts AS (HOLDINGS_ACCOUNTS)
+  SELECT 1 FROM pg_catalog.jsonb_array_elements(payload->'closures') c(value)
+  LEFT JOIN accounts a ON a.account_id=(c.value->>'account_id')::uuid
+  WHERE a.heads IS DISTINCT FROM c.value->'heads' OR a.closed OR NOT a.all_pinned OR a.connection_count<>1
+   OR a.connection_id::text IS DISTINCT FROM c.value->>'connection_id'
+   OR a.account_version IS DISTINCT FROM c.value->>'account_version'
+ ) THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_stale'; END IF;
+"""
+
+
+def reference_validator_ddl(*, closures=False):
     """Render scoped reference checks for a stored preview under caller locks.
 
     The operator must install the whole checked profile before granting access.
@@ -1530,10 +1699,37 @@ END $references$;
 REVOKE ALL ON FUNCTION wl_ingestion._references_v1(uuid,uuid,uuid) FROM PUBLIC;
 """.replace('ORDER_EXPRESSION', _minimal_order_sql('ref', 'replacement'))
     tail = tail.replace(" FOR claim IN SELECT value FROM pg_catalog.jsonb_array_elements(claims) LOOP", _stream_authority_sql() + "\n FOR claim IN SELECT value FROM pg_catalog.jsonb_array_elements(claims) LOOP")
+    if closures:
+        header = header.replace(' FOR input IN SELECT', _REFERENCES_CLOSURES_SQL.replace(
+            'CURRENT_HOLDINGS', _current_holdings_sql('p_tenant', 'p_portfolio')).replace(
+            'HOLDINGS_ACCOUNTS', _HOLDINGS_ACCOUNTS_SQL) + ' FOR input IN SELECT', 1)
     return header + _plan_material_sql() + middle + _plan_material_sql() + tail
 
 
-def effects_ddl():
+_CLOSURE_EFFECTS_SQL = r"""
+ FOR closure IN SELECT value FROM pg_catalog.jsonb_array_elements(payload->'closures') LOOP
+  FOR head_pin IN SELECT value FROM pg_catalog.jsonb_array_elements(closure->'heads') LOOP
+   PERFORM 1 FROM wl_ingestion.snapshot_heads h
+   WHERE h.tenant_id=p_tenant AND h.portfolio_id=p_portfolio AND h.fact_kind='holdings'
+    AND h.account_id=(closure->>'account_id')::uuid AND h.key_digest=head_pin->>'key_digest'
+    AND h.latest_revision_id=(head_pin->>'revision_id')::uuid FOR UPDATE;
+   IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_stale'; END IF;
+   head_keys:=head_keys||(head_pin->>'key_digest');
+  END LOOP;
+  closure_heads:=wl_ingestion._canonical_v1(closure->'heads');
+  INSERT INTO wl_ingestion.account_closures(
+   tenant_id,portfolio_id,id,plan_id,connection_id,account_id,account_version,heads_bytes,heads_digest,
+   closing_time_bytes,closed_at,created_at)
+  VALUES(p_tenant,p_portfolio,pg_catalog.gen_random_uuid(),plan_id,(closure->>'connection_id')::uuid,
+   (closure->>'account_id')::uuid,closure->>'account_version',closure_heads,
+   pg_catalog.encode(pg_catalog.sha256(closure_heads),'hex'),wl_ingestion._canonical_v1(closure->'closing_time'),
+   (closure#>>'{closing_time,token}')::timestamptz,n);
+  accepted_changed:=true;
+ END LOOP;
+"""
+
+
+def effects_ddl(*, closures=False):
     """Render the sole accepted mutation for a checked READY preview.
 
     The caller authenticates, takes the declared locks, recovers an exact
@@ -1810,6 +2006,9 @@ WHEN OTHERS THEN RAISE EXCEPTION USING ERRCODE='XX000',MESSAGE='internal_error';
 END $effects$;
 REVOKE ALL ON FUNCTION wl_ingestion._effects_v1(uuid,uuid,uuid,uuid) FROM PUBLIC;
 """
+    if closures:
+        header = header.replace('\nBEGIN\n', '\n closure jsonb;head_pin jsonb;closure_heads bytea;\nBEGIN\n', 1)
+        facts = facts.replace(' -- Authority links append', _CLOSURE_EFFECTS_SQL + ' -- Authority links append', 1)
     return header + _plan_material_sql() + facts
 
 
@@ -2354,10 +2553,19 @@ REVOKE ALL ON FUNCTION wl_ingestion.cancel_set_v1(text,uuid,bigint,jsonb,text,js
 _UUID_RE = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 
 
-def _decisions_predicate():
+def _decisions_predicate(*, closures=False):
     """Closed Decisions shape and scalars; references are checked at preparation."""
     from ..ingestion.contracts import definition
-    return _MinimalScalarPredicate().compile("(p_payload->'decisions')", definition('Decisions'))
+    profile = 'live' if closures else 'r7'
+    value = "(p_payload->'decisions')"
+    shape = _MinimalScalarPredicate(profile=profile).compile(value, definition('Decisions', profile=profile))
+    if not closures:
+        return shape
+    return f"""({shape} AND CASE WHEN {value}->'version'='2'::jsonb
+     AND pg_catalog.jsonb_typeof({value}->'closures')='array' THEN (
+      SELECT count(*)=count(DISTINCT j.value->>'account_id')
+      FROM pg_catalog.jsonb_array_elements({value}->'closures') j(value))
+     ELSE true END)"""
 
 
 # Live transient bytes held against a set's fixed reservation.
@@ -2370,7 +2578,7 @@ _HELD_BYTES_SQL = ("(COALESCE((SELECT pg_catalog.sum(pg_catalog.octet_length(m.c
     "COALESCE((SELECT pg_catalog.sum(pg_catalog.octet_length(v.review_bytes)+COALESCE(pg_catalog.octet_length(v.plan_bytes),0)) "
     "FROM wl_ingestion.previews v WHERE v.tenant_id=tenant AND v.portfolio_id=portfolio AND v.set_id=selected.id),0))")
 
-DECIDE_DDL = r"""
+_DECIDE_SQL = r"""
 CREATE FUNCTION wl_ingestion.decide_set_v1(p_digest text,p_user uuid,p_version bigint,p_realm jsonb,
  p_catalog_digest text,p_payload jsonb) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $decide$
@@ -2471,7 +2679,15 @@ WHEN OTHERS THEN RAISE EXCEPTION USING ERRCODE='XX000',MESSAGE='internal_error';
 END $decide$;
 REVOKE ALL ON FUNCTION wl_ingestion.decide_set_v1(text,uuid,bigint,jsonb,text,jsonb) FROM PUBLIC;
 """.replace('SESSION_RECHECK', _identity.check_session()).replace('SET_RESULT', _SET_RESULT_SQL).replace(
-    'HELD_BYTES', _HELD_BYTES_SQL).replace('UUID_RE', _UUID_RE).replace('DECISIONS_SHAPE', _decisions_predicate())
+    'HELD_BYTES', _HELD_BYTES_SQL).replace('UUID_RE', _UUID_RE)
+
+DECIDE_DDL = _DECIDE_SQL.replace('DECISIONS_SHAPE', _decisions_predicate())
+
+
+def decide_ddl(*, closures=False):
+    if not closures:
+        return DECIDE_DDL
+    return _DECIDE_SQL.replace('DECISIONS_SHAPE', _decisions_predicate(closures=True))
 
 
 # Owner decision (Option A): the database builds each member's exact child
@@ -3618,9 +3834,10 @@ _PREPARE_STAGE_CHECK = r"""
 """.replace('MEMBER_PINS', _MEMBER_PIN_SQL)
 
 
-def _stored_decisions_sql():
+def _stored_decisions_sql(*, closures=False):
     from ..ingestion.contracts import definition
-    shape = _MinimalScalarPredicate().compile('decisions', definition('Decisions'))
+    profile = 'live' if closures else 'r7'
+    shape = _MinimalScalarPredicate(profile=profile).compile('decisions', definition('Decisions', profile=profile))
     return r"""
  SELECT * INTO decision FROM wl_ingestion.decisions d WHERE d.tenant_id=tenant AND d.portfolio_id=portfolio
   AND d.set_id=selected.id ORDER BY d.revision DESC LIMIT 1;
@@ -3809,11 +4026,35 @@ _BASIS_CONTEXT_ROW = r"""
 """.replace('SET_EXPIRY', _instant_sql('selected.expires_at')).replace('PINNED_SOURCES', _PINNED_SOURCES_SQL)
 
 
-def read_plan_basis_ddl():
+_BASIS_HOLDINGS_ROWS = r"""
+ UNION ALL
+ SELECT 'holdings:'||h.key_digest,CASE WHEN h.connection_id IS NOT NULL THEN
+  pg_catalog.jsonb_build_object('kind','holdings_head','key_digest',h.key_digest,'account_id',h.account_id::text,
+   'account_version',h.account_version,'label',h.label,'connection_id',h.connection_id::text,
+   'revision_id',h.revision_id::text,'as_of',h.as_of,'accepted_at',ACCEPTED_AT,'position_count',h.position_count,
+   'closure',CASE WHEN h.closure_id IS NOT NULL THEN
+    pg_catalog.jsonb_build_object('closure_id',h.closure_id::text,'closing_time',h.closing_time) END)
+ END
+ FROM (CURRENT_HOLDINGS) h WHERE resource='heads'
+""".replace('ACCEPTED_AT', _instant_sql('h.accepted_at'))
+
+
+def read_plan_basis_ddl(*, closures=False):
     """Render the checked, uncached basis reader for the prepared scope."""
     from ..ingestion.contracts import MAX_PAGE, definition
-    request_shape = _MinimalScalarPredicate().compile('p_request', definition('ReadBasisRequest', 'wire'), 'wire')
-    row_shape = _MinimalScalarPredicate().compile('next_row.data', definition('BasisRow', 'wire'), 'wire')
+    profile = 'live' if closures else 'r7'
+    request_shape = _MinimalScalarPredicate(profile=profile).compile(
+        'p_request', definition('ReadBasisRequest', 'wire', profile=profile), 'wire')
+    row_shape = _MinimalScalarPredicate(profile=profile).compile(
+        'next_row.data', definition('BasisRow', 'wire', profile=profile), 'wire')
+    decision_rows, accepted_rows = _BASIS_DECISION_ROWS, _BASIS_ACCEPTED_ROWS
+    if closures:
+        decision_rows = decision_rows.replace(
+            "('new_entities'),('parents')) c(name)))",
+            "('new_entities'),('parents'),('closures')) c(name) WHERE decisions ? c.name))",
+        ).replace("('parents','4:'))", "('parents','4:'),('closures','5:'))")
+        accepted_rows += _BASIS_HOLDINGS_ROWS.replace(
+            'CURRENT_HOLDINGS', _current_holdings_sql('tenant', 'portfolio'))
     return r"""
 CREATE FUNCTION wl_ingestion.read_plan_basis_v1(p_worker uuid,p_token text,p_request jsonb,p_bytes bytea)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $basis$
@@ -3920,9 +4161,9 @@ REVOKE ALL ON FUNCTION wl_ingestion.read_plan_basis_v1(uuid,text,jsonb,bytea) FR
 """.replace('SCOPE_DECLARATIONS', _PREPARE_SCOPE_DECLARATIONS).replace('REQUEST_SHAPE', request_shape).replace(
         'LEASE_LOCKS', _PREPARE_LEASE_LOCKS.replace('ROW_LOCK', 'FOR SHARE')).replace(
         'ACTIVE_CHECK', _PREPARE_ACTIVE_CHECK).replace('STAGE_CHECK', _PREPARE_STAGE_CHECK).replace(
-        'EXPIRY_INSTANT', _second_sql('held.expires_at')).replace('STORED_DECISIONS', _stored_decisions_sql()).replace(
-        'INPUT_ROWS', _BASIS_INPUT_ROWS).replace('DECISION_ROWS', _BASIS_DECISION_ROWS).replace(
-        'ENTITY_CTES', _BASIS_ENTITIES).replace('ACCEPTED_ROWS', _BASIS_ACCEPTED_ROWS).replace(
+        'EXPIRY_INSTANT', _second_sql('held.expires_at')).replace('STORED_DECISIONS', _stored_decisions_sql(closures=closures)).replace(
+        'INPUT_ROWS', _BASIS_INPUT_ROWS).replace('DECISION_ROWS', decision_rows).replace(
+        'ENTITY_CTES', _BASIS_ENTITIES).replace('ACCEPTED_ROWS', accepted_rows).replace(
         'CONTEXT_ROW', _BASIS_CONTEXT_ROW).replace('PAGE_MAX', str(MAX_PAGE)).replace(
         'ROW_SHAPE', row_shape).replace('ORIGIN_CHECK', _PREPARE_ORIGIN_CHECK)
 
@@ -4144,11 +4385,105 @@ _PREPARE_REVIEW_ROWS = r"""
     'MEMBER_RESULT', _MEMBER_RESULT_SQL.replace('SET_CLEANUP_STATE', 'selected.cleanup_state'))
 
 
-def prepare_preview_ddl():
+_PREPARE_CLOSURES_SQL = r"""
+ IF review->>'state'='NEEDS_MAPPING' THEN
+  IF EXISTS(SELECT 1 FROM pg_catalog.jsonb_array_elements(rows) j(value)
+            WHERE j.value->>'type' IN ('absent_account','closure_refused')) THEN
+   RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_invalid'; END IF;
+ ELSE
+  closure_mappings:=COALESCE(plan->'mappings',decisions->'mappings');
+  WITH holdings AS MATERIALIZED (CURRENT_HOLDINGS),
+  accounts AS (HOLDINGS_ACCOUNTS),
+  coverage AS MATERIALIZED (
+   SELECT m.key AS member_id,g.value->'account_local_id' AS local_id,
+    m.value#>'{provenance,evidence_at}' AS evidence_at,
+    (m.value#>>'{provenance,evidence_at,token}')::timestamptz AS evidence_clock,
+    member.connection_id,
+    (SELECT array_agg((p.value#>>'{target,id}')::uuid)
+     FROM pg_catalog.jsonb_array_elements(closure_mappings) p(value)
+     WHERE p.value->>'member_id'=m.key AND p.value->>'entity_kind'='account'
+      AND p.value->'local_id'=g.value->'account_local_id') AS mapped_accounts
+   FROM pg_catalog.jsonb_each(staged) m(key,value)
+   JOIN wl_ingestion.members member ON (member.tenant_id,member.portfolio_id,member.set_id,member.id)=
+    (tenant,portfolio,selected.id,m.key::uuid)
+   CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(m.value->'coverage') g(value)
+   WHERE g.value->>'kind'='holdings'
+  ), closing_member AS (
+   SELECT DISTINCT ON (g.connection_id) g.connection_id,g.member_id,g.evidence_at
+    FROM coverage g ORDER BY g.connection_id,g.evidence_clock DESC,g.member_id COLLATE "C" DESC
+  ), answers AS (
+   SELECT j.value,j.ordinal FROM pg_catalog.jsonb_array_elements(decisions->'closures')
+    WITH ORDINALITY j(value,ordinal)
+  ), absent AS (
+   SELECT a.*,c.member_id,c.evidence_at,
+    CASE WHEN a.head_count<=64 THEN COALESCE(ans.value->>'choice','keep') ELSE 'keep' END AS choice
+   FROM accounts a JOIN closing_member c USING(connection_id)
+   LEFT JOIN answers ans ON a.account_id=(ans.value->>'account_id')::uuid
+   WHERE a.connection_count=1 AND a.all_pinned AND NOT a.closed AND NOT EXISTS(
+    SELECT 1 FROM coverage g WHERE g.mapped_accounts[1]=a.account_id)
+  ), expected_rows AS (
+   SELECT row_number() OVER (ORDER BY a.account_id) AS ordinal,
+    pg_catalog.jsonb_build_object('type','absent_account','account_id',a.account_id::text,
+     'account_version',a.account_version,'label',a.label,'connection_id',a.connection_id::text,
+     'last_snapshot_at',a.as_of,'position_count',a.position_count,'head_count',a.head_count,
+     'heads',a.heads,'choice',a.choice) AS value
+   FROM absent a
+  ), actual_rows AS (
+   SELECT row_number() OVER (ORDER BY j.ordinal) AS ordinal,j.value-'ordinal' AS value
+   FROM pg_catalog.jsonb_array_elements(rows) WITH ORDINALITY j(value,ordinal)
+   WHERE j.value->>'type'='absent_account'
+  ), refused AS (
+   SELECT COALESCE(pg_catalog.jsonb_agg(ans.value ORDER BY ans.ordinal),'[]'::jsonb) AS value
+   FROM answers ans LEFT JOIN absent a ON a.account_id=(ans.value->>'account_id')::uuid
+   WHERE a.account_id IS NULL OR (ans.value->>'choice'='close' AND a.head_count>64)
+  )
+  SELECT EXISTS (SELECT 1 FROM coverage g WHERE pg_catalog.cardinality(g.mapped_accounts) IS DISTINCT FROM 1)
+    OR EXISTS (SELECT 1 FROM expected_rows x FULL JOIN actual_rows y USING (ordinal)
+      WHERE x.value IS DISTINCT FROM y.value)
+    OR refused.value IS DISTINCT FROM (
+      SELECT COALESCE(pg_catalog.jsonb_agg(j.value->'closure' ORDER BY j.ordinal),'[]'::jsonb)
+      FROM pg_catalog.jsonb_array_elements(rows) WITH ORDINALITY j(value,ordinal)
+      WHERE j.value->>'type'='closure_refused')
+    OR (review->>'state'='READY' AND refused.value<>'[]'::jsonb)
+    OR (plan IS NOT NULL AND COALESCE(plan->'closures','[]'::jsonb) IS DISTINCT FROM (
+     SELECT COALESCE(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
+      'account_id',a.account_id::text,'account_version',a.account_version,'connection_id',a.connection_id::text,
+      'closing_member_id',a.member_id,'closing_time',a.evidence_at,'heads',a.heads)
+      ORDER BY a.account_id),'[]'::jsonb) FROM absent a WHERE a.choice='close'))
+    OR EXISTS (
+     SELECT 1 FROM pg_catalog.jsonb_array_elements(plan->'facts') f(value)
+     CROSS JOIN LATERAL pg_catalog.jsonb_array_elements_text(
+      staged->(f.value->>'member_id')->'snapshots'->((f.value->>'local_id')::integer)->'coverage_local_ids') loc(id)
+     JOIN coverage g ON g.member_id=f.value->>'member_id' AND g.local_id=
+      staged->g.member_id->'coverage'->(loc.id::integer)->'account_local_id'
+     JOIN accounts a ON a.account_id=g.mapped_accounts[1]
+     WHERE f.value->>'collection'='snapshots' AND f.value->>'action' NOT IN ('duplicate','historical')
+      AND staged->g.member_id->'coverage'->(loc.id::integer)->>'kind'='holdings'
+      AND a.closed_at IS NOT NULL AND g.evidence_clock<=a.closed_at),
+   EXISTS (SELECT 1 FROM absent a WHERE a.position_count>2147483647 OR a.head_count>2147483647),
+   EXISTS (SELECT 1 FROM holdings h WHERE h.connection_id IS NULL)
+  INTO closure_mismatch,closure_limit,closure_basis_invalid FROM refused;
+  IF closure_basis_invalid THEN RAISE EXCEPTION USING ERRCODE='XX000',MESSAGE='internal_error'; END IF;
+  IF closure_limit THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_limit'; END IF;
+  IF closure_mismatch THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_invalid'; END IF;
+ END IF;
+"""
+
+
+def prepare_preview_ddl(*, closures=False):
     """Render the checked preview write with no accepted-fact mutation."""
     from ..ingestion.contracts import MAX_SET, definition
-    request_shape = _MinimalScalarPredicate().compile('p_request', definition('PreparePreviewRequest', 'wire'), 'wire')
-    bundle_shape = _MinimalScalarPredicate().compile('payload', definition('ReviewBundle', 'wire'), 'wire')
+    profile = 'live' if closures else 'r7'
+    request_shape = _MinimalScalarPredicate(profile=profile).compile(
+        'p_request', definition('PreparePreviewRequest', 'wire', profile=profile), 'wire')
+    bundle_shape = _MinimalScalarPredicate(profile=profile).compile(
+        'payload', definition('ReviewBundle', 'wire', profile=profile), 'wire')
+    declarations, review_rows = _PREPARE_SCOPE_DECLARATIONS, _PREPARE_REVIEW_ROWS
+    if closures:
+        declarations += " closure_mappings jsonb;closure_mismatch boolean;closure_limit boolean;closure_basis_invalid boolean;\n"
+        review_rows += _PREPARE_CLOSURES_SQL.replace(
+            'CURRENT_HOLDINGS', _current_holdings_sql('tenant', 'portfolio')).replace(
+            'HOLDINGS_ACCOUNTS', _HOLDINGS_ACCOUNTS_SQL)
     return r"""
 CREATE FUNCTION wl_ingestion.prepare_preview_v1(p_worker uuid,p_token text,p_request jsonb,p_bytes bytea)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $prepare$
@@ -4261,11 +4596,11 @@ WHEN serialization_failure OR deadlock_detected OR lock_not_available OR query_c
 WHEN OTHERS THEN RAISE EXCEPTION USING ERRCODE='XX000',MESSAGE='internal_error';
 END $prepare$;
 REVOKE ALL ON FUNCTION wl_ingestion.prepare_preview_v1(uuid,text,jsonb,bytea) FROM PUBLIC;
-""".replace('SCOPE_DECLARATIONS', _PREPARE_SCOPE_DECLARATIONS).replace('REQUEST_SHAPE', request_shape).replace(
+""".replace('SCOPE_DECLARATIONS', declarations).replace('REQUEST_SHAPE', request_shape).replace(
         'LEASE_LOCKS', _PREPARE_LEASE_LOCKS.replace('ROW_LOCK', 'FOR UPDATE')).replace(
         'ACTIVE_CHECK', _PREPARE_ACTIVE_CHECK).replace('STAGE_CHECK', _PREPARE_STAGE_CHECK).replace(
-        'STORED_DECISIONS', _stored_decisions_sql()).replace('BYTE_CHECK', _checked_bytes_sql(MAX_SET)).replace(
-        'BUNDLE_SHAPE', bundle_shape).replace('REVIEW_ROWS', _PREPARE_REVIEW_ROWS).replace(
+        'STORED_DECISIONS', _stored_decisions_sql(closures=closures)).replace('BYTE_CHECK', _checked_bytes_sql(MAX_SET)).replace(
+        'BUNDLE_SHAPE', bundle_shape).replace('REVIEW_ROWS', review_rows).replace(
         'HELD_BYTES', _HELD_BYTES_SQL).replace('ORIGIN_CHECK', _PREPARE_ORIGIN_CHECK)
 
 
@@ -4872,6 +5207,12 @@ BEGIN
 END $immutable$;
 REVOKE ALL ON FUNCTION wl_ingestion._immutable_v1() FROM PUBLIC;
 '''
+
+
+def immutable_ddl(*, closures=False):
+    if not closures:
+        return IMMUTABLE_DDL
+    return IMMUTABLE_DDL.replace("'lineage','receipts','audit'", "'lineage','receipts','audit','account_closures'")
 
 
 OUTBOX_GUARD_DDL = r'''
@@ -5640,7 +5981,7 @@ def tables_ddl():
     return '\n'.join(result)
 
 
-def policies_ddl(runtime_role, owner_role):
+def policies_ddl(runtime_role, owner_role, *, tables=TENANT_TABLES):
     """Render explicit forced-RLS policies for verified migration-owned roles."""
     for role in (runtime_role, owner_role):
         if (type(role) is not str or role == 'public'
@@ -5648,8 +5989,11 @@ def policies_ddl(runtime_role, owner_role):
             raise ValueError('Invalid migration role')
     if runtime_role == owner_role:
         raise ValueError('Separate migration role required')
+    if type(tables) is not tuple or not tables or any(
+            type(name) is not str or not re.fullmatch(r'[a-z_]+', name, re.ASCII) for name in tables):
+        raise ValueError('Invalid policy table')
     statements = []
-    for name in TENANT_TABLES:
+    for name in tables:
         statements.extend([
             f'CREATE POLICY runtime_scope ON wl_ingestion.{name} TO "{runtime_role}" USING('
             "tenant_id=NULLIF(pg_catalog.current_setting('ledger.tenant_id',true),'')::uuid AND "
