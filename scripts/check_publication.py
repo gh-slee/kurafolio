@@ -61,6 +61,7 @@ PUBLIC_SPEC_DOCS = frozenset(
         'frozen-shapes.json',
         'fixtures/case-matrix.json',
     )]
+    + ['docs/specs/imp-007-r7-image-identity/README.md']
     + ['docs/specs/v2-drafts/' + name + '.md' for name in (
         'WL-P0-007',
         'WL-P0-008',

@@ -107,8 +107,11 @@ Relative artifact paths resolve against that proof file's directory. The artifac
 is canonical `source-content-v1` JSON: package distribution/version, declared
 entry points and a sorted list of exact relative package paths/SHA-256 values.
 It is not an arbitrary wheel, self-attested browser claim or permission to import
-code. The foreground host operator checks its descriptor hash and every actual
-package file in the pinned image, using a new stopped, volume-free container.
+code. The descriptor's `execution_image_digest` is the local image ID reported
+by Docker, without the `sha256:` prefix. The foreground host operator checks the
+descriptor hash, exact image ID and every actual package file in that image,
+using a new stopped, volume-free container. The proof never pulls an image.
+See [local child provisioning](web-v2-import-worker.md#start-and-stop).
 It rejects unexpected files, links, mismatches and image-declared volumes, then
 removes that exact proof container. Docker is a host-side proof/test prerequisite;
 no Docker SDK/socket is given to the application or a parser child. No plugin is
