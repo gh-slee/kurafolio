@@ -2,7 +2,7 @@
 id: ANL-012D
 title: Build the V2 Total page and Home
 priority: P0
-status: blocked
+status: in_progress
 type: feature
 parent: ANL-012
 depends_on: [ANL-012C]
@@ -114,7 +114,7 @@ A V2 user lands on Home to see what they track and what to do next, and opens To
 
 - `frontend/src/v2/total-model.ts` (new): the derivations of both pages (Part A).
 - `frontend/src/v2/investments-model.ts`: type-only change. Add `export type PositionsDocument = SecuritiesAnalysis | TotalAnalysis` and `export type TotalAnalysis = Schema["TotalAnalysis"]`, and widen the parameter type of `figureValue`'s callers `headline` and `cashRows` to `PositionsDocument`. No behaviour changes; `v2-investments.test.ts` must pass unchanged.
-- `frontend/src/v2/analysis-page.tsx` (from ANL-012C): widen `useAnalysisDocument`'s `scope` to `"crypto" | "total"` and its document type parameter to `CryptoAnalysis | TotalAnalysis`. The crypto behaviour stays as ANL-012C built it.
+- `frontend/src/v2/analysis-page.tsx` (from ANL-012C): widen `useAnalysisDocument`'s `scope` to `"crypto" | "total"` and its document type parameter to `CryptoAnalysis | TotalAnalysis`. Add an optional fourth parameter `options?: { alsoRefetch?: () => void }` (Part B, "Refresh and Retry"). The crypto behaviour stays as ANL-012C built it: `crypto.tsx` keeps its three-argument call.
 - `frontend/src/v2/home.tsx` (new): the Home page (Parts B and C).
 - `frontend/src/v2/total.tsx` (new): the Total page (Parts B and D).
 - `frontend/src/v2/analysis.css`: Home layout (value card, split list, status line, action) and any Total layout the existing classes do not cover, using existing tokens only.
@@ -203,6 +203,11 @@ export function hasCryptoRows(doc: TotalAnalysis): boolean;   // any row with as
 - Purchase times (Decisions needed, item 5): when `hasCryptoRows(doc)` is true, each page also runs `useQuery` with the Crypto page's key `["v2", me.user.id, me.portfolio.id, "analysis", "crypto", currency]`, `read<CryptoAnalysis>("/analysis/crypto?currency=" + currency)`, the same `staleTime`, `refetchOnWindowFocus` and `retry` settings as the hook, and `enabled` only then. The pages read only `crypto.activities[].account_id` and `occurred_at` from it, passed as `activities`. While it loads or after it fails, `activities` is null: the times show "—" and no error, loading marker or retry appears for it. No amount, count or status from that document is shown or used.
 - Home has no toolbar and no currency selector. It uses the saved reporting currency through the hook (`analysisCurrency`). Total renders the hook's `toolbar` element unchanged.
 - Refresh on both pages calls the hook's `refresh` (the analysis refetch, ANL-012B Decisions needed item 1) and, when enabled, refetches the crypto query too. No import, market or source route is called.
+- Refresh and Retry (plan amendment, round 1, Q2):
+  - The hook's `refresh` becomes `() => { void analysis.refetch(); options?.alsoRefetch?.(); }`. The hook passes this one callback to the toolbar's `onRefresh` and returns it as `refresh`, so the toolbar's Refresh, the toolbar's stale-state Retry (`analysis-toolbar.tsx:50,75`), Home's Refresh and Retry and both pages' `PageError` Retry all run it. Without `options` it equals today's callback, so the Crypto page does not change.
+  - Home and Total pass `alsoRefetch: () => void client.refetchQueries({ queryKey: cryptoKey, type: "active" })`, where `client` is `useQueryClient()` and `cryptoKey` is the crypto query key of the purchase-times bullet. `type: "active"` skips the query while `enabled` is false, so no crypto request is sent when the document has no crypto row. The callback reads the key, not the `useQuery` result, so it can be built before that `useQuery` call.
+  - The toolbar's `fetching`, `failed` and stale states keep following the analysis query only. A crypto refetch shows no marker and its failure shows no error; `activities` keeps its last data or stays null, as the purchase-times bullet says.
+  - Do not change `analysis-toolbar.tsx` or its props.
 - Page states on both pages:
   - Loading, no data: the `h1`, then `aria-busy` placeholders (on Total the disabled toolbar and each section `h2`; on Home the value card and the split). No number renders, and in particular no `0`.
   - `empty`: `PageEmpty` with `anl012d.noData` ("Nothing is tracked yet. Enable a source, then import a file.") and one action, the `wlP0011a.enableSource` link to `/app/sources`. No amount, toolbar figure or split renders.
@@ -264,7 +269,7 @@ export function hasCryptoRows(doc: TotalAnalysis): boolean;   // any row with as
   - Preferences mock as in `v2-investments.spec.ts` (stateful, revision checked).
   - Intercept `**/api/v2/analysis/total?*`, `**/api/v2/analysis/crypto?*` and `**/api/v2/me/preferences`. Assert that no `/api/v1`, `/api/v2/import`, `/api/v2/sources` or `/api/v2/analysis/securities` request is sent.
 - Fixture B (synthetic; rates 1.25 CAD and 32.00 TWD per USD; `valuation_time` `2026-12-01T15:00:00.000000Z`; BTC quote USD 100000.00 as of `2026-12-01T14:59:00+00:00`):
-  - Account A1 "Example TFSA" (role `securities`) and account X1 "Example Exchange" (role `crypto`).
+  - Account A1 "Example TFSA" (role `investment`) and account X1 "Example Exchange" (role `crypto`). Plan amendment, round 1, Q1: `AnalysisAccount.role` is `"investment" | "crypto" | "funding"` (`analysis-schema.d.ts:81`), and the Stock/Bond fixtures use `investment` for securities accounts (`v2-investments.spec.ts:13,19`, `v2-investments.test.ts:54`). A1's holding rows keep `asset_class` `securities` and `cash`.
   - XEQT (XTSE) in A1: quantity 100, native value CAD 3200.00, `value_basis` `source_reported`, codes `["source_reported_value"]`, cost CAD 2800.00, gain CAD 400.00, `value_as_of` `2026-11-28`.
   - Cash in A1: CAD 300.00, `value_basis` `par`, `cost_status` `not_applicable`, `value_as_of` `2026-11-28`.
   - BTC (`bitcoin`) in X1, `btc_equivalent` true: quantity `0.010`, native value USD 1000.00, `value_basis` `quote`, cost CAD 1000.00, gain CAD 250.00, `value_as_of` `2026-12-01T14:59:00+00:00`.
@@ -401,15 +406,17 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 ### Open build questions
 
 - Q1: Which contract-valid account role should fixture B use for A1? The plan says `securities`; the generated type allows only `investment`, `crypto` and `funding`.
+  - Resolved 2026-12-16, plan amendment round 1 (precedent): `investment`. Basis: `frontend/src/v2/analysis-schema.d.ts:81` and the Stock/Bond fixtures `frontend/tests/browser/v2-investments.spec.ts:13,19` and `frontend/tests/v2-investments.test.ts:54`. Fixture data only; rows keep `asset_class` `securities` and `cash`. See Part E, fixture B.
 - Q2: Which hook interface should let Total's toolbar Refresh and Retry also refetch crypto transaction times while leaving Crypto behaviour unchanged?
+  - Resolved 2026-12-16, plan amendment round 1 (precedent): an optional fourth hook parameter `options?: { alsoRefetch?: () => void }`, folded into the one `refresh` callback the hook already passes to the toolbar and returns. Home and Total pass `client.refetchQueries({ queryKey: cryptoKey, type: "active" })`. Basis: Part B already requires Refresh to refetch the crypto query (Decisions needed item 5(a)); the toolbar uses one callback for Refresh and Retry (`frontend/src/v2/analysis-toolbar.tsx:50,75`); `crypto.tsx:59` keeps its three-argument call, so Crypto is unchanged. See Files and Part B, "Refresh and Retry".
 
 ## Handoff
 
-- State: Blocked before Part A. Claim held by `opencode/gpt-6.2-sol` on base `3e08c81f0fb73db52ef14b096120ee5433f4b2fb`; isolation `wl-anl-012d-3a8f`, port base `45000`. The approved spec matches and the ANL-012C pieces were verified on `origin/main`. No application, fixture or test changes made.
-- Next step: Re-read this ticket after a planning amendment on the same claim. Start Part A with the contract-valid fixture, then implement Part B with the agreed refresh interface.
+- State: Unblocked by plan amendment round 1 (Q1 and Q2 answered under Decisions needed, "Open build questions"). Claim held by `opencode/gpt-6.2-sol` on base `3e08c81f0fb73db52ef14b096120ee5433f4b2fb`; isolation `wl-anl-012d-3a8f`, port base `45000`. The approved spec matches and the ANL-012C pieces were verified on `origin/main`. No application, fixture or test changes made.
+- Next step: Start Part A with fixture B's A1 role `investment` (Part E), then implement Part B with the `alsoRefetch` option (Files and Part B, "Refresh and Retry").
 - Verify: `npm --prefix frontend run format:check`; `npm --prefix frontend run check:source`; `npm --prefix frontend test`; `npm --prefix frontend run build`; `npm --prefix frontend run test:e2e -- v2-home.spec.ts v2-total.spec.ts v2-shell.spec.ts v2-investments.spec.ts v2-crypto.spec.ts`
 - Gotchas: The browser suite needs local port binding and a headless browser. If your sandbox has neither (see ENG-102), say so here and leave browser criteria unchecked. The crypto route is read for transaction times only; never show its amounts.
-- Open questions:
+- Open questions: none. Answered in round 1 (kept below for the record):
   - Q1: Which contract-valid account role should fixture B use for A1? Part E (`tickets/ANL-012D.md:267`): “Account A1 "Example TFSA" (role `securities`) and account X1 "Example Exchange" (role `crypto`).” The generated `AnalysisAccount.role` is `"investment" | "crypto" | "funding"` (`frontend/src/v2/analysis-schema.d.ts:81`). Typed fixture B and its dependent fixtures and tests wait for this answer.
   - Q2: Which hook interface should let both actions also refetch the crypto transaction times without changing Crypto behaviour? Part B (`tickets/ANL-012D.md:204–205`): “Total renders the hook's `toolbar` element unchanged.” “Refresh on both pages calls the hook's `refresh` (the analysis refetch, ANL-012B Decisions needed item 1) and, when enabled, refetches the crypto query too.” The hook only calls `analysis.refetch()` (`frontend/src/v2/analysis-page.tsx:90`) and passes that callback to the toolbar (`frontend/src/v2/analysis-page.tsx:128`). The toolbar uses the same callback for Refresh and Retry (`frontend/src/v2/analysis-toolbar.tsx:50,75`). Part B's Total refresh wiring waits for this answer.
 
@@ -424,3 +431,4 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 - 2026-12-11 opencode/opus-5.5: wrote the first Build plan from `main` at `8c1d185` for the owner's request "plan ANL-012D", in the plan pull request from branch `plan/anl-012d`. It adds Context findings, replaces the Plan steps and opens Decisions needed items 1 to 5 (the `frontend-shell` resource, the value history before MKT-009D, Bitcoin in the currency view, what source coverage shows, and reading transaction times from the crypto route). Gated sections and front matter are unchanged; the spec hash still matches. A build waits for the owner's answers and for ANL-012C.
 - 2026-12-11 opencode/opus-5.5: the plan pull request is #187 (https://github.com/gh-slee/kurafolio/pull/187). Recorded the owner's answers to Decisions needed items 1 to 5, given on 2026-12-11 to the coordinating session and relayed by it: option (a) of every item, and no objection to planner choices 1 to 7. Option (a) of each is now a decided rule. The owner confirmed the `resources` change, so `resources` now includes `frontend-shell`. Gated sections are unchanged; the spec hash still matches.
 - 2026-12-16 opencode/gpt-6.2-sol: claimed the ticket on the owner's request, “build ANL-012D with kurafolio/sol-builder (GPT-6.2 Sol, medium)” (owner choice: “sol-builder（GPT-6.2 Sol）”). Blocked before Part A on Q1 (fixture account role) and Q2 (Total refresh interface). Claim retained; no code changes.
+- 2026-12-16 opencode/opus-5.5: Plan amendment (round 1). Q1 (fixture B account role for A1): `investment`; basis precedent: `frontend/src/v2/analysis-schema.d.ts:81`, `frontend/tests/browser/v2-investments.spec.ts:13,19`, `frontend/tests/v2-investments.test.ts:54`, accepted by the orchestrator. Q2 (hook interface so Total's Refresh and Retry also refetch crypto transaction times): optional `options?: { alsoRefetch?: () => void }` on `useAnalysisDocument`, folded into its one `refresh` callback, with Home and Total passing `client.refetchQueries({ queryKey: cryptoKey, type: "active" })`; basis precedent: Build plan Part B (Decisions needed item 5(a)), `frontend/src/v2/analysis-toolbar.tsx:50,75`, `frontend/src/v2/crypto.tsx:59`, accepted by the orchestrator. Changed Build plan (Files, Part B, Part E fixture B), Decisions needed, Handoff and Log; status back to `in_progress`. Gated sections unchanged.
