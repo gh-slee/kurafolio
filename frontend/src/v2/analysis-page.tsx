@@ -12,6 +12,8 @@ import { toolbarState } from "./analysis-toolbar-model";
 import { type Me, read, V2Error } from "./api";
 import { Button } from "../components/ui/button";
 import type { CryptoAnalysis } from "./crypto-model";
+import type { TotalAnalysis } from "./investments-model";
+import { hasCryptoRows } from "./total-model";
 import { useI18n } from "../lib/i18n";
 import {
   analysisCurrency,
@@ -21,11 +23,18 @@ import {
 } from "./preferences";
 
 type SourceDate = (token: string | null) => string;
+type AnalysisDocuments = { crypto: CryptoAnalysis; total: TotalAnalysis };
+const analysisReadOptions = {
+  staleTime: 60_000,
+  refetchOnWindowFocus: false,
+  retry: false,
+} as const;
 
-export function useAnalysisDocument(
+export function useAnalysisDocument<S extends keyof AnalysisDocuments>(
   me: Me,
-  scope: "crypto",
-  sourceTimes: (doc: CryptoAnalysis) => string[],
+  scope: S,
+  sourceTimes: (doc: AnalysisDocuments[S]) => string[],
+  options?: { alsoRefetch?: () => void },
 ) {
   const { locale, t } = useI18n();
   const client = useQueryClient();
@@ -48,22 +57,25 @@ export function useAnalysisDocument(
       setSelection(null);
     },
   });
-  const analysis: UseQueryResult<CryptoAnalysis> = useQuery({
+  const analysis: UseQueryResult<AnalysisDocuments[S]> = useQuery({
     queryKey: ["v2", me.user.id, me.portfolio.id, "analysis", scope, currency],
     queryFn: ({ signal }) =>
-      read<CryptoAnalysis>(`/analysis/${scope}?currency=${currency}`, signal),
+      read<AnalysisDocuments[S]>(
+        `/analysis/${scope}?currency=${currency}`,
+        signal,
+      ),
     enabled: preferences.isSuccess || preferences.isError,
     placeholderData: keepPreviousData,
-    staleTime: 60_000,
-    refetchOnWindowFocus: false,
-    retry: false,
+    ...analysisReadOptions,
   });
 
   // placeholderData only covers a pending request, so a failed switch to a new
   // currency would otherwise drop the values the user was reading. Keep the last
   // good document for this user and portfolio and show it with the stale alert.
   const key = `${me.user.id}:${me.portfolio.id}`;
-  const lastGood = useRef<{ scope: string; doc: CryptoAnalysis } | null>(null);
+  const lastGood = useRef<{ scope: string; doc: AnalysisDocuments[S] } | null>(
+    null,
+  );
   if (analysis.data) lastGood.current = { scope: key, doc: analysis.data };
   const doc =
     analysis.data ??
@@ -87,7 +99,10 @@ export function useAnalysisDocument(
           asOf: state.asOf == null ? null : date(state.asOf),
           lastChecked: date(state.lastChecked),
         };
-  const refresh = () => void analysis.refetch();
+  const refresh = () => {
+    void analysis.refetch();
+    options?.alsoRefetch?.();
+  };
   const toolbar = (
     <AnalysisToolbar
       currency={currency}
@@ -131,6 +146,7 @@ export function useAnalysisDocument(
   const errorCode =
     analysis.error instanceof V2Error ? analysis.error.code : null;
   return {
+    currency,
     doc,
     analysis,
     toolbar,
@@ -140,4 +156,39 @@ export function useAnalysisDocument(
     refresh,
     timeZone,
   };
+}
+
+export function useTotalAnalysis(me: Me) {
+  const client = useQueryClient();
+  const analysis = useAnalysisDocument(
+    me,
+    "total",
+    (doc) => doc.observations.map((item) => item.observed_at),
+    {
+      alsoRefetch: () =>
+        void client.refetchQueries({ queryKey: cryptoKey, type: "active" }),
+    },
+  );
+  const { currency, doc } = analysis;
+  const cryptoKey = [
+    "v2",
+    me.user.id,
+    me.portfolio.id,
+    "analysis",
+    "crypto",
+    currency,
+  ];
+  const enabled = doc != null && hasCryptoRows(doc);
+  const crypto = useQuery({
+    queryKey: cryptoKey,
+    queryFn: ({ signal }) =>
+      read<CryptoAnalysis>(`/analysis/crypto?currency=${currency}`, signal),
+    enabled,
+    ...analysisReadOptions,
+  });
+  const activities =
+    !enabled || crypto.isError
+      ? null
+      : (crypto.data?.crypto.activities ?? null);
+  return { ...analysis, activities };
 }

@@ -360,9 +360,9 @@ export function hasCryptoRows(doc: TotalAnalysis): boolean;   // any row with as
 - [x] Owner answers Decisions needed items 1 to 5 (2026-12-11, option (a) of each).
 - [x] ANL-012C is merged, and the pieces this plan reuses are on `main`.
 - [x] Part A: `total-model.ts`, the type-only widening and unit tests.
-- [ ] Part B: hook widening, crypto times query, page states and the shell routes.
-- [ ] Part C: Home.
-- [ ] Part D: Total.
+- [x] Part B: hook widening, crypto times query, page states and the shell routes.
+- [x] Part C: Home.
+- [x] Part D: Total.
 - [ ] Part E: browser specs, shell spec, captures, screenshots and docs.
 
 ## Decisions needed
@@ -425,8 +425,8 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 
 ## Handoff
 
-- State: Part A complete on the existing claim (`wl-anl-012d-3a8f`, port base `45000`). Typed fixtures, the pure model and locale catalogs are in place. Focused Vitest passed 24 tests across Total and unchanged Stock/Bond; TypeScript passed.
-- Next step: Build the generic hook, shared Home/Total query and page states, then render both pages.
+- State: Parts A–D complete on the existing claim (`wl-anl-012d-3a8f`, port base `45000`). Home and Total use the same document, and the crypto read supplies activity times only. Focused Vitest passed 24 tests across Total and unchanged Stock/Bond; TypeScript passed with both pages mounted.
+- Next step: Write browser specs and the shell mock, refresh synthetic captures, update docs and run the release checks.
 - Verify: `npm --prefix frontend run format:check`; `npm --prefix frontend run check:source`; `npm --prefix frontend test`; `npm --prefix frontend run build`; `npm --prefix frontend run test:e2e -- v2-home.spec.ts v2-total.spec.ts v2-shell.spec.ts v2-investments.spec.ts v2-crypto.spec.ts`
 - Gotchas: The browser suite needs local port binding and a headless browser. If your sandbox has neither (see ENG-102), say so here and leave browser criteria unchecked. The crypto route is read for transaction times only; never show its amounts.
 - Open questions: none. Q1 and Q2 were resolved in round 1 and Q3 to Q6 in round 2; see Decisions needed, "Open build questions".
