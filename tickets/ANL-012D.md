@@ -426,7 +426,7 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 ## Handoff
 
 - State: Parts A–D complete on the existing claim (`wl-anl-012d-3a8f`, port base `45000`). Home and Total use the same document, and the crypto read supplies activity times only. Focused Vitest passed 24 tests across Total and unchanged Stock/Bond; TypeScript passed with both pages mounted.
-- Next step: Run the drafted browser specs and shell mock, refresh synthetic captures, update docs and run the release checks.
+- Next step: Rerun all five browser specs after adding the JSON import attributes required by Node. The production frontend build passed. Capture and inspect Home, Total and the phone menu; then run the release checks.
 - Verify: `npm --prefix frontend run format:check`; `npm --prefix frontend run check:source`; `npm --prefix frontend test`; `npm --prefix frontend run build`; `npm --prefix frontend run test:e2e -- v2-home.spec.ts v2-total.spec.ts v2-shell.spec.ts v2-investments.spec.ts v2-crypto.spec.ts`
 - Gotchas: The browser suite needs local port binding and a headless browser. If your sandbox has neither (see ENG-102), say so here and leave browser criteria unchecked. The crypto route is read for transaction times only; never show its amounts.
 - Open questions: none. Q1 and Q2 were resolved in round 1 and Q3 to Q6 in round 2; see Decisions needed, "Open build questions".

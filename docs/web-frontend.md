@@ -50,8 +50,9 @@ probe with Playwright. They exercise the eight destinations, the Stock/Bond
 Exposures route, the phone menu and the three interface locales. The routes
 are placeholders built from shared loading, empty and error states in
 `frontend/src/v2/page-state.tsx`; page tickets replace the content but keep
-those states. Exposures still offers "Enable a source". All eight destinations
-stay in the navigation.
+those states. Home, Total, Stock/Bond and Crypto offer "Enable a source" when
+there are no holdings or observations. The Exposures placeholder still offers
+it too. All eight destinations stay in the navigation.
 
 ### V2 Stock/Bond page
 
@@ -79,6 +80,30 @@ quantity even when a counted sale is subtracted from the estimated value. The
 breakdown is the only section that shows account labels, and no provider name
 appears in page copy. Browser tests mock the analysis and preferences responses
 with synthetic documents.
+
+### V2 Home and Total pages
+
+Home reads `/api/v2/analysis/total` in the saved reporting currency. It shows
+tracked value, the split across asset classes, and when holdings and prices
+were last checked. It offers one next action: enable a source when nothing is
+tracked, import a file when snapshots exist but nothing can be counted, or
+refresh when holdings exist. Refresh repeats the analysis reads; it does not
+trigger an import or market update. Partial coverage and assumptions are
+available on demand.
+
+Total shares the same read and adds a reporting-currency control, sortable
+holdings, cash, and allocation charts with tables. A known subtotal is never
+labeled as a complete total. Securities and cash group by their native
+currency, while crypto groups by asset, with BTC-equivalent holdings grouped
+under BTC. CAD, USD and TWD are alternative reporting equivalents. The value
+history remains empty until a daily series is available.
+
+Source coverage lists counted holdings by class and by account, with snapshot
+dates and coverage. Snapshot-only accounts are counted separately. When Total
+has crypto rows, both pages read `/api/v2/analysis/crypto` only for activity account
+IDs and times. They never use any of its amounts, and a failed crypto read does
+not hide Total's values. Browser specs mock both analysis routes and preferences
+with typed synthetic documents.
 
 ### V2 sign-in, setup and invitations
 

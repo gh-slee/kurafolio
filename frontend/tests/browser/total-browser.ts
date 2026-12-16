@@ -7,9 +7,9 @@ import {
   type Page,
 } from "@playwright/test";
 import type { TotalAnalysis } from "../../src/v2/investments-model";
-import en from "../../src/locales/en-CA.json";
-import tw from "../../src/locales/zh-TW.json";
-import cn from "../../src/locales/zh-CN.json";
+import en from "../../src/locales/en-CA.json" with { type: "json" };
+import tw from "../../src/locales/zh-TW.json" with { type: "json" };
+import cn from "../../src/locales/zh-CN.json" with { type: "json" };
 import { cryptoB, totalB } from "./total-fixtures";
 
 export const catalogs = { "en-CA": en, "zh-TW": tw, "zh-CN": cn };
