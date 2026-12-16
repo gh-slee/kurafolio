@@ -426,7 +426,9 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 ## Handoff
 
 - State: Parts A–D complete on the existing claim (`wl-anl-012d-3a8f`, port base `45000`). Home and Total use the same document, and the crypto read supplies activity times only. Focused Vitest passed 24 tests across Total and unchanged Stock/Bond; TypeScript passed with both pages mounted.
-- Next step: Rerun all five browser specs after adding the JSON import attributes required by Node. The production frontend build passed. Capture and inspect Home, Total and the phone menu; then run the release checks.
+- State of browser verification: The first run could not import JSON catalogs under Node. The second ran 55 tests: 50 passed, and five new assertions failed (four expected server preferences to set the interface locale; one matched a heading cell when looking for a CAD data row). The tests now select the interface language and match exact data cells.
+- Visual evidence: Reviewed the two new synthetic captures at native resolution (1440 × 900 and 1440 × 2530) and the recaptured dark-mode phone menu (375 × 812). The corrected phone capture is unchanged from the base, so it is not part of the diff. No external requests or browser errors were reported.
+- Next step: Verify all five browser specs again, then record final checks and run the pre-PR image gate on the clean, committed tree.
 - Verify: `npm --prefix frontend run format:check`; `npm --prefix frontend run check:source`; `npm --prefix frontend test`; `npm --prefix frontend run build`; `npm --prefix frontend run test:e2e -- v2-home.spec.ts v2-total.spec.ts v2-shell.spec.ts v2-investments.spec.ts v2-crypto.spec.ts`
 - Gotchas: The browser suite needs local port binding and a headless browser. If your sandbox has neither (see ENG-102), say so here and leave browser criteria unchecked. The crypto route is read for transaction times only; never show its amounts.
 - Open questions: none. Q1 and Q2 were resolved in round 1 and Q3 to Q6 in round 2; see Decisions needed, "Open build questions".

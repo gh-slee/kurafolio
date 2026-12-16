@@ -116,8 +116,12 @@ for (const locale of ["en-CA", "zh-TW", "zh-CN"] as const) {
     test(`AC-ANL-012D-04 Home excludes V1 wording for ${name} in ${locale}`, async ({
       page,
     }) => {
-      await mockTotal(page, { document, locale });
+      await mockTotal(page, { document });
       await page.goto(homeUrl);
+      await page
+        .getByRole("complementary")
+        .getByRole("combobox")
+        .selectOption(locale);
       await expect(page.locator("html")).toHaveAttribute("lang", locale);
       const main = page.getByRole("main");
       const catalog = catalogs[locale];

@@ -17,7 +17,9 @@ const main = (page: Page) => page.getByRole("main");
 const table = (page: Page, name: string) =>
   main(page).getByRole("table", { name, exact: true });
 const row = (page: Page, name: string, text: string) =>
-  table(page, name).getByRole("row").filter({ hasText: text });
+  table(page, name)
+    .getByRole("row")
+    .filter({ has: page.getByRole("cell", { name: text, exact: true }) });
 
 test("AC-ANL-012D-01 Total first use has only an enable action and no figure", async ({
   page,
