@@ -2,7 +2,7 @@
 id: ANL-012D
 title: Build the V2 Total page and Home
 priority: P0
-status: ready
+status: blocked
 type: feature
 parent: ANL-012
 depends_on: [ANL-012C]
@@ -13,11 +13,11 @@ agent_tier: standard
 gate: owner
 gate_approval: "owner 2026-11-10, V2 MVP scope as written in this ticket"
 review: independent
-branch:
+branch: ticket/anl-012d-build-the-v2-total-page-and-home
 pr:
 spec:
 spec_approved: sha256:9ec8c0bf66ad2592e749a91dc7b86a4d526ba0a2d8dc537c8561ec29f9c517fc
-updated: 2026-11-18
+updated: 2026-12-16
 ---
 
 # ANL-012D: Build the V2 Total page and Home
@@ -348,7 +348,7 @@ export function hasCryptoRows(doc: TotalAnalysis): boolean;   // any row with as
 ## Plan
 
 - [x] Owner answers Decisions needed items 1 to 5 (2026-12-11, option (a) of each).
-- [ ] ANL-012C is merged, and the pieces this plan reuses are on `main`.
+- [x] ANL-012C is merged, and the pieces this plan reuses are on `main`.
 - [ ] Part A: `total-model.ts`, the type-only widening and unit tests.
 - [ ] Part B: hook widening, crypto times query, page states and the shell routes.
 - [ ] Part C: Home.
@@ -398,13 +398,20 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 6. "Known value" labels a partial total, and "Total value" appears only when `complete_total` exists, so a known subtotal is never called a total.
 7. AC-05's "single partial marker" is read as one marker on the tracked value. On Home that is the status line. On Total it is the headline value's marker; the gain, cost and class figures keep their own markers, as on Stock/Bond, because each is a different figure.
 
+### Open build questions
+
+- Q1: Which contract-valid account role should fixture B use for A1? The plan says `securities`; the generated type allows only `investment`, `crypto` and `funding`.
+- Q2: Which hook interface should let Total's toolbar Refresh and Retry also refetch crypto transaction times while leaving Crypto behaviour unchanged?
+
 ## Handoff
 
-- State: Not started. Gate A approved 2026-11-10. The Build plan is written, and the owner answered Decisions needed items 1 to 5 on 2026-12-11 (option (a) of each). A build waits only for plan PR #187 to merge to `main` and for ANL-012C to merge with the pieces listed under "Wait for ANL-012C".
-- Next step: Once PR #187 and ANL-012C are on `main`, run `python3 scripts/tickets.py spec ANL-012D`, check the ANL-012C pieces listed under "Wait for ANL-012C", claim with `--worktree` and build Part A: `total-model.ts` with the unit cases.
+- State: Blocked before Part A. Claim held by `opencode/gpt-6.2-sol` on base `3e08c81f0fb73db52ef14b096120ee5433f4b2fb`; isolation `wl-anl-012d-3a8f`, port base `45000`. The approved spec matches and the ANL-012C pieces were verified on `origin/main`. No application, fixture or test changes made.
+- Next step: Re-read this ticket after a planning amendment on the same claim. Start Part A with the contract-valid fixture, then implement Part B with the agreed refresh interface.
 - Verify: `npm --prefix frontend run format:check`; `npm --prefix frontend run check:source`; `npm --prefix frontend test`; `npm --prefix frontend run build`; `npm --prefix frontend run test:e2e -- v2-home.spec.ts v2-total.spec.ts v2-shell.spec.ts v2-investments.spec.ts v2-crypto.spec.ts`
 - Gotchas: The browser suite needs local port binding and a headless browser. If your sandbox has neither (see ENG-102), say so here and leave browser criteria unchecked. The crypto route is read for transaction times only; never show its amounts.
-- Open questions: None.
+- Open questions:
+  - Q1: Which contract-valid account role should fixture B use for A1? Part E (`tickets/ANL-012D.md:267`): “Account A1 "Example TFSA" (role `securities`) and account X1 "Example Exchange" (role `crypto`).” The generated `AnalysisAccount.role` is `"investment" | "crypto" | "funding"` (`frontend/src/v2/analysis-schema.d.ts:81`). Typed fixture B and its dependent fixtures and tests wait for this answer.
+  - Q2: Which hook interface should let both actions also refetch the crypto transaction times without changing Crypto behaviour? Part B (`tickets/ANL-012D.md:204–205`): “Total renders the hook's `toolbar` element unchanged.” “Refresh on both pages calls the hook's `refresh` (the analysis refetch, ANL-012B Decisions needed item 1) and, when enabled, refetches the crypto query too.” The hook only calls `analysis.refetch()` (`frontend/src/v2/analysis-page.tsx:90`) and passes that callback to the toolbar (`frontend/src/v2/analysis-page.tsx:128`). The toolbar uses the same callback for Refresh and Retry (`frontend/src/v2/analysis-toolbar.tsx:50,75`). Part B's Total refresh wiring waits for this answer.
 
 ## Log
 
@@ -416,3 +423,4 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 - 2026-11-18 claude-code/opus-5.5: the owner confirmed the migrated text of this ticket in conversation with "Confirm all 29", the batch listed in ENG-113 decision 3; `spec_approved` records sha256:9ec8c0bf66ad2592e749a91dc7b86a4d526ba0a2d8dc537c8561ec29f9c517fc.
 - 2026-12-11 opencode/opus-5.5: wrote the first Build plan from `main` at `8c1d185` for the owner's request "plan ANL-012D", in the plan pull request from branch `plan/anl-012d`. It adds Context findings, replaces the Plan steps and opens Decisions needed items 1 to 5 (the `frontend-shell` resource, the value history before MKT-009D, Bitcoin in the currency view, what source coverage shows, and reading transaction times from the crypto route). Gated sections and front matter are unchanged; the spec hash still matches. A build waits for the owner's answers and for ANL-012C.
 - 2026-12-11 opencode/opus-5.5: the plan pull request is #187 (https://github.com/gh-slee/kurafolio/pull/187). Recorded the owner's answers to Decisions needed items 1 to 5, given on 2026-12-11 to the coordinating session and relayed by it: option (a) of every item, and no objection to planner choices 1 to 7. Option (a) of each is now a decided rule. The owner confirmed the `resources` change, so `resources` now includes `frontend-shell`. Gated sections are unchanged; the spec hash still matches.
+- 2026-12-16 opencode/gpt-6.2-sol: claimed the ticket on the owner's request, “build ANL-012D with kurafolio/sol-builder (GPT-6.2 Sol, medium)” (owner choice: “sol-builder（GPT-6.2 Sol）”). Blocked before Part A on Q1 (fixture account role) and Q2 (Total refresh interface). Claim retained; no code changes.
