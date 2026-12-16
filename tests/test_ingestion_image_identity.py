@@ -61,24 +61,22 @@ def _image_id(reference):
 
 
 def setUpModule():
-    global _CONTEXT_MANIFEST
+    global _CHILD_IMAGE, _CONTEXT_MANIFEST
     if not DOCKER:
         return
     isolation = _isolation()
     tag = f'kurafolio-test-{isolation}:child'
-    try:
-        _image_id(tag)
-    except subprocess.CalledProcessError:
-        work = ROOT / 'work'
-        work.mkdir(exist_ok=True)
-        directory = tempfile.TemporaryDirectory(prefix=isolation + '-child-', dir=work)
-        unittest.addModuleCleanup(directory.cleanup)
-        context = Path(directory.name) / 'context'
-        _command(sys.executable, 'scripts/docker_context.py', '--output', str(context))
-        _docker('build', '--label', LABEL, '--tag', tag, str(context), timeout=1800)
-        unittest.addModuleCleanup(_docker, 'image', 'rm', _image_id(tag))
-    else:
-        context = ROOT / 'work' / f'{isolation}-child-context'
+    if _docker('image', 'ls', '--all', '--quiet', '--filter', 'reference=' + tag).strip():
+        raise RuntimeError('Claim child tag already exists; refusing to reuse or overwrite it')
+    work = ROOT / 'work'
+    work.mkdir(exist_ok=True)
+    directory = tempfile.TemporaryDirectory(prefix=isolation + '-child-', dir=work)
+    unittest.addModuleCleanup(directory.cleanup)
+    context = Path(directory.name) / 'context'
+    _command(sys.executable, 'scripts/docker_context.py', '--output', str(context))
+    _docker('build', '--label', LABEL, '--tag', tag, str(context), timeout=1800)
+    _CHILD_IMAGE = _image_id(tag)
+    unittest.addModuleCleanup(_docker, 'image', 'rm', _CHILD_IMAGE)
     _CONTEXT_MANIFEST = context / 'context-manifest.json'
 
 
@@ -122,6 +120,18 @@ class ConfigFixture:
 
 
 class ImageIdentityTests(ConfigFixture, unittest.TestCase):
+    def test_ac_imp_116_01_existing_child_tag_is_not_reused(self):
+        """AC-IMP-116-01: refuse stale evidence without modifying the existing tag."""
+        with (patch(__name__ + '.DOCKER', True),
+              patch.dict(os.environ, {'KURAFOLIO_TEST_ISOLATION': 'synthetic-identity'}),
+              patch(__name__ + '._docker', return_value=b'image-id\n') as docker,
+              patch(__name__ + '._command') as command):
+            with self.assertRaisesRegex(RuntimeError, 'refusing to reuse or overwrite'):
+                setUpModule()
+            docker.assert_called_once_with('image', 'ls', '--all', '--quiet', '--filter',
+                                           'reference=kurafolio-test-synthetic-identity:child')
+            command.assert_not_called()
+
     def test_ac_imp_116_02_classic_and_containerd_inspect_shapes(self):
         """AC-IMP-116-02: inspect and resolve IDs without using RepoDigests."""
         for image, repo_digests in (('c' * 64, []), ('d' * 64, ['r@sha256:' + 'd' * 64])):
@@ -170,8 +180,9 @@ class DockerFixture(ConfigFixture):
         self.isolation = _isolation()
         self.port = int(os.environ['KURAFOLIO_TEST_PORT']) + 1
         self.tag = f'kurafolio-test-{self.isolation}:child'
-        self.image = _image_id(self.tag)
+        self.image = _CHILD_IMAGE
         self.assertRegex(self.image, r'^sha256:[0-9a-f]{64}$')
+        self.assertEqual(self.image, _image_id(self.tag))
         self.assertEqual(self.image, _image_id(self.image))
         self.assertEqual(LABEL.split('=')[1], _docker('image', 'inspect', '--format',
                          '{{index .Config.Labels "kurafolio.test"}}', self.image).decode().strip())
