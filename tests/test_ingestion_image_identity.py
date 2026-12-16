@@ -334,6 +334,7 @@ class ImageIdentityActivationTests(DockerFixture, unittest.TestCase):
 
     def test_ac_imp_116_01_real_catalog_and_activation_clis_use_one_local_id(self):
         """AC-IMP-116-01: activate against the real catalog and readiness receipt."""
+        from kurafolio.persistence.closure_migration import migrate_account_closures
         from kurafolio.persistence.context import execute
         from kurafolio.persistence.ingestion_migration import migrate_ingestion
         from kurafolio.persistence.invite_status_migration import migrate_invite_status
@@ -366,7 +367,7 @@ class ImageIdentityActivationTests(DockerFixture, unittest.TestCase):
                          [json.loads(row)['execution_image_digest'] for row in rows])
 
         self.initialize_identity()
-        for migrate in (migrate_ingestion, migrate_invite_status, migrate_preferences):
+        for migrate in (migrate_ingestion, migrate_invite_status, migrate_preferences, migrate_account_closures):
             migrate(self.owner, runtime, identity, worker, self.key_digest, catalog)
         profiles = [profile(installation_id=installation_id(d), image_digest=self.digest,
                             distribution=d.package_distribution, entry_point=d.entry_point_target,
