@@ -97,6 +97,7 @@ PUBLIC_README_PNGS = {
     'assets/readme/web-settings.png', 'assets/readme/web-overview-dark.png',
     'assets/readme/web-report-reader.png', 'assets/readme/web-v2-shell.png',
     'assets/readme/web-v2-shell-phone.png', 'assets/readme/web-v2-investments.png',
+    'assets/readme/web-v2-crypto.png',
 }
 PUBLIC_ROLE_SKILLS = frozenset({
     '.agents/skills/kurafolio-fintech-pm/SKILL.md',

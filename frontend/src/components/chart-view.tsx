@@ -28,6 +28,7 @@ export function Chart({
   categoryAxis = false,
   currency = "CAD",
   scrollable = false,
+  formatValue,
 }: {
   title: string;
   labels: string[];
@@ -36,6 +37,7 @@ export function Chart({
   categoryAxis?: boolean;
   currency?: Currency;
   scrollable?: boolean;
+  formatValue?: (value: string | null | undefined) => string;
 }) {
   const { locale, t } = useI18n();
   const hintId = useId();
@@ -101,7 +103,10 @@ export function Chart({
           };
           const index = item?.dataIndex;
           if (index == null || index < 0 || index >= labels.length) return "";
-          return `${line && !categoryAxis ? date(labels[index], locale) : labels[index]}\n${amount(values[index], currency, locale)}`;
+          const value = formatValue
+            ? formatValue(values[index])
+            : amount(values[index], currency, locale);
+          return `${line && !categoryAxis ? date(labels[index], locale) : labels[index]}\n${value}`;
         },
       },
       xAxis:
@@ -210,6 +215,7 @@ export function Chart({
     currency,
     resolved,
     complete,
+    formatValue,
   ]);
   if (complete) {
     if (!labels.length) return <p role="status">{t("emptyRows")}</p>;

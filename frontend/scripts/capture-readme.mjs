@@ -313,6 +313,162 @@ try {
     };
   }
 
+  // ANL-012C fixture C is invented BTC and LBTC purchases with a USD quote.
+  function cryptoCapture() {
+    const number = (amount, currency) => ({ amount, currency });
+    const figure = (status, known, complete, counted, positions, reasons) => ({
+      status,
+      known_subtotal: known,
+      complete_total: complete,
+      counted_count: counted,
+      position_count: positions,
+      reasons,
+    });
+    const available = (amount) => figure("available", amount, amount, 2, 2, []);
+    return {
+      scope: "crypto",
+      contract_version: 1,
+      calculation_id: "synthetic-crypto",
+      fact_generation: { accepted: "0", mapping: "0" },
+      valuation_time: "2026-12-01T15:00:00.000000Z",
+      report_currency: "CAD",
+      references: {
+        btc: {
+          status: "available",
+          as_of: "2026-12-01T14:59:00+00:00",
+          price: number("100000.00", "USD"),
+          source: "Coinbase Exchange",
+        },
+        fx: [
+          {
+            currency: "CAD",
+            per_pivot: "1.25",
+            effective_date: "2026-11-30",
+            source: "Bank of Canada",
+          },
+        ],
+        fx_pivot: "USD",
+      },
+      assumptions: ["acquisitions_assumed_held"],
+      gaps: [],
+      rows: [
+        {
+          asset_class: "crypto",
+          account: {
+            id: "X1",
+            label: "Example Exchange",
+            category: "synthetic",
+            role: "crypto",
+          },
+          instrument: {
+            id: "I-BTC",
+            kind: "CRYPTO",
+            currency: "USD",
+            ticker: null,
+            mic: null,
+            symbol: "BTC",
+            network: "bitcoin",
+          },
+          quantity: "0.010",
+          btc_equivalent: true,
+          value: number("1000.00", "USD"),
+          value_converted: "1250.00",
+          value_as_of: "2026-12-01T14:59:00+00:00",
+          value_basis: "quote",
+          cost: number("1000.00", "CAD"),
+          cost_converted: "1000.00",
+          cost_status: "known",
+          book_cost_cad: null,
+          unrealized_gain: number("250.00", "CAD"),
+          unrealized_gain_converted: "250.00",
+          codes: [],
+          gaps: [],
+        },
+        {
+          asset_class: "crypto",
+          account: {
+            id: "X2",
+            label: "Example Broker",
+            category: "synthetic",
+            role: "crypto",
+          },
+          instrument: {
+            id: "I-LBTC",
+            kind: "CRYPTO",
+            currency: "USD",
+            ticker: null,
+            mic: null,
+            symbol: "LBTC",
+            network: "liquid",
+          },
+          quantity: "0.020",
+          btc_equivalent: true,
+          value: number("2000.00", "USD"),
+          value_converted: "2500.00",
+          value_as_of: "2026-12-01T14:59:00+00:00",
+          value_basis: "quote",
+          cost: number("2600.00", "CAD"),
+          cost_converted: "2600.00",
+          cost_status: "known",
+          book_cost_cad: null,
+          unrealized_gain: number("-100.00", "CAD"),
+          unrealized_gain_converted: "-100.00",
+          codes: ["valued_as_btc_equivalent"],
+          gaps: [],
+        },
+      ],
+      observations: [],
+      lines: [
+        {
+          asset_class: "crypto",
+          native_known: [number("3000.00", "USD")],
+          value: available("3750.00"),
+        },
+      ],
+      value: available("3750.00"),
+      cost: available("3600.00"),
+      unrealized_gain: available("150.00"),
+      crypto: {
+        basis: "acquisitions_assumed_held",
+        state: "tracked",
+        btc_equivalent_quantity: "0.030",
+        btc_equivalent_purchased_quantity: "0.030",
+        purchases_counted: 2,
+        sales_counted: false,
+        sales_counted_count: 0,
+        activities: [
+          {
+            economic_group_id: "G1",
+            kind: "BUY",
+            account_id: "X1",
+            instrument_id: "I-BTC",
+            quantity: "0.010",
+            cost: number("1000.00", "CAD"),
+            occurred_at: "2026-09-15",
+            has_crypto_fee: false,
+          },
+          {
+            economic_group_id: "G2",
+            kind: "BUY",
+            account_id: "X2",
+            instrument_id: "I-LBTC",
+            quantity: "0.020",
+            cost: number("2600.00", "CAD"),
+            occurred_at: "2026-10-20T16:30:00Z",
+            has_crypto_fee: false,
+          },
+        ],
+        excluded: {},
+        spending: available("3600.00"),
+        purchase_rate: {
+          status: "available",
+          rate: number("120000.00", "CAD"),
+          reasons: [],
+        },
+      },
+    };
+  }
+
   async function captureV2Shell() {
     const v2 = await browser.newPage({
       viewport: { width: 1440, height: 900 },
@@ -361,6 +517,9 @@ try {
     await v2.route(origin + "/api/v2/analysis/securities?*", (route) =>
       route.fulfill({ json: investmentsCapture(filled) }),
     );
+    await v2.route(origin + "/api/v2/analysis/crypto?*", (route) =>
+      route.fulfill({ json: cryptoCapture() }),
+    );
     async function shot(filename, fullPage = false) {
       if (new URL(v2.url()).origin !== origin)
         throw new Error("Unexpected capture origin");
@@ -395,6 +554,15 @@ try {
       .last()
       .waitFor();
     await shot("web-v2-investments.png", true);
+    await v2.goto(origin + "/app/crypto");
+    await v2
+      .getByRole("heading", { level: 1, name: "Crypto", exact: true })
+      .waitFor();
+    await v2.getByText("CA$3,750.00", { exact: true }).waitFor();
+    await v2
+      .getByRole("table", { name: "Purchases by month", exact: true })
+      .waitFor();
+    await shot("web-v2-crypto.png", true);
     await v2.setViewportSize({ width: 375, height: 812 });
     await v2.emulateMedia({ colorScheme: "dark" });
     await v2.goto(origin + "/app");

@@ -2,7 +2,7 @@
 id: ANL-012C
 title: Build the V2 Crypto page
 priority: P0
-status: ready
+status: done
 type: feature
 parent: ANL-012
 depends_on: [ANL-012B, ANL-115]
@@ -13,11 +13,11 @@ agent_tier: standard
 gate: owner
 gate_approval: "owner 2026-11-10, V2 MVP scope as written in this ticket"
 review: independent
-branch:
-pr:
+branch: ticket/anl-012c-build-the-v2-crypto-page
+pr: https://github.com/gh-slee/kurafolio/pull/191
 spec:
 spec_approved: sha256:55d2377916623369929ca3799242d0b00b39db2b573d474a9c02cec11e11984f
-updated: 2026-12-08
+updated: 2026-12-13
 ---
 
 # ANL-012C: Build the V2 Crypto page
@@ -385,12 +385,12 @@ export function excludedCounts(doc): { code: ExcludedCode; count: number }[];
 
 - [x] Owner answers Decisions needed items 1 to 5, and the answers merge to `main` (2026-12-08, option (a) of each).
 - [x] Owner answers Decisions needed items 6 to 8, and the answers merge to `main` (2026-12-08, option (a) of each).
-- [ ] ANL-115 (the purchased quantity in the contract) is merged.
-- [ ] Part A: `btcQuantity` and `crypto-model.ts` with unit tests.
-- [ ] Part B: `useAnalysisDocument`, page states and the shell route.
-- [ ] Part C: headline and key figures.
-- [ ] Part D: breakdown, cumulative acquisitions and purchases by month.
-- [ ] Part E: browser spec, shell spec, capture, screenshot and docs.
+- [x] ANL-115 (the purchased quantity in the contract) is merged.
+- [x] Part A: `btcQuantity` and `crypto-model.ts` with unit tests.
+- [x] Part B: `useAnalysisDocument`, page states and the shell route.
+- [x] Part C: headline and key figures.
+- [x] Part D: breakdown, cumulative acquisitions and purchases by month.
+- [x] Part E: browser spec, shell spec, capture, screenshot and docs.
 
 ## Decisions needed
 
@@ -449,10 +449,11 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 
 ## Handoff
 
-- State: Not started. Gate A approved 2026-11-10; ANL-012B is merged; the Build plan is written and Decisions needed items 1 to 5 are resolved (2026-12-08). Decisions needed items 6 to 8 are resolved (2026-12-08). The build waits for ANL-115 to merge.
-- Next step: Once ANL-115 is merged, run `python3 scripts/tickets.py spec ANL-012C`, claim with `--worktree` (holds `frontend-analysis`, `frontend-i18n`, `frontend-shell`), then build Part A of the Build plan: `btcQuantity` and `crypto-model.ts` with the unit cases.
-- Verify: `npm --prefix frontend run format:check`; `npm --prefix frontend run check:source`; `npm --prefix frontend test`; `npm --prefix frontend run build`; `npm --prefix frontend run test:e2e -- v2-crypto.spec.ts v2-shell.spec.ts v2-investments.spec.ts`
-- Gotchas: The browser suite needs local port binding and a headless browser. If your sandbox has neither (see ENG-102), say so here and leave browser criteria unchecked. `crypto.spending` may count a split purchase twice until ANL-114; show it as returned and do not correct it in the page.
+- State: PR #191 is open on `ticket/anl-012c-build-the-v2-crypto-page`. `opencode/gpt-6.2-sol` took over to publish the ticket closeout after the previous builder's provider failure. Keep the claim through owner review and merge. Isolation `wl-anl-012c-054a`, port base 54300.
+- Review: independent review 1 at `9f55e25` requested M1 to M3 and L1 to L5; repair round 1 fixed the actionable items at `66407da`, and independent review 2 approved all six acceptance criteria. N1 (excluded-line sentence style) was fixed after approval as a string-only change and was not re-reviewed.
+- Verify: the prior builder ran the frontend checks, build and three browser specs after N1 at `386d0d7`. The closeout changes only this ticket. Run the spec, board, PR ticket and candidate image checks before publication; the PR body records the final head and image ID.
+- Captures: `assets/readme/web-v2-crypto.png` is unchanged in content by the N1 wording fix.
+- Gotchas: `crypto.spending` may count a split purchase twice until ANL-114; the page shows the server figure as returned and the monthly table counts each purchase group once.
 - Open questions: None.
 
 ## Log
@@ -467,4 +468,14 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 - 2026-12-08 opencode/opus-5.5: recorded the owner's answers to Decisions needed items 1 to 5 of plan pull request #168 (https://github.com/gh-slee/kurafolio/pull/168), given on 2026-12-08 in the coordinating conversation and relayed by it: the owner chose the recommended option (a) of every item. Option (a) of each is now a decided rule. The owner confirmed the `resources` change, so `resources` now includes `frontend-shell`. Item 5 filed the contract follow-up ANL-114 as `backlog` without Gate A. Gated sections are unchanged; the spec hash still matches. Recorded in the planning branch `plan/anl-012c-decisions`.
 - 2026-12-08 opencode/opus-5.5: amended the Build plan for the owner's direction 1 for the quantity figure ("plan ANL-012C (direction 1: ANL-012A adds a purchases-only total quantity)", relayed by the coordinating session). Filed the contract field as ANL-115 (`backlog`, awaiting Gate A), set `depends_on` to `[ANL-012B, ANL-115]` pending the owner's confirmation (Decisions needed item 8), and opened Decisions needed items 6 to 8. Gated sections are unchanged; the spec hash still matches. Plan pull request from branch `plan/anl-012c-acquired-total`.
 - 2026-12-08 opencode/opus-5.5: recorded the owner's answers to Decisions needed items 6 to 8 of plan pull request #173 (https://github.com/gh-slee/kurafolio/pull/173), "yes go rec" on 2026-12-08 in the coordinating conversation, relayed by it: option (a) of each is now a decided rule. The owner confirmed the `depends_on` change to `[ANL-012B, ANL-115]` and kept the Handoff edit. Gated sections are unchanged; the spec hash still matches. Recorded in the planning branch `plan/anl-012c-acquired-total`.
+- 2026-12-09 opencode/gpt-6.2-sol: claimed the build and its three frontend resources from `8ab3295`.
+- 2026-12-09 opencode/gpt-6.2-sol: blocked the build on the verified investment-account BTC snapshot mismatch with AC-ANL-012C-02; requested a contract or spec decision before implementation.
+- 2026-12-09 opencode/gpt-6.2-sol: the owner chose an ANL-012A contract follow-up to supply acquisition-only totals, directed that ANL-012C wait for it, and authorized releasing the claim without pushing. Planning remains a separate session.
 - 2026-12-09 opencode/opus-5.5: rewrote the zh-TW and zh-CN regex literals in the AC-05 rows of the Build plan test tables as `\uXXXX` escapes of the same characters, with the English meaning beside them, so the ticket passes `scripts/check_language.py`. The test meaning is unchanged. Gated sections are unchanged; the spec hash still matches. Recorded in the planning branch `plan/anl-012c-acquired-total`.
+- 2026-12-12 opencode/deepseek-flash: claimed the build from `origin/main` at `395af3f`; merged `origin/main` into the ticket branch, taking its ticket file for the stale planning copy. Starting Part A.
+- 2026-12-12 opencode/deepseek-flash: Part A done: `btcQuantity`, `crypto-model.ts`, the en-CA/zh-TW/zh-CN `anl012c.*` catalog block, and `tests/v2-crypto.test.ts` (15 passing).
+- 2026-12-12 opencode/deepseek-flash: Parts B to E done: `analysis-page.tsx`, `crypto.tsx`, the shell route, `formatValue` on the chart tooltip, the browser spec, the shell fixture E mock, the README capture and docs. Focused browser run: 11 crypto cases + shell + Stock/Bond all passed; the screenshot was regenerated only as `assets/readme/web-v2-crypto.png`.
+- 2026-12-12 opencode/deepseek-flash: full frontend, browser, Python, language and publication checks passed; Handoff is ready-to-push. Independent review is NOT RUN because this builder session cannot start the reviewer.
+- 2026-12-12 opencode/deepseek-flash: review repair round 1: M1-M3, L2, L4, L5 fixed. M1 added `anl012c.costKnownOf` in all three catalogs and the AC-06 zh assertion; M2 sums dated points by local day then instant and adds the day-boundary unit case; M3 adds failed-load, delayed-load and stale-refresh browser cases; L2 guards `/api/v2/sources` in an afterEach; L4 restores the three 2026-12-09 gpt-6.2-sol Log lines verbatim; L5 makes every excluded line a full sentence in all catalogs. L1 not added (existing light/dark 375/1024 loop already covers both); L3 unchanged by instruction.
+- 2026-12-13 opencode/gpt-6.2-sol: took over from opencode/deepseek-flash after a provider failure. Owner request (translated): “Take over with sol-builder” (GPT-6.2 Sol, medium effort).
+- 2026-12-13 opencode/gpt-6.2-sol: outcome: implemented by opencode/deepseek-flash and reviewed by opencode/opus-5.5, with one repair round plus the N1 wording fix. Nothing missing from the spec or Build plan. Publication completed by opencode/gpt-6.2-sol after the opencode/deepseek-flash provider failure.
