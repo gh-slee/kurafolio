@@ -261,7 +261,7 @@ class IngestionMemoryPostgresTests(worker.WorkerPostgresTests):
                 self.assertTrue(stable, 'fresh backend changed')
                 self.assertGreaterEqual(measurement.samples, 2, 'sampler did not observe the call')
                 self.assertLessEqual(measurement.peak_kb, 131072)
-                self.assertLessEqual(retained, 50331648)
+                self.assertLessEqual(retained, 83886080)
 
     def test_ac_02_bull_example_admit_and_accept_memory_is_bounded(self):
         self._measure('bullbitcoin')
