@@ -465,13 +465,32 @@ class _MinimalErrorPredicate(_MinimalScalarPredicate):
         return '(CASE WHEN (' + value + ') ? ' + literal + ' THEN ' + status + ' ELSE 0 END)'
 
     def assignments(self, schema):
-        """Compile independent top-level statements with the same first status."""
         if not self.bounded:
             return 'shape_status:=' + self.status(schema=schema) + ';\n'
+        return self._bounded_assignments(schema, self._uncached_shape_statement)
+
+    def static_assignments(self, schema):
+        """Render the split static checks used before uncached shape planning."""
+        return self._bounded_assignments(schema, lambda expr: f'shape_status:={expr};')
+
+    @staticmethod
+    def _uncached_shape_statement(expr):
+        # Permit only the generated references to payload, never an alias
+        # declaration that could shadow the wrapper's single input column.
+        references = re.sub(r'pg_catalog\.jsonb_typeof\(payload\)|\(payload\)(?=\s*[?-])', '', expr)
+        if ('$shape$' in expr or 'shape_input' in expr.casefold()
+                or re.search(r'\bpayload\b', references, re.IGNORECASE)):
+            raise ValueError('Unsafe reference or delimiter in bounded shape expression')
+        return (f'EXECUTE $shape$SELECT {expr} FROM (SELECT $1) AS shape_input(payload)'
+                '$shape$ INTO shape_status USING payload;')
+
+    def _bounded_assignments(self, schema, statement):
+        """Compile independent top-level statements with the same first status."""
         if 'anyOf' in schema:
             lines = ['shape_status:=1;\n']
             for branch in schema['anyOf']:
-                lines.extend(('IF shape_status<>0 THEN\n', self.assignments(branch), 'END IF;\n'))
+                lines.extend(('IF shape_status<>0 THEN\n',
+                              self._bounded_assignments(branch, statement), 'END IF;\n'))
             # An anyOf failure is invalid even if an alternative hit a limit.
             lines.append('IF shape_status<>0 THEN shape_status:=1; END IF;\n')
             return ''.join(lines)
@@ -479,11 +498,12 @@ class _MinimalErrorPredicate(_MinimalScalarPredicate):
                 'type', 'properties', 'required', 'additionalProperties'}:
             raise ValueError('Unexpected bounded validator root shape')
         keys = self.object_keys('payload', schema)
-        lines = [f"shape_status:=CASE WHEN pg_catalog.jsonb_typeof(payload)='object' "
-                 f"THEN CASE WHEN {keys} THEN 0 ELSE 1 END ELSE 1 END;\n"]
+        root = (f"CASE WHEN pg_catalog.jsonb_typeof(payload)='object' "
+                f"THEN CASE WHEN {keys} THEN 0 ELSE 1 END ELSE 1 END")
+        lines = [statement(root) + '\n']
         for key, child in schema['properties'].items():
             state = self.property_status('payload', key, child, schema['required'], 'core', ())
-            lines.append(f'IF shape_status=0 THEN shape_status:={state}; END IF;\n')
+            lines.append(f'IF shape_status=0 THEN {statement(state)} END IF;\n')
         return ''.join(lines)
 
     def status(self, value='payload', schema=None, namespace='core', trail=()):
