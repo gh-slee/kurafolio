@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tarfile
@@ -13,6 +14,7 @@ from unittest.mock import patch
 import uuid
 
 import test_postgres_import_routes as routes
+import test_preferences_postgres as preferences
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -75,6 +77,111 @@ finally:
     case.doCleanups()
 Path(args['result_path']).write_text(json.dumps(result))
 """
+
+
+@unittest.skipUnless(OPT_IN, 'Opt-in isolated ingestion PostgreSQL acceptance')
+class BoundedValidatorsPostgresTests(unittest.TestCase):
+    """AC-IMP-115-07: transactional install and exact validator inventory."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.fixture_type = preferences.PreferencesPostgresTests
+        cls.fixture_type.setUpClass()
+        cls.addClassCleanup(cls.fixture_type.doClassCleanups)
+
+    def setUp(self):
+        self.fixture = self.fixture_type()
+        self.addCleanup(self.fixture.doCleanups)
+        f = self.fixture
+        self.roles = dict(runtime_role=f.runtime, gateway_role=f.gateway, worker_role=f.worker)
+
+    def predecessor(self):
+        from kurafolio.persistence.closure_migration import migrate_account_closures
+
+        f = self.fixture
+        name, owner, catalog = f.target()
+        arguments = (owner, *f.roles, f.key, catalog)
+        migrate_account_closures(*arguments)
+        return name, owner, arguments
+
+    def runtime_database(self, name):
+        from kurafolio.persistence.context import Database
+
+        f = self.fixture
+        runtime = Database(f.config(name, f.runtime_options), schema_mode='ingestion')
+        self.addCleanup(runtime.close)
+        return runtime
+
+    def test_ac_imp_115_07_transactional_install_and_inventory(self):
+        from kurafolio.persistence import closure_migration, ingestion_migration, invite_status_migration
+        from kurafolio.persistence import preferences_migration, validator_migration as migration
+        from kurafolio.persistence.context import execute
+        from kurafolio.persistence.errors import PersistenceError
+
+        class Rollback(Exception):
+            pass
+
+        name, owner, arguments = self.predecessor()
+        for point in ('after_replacement_guards', 'after_functions', 'after_grants', 'before_commit'):
+            def fault(reached):
+                if reached == point:
+                    raise Rollback
+
+            with self.subTest(point=point):
+                with self.assertRaises(Rollback):
+                    migration.migrate_bounded_validators(*arguments, fault=fault)
+                with owner.engine.begin() as conn:
+                    self.assertEqual(execute(conn, 'SELECT version_num FROM wl_pg.alembic_version').scalar_one(),
+                                     PREDECESSOR)
+        for _ in range(2):
+            self.assertEqual(migration.migrate_bounded_validators(*arguments), dict(EXPECTED, ready=False))
+        runtime = self.runtime_database(name)
+        f = self.fixture
+        with owner.engine.begin() as conn, runtime.engine.begin() as read:
+            self.assertEqual(migration.verify_inventory(conn, **self.roles), EXPECTED)
+            self.assertEqual(migration.verify_runtime_inventory(read, **self.roles), EXPECTED)
+        for earlier in (ingestion_migration.migrate_ingestion, invite_status_migration.migrate_invite_status,
+                        preferences_migration.migrate_preferences, closure_migration.migrate_account_closures):
+            with self.subTest(migration=earlier.__name__), self.assertRaises(PersistenceError) as raised:
+                earlier(*arguments)
+            self.assertEqual(raised.exception.code, 'schema_unsupported')
+        _, older, catalog = f.target()
+        with self.assertRaises(PersistenceError) as raised:
+            migration.migrate_bounded_validators(older, *f.roles, f.key, catalog)
+        self.assertEqual(raised.exception.code, 'schema_unsupported')
+
+    def test_ac_imp_115_07_drift_refused(self):
+        from kurafolio.persistence import validator_migration as migration, validator_schema
+        from kurafolio.persistence.context import execute
+        from kurafolio.persistence.errors import PersistenceError
+
+        name, owner, arguments = self.predecessor()
+        migration.migrate_bounded_validators(*arguments)
+        runtime = self.runtime_database(name)
+        roles = self.roles
+        for validator in validator_schema.REPLACED:
+            with self.subTest(validator=validator):
+                with owner.engine.begin() as conn:
+                    original = execute(conn, """
+                        SELECT pg_catalog.pg_get_functiondef(p.oid) FROM pg_catalog.pg_proc p
+                        JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+                        WHERE n.nspname='wl_ingestion' AND p.proname=:name
+                    """, name=validator).scalar_one()
+                    drifted, count = re.subn(r'(\$function\$\s*)\Z', r'-- Synthetic inventory drift\n\1', original)
+                    self.assertEqual(count, 1)
+                    conn.exec_driver_sql(drifted, execution_options={'no_parameters': True})
+                checks = ((owner, migration.verify_inventory), (runtime, migration.verify_runtime_inventory))
+                try:
+                    for database, verify in checks:
+                        with self.assertRaises(PersistenceError) as raised, database.engine.begin() as conn:
+                            verify(conn, **roles)
+                        self.assertEqual(raised.exception.code, 'migration_target_invalid')
+                finally:
+                    with owner.engine.begin() as conn:
+                        conn.exec_driver_sql(original, execution_options={'no_parameters': True})
+                for database, verify in checks:
+                    with database.engine.begin() as conn:
+                        self.assertEqual(verify(conn, **roles), EXPECTED)
 
 
 @unittest.skipUnless(OPT_IN, 'Opt-in isolated ingestion PostgreSQL acceptance')

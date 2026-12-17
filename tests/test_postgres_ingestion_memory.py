@@ -17,7 +17,7 @@ import test_postgres_worker as worker
 
 from kurafolio.ingestion.codec import digest as digest_body
 from kurafolio.ingestion.worker_sql import REQUEST_TIMEOUT_MS
-from kurafolio.persistence import ingestion_schema
+from kurafolio.persistence import validator_schema
 
 
 def _parse_rss_value(text: str) -> int | None:
@@ -127,8 +127,7 @@ class IngestionMemoryPostgresTests(worker.WorkerPostgresTests):
 
     @staticmethod
     def served_validators():
-        return ingestion_schema.plan_validator_ddl(closures=True).replace(
-            'CREATE FUNCTION ', 'CREATE OR REPLACE FUNCTION ', 1)
+        return validator_schema.function_ddl()
 
     def seed(self, database_name, **kwargs):
         return super().seed(database_name, **{**kwargs, 'login_role': 'postgres'})
