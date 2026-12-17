@@ -367,13 +367,21 @@ reports and saved PNG charts keep their publication styling.
 
 The V2 application is in development and not yet the default. Its shell has eight
 destinations, with Exposures under Stock/Bond. On a phone, one compact bar opens a
-menu with every destination. Stock/Bond and Crypto offer to enable a source when
-there are no holdings or observations. Exposures is still a placeholder.
+menu with every destination. Home, Total, Stock/Bond and Crypto offer to enable a
+source when there are no holdings or observations. Exposures is still a placeholder.
 
 <img src="assets/readme/web-v2-investments.png" width="1200" alt="V2 Stock/Bond page with invented securities and cash holdings, a reporting currency selector, freshness dates and allocation charts">
 
 Stock/Bond shows securities value, cost and unrealized gain when available.
 Cash is listed separately by account. The screenshot uses invented holdings.
+
+<img src="assets/readme/web-v2-home.png" width="1200" alt="V2 Home showing invented tracked value, its split across securities, cash and crypto, update times and one Refresh action">
+
+<img src="assets/readme/web-v2-total.png" width="1200" alt="V2 Total showing an invented combined value, allocation charts and tables, holdings, cash and source coverage">
+
+Home uses the saved reporting currency and offers one next action. Total shows
+the combined value when it can be determined, or labels the known subtotal when
+some holdings cannot be valued. Both screenshots use invented holdings.
 
 <img src="assets/readme/web-v2-crypto.png" width="1200" alt="V2 Crypto page with invented Bitcoin purchases, a purchased quantity, estimated value, acquisition spending, a cumulative acquisitions chart and a monthly table">
 

@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { CryptoAnalysis } from "../../src/v2/crypto-model";
 import type { SecuritiesAnalysis } from "../../src/v2/investments-model";
+import { totalE } from "./total-fixtures";
 
 const destinations = [
   ["/app", "Home"],
@@ -135,6 +136,9 @@ async function mockV2(page: Page) {
   await page.route("**/api/v2/analysis/crypto?*", (route) =>
     route.fulfill({ json: emptyCrypto }),
   );
+  await page.route("**/api/v2/analysis/total?*", (route) =>
+    route.fulfill({ json: totalE() }),
+  );
 }
 
 test("V2 routes preserve the eight destinations and nested Exposures", async ({
@@ -173,6 +177,8 @@ test("V2 routes preserve the eight destinations and nested Exposures", async ({
     "/app/investments",
     "/app/investments/exposures",
     "/app/crypto",
+    "/app",
+    "/app/total",
   ]) {
     await page.goto(path);
     await page.getByRole("link", { name: "Enable a source" }).click();
@@ -181,12 +187,10 @@ test("V2 routes preserve the eight destinations and nested Exposures", async ({
       "Parser Plugin Store",
     );
   }
-  for (const path of ["/app", "/app/total", "/app/settings"]) {
-    await page.goto(path);
-    await expect(
-      page.getByRole("link", { name: "Enable a source" }),
-    ).toHaveCount(0);
-  }
+  await page.goto("/app/settings");
+  await expect(page.getByRole("link", { name: "Enable a source" })).toHaveCount(
+    0,
+  );
 
   // APP-011 bans these shipped concepts from the V2 shell and Home.
   // Home content itself is ANL-012D, which owns the per-locale check.

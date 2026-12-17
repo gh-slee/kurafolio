@@ -19,8 +19,10 @@
 | `web-settings.png` | Default example settings; password-change fields remain blank. |
 | `web-v2-shell.png` | V2 shell and the Stock/Bond empty state at 1440 px, using synthetic V2 responses. |
 | `web-v2-investments.png` | Stock/Bond in light mode at 1440 px, using invented securities and cash holdings. |
+| `web-v2-home.png` | Home in light mode at 1440 px, showing invented tracked value, update times and the next action. |
+| `web-v2-total.png` | Full Total page in light mode at 1440 px, using invented securities, cash and crypto holdings. |
 | `web-v2-crypto.png` | Crypto in light mode at 1440 px, using invented BTC and LBTC purchases. |
-| `web-v2-shell-phone.png` | The V2 phone menu at 375 px in dark mode; same synthetic probe answer. |
+| `web-v2-shell-phone.png` | The V2 phone menu over Home at 375 px in dark mode, with invented holdings. |
 
 All Web screenshots come from `scripts/web_browser_fixture.py`, using public
 `examples/demo.py` / `examples/data` inputs in a newly created temporary instance.
@@ -80,6 +82,10 @@ cd ..
 node frontend/scripts/capture-readme.mjs
 ```
 
+On Node 22.12 through 22.17, add `--experimental-strip-types` after `node`
+when running the capture script. The script shares the typed fixtures used by
+the browser tests.
+
 To refresh only the empty-portfolio guidance without rewriting unrelated gallery
 images, use `node frontend/scripts/capture-readme.mjs --first-run-only`. The same
 isolated fixture, origin/portfolio and blank-password guards apply; provenance is
@@ -92,14 +98,17 @@ Use `node frontend/scripts/capture-readme.mjs --overview-only` to refresh only
 Use `node frontend/scripts/capture-readme.mjs --imports-only` for only
 `web-imports.png`, with receipt `work/readme-capture/imports-provenance.json`.
 Use `node frontend/scripts/capture-readme.mjs --v2-shell-only` for the two
-`web-v2-shell*.png` images, `web-v2-investments.png` and `web-v2-crypto.png`, with
+`web-v2-shell*.png` images and the Stock/Bond, Crypto, Home and Total captures, with
 receipt `work/readme-capture/v2-shell-provenance.json`.
+Use `node frontend/scripts/capture-readme.mjs --v2-home-total-only` to refresh
+Home, Total and the phone menu without rewriting the other V2 captures. Its
+receipt is `work/readme-capture/v2-home-total-provenance.json`.
 The fixture is a SQLite instance, so this mode answers the V2 startup probe with
 a synthetic token and the session read with a synthetic member. The Stock/Bond and
-Crypto captures also answer the preferences read and their analysis route with
-invented synthetic documents; the other placeholder pages request no finance data.
+Crypto, Home and Total captures also answer the preferences and analysis routes
+with invented documents. Home and Total use the same mixed-holdings fixture.
 
-The four selective modes are mutually exclusive; no URL, portfolio or source-file
+The selective modes are mutually exclusive; no URL, portfolio or source-file
 arguments are accepted. None of these modes submits financial input. The first-run mode never creates financial records in
 the empty ledger.
 

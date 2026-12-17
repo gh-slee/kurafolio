@@ -10,6 +10,8 @@ import type { components } from "./analysis-schema";
 
 type Schema = components["schemas"];
 export type SecuritiesAnalysis = Schema["SecuritiesAnalysis"];
+export type TotalAnalysis = Schema["TotalAnalysis"];
+export type PositionsDocument = SecuritiesAnalysis | TotalAnalysis;
 type AnalysisRow = Schema["AnalysisRow"];
 type Figure = Schema["Figure"];
 export type Reason =
@@ -40,7 +42,7 @@ export function figureValue(figure: Figure) {
   };
 }
 
-export function headline(doc: SecuritiesAnalysis) {
+export function headline(doc: PositionsDocument) {
   return {
     value: figureValue(doc.value),
     gain: figureValue(doc.unrealized_gain),
@@ -52,7 +54,7 @@ export function headline(doc: SecuritiesAnalysis) {
   };
 }
 
-export function keyFigures(doc: SecuritiesAnalysis) {
+export function keyFigures(doc: PositionsDocument) {
   const withCounts = (figure: Figure) => ({
     ...figureValue(figure),
     counts:
@@ -102,7 +104,7 @@ export function holdingRows(doc: SecuritiesAnalysis) {
 
 export type Holding = ReturnType<typeof holdingRows>[number];
 
-export function cashRows(doc: SecuritiesAnalysis) {
+export function cashRows(doc: PositionsDocument) {
   return doc.rows
     .filter((row) => row.asset_class === "cash")
     .map((row) => ({
