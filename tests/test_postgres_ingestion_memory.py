@@ -172,7 +172,8 @@ class IngestionMemoryPostgresTests(worker.WorkerPostgresTests):
             with self.measured.engine.begin() as conn:
                 conn.exec_driver_sql('SET LOCAL statement_timeout = ' + str(REQUEST_TIMEOUT_MS))
                 with reader.bracket(pid) as measurement:
-                    conn.exec_driver_sql(block + end)
+                    # Pass no DBAPI parameter mapping: %ROWTYPE is PL/pgSQL syntax.
+                    conn.exec_driver_sql(block + end, execution_options={'no_parameters': True})
                 line = conn.exec_driver_sql(select_result).scalar_one()
         finally:
             if measurement is not None:
