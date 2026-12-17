@@ -215,9 +215,14 @@ class BoundedValidatorsUpgradePostgresTests(unittest.TestCase):
         with owner.engine.begin() as conn:
             self.assertEqual(catalog_digest(catalog),
                              execute(conn, 'SELECT digest FROM wl_sources.catalog_state WHERE id=1').scalar_one())
+            self.assertIs(execute(conn, 'SELECT ready FROM wl_ingestion.instance_state WHERE id=1').scalar_one(),
+                          True)
         result = migration.migrate_bounded_validators(
             owner, *roles.values(), hashlib.sha256(fixture.key).hexdigest(), catalog)
-        self.assertEqual(result, dict(EXPECTED, ready=False))
+        self.assertEqual(result, dict(EXPECTED, ready=True))
+        with owner.engine.begin() as conn:
+            self.assertIs(execute(conn, 'SELECT ready FROM wl_ingestion.instance_state WHERE id=1').scalar_one(),
+                          True)
         after = self.history(owner)
         print('AC-IMP-115-07 upgrade: ' + ' '.join(f'{table}={count}:{md5}' for table, (count, md5) in after.items()))
         self.assertEqual(after, before)
