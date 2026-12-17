@@ -793,7 +793,8 @@ class CatalogFileAdmissionTests(unittest.TestCase):
     def _admit(self, worker, context, raw, payload):
         context_bytes = encode(context)
         hold = SimpleNamespace(raw=bytearray(raw), context=bytearray(context_bytes))
-        return worker._admit(codec.decode(context_bytes), payload, hold)
+        context_value = codec.decode(context_bytes, 'ParserChildContext', limit=contracts.MAX_CONTEXT)
+        return worker._admit(context_value, payload, hold)
 
     def test_ac_imp_123_01_admits_public_wealthsimple_example(self):
         """AC-IMP-123-01: Admit the example with the catalog and profile read from disk."""
