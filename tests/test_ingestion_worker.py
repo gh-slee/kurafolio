@@ -6,6 +6,7 @@ configuration and journal refusals, without a database or Docker.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import http.client
 import importlib.util
@@ -19,11 +20,17 @@ import ssl
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from datetime import datetime as clock_type
 import uuid
 from unittest import mock
 
+from kurafolio import source_v2 as parser
+from kurafolio.data_sources.compatibility_v1 import builtin_descriptors
+from kurafolio.data_sources.contract_v1 import (
+    Availability, CatalogSnapshot, Definition, canonical, installation_id, primitive,
+)
 from kurafolio.ingestion import codec, contracts, review_bundle as review_bundle_module, worker as worker_module
 from kurafolio.ingestion.codec import digest, encode, sha256, validate
 from kurafolio.ingestion.contracts import IngestionError
@@ -33,6 +40,7 @@ from kurafolio.ingestion.worker import ImportWorker, LeaseKeeper, RawHold
 from kurafolio.ingestion.worker_config import ConfigError, load
 from kurafolio.ingestion.worker_journal import JournalError, WorkerJournal
 from kurafolio.ingestion.worker_sql import CALLS, WorkerCallError, WorkerSQL
+from kurafolio.source_builtin import registrations
 import subprocess
 
 UTC = timezone.utc
@@ -728,6 +736,92 @@ class HandoffServerTests(unittest.TestCase):
             connection.request('POST', '/internal/v1/handoffs', body=b'x',
                                headers={'Content-Length': '1'})
             connection.getresponse().read()
+
+
+class CatalogFileAdmissionTests(unittest.TestCase):
+    def _fixture(self, *, stale_format=False):
+        directory = tempfile.TemporaryDirectory(prefix='wl-imp-123-catalog-')
+        self.addCleanup(directory.cleanup)
+        config = FakeConfig(directory.name)
+        descriptors = builtin_descriptors(
+            package_distribution='kurafolio', package_version='0.1.0',
+            artifact_sha256='1' * 64, execution_image_digest='2' * 64,
+            entry_point_target='kurafolio.source_builtin:registrations')
+        desc = next(d for d in descriptors if d.provider_id == 'wealthsimple')
+        if stale_format:
+            desc = replace(desc, format_versions=('unlisted-format',))
+        install = installation_id(desc)
+        catalog = CatalogSnapshot(
+            1, '1',
+            (Definition(desc.plugin_id, desc.provider_id, desc.plugin_id,
+                        'Synthetic catalog test', None),),
+            (desc,), (Availability(install, 'ACTIVE', '1'),))
+        config.catalog_file.write_bytes(canonical(primitive(catalog)))
+        config.catalog_file.chmod(0o600)
+
+        adapter = next(r.adapter for r in registrations()
+                       if r.adapter.info.provider_id == 'wealthsimple')
+        selected = adapter.info.export_versions[0]
+        frozen_context = parser.ParseContext(
+            datetime.fromisoformat('2026-02-02T13:00:00+00:00'),
+            '70000000-0000-4000-8000-000000000001', format_selection=selected)
+        profile = {
+            'version': 1, 'installation_id': install,
+            'image_digest': desc.execution_image_digest, 'wrapper_sha256': '3' * 64,
+            'distribution': 'kurafolio', 'entry_point': 'kurafolio.ingestion.runner_child:main',
+            'projection': 'parser2-minimal-v1', 'format_versions': [selected],
+            'identity_policy': 'snapshot_semantic',
+        }
+        profile['profile_digest'] = digest(profile)
+        config.profiles_file.write_text(json.dumps([profile]), encoding='utf-8')
+        config.profiles_file.chmod(0o644)
+
+        context = {
+            'version': 1, 'job_id': '90000000-0000-4000-8000-000000000001',
+            'member_id': '20000000-0000-4000-8000-000000000001', 'fence': '1',
+            'installation_id': install, 'image_digest': desc.execution_image_digest,
+            'wrapper_profile_digest': profile['profile_digest'], 'format_version': selected,
+            'payload_kind': 'parser_v2', 'parser_context': primitive(frozen_context),
+        }
+        raw = (Path(__file__).resolve().parents[1] / 'examples/data/wealthsimple-holdings.csv').read_bytes()
+        batch = adapter.normalize(raw, export_version=selected, context=frozen_context)
+        payload = parser.canonical_json(batch).encode()
+        return ImportWorker(config, sql=object()), desc, context, raw, payload
+
+    def _admit(self, worker, context, raw, payload):
+        context_bytes = encode(context)
+        hold = SimpleNamespace(raw=bytearray(raw), context=bytearray(context_bytes))
+        return worker._admit(codec.decode(context_bytes), payload, hold)
+
+    def test_ac_imp_123_01_admits_public_wealthsimple_example(self):
+        """AC-IMP-123-01: Admit the example with the catalog and profile read from disk."""
+        worker, _, context, raw, payload = self._fixture()
+        result = codec.decode(self._admit(worker, context, raw, payload))
+        self.assertEqual(3, len(result['accounts']))
+        self.assertEqual(6, len(result['records']))
+        self.assertEqual('unknown', result['membership']['status'])
+
+    def test_ac_imp_123_02_rejects_stale_format_and_unknown_installation(self):
+        """AC-IMP-123-02: Enforce catalog format versions and installation IDs."""
+        with self.subTest('format listed only in the wrapper profile'):
+            worker, _, context, raw, payload = self._fixture(stale_format=True)
+            with self.assertRaises(IngestionError) as caught:
+                self._admit(worker, context, raw, payload)
+            self.assertEqual('import_stale', caught.exception.code)
+
+        with self.subTest('installation absent from the catalog'):
+            worker, _, context, raw, payload = self._fixture()
+            context['installation_id'] = '0' * 64
+            with self.assertRaises(IngestionError) as caught:
+                self._admit(worker, context, raw, payload)
+            self.assertEqual('import_evidence_unsupported', caught.exception.code)
+
+    def test_ac_imp_123_03_stores_same_representation_as_injected_descriptors(self):
+        """AC-IMP-123-03: Store the primitive mapping used by existing injection tests."""
+        worker, desc, _, _, _ = self._fixture()
+        pair, = worker._descriptors
+        self.assertEqual((installation_id(desc), primitive(desc)), pair)
+        self.assertIs(type(pair[1]), dict)
 
 
 class NormalizeTests(unittest.TestCase):
