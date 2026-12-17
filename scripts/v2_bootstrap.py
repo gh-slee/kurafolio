@@ -11,6 +11,7 @@ import secrets
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import tomllib
 
@@ -22,6 +23,8 @@ ROLES = ("kf_operator", "kf_runtime", "kf_identity", "kf_worker")
 CONFIGS = ("operator", "runtime", "identity", "worker")
 TARGET = "kurafolio.source_builtin:import_registrations"
 NAMES = {"bullbitcoin": "Bull Bitcoin orders", "wealthsimple": "Wealthsimple holdings"}
+BACKUP_FILES = ("ingestion.dump", "manifest.json", "receipt.json")
+BACKUP_ROOT = Path("/var/lib/kurafolio-backups")
 
 
 def private(path, data, *, unchanged=False):
@@ -284,11 +287,105 @@ def verify_key():
         raise ValueError("restore_key_mismatch")
 
 
+def web_command(*parts):
+    from kurafolio.web_v2.__main__ import parser
+    from kurafolio.web_v2.operator import execute_command
+
+    args = parser().parse_args([*parts, "--secret-file", str(OPERATOR / "operator.conninfo")])
+    return execute_command(args)
+
+
+def migrate_proven_sources(manifest):
+    prepare_proof(manifest)
+    catalog_flags = ("--source-catalog-file", str(OPERATOR / "source-catalog.json"),
+                     "--source-proof-file", str(OPERATOR / "source-proof.json"),
+                     "--key-file", str(OPERATOR / "instance.key"), "--identity-role", ROLES[2],
+                     "--runtime-role", ROLES[1])
+    web_command("operator", "migrate-sources", *catalog_flags)
+
+
+def arm():
+    with tempfile.TemporaryDirectory() as temporary:
+        output = Path(temporary) / "setup-token"
+        web_command("setup", "arm", "--schema-profile", "sources", "--output", str(output))
+        token = read_private(output, 256).decode().strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", token):
+            raise ValueError("invalid_setup_token")
+        return token
+
+
+def pack_backup(directory, destination):
+    with tarfile.open(fileobj=destination, mode="w|") as archive:
+        for name in BACKUP_FILES:
+            fd = os.open(directory / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as member:
+                info = os.fstat(member.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise ValueError("invalid_backup")
+                header = tarfile.TarInfo(name)
+                header.size = info.st_size
+                header.mode = 0o600
+                archive.addfile(header, member)
+
+
+def unpack_backup(source, directory):
+    import shutil
+    seen = set()
+    with tarfile.open(fileobj=source, mode="r|") as archive:
+        for member in archive:
+            if member.name not in BACKUP_FILES or member.name in seen or not member.isreg():
+                raise ValueError("invalid_backup")
+            if member.name == "receipt.json" and member.size > 256:
+                raise ValueError("invalid_backup")
+            fd = os.open(directory / member.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "wb") as output, archive.extractfile(member) as data:
+                shutil.copyfileobj(data, output)
+            seen.add(member.name)
+    if seen != set(BACKUP_FILES):
+        raise ValueError("invalid_backup")
+
+
+def backup_receipt(directory):
+    encoded = read_private(directory / "receipt.json", 256)
+    receipt = json.loads(encoded)
+    value = receipt.get("manifest_sha256")
+    if not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{64}", value):
+        raise ValueError("invalid_backup")
+    if value != hashlib.sha256(read_private(directory / "manifest.json", 1048576)).hexdigest():
+        raise ValueError("backup_manifest_mismatch")
+    return value
+
+
+def backup_arguments(directory):
+    return ("--runtime-role", ROLES[1], "--identity-role", ROLES[2], "--worker-role", ROLES[3],
+            "--backup-directory", str(directory))
+
+
+def backup_stream():
+    with tempfile.TemporaryDirectory(dir=BACKUP_ROOT) as temporary:
+        directory = Path(temporary)
+        receipt = web_command("operator", "backup-ingestion", *backup_arguments(directory))
+        private(directory / "receipt.json", json_bytes(receipt))
+        pack_backup(directory, sys.stdout.buffer)
+
+
+def restore_stream():
+    with tempfile.TemporaryDirectory(dir=BACKUP_ROOT) as temporary:
+        directory = Path(temporary)
+        unpack_backup(sys.stdin.buffer, directory)
+        digest = backup_receipt(directory)
+        result = web_command("operator", "restore-ingestion", *backup_arguments(directory),
+                             "--manifest-sha256", digest)
+        verify_key()
+        print(json.dumps(result))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("directories", "secrets", "roles", "proof", "catalog", "profiles",
                                             "realm", "tls", "state", "set-state", "worker",
-                                            "export-key", "import-key", "verify-key"))
+                                            "export-key", "import-key", "verify-key", "arm", "migrate-proven",
+                                            "backup-stream", "restore-stream"))
     parser.add_argument("--pg-uid", type=int)
     parser.add_argument("--pg-gid", type=int)
     parser.add_argument("--manifest", type=Path)
@@ -304,6 +401,8 @@ def main(argv=None):
                 create_roles()
             case "proof":
                 prepare_proof(args.manifest)
+            case "migrate-proven":
+                migrate_proven_sources(args.manifest)
             case "catalog" | "profiles":
                 publish_catalog()
             case "realm":
@@ -322,9 +421,16 @@ def main(argv=None):
                 import_key(sys.stdin.buffer.read(33))
             case "verify-key":
                 verify_key()
+            case "arm":
+                print(json.dumps({"token": arm()}))
+            case "backup-stream":
+                backup_stream()
+            case "restore-stream":
+                restore_stream()
     except Exception as error:
         code = str(error)
-        if code not in {"invalid_instance_key", "realm_mismatch", "restore_key_mismatch"}:
+        if code not in {"invalid_instance_key", "realm_mismatch", "restore_key_mismatch",
+                        "schema_unsupported", "invalid_config", "restore_required", "setup_required"}:
             code = "operator_bootstrap_failed"
         print(code, file=sys.stderr)
         return 1
