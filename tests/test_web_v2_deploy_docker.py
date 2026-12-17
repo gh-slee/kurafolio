@@ -168,7 +168,8 @@ class V2DeploymentTests(unittest.TestCase):
             value = self.get(path).json()
             if value["state"] in needed and value["preview_id"]:
                 return value
-            self.assertNotIn(value["state"], ("REJECTED", "EXPIRED", "CANCELLED"), value["state"])
+            self.assertNotIn(value["state"], ("REJECTED", "EXPIRED", "CANCELLED"),
+                             [member["error_code"] for member in value["members"]])
             time.sleep(1)
         self.fail("The synthetic import did not reach a preview.")
 
@@ -271,6 +272,10 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
         file = self.work / "sqlite.json"
         file.write_text(json.dumps(model))
         docker("build", "--pull=false", "--label", f"{PROJECT_LABEL}={self.sqlite}", "-t", image, str(context))
+        subprocess.run(["docker", "compose", "-p", self.sqlite, "-f", str(file), "run",
+                        "--rm", "--no-deps", "-T", "web", "init-owner", "--password-stdin"],
+                       input=secrets.token_urlsafe(32) + "\n", capture_output=True, text=True,
+                       check=True, timeout=60)
         docker("compose", "-p", self.sqlite, "-f", str(file), "up", "-d", "--wait", "--wait-timeout", "90")
         with httpx.Client(base_url=origin, trust_env=False) as client:
             before = resources(self.sqlite)
