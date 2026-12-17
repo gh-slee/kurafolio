@@ -139,8 +139,11 @@ class IngestionMemoryPostgresTests(worker.WorkerPostgresTests):
         from kurafolio.persistence.context import Database
 
         conninfo = make_conninfo(**dict(self.connection, dbname=name))
-        self.measured = Database(PostgresConfig(conninfo, 1), schema_mode='sources')
+        config = PostgresConfig(conninfo, 1)
+        self.measured = Database(config, schema_mode='sources')
         self.addCleanup(self.measured.close)
+        self.preparer = Database(config, schema_mode='sources')
+        self.addCleanup(self.preparer.close)
         return self.measured
 
     def _measured_pid(self):
@@ -214,6 +217,11 @@ class IngestionMemoryPostgresTests(worker.WorkerPostgresTests):
         instance.sql = _MeasuredAdmit(instance.sql, reader, pid, record)
         instance.handoff(metadata, context_bytes, raw)
         instance._executor.run()
+
+        with self.preparer.engine.connect() as conn:
+            prepare_pid = conn.exec_driver_sql('SELECT pg_catalog.pg_backend_pid()').scalar_one()
+        self.assertNotEqual(pid, prepare_pid)
+        instance.sql = worker.WorkerSQL(self.preparer, self.WORKER)
 
         state = "SELECT state FROM wl_ingestion.sets WHERE id='" + set_id + "';"
         loop = threading.Thread(target=instance._prepare_loop, name='test-prepare', daemon=True)
