@@ -2,7 +2,7 @@
 id: ANL-012D
 title: Build the V2 Total page and Home
 priority: P0
-status: in_progress
+status: done
 type: feature
 parent: ANL-012
 depends_on: [ANL-012C]
@@ -14,7 +14,7 @@ gate: owner
 gate_approval: "owner 2026-11-10, V2 MVP scope as written in this ticket"
 review: independent
 branch: ticket/anl-012d-build-the-v2-total-page-and-home
-pr:
+pr: https://github.com/gh-slee/kurafolio/pull/197
 spec:
 spec_approved: sha256:9ec8c0bf66ad2592e749a91dc7b86a4d526ba0a2d8dc537c8561ec29f9c517fc
 updated: 2026-12-16
@@ -425,11 +425,11 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 
 ## Handoff
 
-- State: Parts A–E implemented on the existing claim (`wl-anl-012d-3a8f`, port base `45000`). Home and Total use the same document, and the crypto read supplies activity times only. No publication was approved; `pr:` stays blank, and the ticket is not yet at owner review.
+- State: Parts A–E implemented on the existing claim (`wl-anl-012d-3a8f`, port base `45000`). Home and Total use the same document, and the crypto read supplies activity times only. Published as [PR #197](https://github.com/gh-slee/kurafolio/pull/197) with the owner's approval.
 - Developer verification: Repair round 1 passed format, source (74 files), build, Vitest (86 tests across 11 files), the five named browser specs (59 tests on port 45000), language (637 files), and worktree publication (823 files). The full Python result carries over because the repair changes no Python code: 1,897 run, 1,492 passed, 405 opt-in acceptance skips. The spec hash still matches.
 - Visual evidence: Reviewed the two new synthetic captures at native resolution (1440 × 900 and 1440 × 2590) and the recaptured dark-mode phone menu (375 × 812). The corrected phone capture is unchanged from the base. The capture receipt records zero external requests and zero browser errors.
-- Review: Fresh-context review by `opencode/opus-5.5` requested changes on `5d15c85`. Repair round 1 is locally verified; independent re-review is pending. F4 is unchanged because the plan does not decide how to group converted-only rows; no change was requested for F6.
-- Next step: Run the image gate on this final repair commit and update `work/pr-body.md` with the receipt. The orchestrator owns re-review. Record `done` and the actual PR URL only once publication is approved and the PR exists.
+- Review: Fresh-context review by `opencode/opus-5.5` requested changes on `5d15c85` and approved `0042418` after one repair round. All six acceptance criteria passed. F4 remains open for a possible follow-up; F6 is unchanged. The review's one unrelated Stock/Bond test failure passed on every rerun.
+- Next step: The owner reviews and merges PR #197. Keep the claim until the owner merges, then release it.
 - Gotcha: Daily history is intentionally empty until MKT-009D. The crypto route is read for transaction times only; never show its amounts.
 - Open questions: none. Q1 and Q2 were resolved in round 1 and Q3 to Q6 in round 2; see Decisions needed, "Open build questions".
 
@@ -449,3 +449,4 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 - 2026-12-16 opencode/opus-5.5: Plan amendment (round 2). Q3 (`TotalHolding` ticker and symbol): keep both nullable; basis precedent: `frontend/src/v2/investments-model.ts:83-86`, `frontend/src/v2/analysis-schema.d.ts:98-101`, accepted by the orchestrator. Q4 (crypto refetch failure): `activities` null, times "—"; basis precedent: Build plan Part B on `origin/main` (`tickets/ANL-012D.md:203`) and owner Decisions needed item 5(a) (`:385`); corrects the round 1 sentence; accepted by the orchestrator. Q5 (currency for the crypto key): the hook returns its selected `currency`; basis precedent: `frontend/src/v2/analysis-page.tsx:40,52`, accepted by the orchestrator. Q6 (cached empty or no-holdings after a failed refetch): `PageEmpty` and its one action win, "Error with data" is `content` only; basis precedent: `frontend/src/v2/investments.tsx:179-201`, `frontend/src/v2/crypto.tsx:66-91`, accepted by the orchestrator. Full-plan pass, also precedent: `classLines` counts read `line.value.counted_count`/`position_count` (`analysis-schema.d.ts:154-164`); `keyFigures` widened type-only for Total's cost and gain counts (`investments-model.ts:56-73`); `useAnalysisDocument` made generic over the scope; currency allocation groups carry `crypto` with key `crypto:<symbol>` (implements Decisions needed item 3(a)); fixture Figures follow the server rule (`src/kurafolio/web_v2/analysis.py:148-154`, `frontend/tests/v2-investments.test.ts:30-39`); shell line reference updated. Changed Build plan (Files, Parts A, B and E), Decisions needed, Handoff and Log; status back to `in_progress`. Gated sections unchanged.
 - 2026-12-16 opencode/gpt-6.2-sol: local build outcome: Parts A–E implemented. Independent review not run; 0 review repair rounds. The two plan amendments resolved the missing fixture, model and query details; no remaining spec question. No PR or push.
 - 2026-12-16 opencode/gpt-6.2-sol: review repair round 1: F1, F2, F3, F5 fixed; F4, F6 unchanged. Home now retains its Partial marker alongside the failed-refresh alert; Total uses dedicated locale keys and has browser coverage for loading, snapshot-only and unavailable values. F4 is outside the plan's converted-only grouping rules; the review packet requested no change for F6. Independent re-review by `opencode/opus-5.5` is pending. No PR or push.
+- 2026-12-16 opencode/gpt-6.2-sol: implemented by opencode/gpt-6.2-sol, reviewed by opencode/opus-5.5; two plan-amendment rounds (Q1–Q6, precedent); one review repair round; F4 left for a follow-up; owner approved publication 2026-12-16.
