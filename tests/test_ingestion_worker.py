@@ -742,7 +742,9 @@ class CatalogFileAdmissionTests(unittest.TestCase):
     def _fixture(self, *, stale_format=False):
         directory = tempfile.TemporaryDirectory(prefix='wl-imp-123-catalog-')
         self.addCleanup(directory.cleanup)
-        config = FakeConfig(directory.name)
+        journal = Path(directory.name) / 'journal'
+        journal.mkdir(mode=0o700)
+        config = FakeConfig(directory.name, journal_directory=journal)
         descriptors = builtin_descriptors(
             package_distribution='kurafolio', package_version='0.1.0',
             artifact_sha256='1' * 64, execution_image_digest='2' * 64,
