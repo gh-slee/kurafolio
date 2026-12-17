@@ -74,8 +74,8 @@ def _image_matches(engine, reference, digest):
 
 
 def resolve_images(config, profiles, engine) -> dict[str, str]:
-    references = {profile['image_digest']: config.image_repository + '@sha256:'
-                  + profile['image_digest'] for profile in profiles}
+    references = {profile['image_digest']: 'sha256:' + profile['image_digest']
+                  for profile in profiles}
     for digest, reference in references.items():
         if not _image_matches(engine, reference, digest):
             raise Refused('image_unavailable')

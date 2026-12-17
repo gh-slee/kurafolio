@@ -37,9 +37,8 @@ IDLE_SECONDS = 5
 CONTROL_BODY = 4 + MAX_CONTROL
 JOB_BODY = 4 + MAX_CONTROL + MAX_CONTEXT + MAX_RAW
 _CONFIG_KEYS = {'version', 'instance_id', 'credential_epoch', 'bind_address', 'bind_port',
-                'journal_directory', 'server_tls', 'image_repository', 'profiles_file'}
+                'journal_directory', 'server_tls', 'profiles_file'}
 _TLS_KEYS = {'ca_file', 'cert_file', 'key_file', 'peer_dns'}
-_REPOSITORY = re.compile(r'^[a-z0-9][a-z0-9]{0,63}(?:[._/-][a-z0-9._-]{0,63})*$')
 _REFUSED_HEADERS = ('Transfer-Encoding', 'Content-Encoding', 'Expect')
 
 
@@ -63,7 +62,6 @@ class LauncherConfig:
     bind_port: int
     journal_directory: Path
     server_tls: PeerTLS
-    image_repository: str
     profiles_file: Path
 
 
@@ -94,9 +92,6 @@ def load_config(path):
     if (type(address) is not str or re.fullmatch(r'[A-Za-z0-9.:-]{1,64}', address) is None
             or type(port) is not int or not 1 <= port <= 65535):
         raise ConfigError()
-    repository = value['image_repository']
-    if type(repository) is not str or _REPOSITORY.fullmatch(repository) is None:
-        raise ConfigError()
     journal = Path(value['journal_directory'])
     profile_path = Path(value['profiles_file'])
     for item, secret in ((profile_path, False),):
@@ -119,7 +114,7 @@ def load_config(path):
                           bind_address=address, bind_port=port, journal_directory=journal,
                           server_tls=PeerTLS(paths['ca_file'], paths['cert_file'],
                                              paths['key_file'], dns, instance_id, 'worker'),
-                          image_repository=repository, profiles_file=profile_path)
+                          profiles_file=profile_path)
 
 
 @dataclass(slots=True)
@@ -159,11 +154,10 @@ class Launcher:
         self._attempts = {}
         self._server = None
         self.entry = ENTRY
-        self._reference = {profile['image_digest']: config.image_repository + '@sha256:'
-                           + profile['image_digest'] for profile in self.profiles}
-        for reference in set(self._reference.values()):
-            image_id = self.engine.image(reference)
-            if image_id.removeprefix('sha256:') != reference.rsplit('@sha256:', 1)[1]:
+        self._reference = {profile['image_digest']: 'sha256:' + profile['image_digest']
+                           for profile in self.profiles}
+        for digest, reference in self._reference.items():
+            if self.engine.image(reference) != digest:
                 raise RuntimeError('image digest mismatch')
         self._reconcile()
 

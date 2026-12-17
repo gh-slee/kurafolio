@@ -91,7 +91,7 @@ class FakeEngine:
 
     def image(self, reference):
         self.image_calls.append(reference)
-        return 'sha256:' + reference.rsplit('@sha256:', 1)[1]
+        return reference.removeprefix('sha256:')
 
     def create(self, *, reference, labels, entry=ENTRY):
         self.created.append((reference, tuple(labels), tuple(entry)))
@@ -128,7 +128,6 @@ class Config:
     credential_epoch = '1'
     bind_address = '127.0.0.1'
     bind_port = 1
-    image_repository = 'kurafolio-source'
     server_tls = None
 
 
@@ -179,11 +178,12 @@ class LauncherTests(unittest.TestCase):
         return launcher.control(validate(request, 'LaunchControl'))
 
     def test_ac_02_start_uses_the_exact_profile_and_returns_a_bound_result(self):
+        """AC-IMP-116-04: exact local reference, with all other bindings preserved."""
         engine = FakeEngine()
         launcher = self.launcher(engine)
         meta, attempt = self.start(launcher, engine)
         reference, labels, entry = engine.created[0]
-        self.assertEqual('kurafolio-source@sha256:' + IMAGE, reference)
+        self.assertEqual('sha256:' + IMAGE, reference)
         self.assertEqual((('kurafolio.launcher.instance', INSTANCE),
                           ('kurafolio.launcher.nonce', sha256(meta['nonce'].encode())),
                           ('kurafolio.launcher.fence', meta['fence'])), labels)

@@ -367,13 +367,20 @@ reports and saved PNG charts keep their publication styling.
 
 The V2 application is in development and not yet the default. Its shell has eight
 destinations, with Exposures under Stock/Bond. On a phone, one compact bar opens a
-menu with every destination. Stock/Bond offers to enable a source when there are
-no holdings or observations. Exposures and Crypto are still placeholders.
+menu with every destination. Stock/Bond and Crypto offer to enable a source when
+there are no holdings or observations. Exposures is still a placeholder.
 
 <img src="assets/readme/web-v2-investments.png" width="1200" alt="V2 Stock/Bond page with invented securities and cash holdings, a reporting currency selector, freshness dates and allocation charts">
 
 Stock/Bond shows securities value, cost and unrealized gain when available.
 Cash is listed separately by account. The screenshot uses invented holdings.
+
+<img src="assets/readme/web-v2-crypto.png" width="1200" alt="V2 Crypto page with invented Bitcoin purchases, a purchased quantity, estimated value, acquisition spending, a cumulative acquisitions chart and a monthly table">
+
+Crypto tracks BTC-equivalent purchases under the approved held assumption. It
+shows the purchased quantity, estimated value and known spending, then breaks the
+value down by source and network. Sales appear only when a source reports one.
+The screenshot uses invented purchases.
 The same bundle opens this shell only when the server is a V2 instance. Signing in,
 first setup, invitation registration and the administrator's invitation list on
 Profile are browser pages too, so a new user needs no terminal.

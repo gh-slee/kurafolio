@@ -50,8 +50,8 @@ probe with Playwright. They exercise the eight destinations, the Stock/Bond
 Exposures route, the phone menu and the three interface locales. The routes
 are placeholders built from shared loading, empty and error states in
 `frontend/src/v2/page-state.tsx`; page tickets replace the content but keep
-those states. Exposures and Crypto still offer "Enable a source". All eight
-destinations stay in the navigation.
+those states. Exposures still offers "Enable a source". All eight destinations
+stay in the navigation.
 
 ### V2 Stock/Bond page
 
@@ -63,6 +63,22 @@ last available values visible while it checks. The toolbar shows the source
 date and when prices and rates were checked. The page shows an empty history
 until daily prices are available. Browser tests mock analysis and preferences
 with synthetic responses.
+
+### V2 Crypto page
+
+Crypto reads the same V2 analysis API at `/api/v2/analysis/crypto`. It tracks the
+BTC-equivalent quantity acquired by counted purchases under the approved
+assumption that those acquisitions are still held. Transfers, balance snapshots
+and other excluded records add nothing to that quantity. The estimated value,
+known spending and weighted purchase rate come from the server, with a partial
+cost shown together with its coverage. The monthly table derives quantity, spend
+and rate from the counted purchase activities in the user's reporting time zone;
+each cost currency stays separate and the browser never converts it. The
+cumulative chart plots purchases only, so its last point matches the purchased
+quantity even when a counted sale is subtracted from the estimated value. The
+breakdown is the only section that shows account labels, and no provider name
+appears in page copy. Browser tests mock the analysis and preferences responses
+with synthetic documents.
 
 ### V2 sign-in, setup and invitations
 

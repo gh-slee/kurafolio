@@ -26,13 +26,23 @@ source image; it adds the Docker CLI from
 `docker:29.6.1-cli@sha256:862099ada15c6690...` (the multi-architecture manifest
 list covers amd64 and arm64) and creates both journal directories owned by UID
 10001. The child image is the source-only image built from `Dockerfile` by
-`scripts/check_pr_image.py`; `Dockerfile.ingestion` is not a child image. The
-production launcher resolves a profile as `<repository>@sha256:<digest>` and
-requires that exact string in the image's `RepoDigests`. A locally built
-candidate has none, so provision the child image by loading or pushing it to a
-registry-backed reference with that digest; a bare local image ID is not a
-production launcher reference. The tests use a test-only engine mapping for
-that reason. On 2026-11-25, `docker compose -f compose.ingestion.yaml up -d`
+`scripts/check_pr_image.py`; `Dockerfile.ingestion` is not a child image.
+Build the child locally on the engine that will run it:
+
+```bash
+python scripts/docker_context.py --output work/child-context
+docker build --tag kurafolio-child:local work/child-context
+docker image inspect --format '{{.Id}}' kurafolio-child:local
+```
+
+Use the 64 lowercase hex characters after `sha256:` in the installation
+descriptor's `execution_image_digest` and the wrapper profile's `image_digest`.
+The catalog proof and launcher inspect and use only that exact local image ID.
+A tag is useful for looking up the ID after the build, but it cannot redirect
+a run. The child is never pulled; an absent or mismatched ID is refused. No
+registry reference belongs in the launcher configuration.
+
+On 2026-11-25, `docker compose -f compose.ingestion.yaml up -d`
 started `import-launcher` and `import-worker` with synthetic configuration and
 `stop` completed in 1 s; the worker logged its expected synthetic database
 errors because no database was mounted.
@@ -53,15 +63,16 @@ python -m kurafolio.ingestion.launcher readiness --config /run/config/launcher.j
 python -m kurafolio.ingestion.worker serve --config /run/config/worker.json
 ```
 
-`check` prints the exact image reference, its local image ID and the created
-container's effective HostConfig for each reviewed profile digest. It never
-pulls an image. A missing or mismatched image fails readiness.
+For each distinct image, `check` prints `reference` as `sha256:<id>`, `image_id`
+and `image_digest` as the same unprefixed ID, and the created container's
+effective HostConfig. It never pulls an image.
 
 ## Readiness probe
 
 Run `launcher readiness` on the Docker engine that will run the parser children.
 The probe starts each distinct pinned child image with the production profile.
-It uses `docker create --pull never` and refuses with `image_unavailable` without
+It resolves the same local image IDs, uses `docker create --pull never` and
+refuses with `image_unavailable` without
 writing a receipt if an image is missing, mismatched or disappears during the
 run.
 
@@ -73,7 +84,8 @@ The launcher root is read-only. Mount a directory writable by UID 10001 and
 choose a receipt path that does not exist. The command writes canonical JSON
 with mode 0600. The receipt holds `version`, `instance_id`, `credential_epoch`,
 `runtime_profile_digest`, `image_digests`, `engine` (version, OS and architecture),
-`controls`, `checked_at` and `ok`. It contains no file paths, repositories, keys,
+`controls`, `checked_at` and `ok`. The unprefixed local IDs in `image_digests`
+must match the wrapper profiles at activation. It contains no file paths, repositories, keys,
 certificates, environment values or probe output. The separate
 `operator activate-ingestion` command (IMP-007S) accepts a receipt for 3,600 seconds.
 
@@ -150,7 +162,7 @@ service UID, one link and no symlink. Unknown or missing keys refuse startup
 before any database or Docker connection.
 
 - Launcher configuration names the instance UUID, credential epoch, bind
-  address and port, journal directory, wrapper-profile file, image repository
+  address and port, journal directory, wrapper-profile file
   and the worker-facing TLS files (CA, server certificate, key and exact peer
   DNS).
 - Worker configuration names the PostgreSQL secret-file path and pool size, the
@@ -183,8 +195,8 @@ bytes, context, results, stderr, a plaintext nonce or a plaintext handle.
 Run `operator migrate-identity` and `operator migrate-sources`, close identity
 setup with an administrator, and apply the source catalog before installing
 ingestion. Then run `operator migrate-ingestion`, `operator migrate-invite-status`
-and `operator migrate-preferences`. The `ingestion` profile currently serves
-only `0006_user_preferences`. Configure both the worker and launcher and obtain
+`operator migrate-preferences` and `operator migrate-account-closures`. The `ingestion`
+profile currently serves only `0007_account_closures`. Configure both the worker and launcher and obtain
 a passing receipt from [the readiness probe](#readiness-probe) before activation.
 
 ```bash
@@ -281,10 +293,8 @@ nofile 64, core 0, and exactly eight environment variables. The entry point is
 The table records what was actually run. A configuration value alone is not
 evidence. `tests/test_ingestion_containment.py` builds an offline probe image
 from an immutable local base (`--network none`) and starts it with the exact
-engine arguments. Its real-child case and the PostgreSQL real-child row use a
-test-only `DockerEngine` subclass that maps the candidate image ID for the
-digest lookup and `create` reference, because a locally built image has no
-registry `RepoDigests`; every other engine call is the production adapter.
+engine arguments. The real-child tests use the production adapter with the
+candidate's local image ID.
 
 | Control | Docker Desktop, Apple Silicon | Native Linux CI |
 |---|---|---|

@@ -96,7 +96,7 @@ class Auth:
             left = self.instance()
             gateway_role=role_inventory(self.store.database,gateway=True)
             if self.settings.schema_profile == 'ingestion':
-                from kurafolio.persistence.preferences_migration import verify_runtime_inventory
+                from kurafolio.persistence.closure_migration import verify_runtime_inventory
                 with self.financial.engine.begin() as conn:
                     runtime_role = execute(conn, 'SELECT current_user').scalar_one()
                     verify_runtime_inventory(conn, runtime_role=runtime_role, gateway_role=gateway_role,

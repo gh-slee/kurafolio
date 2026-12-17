@@ -159,6 +159,19 @@ def opencode_leaks(text):
     return findings
 
 
+def provider_id_findings(text: str) -> list[str]:
+    """Every provider-qualified DeepSeek ID or OpenRouter route, except the board name."""
+    # Built from parts so this file does not match itself.
+    provider_id = re.compile(r'[A-Za-z0-9_.-]+/(?:[A-Za-z0-9_.-]+/)*deepseek[A-Za-z0-9_.:-]*'
+                             r'|\bopen' + r'router/[A-Za-z0-9_./:-]+', re.I)
+    findings = []
+    for match in provider_id.finditer(text):
+        found = match.group(0).rstrip('.:')
+        if found.lower() != 'opencode/deepseek-flash':
+            findings.append(found)
+    return findings
+
+
 class AgentDefinitionTests(unittest.TestCase):
     def test_role_table_names_every_role_and_tool(self):
         """AC-ENG-115-01: the table holds the owner's roles, models and effort."""
@@ -372,27 +385,46 @@ class AgentDefinitionTests(unittest.TestCase):
             self.assertTrue((ROOT / relative).is_file(), relative)
 
     def test_no_personal_provider_ids_or_paths(self):
-        """AC-ENG-115-09 and AC-ENG-124-05: tracked files hold no provider-prefixed DeepSeek ID."""
+        """AC-ENG-115-09, AC-ENG-124-05 and AC-ENG-128-01: tracked files hold no provider-prefixed DeepSeek ID."""
         listed = subprocess.run(['git', '-C', str(ROOT), 'ls-files', '-z'], capture_output=True)
         if listed.returncode:
             self.skipTest('not a Git checkout')
-        # A provider-qualified ID: a provider prefix before the DeepSeek model name, or
-        # any OpenRouter route. Built from parts so this file does not match itself.
-        provider_id = re.compile(r'[A-Za-z0-9_.-]+/(?:[A-Za-z0-9_.-]+/)*deepseek[A-Za-z0-9_.:-]*'
-                                 r'|\bopen' + r'router/[A-Za-z0-9_./:-]+', re.I)
         suffixes = {'.md', '.toml', '.py', '.json', '.yml', '.yaml', '.txt', '.ts', '.tsx'}
         for relative in listed.stdout.decode().split('\0'):
             path = ROOT / relative
             if not relative or not path.is_file() or path.suffix not in suffixes:
                 continue
             text = path.read_text(encoding='utf-8', errors='replace')
-            for match in provider_id.finditer(text):
-                # The board name is a tool/model label, not a provider model ID.
-                self.assertEqual(match[0].lower().rstrip(':'), 'opencode/deepseek-flash', relative)
+            # The board name is a tool/model label, not a provider model ID.
+            self.assertEqual(provider_id_findings(text), [], relative)
         for relative in guard.PUBLIC_AGENT_DEFINITIONS:
             text = (ROOT / relative).read_text(encoding='utf-8')
             self.assertNotRegex(text, r'/(?:Users|home)/')
             self.assertEqual(guard.content_issues(text.encode(), relative), [], relative)
+
+    def test_provider_id_scan_allows_only_the_board_name(self):
+        """AC-ENG-128-02 and AC-ENG-128-03: board-name punctuation is allowed, real IDs are not."""
+        board = 'opencode/' + 'deep' + 'seek-flash'
+        ds = 'deep' + 'seek'
+        for text in (
+            f'- 2026-12-08 {board}: claimed X',
+            f'built by {board}.',
+            f'({board}), next',
+            board,
+            board + '\n',
+            board.upper() + ':',
+        ):
+            with self.subTest(allowed=text):
+                self.assertEqual(provider_id_findings(text), [])
+        for text, expected in (
+            (f'alt/{ds}-v4-flash', [f'alt/{ds}-v4-flash']),
+            (f'{board}:free', [f'{board}:free']),
+            (f'{board}-v2 and more', [f'{board}-v2']),
+            (f'a/b/{ds}-chat:', [f'a/b/{ds}-chat']),
+            ('open' + 'router/x/y:free', ['open' + 'router/x/y:free']),
+        ):
+            with self.subTest(reported=text):
+                self.assertEqual(provider_id_findings(text), expected)
 
     def test_agent_files_stay_out_of_the_image_context(self):
         """AC-ENG-115-06, AC-ENG-126-06: source-only image excludes agent files."""

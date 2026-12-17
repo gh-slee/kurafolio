@@ -132,7 +132,7 @@ class FakeEngine:
         raise AssertionError('readiness must use create_local')
 
     def create_local(self, *, reference, labels, entry):
-        digest = reference.rsplit('@sha256:', 1)[1]
+        digest = reference.removeprefix('sha256:')
         op = dict(labels)['kurafolio.readiness.operation']
         self.creates.append((digest, op, labels, entry))
         if self.fail_create == op:
@@ -147,7 +147,7 @@ class FakeEngine:
             if self.wrong_image:
                 return 'f' * 64
             raise EngineError('import_runner_unavailable')
-        return 'sha256:' + reference.rsplit('@sha256:', 1)[1]
+        return reference.removeprefix('sha256:')
 
     def server(self):
         self.server_calls += 1
@@ -200,7 +200,7 @@ class ConfigFixture:
         self.instance = instance
         config = {
             'version': 1, 'instance_id': instance, 'credential_epoch': '1',
-            'bind_address': '127.0.0.1', 'bind_port': 24443, 'image_repository': REPOSITORY,
+            'bind_address': '127.0.0.1', 'bind_port': 24443,
             'journal_directory': str(self.journal), 'profiles_file': str(self.profiles),
             'server_tls': {**dict(zip(('ca_file', 'cert_file', 'key_file'), map(str, self.tls))),
                            'peer_dns': 'synthetic-worker'},
@@ -812,20 +812,13 @@ def _weaken(args, control):
     return modified
 
 
-class _CandidateEngine(DockerEngine):
-    def __init__(self, candidate, weaken=None):
+class _WeakenedEngine(DockerEngine):
+    def __init__(self, weaken):
         super().__init__()
-        self.candidate = candidate
         self.weaken = weaken
 
-    def image(self, reference):
-        return self.candidate
-
-    def create_local(self, *, reference, labels, entry):
-        return super().create_local(reference=self.candidate, labels=labels, entry=entry)
-
     def _run(self, args, **kwargs):
-        if args[0] == 'create' and self.weaken:
+        if args[0] == 'create':
             args = _weaken(args, self.weaken)
         return super()._run(args, **kwargs)
 
@@ -854,9 +847,9 @@ class DockerReadinessTests(ConfigFixture, unittest.TestCase):
                                       f'label=kurafolio.readiness.instance={self.instance}'))
 
     def test_ac_imp_108_01_04_05_production_probe_receipt(self):
+        """AC-IMP-116-04: the unmodified production engine probes by local ID."""
         self._configure((self.candidate_digest,), instance=str(uuid.uuid4()))
-        engine = _CandidateEngine(self.candidate)
-        result = self._invoke(engine)
+        result = self._invoke()
         self._assert_no_containers()
         self._assert_journal()
         self.assertEqual((0, '{"failed":[],"ok":true}\n'), result)
@@ -871,7 +864,7 @@ class DockerReadinessTests(ConfigFixture, unittest.TestCase):
         self.assertEqual(codec.encode(json.loads(original)), original)
         self.assertEqual(0o600, self.output.stat().st_mode & 0o777)
         with self.assertLogs('kurafolio.launcher.readiness', 'ERROR'):
-            self.assertEqual((2, ''), self._invoke(engine))
+            self.assertEqual((2, ''), self._invoke())
         self.assertEqual(original, self.output.read_bytes())
 
     def test_ac_imp_108_02_05_detect_each_weakened_control(self):
@@ -881,7 +874,7 @@ class DockerReadinessTests(ConfigFixture, unittest.TestCase):
         for control in controls:
             with self.subTest(control=control):
                 self._configure((self.candidate_digest,), instance=str(uuid.uuid4()))
-                result, summary = self._invoke(_CandidateEngine(self.candidate, weaken=control))
+                result, summary = self._invoke(_WeakenedEngine(control))
                 self._assert_no_containers()
                 self._assert_journal()
                 self.assertEqual(1, result, summary)

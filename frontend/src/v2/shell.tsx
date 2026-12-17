@@ -43,6 +43,7 @@ import {
   type Me,
 } from "./api";
 import { CredentialsPage, LoginPage, type LoginNotice } from "./auth-pages";
+import { CryptoPage } from "./crypto";
 import { InvestmentsPage } from "./investments";
 import { InvitationManager } from "./invitations";
 import { Language } from "./language";
@@ -299,6 +300,11 @@ function ShellLayout({ me, onSignOut, signingOut }: { me: Me } & SignOut) {
                     </>
                   ) : page.path === "/app/investments" ? (
                     <InvestmentsPage
+                      key={`${me.user.id}:${me.portfolio.id}`}
+                      me={me}
+                    />
+                  ) : page.path === "/app/crypto" ? (
+                    <CryptoPage
                       key={`${me.user.id}:${me.portfolio.id}`}
                       me={me}
                     />
