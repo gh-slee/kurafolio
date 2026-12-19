@@ -36811,6 +36811,13 @@
             "truncate_denied_by": "No app TRUNCATE grants; operator maintenance only"
           }
         ]
+      },
+      "0008_bounded_validators": {
+        "foreign_keys": [],
+        "functions_replaced": ["_validate_minimal_v1", "_validate_plan_v1"],
+        "indexes_and_unique_constraints": [],
+        "tables": [],
+        "triggers": []
       }
     },
     "foreign_keys": [

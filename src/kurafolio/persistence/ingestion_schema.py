@@ -440,9 +440,71 @@ def _minimal_shape_predicate():
 
 class _MinimalErrorPredicate(_MinimalScalarPredicate):
 
+    def __init__(self, *, profile='r7', bounded=False):
+        super().__init__(profile=profile)
+        self.bounded = bounded
+
     def first_error(self, expressions):
+        if self.bounded and expressions:
+            # COALESCE tries each child once in order, stopping at the first
+            # non-zero status; the frozen render uses an eager VALUES scan.
+            return '(COALESCE(' + ','.join(f'NULLIF({expr},0)' for expr in expressions) + ',0))'
         rows = ','.join((f'({i},{expression})' for i, expression in enumerate(expressions)))
         return '(COALESCE((SELECT e.status FROM (VALUES ' + rows + ') AS e(ordinal,status) WHERE e.status<>0 ORDER BY e.ordinal LIMIT 1),0))' if expressions else '0'
+
+    def object_keys(self, value, schema):
+        required = 'ARRAY[' + ','.join((self.literal(x) for x in schema['required'])) + ']::text[]'
+        names = 'ARRAY[' + ','.join((self.literal(x) for x in schema['properties'])) + ']::text[]'
+        return '(' + value + ') ?& ' + required + ' AND (' + value + ')-' + names + "='{}'::jsonb"
+
+    def property_status(self, value, key, child, required, namespace, trail):
+        literal = self.literal(key)
+        status = self.status('(' + value + ')->' + literal, child, namespace, trail)
+        if key in required:
+            return status
+        return '(CASE WHEN (' + value + ') ? ' + literal + ' THEN ' + status + ' ELSE 0 END)'
+
+    def assignments(self, schema):
+        if not self.bounded:
+            return 'shape_status:=' + self.status(schema=schema) + ';\n'
+        return self._bounded_assignments(schema, self._uncached_shape_statement)
+
+    def static_assignments(self, schema):
+        """Render the split static checks used before uncached shape planning."""
+        return self._bounded_assignments(schema, lambda expr: f'shape_status:={expr};')
+
+    @staticmethod
+    def _uncached_shape_statement(expr):
+        # Permit only the generated references to payload, never an alias
+        # declaration that could shadow the wrapper's single input column.
+        references = re.sub(r'pg_catalog\.jsonb_typeof\(payload\)|\(payload\)(?=\s*[?-])', '', expr)
+        if ('$shape$' in expr or 'shape_input' in expr.casefold()
+                or re.search(r'\bpayload\b', references, re.IGNORECASE)):
+            raise ValueError('Unsafe reference or delimiter in bounded shape expression')
+        return (f'EXECUTE $shape$SELECT {expr} FROM (SELECT $1) AS shape_input(payload)'
+                '$shape$ INTO shape_status USING payload;')
+
+    def _bounded_assignments(self, schema, statement):
+        """Compile independent top-level statements with the same first status."""
+        if 'anyOf' in schema:
+            lines = ['shape_status:=1;\n']
+            for branch in schema['anyOf']:
+                lines.extend(('IF shape_status<>0 THEN\n',
+                              self._bounded_assignments(branch, statement), 'END IF;\n'))
+            # An anyOf failure is invalid even if an alternative hit a limit.
+            lines.append('IF shape_status<>0 THEN shape_status:=1; END IF;\n')
+            return ''.join(lines)
+        if schema.get('type') != 'object' or set(schema) - {
+                'type', 'properties', 'required', 'additionalProperties'}:
+            raise ValueError('Unexpected bounded validator root shape')
+        keys = self.object_keys('payload', schema)
+        root = (f"CASE WHEN pg_catalog.jsonb_typeof(payload)='object' "
+                f"THEN CASE WHEN {keys} THEN 0 ELSE 1 END ELSE 1 END")
+        lines = [statement(root) + '\n']
+        for key, child in schema['properties'].items():
+            state = self.property_status('payload', key, child, schema['required'], 'core', ())
+            lines.append(f'IF shape_status=0 THEN {statement(state)} END IF;\n')
+        return ''.join(lines)
 
     def status(self, value='payload', schema=None, namespace='core', trail=()):
         from ..ingestion.contracts import definition
@@ -455,7 +517,8 @@ class _MinimalErrorPredicate(_MinimalScalarPredicate):
             extra = self.scalar(name, value) if namespace == 'core' else None
             if extra is None:
                 return state
-            return '(SELECT CASE WHEN checked.status=0 THEN CASE WHEN COALESCE((' + extra + '),false) THEN 0 ELSE 1 END ELSE checked.status END FROM (SELECT ' + state + ') checked(status))'
+            fence = ' OFFSET 0' if self.bounded else ''
+            return '(SELECT CASE WHEN checked.status=0 THEN CASE WHEN COALESCE((' + extra + '),false) THEN 0 ELSE 1 END ELSE checked.status END FROM (SELECT ' + state + fence + ') checked(status))'
         if 'anyOf' in schema:
             return '(CASE WHEN ' + ' OR '.join(('(' + self.status(value, item, namespace, trail) + ')=0' for item in schema['anyOf'])) + ' THEN 0 ELSE 1 END)'
         kind = schema.get('type')
@@ -468,11 +531,10 @@ class _MinimalErrorPredicate(_MinimalScalarPredicate):
             guard.append('pg_catalog.jsonb_typeof(' + value + ')=' + self.literal(actual))
         guard = ' AND '.join(('(' + x + ')' for x in guard)) or 'true'
         if kind == 'object':
-            props = schema['properties']
-            required = 'ARRAY[' + ','.join((self.literal(x) for x in schema['required'])) + ']::text[]'
-            names = 'ARRAY[' + ','.join((self.literal(x) for x in props)) + ']::text[]'
-            content = self.first_error([self.status('(' + value + ')->' + self.literal(k), v, namespace, trail) if k in schema['required'] else '(CASE WHEN (' + value + ') ? ' + self.literal(k) + ' THEN ' + self.status('(' + value + ')->' + self.literal(k), v, namespace, trail) + ' ELSE 0 END)' for k, v in props.items()])
-            inner = 'CASE WHEN (' + value + ') ?& ' + required + ' AND (' + value + ')-' + names + "='{}'::jsonb THEN " + content + ' ELSE 1 END'
+            content = self.first_error([
+                self.property_status(value, key, child, schema['required'], namespace, trail)
+                for key, child in schema['properties'].items()])
+            inner = 'CASE WHEN ' + self.object_keys(value, schema) + ' THEN ' + content + ' ELSE 1 END'
         elif kind == 'array':
             self.ordinal += 1
             alias = 'error_child_' + str(self.ordinal)
@@ -480,7 +542,10 @@ class _MinimalErrorPredicate(_MinimalScalarPredicate):
             length = 'pg_catalog.jsonb_array_length(' + value + ')'
             minimum = (' WHEN ' + length + '<' + str(schema['minItems']) + ' THEN 1'
                        if 'minItems' in schema else '')
-            inner = 'CASE WHEN ' + length + '>' + str(schema['maxItems']) + ' THEN 2' + minimum + ' ELSE COALESCE((SELECT x.status FROM (SELECT ' + child + ' AS status,' + alias + '.ordinal FROM pg_catalog.jsonb_array_elements(' + value + ') WITH ORDINALITY ' + alias + '(value,ordinal)) x WHERE x.status<>0 ORDER BY x.ordinal LIMIT 1),0) END'
+            # Keep the planner from copying the child into both the projection
+            # and the filter. Ordinality still determines the first error.
+            fence = ' OFFSET 0' if self.bounded else ''
+            inner = 'CASE WHEN ' + length + '>' + str(schema['maxItems']) + ' THEN 2' + minimum + ' ELSE COALESCE((SELECT x.status FROM (SELECT ' + child + ' AS status,' + alias + '.ordinal FROM pg_catalog.jsonb_array_elements(' + value + ') WITH ORDINALITY ' + alias + '(value,ordinal)' + fence + ') x WHERE x.status<>0 ORDER BY x.ordinal LIMIT 1),0) END'
         elif kind == 'string':
             text = self.text(value)
             inner = 'CASE WHEN pg_catalog.length(' + text + ')>' + str(schema.get('maxLength', 4096)) + ' THEN 2 WHEN ' + self.compile(value, schema, namespace, trail) + ' THEN 0 ELSE 1 END'
@@ -689,14 +754,15 @@ def _minimal_graph_sql():
     emit('RETURN payload;')
     return '\n'.join(statements)
 
-def minimal_validator_ddl():
+def minimal_validator_ddl(*, bounded=False):
     """Render the declared local-evidence validator; installation stays explicit.
 
     This helper does not establish selected-profile, session, lease or accepted
     reference authority. New admission/preparation must enforce those live guards.
     """
     header = "\nCREATE FUNCTION wl_ingestion._validate_minimal_v1(p_bytes bytea) RETURNS jsonb\nLANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $minimal$\nDECLARE payload jsonb; shape_status integer; comparison integer; cursor integer;\n depth integer:=0; quoted boolean:=false; escaped boolean:=false; current_byte integer;\n name text; field text; id text; a jsonb; c jsonb; r jsonb; item jsonb; s jsonb;\n link jsonb; life jsonb; at_value jsonb; required text[]; seen text[]:=ARRAY[]::text[];\n acquisitions jsonb; payments jsonb; has_array_limit boolean; has_object_limit boolean;\nBEGIN\n IF p_bytes IS NULL OR pg_catalog.octet_length(p_bytes)=0 OR\n  pg_catalog.octet_length(p_bytes)>4194304 THEN\n  RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_limit';\n END IF;\n -- Bound nesting before JSONB allocates a tree, including strings with escapes.\n FOR cursor IN 0..pg_catalog.octet_length(p_bytes)-1 LOOP\n  current_byte:=pg_catalog.get_byte(p_bytes,cursor);\n  IF quoted THEN\n   IF escaped THEN escaped:=false;\n   ELSIF current_byte=92 THEN escaped:=true;\n   ELSIF current_byte=34 THEN quoted:=false; END IF;\n  ELSIF current_byte=34 THEN quoted:=true;\n  ELSIF current_byte IN (91,123) THEN\n   depth:=depth+1;\n   IF depth>32 THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_limit'; END IF;\n  ELSIF current_byte IN (93,125) THEN depth:=depth-1; END IF;\n END LOOP;\n payload:=pg_catalog.convert_from(p_bytes,'UTF8')::jsonb;\n WITH RECURSIVE nodes(value) AS (\n  SELECT payload UNION ALL\n  SELECT child.value FROM nodes CROSS JOIN LATERAL (\n   SELECT value FROM pg_catalog.jsonb_each(CASE WHEN pg_catalog.jsonb_typeof(nodes.value)='object' THEN nodes.value ELSE '{}'::jsonb END)\n   UNION ALL\n   SELECT value FROM pg_catalog.jsonb_array_elements(CASE WHEN pg_catalog.jsonb_typeof(nodes.value)='array' THEN nodes.value ELSE '[]'::jsonb END)\n  ) child\n ) SELECT pg_catalog.bool_or(CASE WHEN pg_catalog.jsonb_typeof(value)='array'\n   THEN pg_catalog.jsonb_array_length(value)>131072 ELSE false END),\n  pg_catalog.bool_or(CASE WHEN pg_catalog.jsonb_typeof(value)='object'\n   THEN (SELECT count(*) FROM pg_catalog.jsonb_object_keys(value))>131072 ELSE false END)\n INTO has_array_limit,has_object_limit FROM nodes;\n IF has_array_limit THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_limit'; END IF;\n IF has_object_limit THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_invalid'; END IF;\n IF p_bytes<>wl_ingestion._canonical_v1(payload) THEN\n  RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_invalid';\n END IF;\n"
-    checked = 'shape_status:=' + _MinimalErrorPredicate().status() + ';\n'
+    from ..ingestion.contracts import definition
+    checked = _MinimalErrorPredicate(bounded=bounded).assignments(definition('Minimal', profile='r7'))
     checked += "IF shape_status<>0 THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE=CASE WHEN shape_status=2 THEN 'import_limit' ELSE 'import_invalid' END; END IF;\n"
     footer = "\nEXCEPTION WHEN SQLSTATE '22023' THEN\n IF SQLERRM IN ('import_invalid','import_limit','import_conflict','import_evidence_unsupported') THEN RAISE; END IF;\n RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_invalid';\nWHEN data_exception THEN\n RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_invalid';\nWHEN OTHERS THEN\n RAISE EXCEPTION USING ERRCODE='XX000',MESSAGE='internal_error';\nEND $minimal$;\nREVOKE ALL ON FUNCTION wl_ingestion._validate_minimal_v1(bytea) FROM PUBLIC;\n"
     return header + checked + _minimal_graph_sql() + footer
@@ -1018,7 +1084,7 @@ _CLOSURE_PLAN_MEMBERS = r"""
 """
 
 
-def plan_validator_ddl(*, closures=False):
+def plan_validator_ddl(*, closures=False, bounded=False):
     """Render Plan checks against stored stages, member pins and entity bodies.
 
     Call only under the operation's authenticated locks. This read-only helper
@@ -1043,8 +1109,8 @@ DECLARE payload jsonb;shape_status integer;cursor integer;depth integer:=0;
 BEGIN
 """
     profile = 'live' if closures else 'r7'
-    checked = 'shape_status:=' + _MinimalErrorPredicate(profile=profile).status(
-        schema=definition('Plan', profile=profile)) + ';\n'
+    checked = _MinimalErrorPredicate(profile=profile, bounded=bounded).assignments(
+        definition('Plan', profile=profile))
     checked += "IF shape_status<>0 THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE=CASE WHEN shape_status=2 THEN 'import_limit' ELSE 'import_invalid' END; END IF;\n"
     if closures:
         checked = _CLOSURE_PLAN_BUDGET + checked + _CLOSURE_PLAN_BOUNDS

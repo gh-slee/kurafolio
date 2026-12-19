@@ -99,6 +99,9 @@ class ImportRoutesPostgresTests(unittest.TestCase):
         from kurafolio.persistence.closure_migration import migrate_account_closures
         migrate_account_closures(self.owner,self.fixture['runtime_role'],self.fixture['identity_role'],self.worker_role,
                                  hashlib.sha256(self.key).hexdigest(),empty)
+        from kurafolio.persistence.validator_migration import migrate_bounded_validators
+        migrate_bounded_validators(self.owner,self.fixture['runtime_role'],self.fixture['identity_role'],self.worker_role,
+                                   hashlib.sha256(self.key).hexdigest(),empty)
         descriptor = replace(builtin_descriptors(package_distribution='synthetic-import-tests',package_version='1',
             artifact_sha256='a'*64,execution_image_digest='b'*64,entry_point_target='kurafolio.source_builtin:registrations')[0],
             plugin_id='synthetic.qa',provider_id='synthetic.qa',adapter_id='synthetic.qa.csv',
