@@ -39,10 +39,11 @@ Independent end-to-end acceptance of AC-WL-P0-007-01..04 on a synthetic instance
 - Tests to extend: `tests/test_postgres_migration.py`, `tests/test_ingestion_*.py`, `tests/test_web_v2_api.py`, `tests/test_web_v2_sources.py`; vectors in `tests/fixtures/ingestion/oracle.json`.
 - Public status and boundaries: [web-v2-imports.md](../docs/web-v2-imports.md). Product intent: [PRODUCT_CONTEXT.md](PRODUCT_CONTEXT.md).
 
-### State of `main` at `a51214e` (2026-12-19)
+### State of `main` at `8962afc` (2026-12-19)
 
 Implemented (merged):
 
+- IMP-123 (PR #204, `8962afc`): a worker built from the operator's catalog file now admits uploads; before it, every such upload ended `import_evidence_unsupported`. `tests/test_ingestion_worker.py` covers the catalog-file path.
 - The `0004` to `0007` ingestion profile with its operator commands in `src/kurafolio/web_v2/operator.py`: `migrate-ingestion`, `activate-ingestion` (IMP-007S), `backup-ingestion` and `restore-ingestion` (`src/kurafolio/persistence/ingestion_restore.py`, both with a test-only `fault=` hook). The authenticated import routes (IMP-007E), upload (IMP-007U), the dedicated worker and trusted launcher (IMP-007F) and the prepare step (IMP-007V).
 - Developer self-tests, which are not independent acceptance (r7 `acceptance.md`, "Evidence ownership"): `tests/test_postgres_migration.py` (178 tests, SQL functions one at a time, including `synthetic_restore_two` and restore barrier faults), `test_postgres_worker.py`, `test_postgres_import_routes.py`, `test_postgres_ingestion_activation.py`, `test_ingestion_containment.py` and `test_ingestion_readiness.py`. No test in the repository names an A07 case today.
 - CI: the `postgres-ingestion`, `launcher-readiness`, `postgres-identity` and `postgres-sources` jobs in `.github/workflows/ci.yml`, each through `scripts/run_gated_tests.py --expect-skipped N`. Native Linux CI is `linux/amd64` only. The Docker Desktop (Apple Silicon) column of `docs/web-v2-import-worker.md` is separate evidence.
@@ -50,7 +51,6 @@ Implemented (merged):
 Not on `main`, and relevant to the cases:
 
 - OPS-021 (compose deployment) is `ready`, not merged. The instance therefore comes from the IMP-007D to 007F operator commands, as Requirements allow.
-- IMP-123 (`ready`): a worker that reads descriptors from the operator's catalog file rejects every upload with `import_evidence_unsupported`. Tests that inject descriptors do not see it.
 - IMP-109 (`backlog`): no command ends the quarantine `restore-ingestion` leaves, so a restored target cannot become ready (A07-34 "ready last", A07-21 "restore").
 - IMP-007Z (`backlog`): the worker refuses native-discovery members before launch (A07-01 native first use, A07-14).
 - IMP-007Y and IMP-007X (`backlog`): an incoming fact under a `mirror` decision and overlapping connection streams end in CONFLICT `unsupported` or a database refusal (A07-09).
@@ -88,12 +88,12 @@ Derive every expected value yourself from the fixture files. Do not call the imp
 
 ## Build plan
 
-- Based on: `main` at `a51214e`.
+- Based on: `main` at `8962afc` (first written from `a51214e`; refreshed after IMP-123 merged in #204).
 - Review: `agent_tier: frontier`, `risk: critical`, `review: independent`. A QA reviewer and an Architect reviewer on the reviewer model run on the PR before the owner's review.
 
 ### Before you claim
 
-- Decisions needed items 1 to 4 must be answered on `main`. Until then this plan is incomplete, and a builder reports the ticket as waiting for the owner. Each place below that depends on an answer says which item and follows its recommendation; if the owner chooses otherwise, a planner amends the plan first.
+- The owner answered Decisions needed items 1 to 4 on 2026-12-19, each with option (a); the plan below follows those answers. If a later owner answer changes one, a planner amends the plan first.
 - The builder session must not have implemented any of IMP-007A to 007F, 007U, 007S or 007V (Handoff, Gotchas). Name the session's board name in the claim's Log line and say that it implemented none of them.
 - Run `python3 scripts/tickets.py spec IMP-007G` and stop unless it prints `State: MATCHES the approved spec`.
 - Claim with `--worktree`. Use the claim's `isolation_id` as `KURAFOLIO_TEST_ISOLATION` and as the prefix of every container, database, role, Compose project, temporary directory and queue name. Use ports from `port_base` to `port_base + 99` and set `KURAFOLIO_TEST_PORT` and `KURAFOLIO_PORT_BASE` to `port_base` (the variables `tests/test_postgres_worker.py:368-381`, `test_postgres_import_routes.py:32-39` and `test_postgres_ingestion_activation.py:45-54` read).
@@ -117,8 +117,8 @@ This is a `review` ticket. It adds tests, one results document, CI steps and bug
 - `tests/test_imp007g_compat.py` (new, ungated). A07-32 frozen-hash part.
 - `docs/web-v2-import-acceptance.md` (new). The results table of AC-IMP-007G-02 and the environment record (below). AC-IMP-007G-02 allows `docs/` or a PR link; a committed file is what OPS-015 can cite.
 - `docs/web-v2-imports.md`, section "Remaining acceptance": one paragraph that links the results document and states, truthfully, which groups passed. `docs/capability-status.md`: only if a row there claims or denies import acceptance; change that row and nothing else.
-- `.github/workflows/ci.yml`: the steps Decisions needed item 3 chooses.
-- `tickets/<new bug IDs>.md` (new): one per distinct root cause behind a FAIL (Decisions needed item 2), filed with the next free `IMP` number (`python3 scripts/tickets.py check` catches collisions).
+- `.github/workflows/ci.yml`: the steps of Decisions needed item 3 (a): two steps in the `postgres-ingestion` job (`test_imp007g_pg.py`, `test_imp007g_http.py`) and one in `launcher-readiness` (`test_imp007g_containment.py`), each `scripts/run_gated_tests.py --expect-skipped 0`. Raise a job's `timeout-minutes` only as far as measured runs need, and say why in the PR.
+- `tickets/<new bug IDs>.md` (new): one per distinct root cause behind a FAIL (Decisions needed item 2 (a)): it lists every affected case with its expected and observed value, and names the existing owning ticket, if any, in Context and `depends_on`. Also one follow-up ticket for a native Linux `arm64` CI runner for the containment tests (item 4 (a)). Each is filed with the next free `IMP` number (`python3 scripts/tickets.py check` catches collisions).
 - `tickets/IMP-007G.md`: Handoff, Log, ticks, `status`, `pr:` and the outcome line only.
 
 ### Interfaces (merged code, reuse; do not change)
@@ -130,7 +130,7 @@ This is a `review` ticket. It adds tests, one results document, CI steps and bug
 - Migration faults: `migrate_ingestion(database, runtime_role, gateway_role, worker_role, key_digest, catalog, *, fault=None)` (`ingestion_migration.py:503`).
 - HTTP: `src/kurafolio/web_v2/api.py` import routes (confirm calls `accept_preview_v1`, line 708) and the upload route; the ASGI driving style of `tests/test_postgres_import_routes.py` and `tests/test_web_v2_import_upload.py`. Multi-process HTTP: the pattern of `tests/test_web_v2_native.py` (sixteen-process races).
 - Containment: `tests/test_ingestion_containment.py` `LauncherContainmentTests` (line 127) and `tests/test_ingestion_readiness.py` `DockerReadinessTests` (line 829).
-- Gated runner: `scripts/run_gated_tests.py --expect-skipped N -- <unittest args>`. Before relying on `unittest.expectedFailure` (Decisions needed item 3), confirm the script counts an expected failure as a success and not as a skip; if it does not, stop and ask.
+- Gated runner: `scripts/run_gated_tests.py --expect-skipped N -- <unittest args>`. Each FAIL test is marked `@unittest.expectedFailure` with its bug ticket ID in the docstring (Decisions needed item 3 (a)). Before relying on it, confirm the script counts an expected failure as a success and not as a skip; if it does not, stop and ask.
 
 ### Independence rules (AC-IMP-007G-01)
 
@@ -155,7 +155,7 @@ Case tests. "Δ0" means every field of `DELTA_ZERO` is 0 and every financial tab
 
 | Case | File | Branches and how they run | Expected (from `expected()`; key literals) |
 |---|---|---|---|
-| A07-01 | pg | WS-only and Bull-only public examples, one combined 4-member set, parser2 first use, native first use; quotes and renderers not configured | Counts in O4; unmapped accounts reach `NEEDS_MAPPING` then `READY`; no BTC or valuation row invented. Native branch: today refused (IMP-007Z) |
+| A07-01 | pg | WS-only and Bull-only public examples, one combined 4-member set, parser2 first use, native first use, and one branch whose worker reads descriptors from a catalog file (IMP-123 path); quotes and renderers not configured | Counts in O4; unmapped accounts reach `NEEDS_MAPPING` then `READY`; no BTC or valuation row invented. Native branch: today refused (IMP-007Z) |
 | A07-02 | pg, http | Exact same-operation replay; new duplicate operation; source disabled and preview expired after success | Replay: all six fields 0 and no rows at all; new duplicate: receipts 1, audit 1, financial generations 0, outbox 0 |
 | A07-03 | pg | Bull `[x,y]` then `[y,z]`, z = `0.005` | Heads x, y, z once each; no second y; future 008 `0.03500000` |
 | A07-04 | pg | Equal time and quantity, distinct IDs x and y at `0.010` | 2 facts, 2 heads, future `0.02000000`; reimport of x Δ0 |
@@ -202,11 +202,11 @@ A07-20, A07-23 and A07-36 races: real separate processes or connections, ordered
 
 - An environment record: `main` base and HEAD commits, OS, architecture, Docker engine version, PostgreSQL image digest, child image ID, Python version, the r7 index hash and the `tests/fixtures/ingestion/oracle.json` hash, the exact commands and the counts of tests run, skipped and failed.
 - One row per case, A07-01 to A07-36: verdict `PASS`, `FAIL` or `NOT RUN`, the test ID that produced it, and for a FAIL the expected value, the observed value and the bug ticket. A case with several branches takes the worst branch verdict (FAIL over NOT RUN over PASS) and lists each branch.
-- Platform rows for A07-29 and A07-30 kept separate: native Linux `amd64` (CI), Docker Desktop Apple Silicon (local, if the builder has it), native Linux `arm64` (Decisions needed item 4), native Windows containers (`NOT RUN`: unsupported, r7 `runner.md`). Desktop evidence is never relabelled Linux.
+- Platform rows for A07-29 and A07-30 kept separate: native Linux `amd64` (CI), Docker Desktop Apple Silicon (local, if the builder has it), native Linux `arm64` (`NOT RUN`, no runner; follow-up ticket per Decisions needed item 4 (a)), native Windows containers (`NOT RUN`: unsupported, r7 `runner.md`). Desktop evidence is never relabelled Linux.
 - A plain statement of whether any FAIL falls in booking (A07-01 to 14), isolation (A07-19, 26, 27, 33) or races and faults (A07-20 to 25, 35), and that such a FAIL blocks OPS-015. Repeat that sentence in the PR description.
 - No private data: synthetic fixtures only, no host paths, user names or account labels.
 
-Classification follows Decisions needed item 1. Under its recommendation: the product path exists and returns something other than the expected value, including a refusal by a known missing feature, is `FAIL`; a required environment is missing is `NOT RUN`. Never `PASS` from a mock, a skipped test or a developer self-test.
+Classification follows Decisions needed item 1 (a): the product path exists and returns something other than the expected value, including a refusal by a known missing feature, is `FAIL`; a required environment is missing is `NOT RUN`. Never `PASS` from a mock, a skipped test or a developer self-test.
 
 ### Negative cases
 
@@ -244,7 +244,7 @@ The PR adds tests, one document, CI steps and ticket files, and changes no runti
 
 ## Plan
 
-- [ ] Owner answers Decisions needed items 1 to 4; a planner records the answers on `main`.
+- [x] Owner answers Decisions needed items 1 to 4 (2026-12-19, all option (a)).
 - [ ] Session 1: `tests/imp007g_oracle.py` and `tests/test_imp007g_oracle.py` (O1 to O4); `docs/web-v2-import-acceptance.md` with all 36 rows `NOT RUN`.
 - [ ] Session 2: booking A07-01 to 07 in `test_imp007g_pg.py`.
 - [ ] Session 3: booking A07-08 to 14.
@@ -257,24 +257,35 @@ The PR adds tests, one document, CI steps and ticket files, and changes no runti
 
 ## Decisions needed
 
-Only the owner answers.
+Only the owner answers. All four items were answered on 2026-12-19.
 
-1. **How to classify a case that hits a known missing feature, and whether to wait for some fixes first.** IMP-123 makes every upload through a catalog-file worker fail; IMP-109, IMP-007Z, IMP-007Y and IMP-007X leave parts of A07-01, 09, 14, 21 and 34 unbuilt (Context, "State of main").
+1. **How to classify a case that hits a known missing feature, and whether to wait for some fixes first.** At first writing IMP-123 made every upload through a catalog-file worker fail (fixed in #204 since); IMP-109, IMP-007Z, IMP-007Y and IMP-007X leave parts of A07-01, 09, 14, 21 and 34 unbuilt (Context, "State of main").
    - (a) **Recommended.** Run now. A product path that returns something other than the approved expected value, including a refusal from a missing feature, is `FAIL` with the observed code; only a missing environment is `NOT RUN`. Booking and restore FAILs from these gaps then block OPS-015, which is the honest state, and the automated tests show when each gap closes. Scope: several bug tickets (item 2).
    - (b) As (a), but first add IMP-123 to `depends_on`, because a one-line, already planned fix would otherwise turn the whole booking group into FAIL for one cause when run against a deployed worker configuration. Changing `depends_on` needs the owner's confirmation in the Log. The other gaps stay FAILs.
    - (c) Add IMP-123, IMP-109, IMP-007Z, IMP-007Y and IMP-007X to `depends_on` and run once they merge. Fewer FAILs, but no acceptance evidence until several backlog tickets without plans are built.
    - (d) Record cases that need an unbuilt feature as `NOT RUN`. Cheaper, but r7 `acceptance.md` says mandatory groups must actually run or their scope stays blocked, and NOT RUN in booking would not block OPS-015 under AC-IMP-007G-05, which hides the gap.
-   - Trade-off between (a) and (b): (b) delays the start until IMP-123 merges (it is `ready` with a Build plan). Booking tests that inject descriptors, as `tests/test_postgres_worker.py` does, run either way; IMP-123 only affects the catalog-file path. If the owner picks (a), the plan drives booking through injected descriptors and adds one catalog-file branch to A07-01 that records IMP-123 as its FAIL.
+   - Trade-off between (a) and (b): (b) delays the start until IMP-123 merges (it is `ready` with a Build plan). Booking tests that inject descriptors, as `tests/test_postgres_worker.py` does, run either way; IMP-123 only affects the catalog-file path. Since IMP-123 merged (#204), the catalog-file branch of A07-01 is expected to pass; booking otherwise runs through injected descriptors, as `tests/test_postgres_worker.py` does.
+
+   **Resolved 2026-12-19: option (a).** The owner chose, in the orchestrator session: "Run now, record as FAIL (Recommended)" (translated from Traditional Chinese). No `depends_on` change.
+
 2. **Bug tickets for FAILs whose cause already has a ticket.** AC-IMP-007G-05 asks for a bug ticket that names the case, the expected and the observed value. The existing tickets (IMP-123, IMP-109, IMP-007Z, IMP-007Y, IMP-007X) do not name A07 cases, and this ticket may not edit them.
    - (a) **Recommended.** One new bug ticket per distinct root cause, listing every affected case with its expected and observed value and naming the existing owning ticket in Context and `depends_on`. The new ticket closes when the owning ticket merges and its A07 tests pass. Keeps AC-05 literal without editing other tickets.
    - (b) No new ticket where one exists; the results table cites the existing ticket, and the owner or a later planning session adds the A07 detail to it. Fewer tickets, but AC-IMP-007G-05 is not met as written until that edit lands.
+
+   **Resolved 2026-12-19: option (a).** The owner chose, in the orchestrator session: "Open one new bug ticket per root cause (Recommended)" (translated from Traditional Chinese).
+
 3. **How the new tests run in CI (AC-IMP-007G-06), and how a FAIL case behaves there.** A test that asserts the approved value fails while the defect exists, which would make every PR red.
    - (a) **Recommended.** Add `test_imp007g_pg.py` and `test_imp007g_http.py` as two steps of the existing `postgres-ingestion` job and `test_imp007g_containment.py` as a step of `launcher-readiness`, each through `run_gated_tests.py --expect-skipped 0`. Mark each FAIL test `@unittest.expectedFailure` with the bug ticket in its docstring. CI stays green, the FAIL stays visible, and the fix ticket must remove the marker because an unexpected success fails the run. Cost: the `postgres-ingestion` job's 15-minute limit may need raising; IMP-113 and IMP-107 flakiness is shared.
    - (b) A new separate `imp-007-acceptance` job with its own time limit, same markers. Isolates time and flakiness from the existing job; one more required check to configure.
    - (c) No CI wiring: documented opt-in commands only, run by hand and by OPS-015. AC-IMP-007G-06 asks for automation "so they run again in CI", so (c) meets it only partly.
+
+   **Resolved 2026-12-19: option (a).** The owner chose, in the orchestrator session: "Add to the existing jobs, FAIL uses expectedFailure (Recommended)" (translated from Traditional Chinese). A job timeout may be raised.
+
 4. **Native Linux `arm64` evidence for A07-29 and A07-30.** r7 `acceptance.md` requires evidence per declared platform and architecture; the launcher declares `amd64` and `arm64` (`docs/web-v2-import-worker.md`), and CI runs only `linux/amd64`.
    - (a) **Recommended.** Record native Linux `arm64` as `NOT RUN` with the reason, and run the Docker Desktop Apple Silicon row locally if the builder has it, recorded as Desktop evidence. A NOT RUN in limits and containment does not block OPS-015 under AC-IMP-007G-05. File a follow-up ticket for an `arm64` CI runner.
    - (b) Add an `ubuntu-24.04-arm` job for `test_imp007g_containment.py` in this ticket. Full evidence now; more CI scope and runner cost in a review ticket.
+
+   **Resolved 2026-12-19: option (a).** The owner chose, in the orchestrator session: "Record as NOT RUN, open a follow-up ticket (Recommended)" (translated from Traditional Chinese).
 
 ## Handoff
 
@@ -295,3 +306,4 @@ Only the owner answers.
 - 2026-11-20 claude-code/opus-5.5: added IMP-007U and IMP-007S to depends_on in plan PR #87, because the upload route moved out of IMP-007E into IMP-007U and activation is IMP-007S. The owner confirmed the change on 2026-11-20 (Q17). Question: "Three approved tickets still list only IMP-007E/IMP-007F, but upload moved to IMP-007U and activation to IMP-007S. Proposed depends_on changes: APP-011D (import UI) adds IMP-007U; OPS-021 (one-command deploy) adds IMP-007S and IMP-007U; IMP-007G (end-to-end acceptance) adds IMP-007U, IMP-007S and the prepare ticket (IMP-007P, or IMP-007V if split). Confirm?" Owner chose: "Confirm all (Recommended)": "Recorded with your confirmation in each ticket's Log, in the IMP-007E plan PR (#87)." The same confirmation covers adding IMP-007V (the prepare step); that waits for a small follow-up PR after #86 and #87 merge, because IMP-007V is filed in #86 and `tickets.py check` rejects a dependency missing from the tree. Goal, Requirements and Acceptance criteria are unchanged; the spec hash still matches `spec_approved`.
 - 2026-11-21 claude-code/opus-5.5: added IMP-007V (the worker's prepare step, moved out of IMP-007F) to depends_on now that #86 and #87 have merged and IMP-007V is on main. This completes the change deferred from PR #87. The owner confirmed it on 2026-11-20 (Q17). Question: "Three approved tickets still list only IMP-007E/IMP-007F, but upload moved to IMP-007U and activation to IMP-007S. Proposed depends_on changes: APP-011D (import UI) adds IMP-007U; OPS-021 (one-command deploy) adds IMP-007S and IMP-007U; IMP-007G (end-to-end acceptance) adds IMP-007U, IMP-007S and the prepare ticket (IMP-007P, or IMP-007V if split). Confirm?" Owner chose: "Confirm all (Recommended)". The prepare step was split into IMP-007V (Q16), so IMP-007V is the prepare ticket. Goal, Requirements and Acceptance criteria are unchanged; the spec hash still matches `spec_approved`.
 - 2026-12-19 opencode/opus-5.5: wrote the first Build plan from `main` at `a51214e` on the owner's request "plan IMP-007G". Added Context "State of main", Build plan, Plan and Decisions needed items 1 to 4 (open; a builder waits for them). Goal, Requirements and Acceptance criteria are unchanged; the spec hash still matches `spec_approved`.
+- 2026-12-19 opencode/opus-5.5: recorded the owner's answers to Decisions needed items 1 to 4, given in the orchestrator session on 2026-12-19, all option (a): item 1 "Run now, record as FAIL (Recommended)", item 2 "Open one new bug ticket per root cause (Recommended)", item 3 "Add to the existing jobs, FAIL uses expectedFailure (Recommended)", item 4 "Record as NOT RUN, open a follow-up ticket (Recommended)" (translated from Traditional Chinese). Merged `origin/main` at `8962afc` and refreshed the plan for IMP-123 (done, #204). No `depends_on` change; Goal, Requirements and Acceptance criteria are unchanged.
