@@ -185,8 +185,8 @@ class InviteStatusStoreTests(unittest.TestCase):
                 self.store(mode).call('invite_status_v1', digest)
             self.assertNotIn('invite_status_v1', self.store(mode).signatures)
         self.assertEqual(self.store('ingestion').signatures['invite_status_v1'], ('text',))
-        from kurafolio.persistence import closure_schema
-        self.assertEqual(self.store('ingestion').database.revision, closure_schema.REVISION)
+        from kurafolio.persistence import validator_schema
+        self.assertEqual(self.store('ingestion').database.revision, validator_schema.REVISION)
         self.assertEqual(self.store('sources').database.revision, '0003_source_lifecycle')
 
     def test_ac_04_only_the_four_states_are_accepted(self):
