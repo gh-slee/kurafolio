@@ -121,7 +121,7 @@ table on 2026-11-20 and are not in it.
 | 2 | ENG-023 | Real end-to-end browser suite in CI | frontier | APP-011D, IMP-007F, ANL-012B |
 | 3 | MKT-009D | Daily value line, with estimated days marked | frontier | MKT-009B, MKT-009C |
 | 3 | ETF-010B, then ANL-012E | Exposure analysis and the Exposures page | frontier, standard | ETF-010A, ANL-012A; then ANL-012B |
-| 3 | OPS-014 | Fresh-start guide from the old application | standard | OPS-021, ANL-012D |
+| 4 | OPS-014 | Fresh-start guide from the old application | standard | OPS-021, ANL-012D, MKT-009D, APP-011D |
 | 4 | OPS-015 | Release acceptance on the owner's platform; closes the epics | frontier | all of the above |
 
 At go-live, live prices for stocks, ETFs and bonds come from the optional unofficial adapter, or from the
