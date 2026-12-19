@@ -152,3 +152,56 @@ class HostTests(unittest.TestCase):
         text = (ROOT / "docs/web-v2-deploy.md").read_text().split("## What the MVP leaves out", 1)[1]
         for ticket in ("OPS-104", "OPS-014", "IMP-109", "IMP-007Z", "OPS-015", "IMP-120", "IMP-121"):
             self.assertIn(ticket, text)
+
+    def test_overlapping_subnet_is_refused(self):
+        """AC-OPS-021-01: overlapping IPAM is detected using read-only Docker calls."""
+        network = [{"IPAM": {"Config": [{"Subnet": "172.30.0.0/16"}]}}]
+        with patch.object(v2_mvp, "command", side_effect=[
+            subprocess.CompletedProcess([], 0, b"example-id\n", b""),
+            subprocess.CompletedProcess([], 0, json.dumps(network).encode(), b""),
+        ]) as docker:
+            with self.assertRaisesRegex(v2_mvp.DeploymentError, "overlaps"):
+                v2_mvp.select_subnet("172.30.231.0/24")
+        self.assertEqual([call.args[:2] for call in docker.call_args_list],
+                         [("network", "ls"), ("network", "inspect")])
+
+    def test_proof_socket_is_not_mounted_for_other_operator_runs(self):
+        """AC-OPS-021-01: only explicitly requested proof work mounts the socket."""
+        project = v2_mvp.Project("synthetic-test-v2", {"context_manifest": "/synthetic/context-manifest.json"})
+        ok = subprocess.CompletedProcess([], 0, b"", b"")
+        with patch.object(project, "compose", return_value=ok) as compose:
+            project.operator("state")
+            self.assertIsNone(compose.call_args.kwargs["overlay"])
+            project.operator("catalog", full=True)
+            mounts = compose.call_args.kwargs["overlay"]["operator"]["volumes"]
+            self.assertEqual([mount["type"] for mount in mounts], ["volume"])
+            project.operator("migrate-proven", proof=True)
+            mounts = compose.call_args.kwargs["overlay"]["operator"]["volumes"]
+            self.assertEqual([mount["target"] for mount in mounts],
+                             ["/var/run/docker.sock", "/run/context-manifest.json"])
+            self.assertTrue(mounts[1]["read_only"])
+
+    def test_restore_requires_a_separate_private_key_before_initializing(self):
+        """AC-OPS-021-03: reject missing or invalid key files without Docker calls."""
+        with self.assertRaises(SystemExit):
+            v2_mvp.parser().parse_args(["restore", "--project", "synthetic-target", "--from", "backup"])
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            backup = root / "backup"
+            backup.mkdir(mode=0o700)
+            key = root / "key"
+            key.write_bytes(b"x" * 31)
+            key.chmod(0o600)
+            link = root / "link"
+            link.symlink_to(key)
+            misplaced = backup / "key"
+            misplaced.write_bytes(b"x" * 32)
+            misplaced.chmod(0o600)
+            args = ["restore", "--project", "synthetic-target", "--from", str(backup), "--key-file"]
+            with patch.object(v2_mvp, "initialize") as initialize:
+                for invalid in (key, link, misplaced):
+                    self.assertEqual(v2_mvp.main(args + [str(invalid)]), 1)
+                key.write_bytes(b"x" * 32)
+                key.chmod(0o644)
+                self.assertEqual(v2_mvp.main(args + [str(key)]), 1)
+                initialize.assert_not_called()

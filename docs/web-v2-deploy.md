@@ -124,5 +124,5 @@ reverting the deployment code does not remove the volumes.
 - Certificates expire after 825 days. Certificate and credential-epoch rotation
   are not implemented.
 - One portfolio per user. Securities use values from the imported file until
-  MKT-009B. The Import Data page (APP-011D), Total/Home (ANL-012D) and independent
-  import acceptance (IMP-007G) are separate from this deployment.
+  MKT-009B. The Import Data page (APP-011D) and independent import acceptance
+  (IMP-007G) are separate from this deployment.
