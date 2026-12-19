@@ -39,6 +39,24 @@ Independent end-to-end acceptance of AC-WL-P0-007-01..04 on a synthetic instance
 - Tests to extend: `tests/test_postgres_migration.py`, `tests/test_ingestion_*.py`, `tests/test_web_v2_api.py`, `tests/test_web_v2_sources.py`; vectors in `tests/fixtures/ingestion/oracle.json`.
 - Public status and boundaries: [web-v2-imports.md](../docs/web-v2-imports.md). Product intent: [PRODUCT_CONTEXT.md](PRODUCT_CONTEXT.md).
 
+### State of `main` at `a51214e` (2026-12-19)
+
+Implemented (merged):
+
+- The `0004` to `0007` ingestion profile with its operator commands in `src/kurafolio/web_v2/operator.py`: `migrate-ingestion`, `activate-ingestion` (IMP-007S), `backup-ingestion` and `restore-ingestion` (`src/kurafolio/persistence/ingestion_restore.py`, both with a test-only `fault=` hook). The authenticated import routes (IMP-007E), upload (IMP-007U), the dedicated worker and trusted launcher (IMP-007F) and the prepare step (IMP-007V).
+- Developer self-tests, which are not independent acceptance (r7 `acceptance.md`, "Evidence ownership"): `tests/test_postgres_migration.py` (178 tests, SQL functions one at a time, including `synthetic_restore_two` and restore barrier faults), `test_postgres_worker.py`, `test_postgres_import_routes.py`, `test_postgres_ingestion_activation.py`, `test_ingestion_containment.py` and `test_ingestion_readiness.py`. No test in the repository names an A07 case today.
+- CI: the `postgres-ingestion`, `launcher-readiness`, `postgres-identity` and `postgres-sources` jobs in `.github/workflows/ci.yml`, each through `scripts/run_gated_tests.py --expect-skipped N`. Native Linux CI is `linux/amd64` only. The Docker Desktop (Apple Silicon) column of `docs/web-v2-import-worker.md` is separate evidence.
+
+Not on `main`, and relevant to the cases:
+
+- OPS-021 (compose deployment) is `ready`, not merged. The instance therefore comes from the IMP-007D to 007F operator commands, as Requirements allow.
+- IMP-123 (`ready`): a worker that reads descriptors from the operator's catalog file rejects every upload with `import_evidence_unsupported`. Tests that inject descriptors do not see it.
+- IMP-109 (`backlog`): no command ends the quarantine `restore-ingestion` leaves, so a restored target cannot become ready (A07-34 "ready last", A07-21 "restore").
+- IMP-007Z (`backlog`): the worker refuses native-discovery members before launch (A07-01 native first use, A07-14).
+- IMP-007Y and IMP-007X (`backlog`): an incoming fact under a `mirror` decision and overlapping connection streams end in CONFLICT `unsupported` or a database refusal (A07-09).
+- IMP-007Q, IMP-112, IMP-115, IMP-117 (`ready` or `backlog`): late launcher proof, slow hand-off, ingestion SQL memory and large-file time limits (A07-25, A07-28, A07-23, A07-36).
+- IMP-113 and IMP-107: intermittent `postgres-ingestion` failures (out-of-memory and two flaky tests).
+
 ## Requirements
 
 - Frozen r7 contract bundle, the contract approved as "IMP-007 spec r7": [docs/specs/imp-007-r7/](../docs/specs/imp-007-r7/README.md) (index sha256:75a859f65d7ee4564a20220b756b88ff44cf4449644167e2df2a87fd081e7fe7; the index lists the SHA-256 of each file), notably [spec.md](../docs/specs/imp-007-r7/spec.md), [sql-appendix.md](../docs/specs/imp-007-r7/sql-appendix.md), [sql-inventory.json](../docs/specs/imp-007-r7/sql-inventory.json), [contract-appendix.md](../docs/specs/imp-007-r7/contract-appendix.md) and [acceptance.md](../docs/specs/imp-007-r7/acceptance.md).
@@ -68,11 +86,195 @@ Derive every expected value yourself from the fixture files. Do not call the imp
 - [ ] AC-IMP-007G-05: Each FAIL has a bug ticket that names the case, the expected value and the observed value. A FAIL in booking, isolation, or races and faults blocks OPS-015; the pull request says so plainly.
 - [ ] AC-IMP-007G-06: The cases are automated where they can be, as opt-in PostgreSQL or Docker tests, so they run again in CI and for OPS-015.
 
+## Build plan
+
+- Based on: `main` at `a51214e`.
+- Review: `agent_tier: frontier`, `risk: critical`, `review: independent`. A QA reviewer and an Architect reviewer on the reviewer model run on the PR before the owner's review.
+
+### Before you claim
+
+- Decisions needed items 1 to 4 must be answered on `main`. Until then this plan is incomplete, and a builder reports the ticket as waiting for the owner. Each place below that depends on an answer says which item and follows its recommendation; if the owner chooses otherwise, a planner amends the plan first.
+- The builder session must not have implemented any of IMP-007A to 007F, 007U, 007S or 007V (Handoff, Gotchas). Name the session's board name in the claim's Log line and say that it implemented none of them.
+- Run `python3 scripts/tickets.py spec IMP-007G` and stop unless it prints `State: MATCHES the approved spec`.
+- Claim with `--worktree`. Use the claim's `isolation_id` as `KURAFOLIO_TEST_ISOLATION` and as the prefix of every container, database, role, Compose project, temporary directory and queue name. Use ports from `port_base` to `port_base + 99` and set `KURAFOLIO_TEST_PORT` and `KURAFOLIO_PORT_BASE` to `port_base` (the variables `tests/test_postgres_worker.py:368-381`, `test_postgres_import_routes.py:32-39` and `test_postgres_ingestion_activation.py:45-54` read).
+
+### What this ticket delivers
+
+This is a `review` ticket. It adds tests, one results document, CI steps and bug tickets. It changes no file under `src/`, `migrations/`, `frontend/` or `scripts/`, and no fixture under `tests/fixtures/` or `docs/specs/imp-007-r7/`. A defect is recorded and ticketed, never fixed here (AC-IMP-007G-04).
+
+### Files
+
+- `tests/imp007g_oracle.py` (new, helper; the name has no `test_` prefix so discovery does not run it). Independent expected values. Imports only the standard library (`json`, `hashlib`, `decimal`, `csv`, `pathlib`). It reads `docs/specs/imp-007-r7/oracle.json`, `docs/specs/imp-007-r7/fixtures/case-matrix.json`, `docs/specs/imp-007-r7/README.md` and `tests/fixtures/ingestion/oracle.json`. It contains:
+  - `bundle_hashes()`: SHA-256 of each r7 bundle file, checked against the index in `README.md` (index sha256 `75a859f65d7ee4564a20220b756b88ff44cf4449644167e2df2a87fd081e7fe7`).
+  - `canonical(value) -> bytes`: its own canonical JSON serializer, written from `docs/specs/imp-007-r7/contract-appendix.md` and `codec-schema.json`, not imported from `kurafolio.ingestion.codec`. It must reproduce every digest the fixture files carry; a mismatch is a stop condition, not a reason to switch to the production codec.
+  - `materialize(case_id, branch)`: builds a branch variant only by the explicit source-ID/time/quantity/status/coverage overrides the case matrix lists, applied to the raw CSV and the expected typed shape together, with hashes recomputed by `canonical` (`fixture-appendix.md`, "Matrix and independent execution").
+  - `expected(case_id, branch) -> dict`: the literal expected counts, heads, quantities and states for one branch, computed from the raw fixture rows with `Decimal` and eight-decimal BTC, never from a production function.
+  - `DELTA_ZERO = {'ACCEPT_audit': 0, 'ACCEPT_receipts': 0, 'accepted_financial_rows': 0, 'accepted_generation': 0, 'mapping_generation': 0, 'outbox': 0}` for every "books nothing" branch.
+- `tests/test_imp007g_oracle.py` (new, ungated, runs in the core suite). Proves the oracle is independent and agrees with the bundle (table below, rows O1 to O4).
+- `tests/test_imp007g_pg.py` (new, gated by `KURAFOLIO_INGESTION_TEST=1`). Booking, tampering and staleness, isolation (A07-19, 26 database part, 27, 33), races and faults, A07-34, A07-35 and the database part of A07-36. The name avoids the `test_postgres_*.py` pattern, which the `postgres-foundation` job runs with `--expect-skipped 197`, and the `test_ingestion_*.py` and `test_web_v2_import*.py` patterns.
+- `tests/test_imp007g_http.py` (new, gated by `KURAFOLIO_INGESTION_TEST=1`). A07-28 on the real ASGI application, A07-18 and A07-21 over HTTP, and A07-36 with two API processes.
+- `tests/test_imp007g_containment.py` (new, gated by `KURAFOLIO_LAUNCHER_TEST=1` and `KURAFOLIO_LAUNCHER_CHILD_IMAGE`). A07-26 log part, A07-29, A07-30, A07-31.
+- `tests/test_imp007g_compat.py` (new, ungated). A07-32 frozen-hash part.
+- `docs/web-v2-import-acceptance.md` (new). The results table of AC-IMP-007G-02 and the environment record (below). AC-IMP-007G-02 allows `docs/` or a PR link; a committed file is what OPS-015 can cite.
+- `docs/web-v2-imports.md`, section "Remaining acceptance": one paragraph that links the results document and states, truthfully, which groups passed. `docs/capability-status.md`: only if a row there claims or denies import acceptance; change that row and nothing else.
+- `.github/workflows/ci.yml`: the steps Decisions needed item 3 chooses.
+- `tickets/<new bug IDs>.md` (new): one per distinct root cause behind a FAIL (Decisions needed item 2), filed with the next free `IMP` number (`python3 scripts/tickets.py check` catches collisions).
+- `tickets/IMP-007G.md`: Handoff, Log, ticks, `status`, `pr:` and the outcome line only.
+
+### Interfaces (merged code, reuse; do not change)
+
+- PostgreSQL harness: `tests/test_postgres_migration.py` `IngestionAppendOnlyPostgresTests` (line 1876): `IMAGE = 'postgres@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6'`, `MEMORY = '1g'`, `--network none`, `--pull never`, nonce-owned removal, `sql(cls, statement)`. Subclass it as `tests/test_postgres_worker.py:360` does (`import test_postgres_migration as pg`). Keep its memory diagnostics.
+- Worker and launcher in tests: `tests/test_postgres_worker.py` `_InProcessLauncher` (line 292) runs the reviewed child logic in process while the worker admits for real. Use it for the booking and races groups. Use the real launcher and the candidate child image only in `test_imp007g_containment.py`.
+- Instance provisioning: `tests/test_postgres_ingestion_activation.py` `ActivationPostgresTests.provision()` and `run_cli()` drive `migrate-ingestion` and `activate-ingestion` as an operator would; `activate_ingestion(database, *, runtime_role, gateway_role, worker_role, key_digest, catalog_bytes, catalog_digest, runtime_digest, installation_ids, worker_id, peer_identity, credential_epoch, readiness, fault=None)` (`src/kurafolio/persistence/ingestion_activation.py:27`).
+- Backup and restore: `backup_ingestion(config, path, roles)` (`ingestion_restore.py:328`) and `restore_ingestion(config, path, receipt, roles, *, resume=False, fault=None)` (line 717), with the barrier names the existing tests use (`after_archive_load`, `after_restore_verification`, `after_restore_epoch`, `after_identity_invalidation`, `before_restore_commit`; `tests/test_postgres_migration.py:1403-1416`).
+- Migration faults: `migrate_ingestion(database, runtime_role, gateway_role, worker_role, key_digest, catalog, *, fault=None)` (`ingestion_migration.py:503`).
+- HTTP: `src/kurafolio/web_v2/api.py` import routes (confirm calls `accept_preview_v1`, line 708) and the upload route; the ASGI driving style of `tests/test_postgres_import_routes.py` and `tests/test_web_v2_import_upload.py`. Multi-process HTTP: the pattern of `tests/test_web_v2_native.py` (sixteen-process races).
+- Containment: `tests/test_ingestion_containment.py` `LauncherContainmentTests` (line 127) and `tests/test_ingestion_readiness.py` `DockerReadinessTests` (line 829).
+- Gated runner: `scripts/run_gated_tests.py --expect-skipped N -- <unittest args>`. Before relying on `unittest.expectedFailure` (Decisions needed item 3), confirm the script counts an expected failure as a success and not as a skip; if it does not, stop and ask.
+
+### Independence rules (AC-IMP-007G-01)
+
+- `tests/imp007g_oracle.py` and every expected value in the new tests come from the fixture files and the literals of `case-matrix.json` and r7 `oracle.json`. Never call `kurafolio.ingestion.reconciliation`, `review_bundle`, projection, prepare, approval or any SQL function to compute an expected value. Driving the implementation to get the observed value is the point of the test.
+- Where `case-matrix.json` gives a literal (for example A07-03 `future_008_quantity_btc` `0.03500000`, A07-28 `raw_limit_bytes` `10485760`), compute the same value from the raw rows in `expected()` and assert the two agree in `test_imp007g_oracle.py`. The matrix status is `R6_COORDINATOR_PROPOSED_NOT_INDEPENDENT_QA`; agreement is the independent approval the r7 `acceptance.md` asks for.
+- Each branch starts from a fresh synthetic state. Never sum effects across branches, and never compare 008 future quantities with 007 balances (`fixture-appendix.md`).
+
+### Tests
+
+Every test names its case and the acceptance criterion in its name or docstring, for example `test_a07_03_overlap_books_z_once` with docstring `"A07-03; AC-IMP-007G-01, AC-IMP-007G-06."`. Observed counts come from SQL reads over the tables the r7 `sql-inventory.json` lists, before and after, per branch.
+
+Oracle tests (`tests/test_imp007g_oracle.py`, core suite):
+
+| Row | Case | Expected |
+|---|---|---|
+| O1 | Every r7 bundle file hashed | Equals the index in `docs/specs/imp-007-r7/README.md` |
+| O2 | AST of `tests/imp007g_oracle.py` | No `import kurafolio` or `from kurafolio` anywhere |
+| O3 | `canonical()` over each fixture body that carries a digest | Every fixture digest reproduced |
+| O4 | `expected(case, branch)` for every case and branch the matrix lists | Equals the matrix literal; for A07-01 WS: accounts 3, instruments 5, new mapping rows 8, positions 6, snapshot heads 3, source revisions 11, ACCEPT receipts 1, outbox 1; Bull: accounts 2, instruments 3, new mapping rows 5, activity heads 3, eligible BUYs 2, source revisions 6, ACCEPT receipts 1, outbox 1; parser2 first use: 2 accounts, 2 instruments, 4 mappings, 3 source revisions, 1 activity head, 3 lineage rows, `accepted_generation` and `mapping_generation` 0 to 1; native first use: 2 source revisions and 2 lineage rows |
+
+Case tests. "Δ0" means every field of `DELTA_ZERO` is 0 and every financial table equals its pre-state row for row.
+
+| Case | File | Branches and how they run | Expected (from `expected()`; key literals) |
+|---|---|---|---|
+| A07-01 | pg | WS-only and Bull-only public examples, one combined 4-member set, parser2 first use, native first use; quotes and renderers not configured | Counts in O4; unmapped accounts reach `NEEDS_MAPPING` then `READY`; no BTC or valuation row invented. Native branch: today refused (IMP-007Z) |
+| A07-02 | pg, http | Exact same-operation replay; new duplicate operation; source disabled and preview expired after success | Replay: all six fields 0 and no rows at all; new duplicate: receipts 1, audit 1, financial generations 0, outbox 0 |
+| A07-03 | pg | Bull `[x,y]` then `[y,z]`, z = `0.005` | Heads x, y, z once each; no second y; future 008 `0.03500000` |
+| A07-04 | pg | Equal time and quantity, distinct IDs x and y at `0.010` | 2 facts, 2 heads, future `0.02000000`; reimport of x Δ0 |
+| A07-05 | pg | Missing-ID indistinguishable twins with identical file hashes | `CONFLICT`; Δ0; no hash-only identity |
+| A07-06 | pg | T1 A10/B5 complete, then T2 A7; complete-empty; all, category and explicit scopes | Latest `s2`, complete base `s2`, T2 items `{A: 7}`, T1 retained, empty complete `{}`, stored synthetic zero rows 0 |
+| A07-07 | pg | Partial T2 A7, empty partial, disjoint and overlapping scopes | Latest `s2`, complete base `s1`, B last seen `5`, B current `null`, empty partial is not zero, disjoint coexist, unresolved overlap `CONFLICT` |
+| A07-08 | pg | Older T2 after T3 A8; equal UTC offsets; different same-time; parent-linked A9; foreign, missing, cyclic parents | Head after older `T3-r1`, older historical only, equal offsets same instant, unlinked same time `CONFLICT`, corrected head `T3-r2` with A `9` and prior `8` retained; invalid parents Δ0 |
+| A07-09 | pg | TFSA/RRSP; two connections one account: mirror, independent, unresolved | No label merge; real accounts 2; mirror 1 economic group with 2 source evidences; independent 2; unresolved `CONFLICT`. Mirror and overlap: today unsupported (IMP-007Y, IMP-007X) |
+| A07-10 | pg | Same ticker, different MIC and currency; BTC on two networks | Distinct instruments 4; no ticker or network merge |
+| A07-11 | pg | BUY 0.010 + 0.020, transfer, balance, funding, optional third BUY 0.005, pending to completed to void and correction | Base eligible x, y (future `0.03000000`); with z eligible x, y, z (`0.03500000`); fees not added twice; contribution `null`; unlinked cancel `CONFLICT` |
+| A07-12 | pg | Null and zero cost and fees, signed security, date-only, 1 sat, sub-sat, lifecycle rates | Nullness, tokens and precision survive staging, accept and restore; `0.00000001` kept; sub-sat `REJECTED`; no invented timestamp |
+| A07-13 | pg | Quotes, FX and export backend absent; unknown format; unsupported profile; `PULL_API` | Supported CSV accepts facts only; unknown format rejected; `PULL_API` and unsupported profile unavailable; reference and renderer calls 0 |
+| A07-14 | pg | Unknown first mapping, remap after raw deletion, real reparse after version or alias change | Remap gives a new immutable Plan and digest with no child call; real reparse needs a new upload; no archive reconstructed |
+| A07-15 | pg, http | Alter raw, context, discovery, minimal, Plan, hash, ordinal, local ref, external ref, one at a time | Each rejected at its boundary; Δ0; no content in the error body |
+| A07-16 | pg | Installation, availability, enablement, connection disable and re-enable (ABA) | New effect `import_stale`, Δ0; old matching receipt still replays after current authentication |
+| A07-17 | pg | Mapping, authority and accepted generation change between preview and lock | `import_stale`, Δ0; old Plan not recomputed |
+| A07-18 | http | Logout, credential disable, restore after queue or lock wait; expiry exactly at the deadline | Denied, Δ0, no private body; equality is expired |
+| A07-19 | pg | Two users with the same IDs; pooled connection reuse after a failed transaction and a savepoint | Cross-scope rows 0; foreign and missing give the same nondisclosing result; no retained role or scope |
+| A07-20 | pg | Two confirms in separate processes behind a barrier; cancel against commit in both orders; stale duplicate worker | Admissible effects 1; same-operation receipts 1; cancel first gives `CANCELLED` and no effect; commit first gives `COMMITTED` and the original receipt; late worker denied |
+| A07-21 | pg, http | Accepted COMMIT acknowledgement lost (drop the client connection after commit); expire preview or change source or mapping; retry with the same and a new session; after restore | Same realm authenticated retry returns the original bytes and zero new effect; changed payload `operation_conflict`; fresh GET reads history; old-realm POST no effect. The restore branch needs a ready restored target (IMP-109) |
+| A07-22 | pg | Fault after each entity, fact, head, lineage, generation, receipt, audit and outbox statement inside `accept_preview_v1` | Δ0 and every table and counter equal to the pre-state (method below) |
+| A07-23 | pg | Forced serialization failure and deadlock; total deadline; counters at their maximum | At most 3 whole attempts within 20 s; no wrap, no partial commit, no hidden timeout success |
+| A07-24 | pg | Two accounts or files where the last member fails or changes | Whole set Δ0; a smaller new set gives one ACCEPT receipt and event and one accepted-generation increment |
+| A07-25 | pg | Crash, disconnect, cancel and expiry at each state and child boundary of the `failure-restore.md` fault table | Unproven raw gives `reupload_required`; a proven stage recovers by digest within its TTL; no terminal revival; old fence never publishes |
+| A07-26 | pg, containment | Forbidden canaries in unused fields, comments, file name and `source_fields`, plus allowed typed markers | Canary count 0 in live responses, tables, `pg_wal` files copied out of the test container, `pg_dump`, worker, launcher and API logs and the backup archive, before and after cleanup; allowed typed values retained exactly |
+| A07-27 | pg, http | Guessed raw handles, paths, symlinks, cross-job access | No file read; no path or payload in a response; Δ0 |
+| A07-28 | http | Real ASGI: headers, chunks, deadlines, CL plus TE, short body, framing, output overflow; at, below and above each threshold | `413` over size, `411` missing length, `415` encoding, `408` timeout, `400` bad framing; raw limit `10485760`, payload limit `4194304`; over-limit output never decoded |
+| A07-29 | containment | Effective network, host file, Docker socket, environment, read-only and privilege probes in the real child | Every denial observed; API and worker have no Docker socket; a missing control fails readiness; each platform not tested is `NOT RUN` |
+| A07-30 | containment | CPU, memory, PIDs, stdout, stderr, wall clock, descendants, cancellation, cleanup failure | CPU rlimit 2 s, memory 256 MiB, PIDs 16, stderr 65536 bytes, wall 10 s; owned descendants reaped; no unrelated child touched; a failed cleanup keeps its quota |
+| A07-31 | containment | Wrong peer, mTLS, job, image, nonce, fence; replayed or substituted output; arbitrary flags and paths | Unauthorized launches 0; no wrong-child cancel; no pull or build; journal holds 0 financial bytes |
+| A07-32 | compat, plus the existing suites | Frozen providers, domain, parser and transport v1 source hashes; legacy CLI, Web, report and archive suites | Frozen bytes unchanged (hashes from the r7 bundle); `python -m unittest discover -s tests` green with the same skips as `main`; no legacy archive cleanup; no automatic profile enable |
+| A07-33 | pg | Real per-role DML, column, DDL and EXECUTE probes; altered predecessor, inventory and roles; `migrate_ingestion` faults | Only declared functions allowed; no direct financial write; drift never ready; no stamp or repair |
+| A07-34 | pg | One backup restored into two independently empty targets; corrupt, missing, foreign, dangling, newer, nonempty and uninitialized inputs; every barrier fault | Exact accepted input and Plan bytes; distinct new realms; bad targets never ready; expired unaccepted payloads purged before ready; no later write invented; old forms, jobs and sessions invalid. "Ready last" and receipt history on the restored target need IMP-109 |
+| A07-35 | pg | Outbox consumer failure after acceptance; duplicate delivery | Acceptance preserved; 1 financial outbox event per effect; no render inside the commit; no second acceptance |
+| A07-36 | http, pg | Error, log, DTO and locale precision; two API processes with concurrent quotas and rates; worker restart | Sets per user 8, per instance 64; parallel same user 1, instance 4; no float in finance; no raw or secret in an error; en-CA, zh-TW and zh-CN contracts unchanged |
+
+A07-22 method: in the disposable test database only, as the bootstrap superuser, add one `AFTER INSERT` statement-level trigger per target table that raises when a session setting such as `imp007g.fault_table` names that table, run the confirm, then drop the triggers in the same test and assert the structure digest is back to its activated value (`_structure_digest`, as `test_postgres_ingestion_activation.py:288-290` reads it). Precedent: `tests/test_postgres_migration.py:1991-1994` installs triggers on synthetic databases. If the readiness or inventory guard refuses the confirm because of the test trigger, stop and ask; do not weaken a guard.
+
+A07-20, A07-23 and A07-36 races: real separate processes or connections, ordered by explicit barriers (advisory locks or a pipe), never `sleep` timing. Repeat each race at least 20 times and record the count.
+
+### Results document (AC-IMP-007G-02, -03, -05)
+
+`docs/web-v2-import-acceptance.md` holds:
+
+- An environment record: `main` base and HEAD commits, OS, architecture, Docker engine version, PostgreSQL image digest, child image ID, Python version, the r7 index hash and the `tests/fixtures/ingestion/oracle.json` hash, the exact commands and the counts of tests run, skipped and failed.
+- One row per case, A07-01 to A07-36: verdict `PASS`, `FAIL` or `NOT RUN`, the test ID that produced it, and for a FAIL the expected value, the observed value and the bug ticket. A case with several branches takes the worst branch verdict (FAIL over NOT RUN over PASS) and lists each branch.
+- Platform rows for A07-29 and A07-30 kept separate: native Linux `amd64` (CI), Docker Desktop Apple Silicon (local, if the builder has it), native Linux `arm64` (Decisions needed item 4), native Windows containers (`NOT RUN`: unsupported, r7 `runner.md`). Desktop evidence is never relabelled Linux.
+- A plain statement of whether any FAIL falls in booking (A07-01 to 14), isolation (A07-19, 26, 27, 33) or races and faults (A07-20 to 25, 35), and that such a FAIL blocks OPS-015. Repeat that sentence in the PR description.
+- No private data: synthetic fixtures only, no host paths, user names or account labels.
+
+Classification follows Decisions needed item 1. Under its recommendation: the product path exists and returns something other than the expected value, including a refusal by a known missing feature, is `FAIL`; a required environment is missing is `NOT RUN`. Never `PASS` from a mock, a skipped test or a developer self-test.
+
+### Negative cases
+
+Every "books nothing" branch asserts Δ0 and the exact pre-state, not only an error code. Every refusal asserts the closed error code and that the response body carries no payload bytes, path or canary. Every tamper branch changes exactly one boundary (`fixture-appendix.md`).
+
+### Rollback
+
+The PR adds tests, one document, CI steps and ticket files, and changes no runtime code or data. Reverting the squash commit removes everything. Test resources are disposable and owned by nonce and `isolation_id`; each test removes only what it created, and `scripts/postgres.py cleanup-test-environment --config <file>` removes recorded synthetic resources if a run is interrupted. Never run anything against a personal instance, volume or portfolio.
+
+### Do not touch
+
+- `src/`, `migrations/`, `scripts/`, `frontend/`, `docker/` and any deployment file. A defect is a bug ticket.
+- `docs/specs/imp-007-r7/` and `tests/fixtures/ingestion/` (spec material; a change is a change to every ticket that relies on it).
+- Existing tests and their CI expected-skip counts, except adding steps for the new files. Do not mark an existing test skipped or expected-failure.
+- Other tickets' files: file new tickets instead (tickets/README.md, "Edit only your own ticket file").
+
+### Stop and ask if
+
+- A value `expected()` derives from the fixtures disagrees with a literal in `case-matrix.json` or r7 `oracle.json`, or `canonical()` cannot reproduce a fixture digest. Do not choose either side.
+- A merged owner decision changed an r7 threshold (for example a limit in A07-28, A07-30 or A07-36) so that the r7 literal and the merged behaviour differ for a reason a ticket records. The approved oracle is still r7; the owner decides how to record it.
+- A case can only run by changing production code, a fixture, a guard or an existing test.
+- A test-side fault trigger, role probe or canary scan would need access beyond the disposable synthetic database and containers.
+- A FAIL's root cause is already being fixed under a live claim, so a new bug ticket would duplicate it (Decisions needed item 2 covers the default).
+- `scripts/run_gated_tests.py` does not count expected failures as the plan assumes, or a new job cannot meet its time limit.
+- Any result would need a private file, account, real portfolio or owner configuration.
+
+### Verify
+
+- `python3 scripts/tickets.py spec IMP-007G --base origin/main`
+- `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v` (core suite, includes the oracle and compat tests)
+- `KURAFOLIO_INGESTION_TEST=1 KURAFOLIO_TEST_ISOLATION=<isolation_id> KURAFOLIO_TEST_PORT=<port_base> PYTHONPATH=src .venv/bin/python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_imp007g_pg.py'`
+- The same for `test_imp007g_http.py`.
+- `KURAFOLIO_LAUNCHER_TEST=1 KURAFOLIO_LAUNCHER_CHILD_IMAGE=<image id from python scripts/check_pr_image.py> PYTHONPATH=src .venv/bin/python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_imp007g_containment.py'`
+- `.venv/bin/python scripts/check_language.py`, `.venv/bin/python scripts/check_publication.py --staged`, `python3 scripts/tickets.py check`, `python scripts/check_pr_image.py`.
+
 ## Plan
 
-- [ ] Derive oracles independently from r7 fixtures.
-- [ ] Run the scenarios.
-- [ ] Record results in the Log; file bug tickets for defects.
+- [ ] Owner answers Decisions needed items 1 to 4; a planner records the answers on `main`.
+- [ ] Session 1: `tests/imp007g_oracle.py` and `tests/test_imp007g_oracle.py` (O1 to O4); `docs/web-v2-import-acceptance.md` with all 36 rows `NOT RUN`.
+- [ ] Session 2: booking A07-01 to 07 in `test_imp007g_pg.py`.
+- [ ] Session 3: booking A07-08 to 14.
+- [ ] Session 4: tampering and staleness A07-15 to 18; isolation A07-19, 27, 33.
+- [ ] Session 5: races and faults A07-20 to 25, 35.
+- [ ] Session 6: restore A07-34 and the restore branch of A07-21 and A07-12.
+- [ ] Session 7: HTTP A07-28, 36; canaries A07-26.
+- [ ] Session 8: containment A07-29 to 31 (Linux CI and Desktop rows); compatibility A07-32.
+- [ ] Session 9: CI steps (item 3), results table final, bug tickets for every FAIL, docs status paragraph, PR with the OPS-015 statement, independent QA and Architect review.
+
+## Decisions needed
+
+Only the owner answers.
+
+1. **How to classify a case that hits a known missing feature, and whether to wait for some fixes first.** IMP-123 makes every upload through a catalog-file worker fail; IMP-109, IMP-007Z, IMP-007Y and IMP-007X leave parts of A07-01, 09, 14, 21 and 34 unbuilt (Context, "State of main").
+   - (a) **Recommended.** Run now. A product path that returns something other than the approved expected value, including a refusal from a missing feature, is `FAIL` with the observed code; only a missing environment is `NOT RUN`. Booking and restore FAILs from these gaps then block OPS-015, which is the honest state, and the automated tests show when each gap closes. Scope: several bug tickets (item 2).
+   - (b) As (a), but first add IMP-123 to `depends_on`, because a one-line, already planned fix would otherwise turn the whole booking group into FAIL for one cause when run against a deployed worker configuration. Changing `depends_on` needs the owner's confirmation in the Log. The other gaps stay FAILs.
+   - (c) Add IMP-123, IMP-109, IMP-007Z, IMP-007Y and IMP-007X to `depends_on` and run once they merge. Fewer FAILs, but no acceptance evidence until several backlog tickets without plans are built.
+   - (d) Record cases that need an unbuilt feature as `NOT RUN`. Cheaper, but r7 `acceptance.md` says mandatory groups must actually run or their scope stays blocked, and NOT RUN in booking would not block OPS-015 under AC-IMP-007G-05, which hides the gap.
+   - Trade-off between (a) and (b): (b) delays the start until IMP-123 merges (it is `ready` with a Build plan). Booking tests that inject descriptors, as `tests/test_postgres_worker.py` does, run either way; IMP-123 only affects the catalog-file path. If the owner picks (a), the plan drives booking through injected descriptors and adds one catalog-file branch to A07-01 that records IMP-123 as its FAIL.
+2. **Bug tickets for FAILs whose cause already has a ticket.** AC-IMP-007G-05 asks for a bug ticket that names the case, the expected and the observed value. The existing tickets (IMP-123, IMP-109, IMP-007Z, IMP-007Y, IMP-007X) do not name A07 cases, and this ticket may not edit them.
+   - (a) **Recommended.** One new bug ticket per distinct root cause, listing every affected case with its expected and observed value and naming the existing owning ticket in Context and `depends_on`. The new ticket closes when the owning ticket merges and its A07 tests pass. Keeps AC-05 literal without editing other tickets.
+   - (b) No new ticket where one exists; the results table cites the existing ticket, and the owner or a later planning session adds the A07 detail to it. Fewer tickets, but AC-IMP-007G-05 is not met as written until that edit lands.
+3. **How the new tests run in CI (AC-IMP-007G-06), and how a FAIL case behaves there.** A test that asserts the approved value fails while the defect exists, which would make every PR red.
+   - (a) **Recommended.** Add `test_imp007g_pg.py` and `test_imp007g_http.py` as two steps of the existing `postgres-ingestion` job and `test_imp007g_containment.py` as a step of `launcher-readiness`, each through `run_gated_tests.py --expect-skipped 0`. Mark each FAIL test `@unittest.expectedFailure` with the bug ticket in its docstring. CI stays green, the FAIL stays visible, and the fix ticket must remove the marker because an unexpected success fails the run. Cost: the `postgres-ingestion` job's 15-minute limit may need raising; IMP-113 and IMP-107 flakiness is shared.
+   - (b) A new separate `imp-007-acceptance` job with its own time limit, same markers. Isolates time and flakiness from the existing job; one more required check to configure.
+   - (c) No CI wiring: documented opt-in commands only, run by hand and by OPS-015. AC-IMP-007G-06 asks for automation "so they run again in CI", so (c) meets it only partly.
+4. **Native Linux `arm64` evidence for A07-29 and A07-30.** r7 `acceptance.md` requires evidence per declared platform and architecture; the launcher declares `amd64` and `arm64` (`docs/web-v2-import-worker.md`), and CI runs only `linux/amd64`.
+   - (a) **Recommended.** Record native Linux `arm64` as `NOT RUN` with the reason, and run the Docker Desktop Apple Silicon row locally if the builder has it, recorded as Desktop evidence. A NOT RUN in limits and containment does not block OPS-015 under AC-IMP-007G-05. File a follow-up ticket for an `arm64` CI runner.
+   - (b) Add an `ubuntu-24.04-arm` job for `test_imp007g_containment.py` in this ticket. Full evidence now; more CI scope and runner cost in a review ticket.
 
 ## Handoff
 
@@ -92,3 +294,4 @@ Derive every expected value yourself from the fixture files. Do not call the imp
 - 2026-11-18 claude-code/opus-5.5: the owner confirmed the migrated text of this ticket in conversation with "Confirm all 29", the batch listed in ENG-113 decision 3; `spec_approved` records sha256:664665500763474ff48fd3779d3e8052c27f181133a0db1193bd429171b5e2b0.
 - 2026-11-20 claude-code/opus-5.5: added IMP-007U and IMP-007S to depends_on in plan PR #87, because the upload route moved out of IMP-007E into IMP-007U and activation is IMP-007S. The owner confirmed the change on 2026-11-20 (Q17). Question: "Three approved tickets still list only IMP-007E/IMP-007F, but upload moved to IMP-007U and activation to IMP-007S. Proposed depends_on changes: APP-011D (import UI) adds IMP-007U; OPS-021 (one-command deploy) adds IMP-007S and IMP-007U; IMP-007G (end-to-end acceptance) adds IMP-007U, IMP-007S and the prepare ticket (IMP-007P, or IMP-007V if split). Confirm?" Owner chose: "Confirm all (Recommended)": "Recorded with your confirmation in each ticket's Log, in the IMP-007E plan PR (#87)." The same confirmation covers adding IMP-007V (the prepare step); that waits for a small follow-up PR after #86 and #87 merge, because IMP-007V is filed in #86 and `tickets.py check` rejects a dependency missing from the tree. Goal, Requirements and Acceptance criteria are unchanged; the spec hash still matches `spec_approved`.
 - 2026-11-21 claude-code/opus-5.5: added IMP-007V (the worker's prepare step, moved out of IMP-007F) to depends_on now that #86 and #87 have merged and IMP-007V is on main. This completes the change deferred from PR #87. The owner confirmed it on 2026-11-20 (Q17). Question: "Three approved tickets still list only IMP-007E/IMP-007F, but upload moved to IMP-007U and activation to IMP-007S. Proposed depends_on changes: APP-011D (import UI) adds IMP-007U; OPS-021 (one-command deploy) adds IMP-007S and IMP-007U; IMP-007G (end-to-end acceptance) adds IMP-007U, IMP-007S and the prepare ticket (IMP-007P, or IMP-007V if split). Confirm?" Owner chose: "Confirm all (Recommended)". The prepare step was split into IMP-007V (Q16), so IMP-007V is the prepare ticket. Goal, Requirements and Acceptance criteria are unchanged; the spec hash still matches `spec_approved`.
+- 2026-12-19 opencode/opus-5.5: wrote the first Build plan from `main` at `a51214e` on the owner's request "plan IMP-007G". Added Context "State of main", Build plan, Plan and Decisions needed items 1 to 4 (open; a builder waits for them). Goal, Requirements and Acceptance criteria are unchanged; the spec hash still matches `spec_approved`.
