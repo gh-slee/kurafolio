@@ -44,7 +44,9 @@ import {
 } from "./api";
 import { CredentialsPage, LoginPage, type LoginNotice } from "./auth-pages";
 import { CryptoPage } from "./crypto";
+import { HomePage } from "./home";
 import { InvestmentsPage } from "./investments";
+import { TotalPage } from "./total";
 import { InvitationManager } from "./invitations";
 import { Language } from "./language";
 import { PageEmpty, PageError, PageLoading } from "./page-state";
@@ -305,6 +307,16 @@ function ShellLayout({ me, onSignOut, signingOut }: { me: Me } & SignOut) {
                     />
                   ) : page.path === "/app/crypto" ? (
                     <CryptoPage
+                      key={`${me.user.id}:${me.portfolio.id}`}
+                      me={me}
+                    />
+                  ) : page.path === "/app" ? (
+                    <HomePage
+                      key={`${me.user.id}:${me.portfolio.id}`}
+                      me={me}
+                    />
+                  ) : page.path === "/app/total" ? (
+                    <TotalPage
                       key={`${me.user.id}:${me.portfolio.id}`}
                       me={me}
                     />

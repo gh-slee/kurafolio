@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { cryptoB, totalB } from "../tests/browser/total-fixtures.ts";
 
 if (
   process.argv
@@ -15,19 +16,23 @@ if (
           "--overview-only",
           "--imports-only",
           "--v2-shell-only",
+          "--v2-home-total-only",
         ].includes(argument),
     )
 )
   throw new Error(
-    "Only --first-run-only, --overview-only, --imports-only or --v2-shell-only is supported; external inputs are forbidden",
+    "Only --first-run-only, --overview-only, --imports-only, --v2-shell-only or --v2-home-total-only is supported; external inputs are forbidden",
   );
 const firstRunOnly = process.argv.includes("--first-run-only");
 const overviewOnly = process.argv.includes("--overview-only");
 const importsOnly = process.argv.includes("--imports-only");
 const v2ShellOnly = process.argv.includes("--v2-shell-only");
+const homeTotalOnly = process.argv.includes("--v2-home-total-only");
+const v2Only = v2ShellOnly || homeTotalOnly;
 if (
-  [firstRunOnly, overviewOnly, importsOnly, v2ShellOnly].filter(Boolean)
-    .length > 1
+  [firstRunOnly, overviewOnly, importsOnly, v2ShellOnly, homeTotalOnly].filter(
+    Boolean,
+  ).length > 1
 )
   throw new Error("Capture modes are mutually exclusive");
 const root = path.resolve(import.meta.dirname, "../..");
@@ -490,6 +495,9 @@ try {
         json: { authenticated: true, csrf_token: "0".repeat(64) },
       }),
     );
+    await v2.route(origin + "/api/v2/auth/activity", (route) =>
+      route.fulfill({ status: 204 }),
+    );
     await v2.route(origin + "/api/v2/me", (route) =>
       route.fulfill({
         json: {
@@ -504,6 +512,7 @@ try {
       }),
     );
     let filled = false;
+    let homeTotal = homeTotalOnly;
     await v2.route(origin + "/api/v2/me/preferences", (route) =>
       route.fulfill({
         json: {
@@ -518,7 +527,10 @@ try {
       route.fulfill({ json: investmentsCapture(filled) }),
     );
     await v2.route(origin + "/api/v2/analysis/crypto?*", (route) =>
-      route.fulfill({ json: cryptoCapture() }),
+      route.fulfill({ json: homeTotal ? cryptoB() : cryptoCapture() }),
+    );
+    await v2.route(origin + "/api/v2/analysis/total?*", (route) =>
+      route.fulfill({ json: totalB() }),
     );
     async function shot(filename, fullPage = false) {
       if (new URL(v2.url()).origin !== origin)
@@ -535,44 +547,62 @@ try {
       });
       files.push(filename);
     }
-    await v2.goto(origin + "/app/investments");
+    if (!homeTotalOnly) {
+      await v2.goto(origin + "/app/investments");
+      await v2
+        .getByRole("heading", { level: 1, name: "Stock/Bond", exact: true })
+        .waitFor();
+      await v2
+        .getByRole("link", { name: "Enable a source", exact: true })
+        .waitFor();
+      await shot("web-v2-shell.png");
+      filled = true;
+      await v2.reload();
+      await v2.getByText("CA$6,325.00", { exact: true }).waitFor();
+      await v2
+        .getByRole("table", { name: "Cash by account", exact: true })
+        .waitFor();
+      await v2
+        .locator('[role="img"][aria-label^="Value by"] svg')
+        .last()
+        .waitFor();
+      await shot("web-v2-investments.png", true);
+      await v2.goto(origin + "/app/crypto");
+      await v2
+        .getByRole("heading", { level: 1, name: "Crypto", exact: true })
+        .waitFor();
+      await v2.getByText("CA$3,750.00", { exact: true }).waitFor();
+      await v2
+        .getByRole("table", { name: "Purchases by month", exact: true })
+        .waitFor();
+      await shot("web-v2-crypto.png", true);
+    }
+    homeTotal = true;
+    await v2.goto(origin + "/app");
+    await v2.getByText("CA$4,750.00", { exact: true }).waitFor();
+    await shot("web-v2-home.png", true);
+    await v2.goto(origin + "/app/total");
     await v2
-      .getByRole("heading", { level: 1, name: "Stock/Bond", exact: true })
+      .getByRole("table", { name: "Source coverage", exact: true })
       .waitFor();
-    await v2
-      .getByRole("link", { name: "Enable a source", exact: true })
-      .waitFor();
-    await shot("web-v2-shell.png");
-    filled = true;
-    await v2.reload();
-    await v2.getByText("CA$6,325.00", { exact: true }).waitFor();
-    await v2
-      .getByRole("table", { name: "Cash by account", exact: true })
-      .waitFor();
+    await v2.getByRole("cell", { name: "Sep 15, 2026", exact: true }).waitFor();
     await v2
       .locator('[role="img"][aria-label^="Value by"] svg')
       .last()
       .waitFor();
-    await shot("web-v2-investments.png", true);
-    await v2.goto(origin + "/app/crypto");
-    await v2
-      .getByRole("heading", { level: 1, name: "Crypto", exact: true })
-      .waitFor();
-    await v2.getByText("CA$3,750.00", { exact: true }).waitFor();
-    await v2
-      .getByRole("table", { name: "Purchases by month", exact: true })
-      .waitFor();
-    await shot("web-v2-crypto.png", true);
+    await shot("web-v2-total.png", true);
     await v2.setViewportSize({ width: 375, height: 812 });
     await v2.emulateMedia({ colorScheme: "dark" });
     await v2.goto(origin + "/app");
     await v2.getByRole("heading", { level: 1, name: "Home" }).waitFor();
+    await v2.getByText("CA$4,750.00", { exact: true }).waitFor();
     await v2.getByRole("button", { name: "Menu", exact: true }).click();
     await v2.getByRole("dialog", { name: "Menu" }).waitFor();
+    await expect(v2).toHaveURL(origin + "/app");
     await shot("web-v2-shell-phone.png");
     await v2.close();
   }
-  if (v2ShellOnly) await captureV2Shell();
+  if (v2Only) await captureV2Shell();
   else {
     await page.goto(origin);
     await page.getByRole("heading", { name: "Sign in", exact: true }).waitFor();
@@ -729,28 +759,28 @@ try {
     );
   const evidence = {
     fixture: "scripts/web_browser_fixture.py",
-    source: v2ShellOnly
+    source: v2Only
       ? "Synthetic V2 route mocks in capture-readme.mjs"
       : "examples/demo.py, examples/data and synthetic V2 route mocks",
-    portfolios: v2ShellOnly
+    portfolios: v2Only
       ? []
       : firstRunOnly
         ? ["Empty synthetic portfolio"]
         : overviewOnly || importsOnly
           ? ["SYNTHETIC demonstration"]
           : ["SYNTHETIC demonstration", "Empty synthetic portfolio"],
-    valuation: firstRunOnly || v2ShellOnly ? null : "2024-02-01T10:00:00-05:00",
+    valuation: firstRunOnly || v2Only ? null : "2024-02-01T10:00:00-05:00",
     synthetic: true,
     browser: browser.version(),
-    viewport: v2ShellOnly ? null : { width: 1440, height: 1200 },
-    v2_viewports: files.includes("web-v2-shell.png")
+    viewport: v2Only ? null : { width: 1440, height: 1200 },
+    v2_viewports: files.includes("web-v2-home.png")
       ? [
           { width: 1440, height: 900 },
           { width: 375, height: 812 },
         ]
       : [],
     files,
-    input_examples: v2ShellOnly
+    input_examples: v2Only
       ? "V2 shell and example holdings from synthetic route responses"
       : firstRunOnly
         ? "Empty portfolio guidance only; no uploads or declarations"
@@ -767,15 +797,17 @@ try {
   await writeFile(
     path.join(
       review,
-      v2ShellOnly
-        ? "v2-shell-provenance.json"
-        : firstRunOnly
-          ? "first-run-provenance.json"
-          : importsOnly
-            ? "imports-provenance.json"
-            : overviewOnly
-              ? "overview-provenance.json"
-              : "provenance.json",
+      homeTotalOnly
+        ? "v2-home-total-provenance.json"
+        : v2ShellOnly
+          ? "v2-shell-provenance.json"
+          : firstRunOnly
+            ? "first-run-provenance.json"
+            : importsOnly
+              ? "imports-provenance.json"
+              : overviewOnly
+                ? "overview-provenance.json"
+                : "provenance.json",
     ),
     JSON.stringify(evidence, null, 2) + "\n",
   );

@@ -2,7 +2,7 @@
 id: ANL-012D
 title: Build the V2 Total page and Home
 priority: P0
-status: ready
+status: done
 type: feature
 parent: ANL-012
 depends_on: [ANL-012C]
@@ -13,11 +13,11 @@ agent_tier: standard
 gate: owner
 gate_approval: "owner 2026-11-10, V2 MVP scope as written in this ticket"
 review: independent
-branch:
-pr:
+branch: ticket/anl-012d-build-the-v2-total-page-and-home
+pr: https://github.com/gh-slee/kurafolio/pull/197
 spec:
 spec_approved: sha256:9ec8c0bf66ad2592e749a91dc7b86a4d526ba0a2d8dc537c8561ec29f9c517fc
-updated: 2026-11-18
+updated: 2026-12-16
 ---
 
 # ANL-012D: Build the V2 Total page and Home
@@ -113,12 +113,12 @@ A V2 user lands on Home to see what they track and what to do next, and opens To
 ### Files
 
 - `frontend/src/v2/total-model.ts` (new): the derivations of both pages (Part A).
-- `frontend/src/v2/investments-model.ts`: type-only change. Add `export type PositionsDocument = SecuritiesAnalysis | TotalAnalysis` and `export type TotalAnalysis = Schema["TotalAnalysis"]`, and widen the parameter type of `figureValue`'s callers `headline` and `cashRows` to `PositionsDocument`. No behaviour changes; `v2-investments.test.ts` must pass unchanged.
-- `frontend/src/v2/analysis-page.tsx` (from ANL-012C): widen `useAnalysisDocument`'s `scope` to `"crypto" | "total"` and its document type parameter to `CryptoAnalysis | TotalAnalysis`. The crypto behaviour stays as ANL-012C built it.
+- `frontend/src/v2/investments-model.ts`: type-only change. Add `export type PositionsDocument = SecuritiesAnalysis | TotalAnalysis` and `export type TotalAnalysis = Schema["TotalAnalysis"]`, and widen the parameter type of `figureValue`'s callers `headline` and `cashRows` to `PositionsDocument`. Plan amendment, round 2: also widen `keyFigures` to `PositionsDocument`; Total reads only its `cost` and `gain` (with `counts`), never its `accounts` or `lastSourceDate`, which count Stock/Bond rows only (`investments-model.ts:56-73`). No behaviour changes; `v2-investments.test.ts` must pass unchanged.
+- `frontend/src/v2/analysis-page.tsx` (from ANL-012C): widen `useAnalysisDocument`'s `scope` to `"crypto" | "total"` and its document type parameter to `CryptoAnalysis | TotalAnalysis`. Plan amendment, round 2: make it generic over the scope, `useAnalysisDocument<S extends "crypto" | "total">(me, scope: S, sourceTimes: (doc: AnalysisDocuments[S]) => string[], options?)` with `type AnalysisDocuments = { crypto: CryptoAnalysis; total: TotalAnalysis }`, so `doc` is typed `AnalysisDocuments[S] | undefined` and neither page narrows a union. Return the selected `currency` (the value already used in the analysis query key, `analysis-page.tsx:40,52`) next to the existing fields (Q5). Add an optional fourth parameter `options?: { alsoRefetch?: () => void }` (Part B, "Refresh and Retry"). The crypto behaviour stays as ANL-012C built it: `crypto.tsx` keeps its three-argument call.
 - `frontend/src/v2/home.tsx` (new): the Home page (Parts B and C).
 - `frontend/src/v2/total.tsx` (new): the Total page (Parts B and D).
 - `frontend/src/v2/analysis.css`: Home layout (value card, split list, status line, action) and any Total layout the existing classes do not cover, using existing tokens only.
-- `frontend/src/v2/shell.tsx`: `/app` renders `<HomePage me={me} />` and `/app/total` renders `<TotalPage me={me} />`, each keyed by user and portfolio ID as `InvestmentsPage` is (`shell.tsx:300-304`). The other routes do not change. Decisions needed, item 1, covers the `frontend-shell` resource.
+- `frontend/src/v2/shell.tsx`: `/app` renders `<HomePage me={me} />` and `/app/total` renders `<TotalPage me={me} />`, each keyed by user and portfolio ID as `InvestmentsPage` and `CryptoPage` are (`shell.tsx:302-310` at `3e08c81`). The other routes do not change. Decisions needed, item 1, covers the `frontend-shell` resource.
 - `frontend/src/locales/en-CA.json`, `zh-TW.json`, `zh-CN.json`: one contiguous block of `anl012d.*` keys, the same keys in all three. Reuse the `anl012b.*` toolbar, status, reason and column keys, the `wlP0011a.*` navigation and "Enable a source" keys and the `anl012c.*` network keys as they are.
 - Tests:
   - `frontend/tests/v2-total.test.ts` (new, Vitest).
@@ -151,8 +151,9 @@ export function homeSummary(doc: TotalAnalysis, activities: Activity[] | null): 
   action: "enableSource" | "importFile" | "refresh" };
 export type TotalAllocationBy = "account" | "class" | "currency";
 export function totalAllocation(doc: TotalAnalysis, by: TotalAllocationBy): {
-  groups: { key: string; label: string; amount: string; share: string | null }[]; unvalued: number };
-export type TotalHolding = { key: string; assetClass: AssetClass; holding: string; accountId: string;
+  groups: { key: string; label: string; crypto: boolean; amount: string; share: string | null }[]; unvalued: number };
+export type TotalHolding = { key: string; assetClass: AssetClass; holding: string;
+  ticker: string | null; symbol: string | null; accountId: string;
   account: string; quantity: string | null; btcEquivalent: boolean; native: { amount: string; currency: string } | null;
   value: string | null; cost: string | null; gain: string | null; weight: string | null;
   basis: string | null; asOf: string | null; reasons: Reason[]; hasGaps: boolean };
@@ -169,7 +170,7 @@ export function hasCryptoRows(doc: TotalAnalysis): boolean;   // any row with as
 - `totalPageState`: `content` when `rows` is not empty; `noHoldings` when `rows` is empty and `observations` is not; `empty` otherwise. This is ANL-012B `pageState` applied to every class (ANL-012B Decisions needed item 4).
 - `classLines`: one item per `doc.lines` entry, in the server's order.
   - `tracked` is true when at least one row has that `asset_class`. A line with `tracked` false is shown as "Not tracked yet", whatever its reasons (AC-02).
-  - `figure` is `figureValue(line.value)`. `counted` and `positions` are the line's `counted_count` and `position_count`.
+  - `figure` is `figureValue(line.value)`. `counted` and `positions` are `line.value.counted_count` and `line.value.position_count` (round 2: `ClassLine` has only `asset_class`, `native_known` and `value`, `analysis-schema.d.ts:154-164`).
   - `share` is `share(figure.amount, doc.value.known_subtotal)` when `figure.amount` is not null, else null.
   - The page never adds the lines; the total is always `doc.value`.
 - `totalHeadline`: `label` is `total` when `doc.value.status` is `available`, `known` when `partial` and `none` when `unavailable`. `value`, `gain` and `gainPercent` follow ANL-012B `headline` (call it; it accepts `PositionsDocument`).
@@ -183,9 +184,11 @@ export function hasCryptoRows(doc: TotalAnalysis): boolean;   // any row with as
   - `account`: key `account.id`, label `account.label`.
   - `class`: key `asset_class`; the page localizes it.
   - `currency` (Decisions needed, item 3): a `crypto` row with `btc_equivalent` true groups under key `BTC`; another `crypto` row groups under `instrument.symbol ?? instrument.id`; every other row groups under `row.value.currency`. The page labels crypto groups `anl012d.cryptoAsset` ("{symbol} (crypto)").
+  - Round 2: every group carries `crypto`, true only for a currency-view group built from `crypto` rows (false in the account and class views). A crypto group's `key` is `"crypto:" + symbol` and its `label` is the symbol (`BTC`, or `instrument.symbol ?? instrument.id`), so a coin symbol never merges with a fiat currency code. A fiat group's `key` and `label` are the currency code. The page uses `crypto` to choose `anl012d.cryptoAsset`.
   - Sort and share follow ANL-012B `allocation`: amount descending, then label; share of the sum of the grouped amounts.
 - `totalHoldings`: one item per `securities`, `crypto` or `unsupported` row. Cash rows go to the cash table through ANL-012B `cashRows`.
   - `holding` is `ticker ?? symbol ?? instrument.id`. `key` is `account.id + ":" + instrument.id`.
+  - `ticker` and `symbol` are `instrument.ticker` and `instrument.symbol`, kept nullable, as ANL-012B `holdingRows` keeps them (`investments-model.ts:83-86`; round 2, Q3). `filterTotalHoldings` matches them, and Part D's quantity cell and BTC-equivalent badge read `symbol`.
   - `weight` is `share(value_converted, doc.value.known_subtotal)`.
   - `reasons`, `hasGaps`, `basis` and `asOf` follow ANL-012B `holdingRows`.
 - `filterTotalHoldings`: case-insensitive substring match on holding, ticker, symbol and account label; exact match on account ID and asset class; an empty filter matches all.
@@ -200,15 +203,21 @@ export function hasCryptoRows(doc: TotalAnalysis): boolean;   // any row with as
 ### Part B: data and page states
 
 - Both pages call `useAnalysisDocument(me, "total", sourceTimes)` with `sourceTimes = (doc) => doc.observations.map((o) => o.observed_at)`, as Stock/Bond passes. They share one query key, `["v2", me.user.id, me.portfolio.id, "analysis", "total", currency]`, so moving between Home and Total reuses the cached document.
-- Purchase times (Decisions needed, item 5): when `hasCryptoRows(doc)` is true, each page also runs `useQuery` with the Crypto page's key `["v2", me.user.id, me.portfolio.id, "analysis", "crypto", currency]`, `read<CryptoAnalysis>("/analysis/crypto?currency=" + currency)`, the same `staleTime`, `refetchOnWindowFocus` and `retry` settings as the hook, and `enabled` only then. The pages read only `crypto.activities[].account_id` and `occurred_at` from it, passed as `activities`. While it loads or after it fails, `activities` is null: the times show "—" and no error, loading marker or retry appears for it. No amount, count or status from that document is shown or used.
+- Purchase times (Decisions needed, item 5): when `hasCryptoRows(doc)` is true, each page also runs `useQuery` with the Crypto page's key `["v2", me.user.id, me.portfolio.id, "analysis", "crypto", currency]`, `read<CryptoAnalysis>("/analysis/crypto?currency=" + currency)`, the same `staleTime`, `refetchOnWindowFocus` and `retry` settings as the hook, and `enabled` only then. `currency` here is the hook's returned `currency` (round 2, Q5), never `doc.report_currency`, which can still be the previous currency while a switch is pending or after it failed (`analysis-page.tsx:56,62-70`). The pages read only `crypto.activities[].account_id` and `occurred_at` from it, passed as `activities`. While it loads or after it fails, `activities` is null: the times show "—" and no error, loading marker or retry appears for it. No amount, count or status from that document is shown or used. Round 2, Q4: `activities` is `crypto.isError ? null : crypto.data?.crypto.activities ?? null`, so a failed refetch after an earlier success also gives null and "—", as Decisions needed item 5(a) says ("a failed read shows "—"").
 - Home has no toolbar and no currency selector. It uses the saved reporting currency through the hook (`analysisCurrency`). Total renders the hook's `toolbar` element unchanged.
 - Refresh on both pages calls the hook's `refresh` (the analysis refetch, ANL-012B Decisions needed item 1) and, when enabled, refetches the crypto query too. No import, market or source route is called.
+- Refresh and Retry (plan amendment, round 1, Q2):
+  - The hook's `refresh` becomes `() => { void analysis.refetch(); options?.alsoRefetch?.(); }`. The hook passes this one callback to the toolbar's `onRefresh` and returns it as `refresh`, so the toolbar's Refresh, the toolbar's stale-state Retry (`analysis-toolbar.tsx:50,75`), Home's Refresh and Retry and both pages' `PageError` Retry all run it. Without `options` it equals today's callback, so the Crypto page does not change.
+  - Home and Total pass `alsoRefetch: () => void client.refetchQueries({ queryKey: cryptoKey, type: "active" })`, where `client` is `useQueryClient()` and `cryptoKey` is the crypto query key of the purchase-times bullet. `type: "active"` skips the query while `enabled` is false, so no crypto request is sent when the document has no crypto row. The callback reads the key, not the `useQuery` result, so it can be built before that `useQuery` call.
+  - The toolbar's `fetching`, `failed` and stale states keep following the analysis query only. A crypto refetch shows no marker and its failure shows no error; after a failure `activities` is null and the times show "—", as the purchase-times bullet says (round 2 corrects the round 1 wording here).
+  - Do not change `analysis-toolbar.tsx` or its props.
 - Page states on both pages:
   - Loading, no data: the `h1`, then `aria-busy` placeholders (on Total the disabled toolbar and each section `h2`; on Home the value card and the split). No number renders, and in particular no `0`.
   - `empty`: `PageEmpty` with `anl012d.noData` ("Nothing is tracked yet. Enable a source, then import a file.") and one action, the `wlP0011a.enableSource` link to `/app/sources`. No amount, toolbar figure or split renders.
   - `noHoldings`: `PageEmpty` with `anl012d.noHoldings` ("Your imports have snapshots but nothing that can be counted yet.") and one action, the `anl012b.importFile` link to `/app/import`.
   - Error, no data: `PageError` with `anl012b.instanceNotReady`, `anl012b.analysisUnavailable` or `anl012d.analysisFailed` ("Couldn't load your tracked value."), and Retry.
   - Error with data: on Total the toolbar's `stale` state; on Home the status area shows `anl012b.refreshFailed` as `role="alert"` and the primary action reads `anl012b.retryRefresh`. Values stay.
+  - Precedence (round 2, Q6): the page state of the shown document decides first. With a document, `empty` and `noHoldings` render their `PageEmpty` and one action even when the last refetch failed, with no toolbar, alert or Retry; "Error with data" applies only to `content`. This is the order Stock/Bond and Crypto use (`investments.tsx:179-201`, `crypto.tsx:66-91`): document first, then `PageEmpty` for a non-content state, then `PageError`, then loading.
 - The pages never read the source catalog. Data in the document is always shown (APP-011H is not needed here).
 
 ### Part C: Home
@@ -264,12 +273,13 @@ export function hasCryptoRows(doc: TotalAnalysis): boolean;   // any row with as
   - Preferences mock as in `v2-investments.spec.ts` (stateful, revision checked).
   - Intercept `**/api/v2/analysis/total?*`, `**/api/v2/analysis/crypto?*` and `**/api/v2/me/preferences`. Assert that no `/api/v1`, `/api/v2/import`, `/api/v2/sources` or `/api/v2/analysis/securities` request is sent.
 - Fixture B (synthetic; rates 1.25 CAD and 32.00 TWD per USD; `valuation_time` `2026-12-01T15:00:00.000000Z`; BTC quote USD 100000.00 as of `2026-12-01T14:59:00+00:00`):
-  - Account A1 "Example TFSA" (role `securities`) and account X1 "Example Exchange" (role `crypto`).
+  - Account A1 "Example TFSA" (role `investment`) and account X1 "Example Exchange" (role `crypto`). Plan amendment, round 1, Q1: `AnalysisAccount.role` is `"investment" | "crypto" | "funding"` (`analysis-schema.d.ts:81`), and the Stock/Bond fixtures use `investment` for securities accounts (`v2-investments.spec.ts:13,19`, `v2-investments.test.ts:54`). A1's holding rows keep `asset_class` `securities` and `cash`.
   - XEQT (XTSE) in A1: quantity 100, native value CAD 3200.00, `value_basis` `source_reported`, codes `["source_reported_value"]`, cost CAD 2800.00, gain CAD 400.00, `value_as_of` `2026-11-28`.
   - Cash in A1: CAD 300.00, `value_basis` `par`, `cost_status` `not_applicable`, `value_as_of` `2026-11-28`.
   - BTC (`bitcoin`) in X1, `btc_equivalent` true: quantity `0.010`, native value USD 1000.00, `value_basis` `quote`, cost CAD 1000.00, gain CAD 250.00, `value_as_of` `2026-12-01T14:59:00+00:00`.
   - `observations`: A1 `2026-11-28` (complete, 2) and X1 `2026-11-30` (complete, 1). X1's is a crypto balance snapshot and adds no row.
   - `assumptions` `["acquisitions_assumed_held"]`, `gaps` `[]`. All Figures `available`.
+  - Figure fields in every fixture (round 2): an `available` Figure has `known_subtotal` equal to `complete_total`, `counted_count` equal to `position_count` and `reasons` `[]`; a `partial` one has `complete_total` null; an `unavailable` one has both null and `counted_count` 0. This is how the server builds them (`src/kurafolio/web_v2/analysis.py:148-154`) and how `v2-investments.test.ts:35` writes them; share and weight read `known_subtotal`.
   - Converted values:
 
     | Field | CAD document | USD document | TWD document |
@@ -314,7 +324,7 @@ export function hasCryptoRows(doc: TotalAnalysis): boolean;   // any row with as
 | AC-01 `homeSummary` actions | E `enableSource`, O `importFile`, B `refresh`. |
 | AC-02 `classLines` on S | securities tracked 3200.00 (91.43), cash tracked 300.00 (8.57), crypto `tracked: false`. |
 | AC-03 `classLines` on B in each currency | The three amounts of the fixture table. The sum of the line amounts equals `value.complete_total` in each currency (a fixture consistency check; the page never adds them). |
-| AC-03 `totalAllocation` on B (CAD) | account: A1 3500.00 (73.68), X1 1250.00 (26.32). class: securities 3200.00 (67.37), crypto 1250.00 (26.32), cash 300.00 (6.32). currency: CAD 3500.00, BTC 1250.00. An LBTC row with `btc_equivalent` true groups under BTC; a crypto row with `btc_equivalent` false and symbol `ETH` groups under ETH. |
+| AC-03 `totalAllocation` on B (CAD) | account: A1 3500.00 (73.68), X1 1250.00 (26.32). class: securities 3200.00 (67.37), crypto 1250.00 (26.32), cash 300.00 (6.32). currency: CAD 3500.00 (key `CAD`, `crypto` false), BTC 1250.00 (key `crypto:BTC`, label `BTC`, `crypto` true). An LBTC row with `btc_equivalent` true groups under `crypto:BTC`; a crypto row with `btc_equivalent` false and symbol `ETH` groups under `crypto:ETH`. |
 | AC-03 `totalHoldings` on B | Two rows, XEQT and BTC; weights 67.37 and 26.32. No cash row. |
 | AC-03 `homeSummary.sourceTime` | B with the crypto mock's activities gives `2026-11-30`; with `activities` null gives `2026-11-30`; S with an activity at `2026-12-02T10:00:00Z` gives that instant. |
 | AC-05 `homeSummary.status` | P gives `partial` with `["value_unavailable", "acquisitions_assumed_held"]`; B gives `estimate` with `["acquisitions_assumed_held"]`; S gives null. |
@@ -348,12 +358,12 @@ export function hasCryptoRows(doc: TotalAnalysis): boolean;   // any row with as
 ## Plan
 
 - [x] Owner answers Decisions needed items 1 to 5 (2026-12-11, option (a) of each).
-- [ ] ANL-012C is merged, and the pieces this plan reuses are on `main`.
-- [ ] Part A: `total-model.ts`, the type-only widening and unit tests.
-- [ ] Part B: hook widening, crypto times query, page states and the shell routes.
-- [ ] Part C: Home.
-- [ ] Part D: Total.
-- [ ] Part E: browser specs, shell spec, captures, screenshots and docs.
+- [x] ANL-012C is merged, and the pieces this plan reuses are on `main`.
+- [x] Part A: `total-model.ts`, the type-only widening and unit tests.
+- [x] Part B: hook widening, crypto times query, page states and the shell routes.
+- [x] Part C: Home.
+- [x] Part D: Total.
+- [x] Part E: browser specs, shell spec, captures, screenshots and docs.
 
 ## Decisions needed
 
@@ -398,13 +408,30 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 6. "Known value" labels a partial total, and "Total value" appears only when `complete_total` exists, so a known subtotal is never called a total.
 7. AC-05's "single partial marker" is read as one marker on the tracked value. On Home that is the status line. On Total it is the headline value's marker; the gain, cost and class figures keep their own markers, as on Stock/Bond, because each is a different figure.
 
+### Open build questions
+
+- Q1: Which contract-valid account role should fixture B use for A1? The plan says `securities`; the generated type allows only `investment`, `crypto` and `funding`.
+  - Resolved 2026-12-16, plan amendment round 1 (precedent): `investment`. Basis: `frontend/src/v2/analysis-schema.d.ts:81` and the Stock/Bond fixtures `frontend/tests/browser/v2-investments.spec.ts:13,19` and `frontend/tests/v2-investments.test.ts:54`. Fixture data only; rows keep `asset_class` `securities` and `cash`. See Part E, fixture B.
+- Q2: Which hook interface should let Total's toolbar Refresh and Retry also refetch crypto transaction times while leaving Crypto behaviour unchanged?
+  - Resolved 2026-12-16, plan amendment round 1 (precedent): an optional fourth hook parameter `options?: { alsoRefetch?: () => void }`, folded into the one `refresh` callback the hook already passes to the toolbar and returns. Home and Total pass `client.refetchQueries({ queryKey: cryptoKey, type: "active" })`. Basis: Part B already requires Refresh to refetch the crypto query (Decisions needed item 5(a)); the toolbar uses one callback for Refresh and Retry (`frontend/src/v2/analysis-toolbar.tsx:50,75`); `crypto.tsx:59` keeps its three-argument call, so Crypto is unchanged. See Files and Part B, "Refresh and Retry".
+- Q3: Should `TotalHolding` carry nullable `ticker` and `symbol` fields from the instrument? Its specified shape (Part A, lines 155–160) only carries `holding`, where the ticker takes precedence over the symbol (line 188). `filterTotalHoldings` receives only `TotalHolding[]` but must match both fields (line 191). Quantity and the BTC-equivalent badge also need the actual symbol (Part D, line 255). The generated type carries both fields (`frontend/src/v2/analysis-schema.d.ts:98–101`), and Stock/Bond preserves both (`frontend/src/v2/investments-model.ts:83–86`).
+  - Resolved 2026-12-16, plan amendment round 2 (precedent): yes. `TotalHolding` adds `ticker: string | null` and `symbol: string | null` from the instrument. Basis: `frontend/src/v2/investments-model.ts:83-86` (`holdingRows` keeps both) and `frontend/src/v2/analysis-schema.d.ts:98-101`. See Part A, `totalHoldings`.
+- Q4: After a successful crypto read, should a failed crypto refetch clear transaction times to “—” or keep the last successful times? Part B, line 203, says “after it fails, `activities` is null”; the round 1 addition at line 209 says “`activities` keeps its last data or stays null.” Decision 5(a) also says a failed read shows “—”.
+  - Resolved 2026-12-16, plan amendment round 2 (precedent): clear them. After any failed crypto read `activities` is null and the times show "—". Basis: this Build plan as merged on `origin/main`, Part B purchase-times bullet ("While it loads or after it fails, `activities` is null", `origin/main:tickets/ANL-012D.md:203`), and the owner's Decisions needed item 5(a) ("a failed read shows "—"", `:385`). The round 1 sentence that kept the last data was a drafting error and is corrected. See Part B.
+- Q5: Should `useAnalysisDocument` return its selected `currency` so Home and Total can use it for the crypto query and the round 1 `alsoRefetch` key? Part B, lines 202–208, requires the currency-specific key. The hook keeps the selected currency internal (`frontend/src/v2/analysis-page.tsx:38–54,133–142`). The document's `report_currency` can be the previous currency while the selected request is pending or has failed (`analysis-page.tsx:56,62–70`).
+  - Resolved 2026-12-16, plan amendment round 2 (precedent): yes. The hook returns its selected `currency`, the value it already uses in the analysis query key (`frontend/src/v2/analysis-page.tsx:40,52`); Home and Total build the crypto key from it. Type and interface only; the Crypto page ignores the new field. See Files and Part B.
+- Q6: Which state takes precedence if a refetch fails with a cached `empty` or `noHoldings` document? Part B, lines 213–214, requires only Enable a source or Import a file, with no toolbar figure for `empty`. Line 216 requires a stale toolbar on Total and an alert with Retry on Home for any “Error with data.” The existing Stock/Bond page prioritizes the empty action when a cached document has no holdings (`frontend/src/v2/investments.tsx:183–213`).
+  - Resolved 2026-12-16, plan amendment round 2 (precedent): the empty or no-holdings action wins; no toolbar, alert or Retry. "Error with data" applies to `content` only. Basis: the merged state order of Stock/Bond (`frontend/src/v2/investments.tsx:179-201`) and Crypto (`frontend/src/v2/crypto.tsx:66-91`), which render `PageEmpty` for any shown non-content document whatever the query error. See Part B, "Precedence".
+
 ## Handoff
 
-- State: Not started. Gate A approved 2026-11-10. The Build plan is written, and the owner answered Decisions needed items 1 to 5 on 2026-12-11 (option (a) of each). A build waits only for plan PR #187 to merge to `main` and for ANL-012C to merge with the pieces listed under "Wait for ANL-012C".
-- Next step: Once PR #187 and ANL-012C are on `main`, run `python3 scripts/tickets.py spec ANL-012D`, check the ANL-012C pieces listed under "Wait for ANL-012C", claim with `--worktree` and build Part A: `total-model.ts` with the unit cases.
-- Verify: `npm --prefix frontend run format:check`; `npm --prefix frontend run check:source`; `npm --prefix frontend test`; `npm --prefix frontend run build`; `npm --prefix frontend run test:e2e -- v2-home.spec.ts v2-total.spec.ts v2-shell.spec.ts v2-investments.spec.ts v2-crypto.spec.ts`
-- Gotchas: The browser suite needs local port binding and a headless browser. If your sandbox has neither (see ENG-102), say so here and leave browser criteria unchecked. The crypto route is read for transaction times only; never show its amounts.
-- Open questions: None.
+- State: Parts A–E implemented on the existing claim (`wl-anl-012d-3a8f`, port base `45000`). Home and Total use the same document, and the crypto read supplies activity times only. Published as [PR #197](https://github.com/gh-slee/kurafolio/pull/197) with the owner's approval.
+- Developer verification: Repair round 1 passed format, source (74 files), build, Vitest (86 tests across 11 files), the five named browser specs (59 tests on port 45000), language (637 files), and worktree publication (823 files). The full Python result carries over because the repair changes no Python code: 1,897 run, 1,492 passed, 405 opt-in acceptance skips. The spec hash still matches.
+- Visual evidence: Reviewed the two new synthetic captures at native resolution (1440 × 900 and 1440 × 2590) and the recaptured dark-mode phone menu (375 × 812). The corrected phone capture is unchanged from the base. The capture receipt records zero external requests and zero browser errors.
+- Review: Fresh-context review by `opencode/opus-5.5` requested changes on `5d15c85` and approved `0042418` after one repair round. All six acceptance criteria passed. F4 remains open for a possible follow-up; F6 is unchanged. The review's one unrelated Stock/Bond test failure passed on every rerun.
+- Next step: The owner reviews and merges PR #197. Keep the claim until the owner merges, then release it.
+- Gotcha: Daily history is intentionally empty until MKT-009D. The crypto route is read for transaction times only; never show its amounts.
+- Open questions: none. Q1 and Q2 were resolved in round 1 and Q3 to Q6 in round 2; see Decisions needed, "Open build questions".
 
 ## Log
 
@@ -416,3 +443,10 @@ The owner recorded Gate A on this ticket on 2026-11-10. These items come from pl
 - 2026-11-18 claude-code/opus-5.5: the owner confirmed the migrated text of this ticket in conversation with "Confirm all 29", the batch listed in ENG-113 decision 3; `spec_approved` records sha256:9ec8c0bf66ad2592e749a91dc7b86a4d526ba0a2d8dc537c8561ec29f9c517fc.
 - 2026-12-11 opencode/opus-5.5: wrote the first Build plan from `main` at `8c1d185` for the owner's request "plan ANL-012D", in the plan pull request from branch `plan/anl-012d`. It adds Context findings, replaces the Plan steps and opens Decisions needed items 1 to 5 (the `frontend-shell` resource, the value history before MKT-009D, Bitcoin in the currency view, what source coverage shows, and reading transaction times from the crypto route). Gated sections and front matter are unchanged; the spec hash still matches. A build waits for the owner's answers and for ANL-012C.
 - 2026-12-11 opencode/opus-5.5: the plan pull request is #187 (https://github.com/gh-slee/kurafolio/pull/187). Recorded the owner's answers to Decisions needed items 1 to 5, given on 2026-12-11 to the coordinating session and relayed by it: option (a) of every item, and no objection to planner choices 1 to 7. Option (a) of each is now a decided rule. The owner confirmed the `resources` change, so `resources` now includes `frontend-shell`. Gated sections are unchanged; the spec hash still matches.
+- 2026-12-16 opencode/gpt-6.2-sol: claimed the ticket on the owner's request, “build ANL-012D with kurafolio/sol-builder (GPT-6.2 Sol, medium)” (owner choice: “sol-builder（GPT-6.2 Sol）”). Blocked before Part A on Q1 (fixture account role) and Q2 (Total refresh interface). Claim retained; no code changes.
+- 2026-12-16 opencode/opus-5.5: Plan amendment (round 1). Q1 (fixture B account role for A1): `investment`; basis precedent: `frontend/src/v2/analysis-schema.d.ts:81`, `frontend/tests/browser/v2-investments.spec.ts:13,19`, `frontend/tests/v2-investments.test.ts:54`, accepted by the orchestrator. Q2 (hook interface so Total's Refresh and Retry also refetch crypto transaction times): optional `options?: { alsoRefetch?: () => void }` on `useAnalysisDocument`, folded into its one `refresh` callback, with Home and Total passing `client.refetchQueries({ queryKey: cryptoKey, type: "active" })`; basis precedent: Build plan Part B (Decisions needed item 5(a)), `frontend/src/v2/analysis-toolbar.tsx:50,75`, `frontend/src/v2/crypto.tsx:59`, accepted by the orchestrator. Changed Build plan (Files, Part B, Part E fixture B), Decisions needed, Handoff and Log; status back to `in_progress`. Gated sections unchanged.
+- 2026-12-16 opencode/gpt-6.2-sol: re-read amendment `baea129` and blocked before Part A on Q3–Q6. The claim is retained and no application files changed.
+- 2026-12-16 opencode/opus-5.5: Plan amendment (round 2). Q3 (`TotalHolding` ticker and symbol): keep both nullable; basis precedent: `frontend/src/v2/investments-model.ts:83-86`, `frontend/src/v2/analysis-schema.d.ts:98-101`, accepted by the orchestrator. Q4 (crypto refetch failure): `activities` null, times "—"; basis precedent: Build plan Part B on `origin/main` (`tickets/ANL-012D.md:203`) and owner Decisions needed item 5(a) (`:385`); corrects the round 1 sentence; accepted by the orchestrator. Q5 (currency for the crypto key): the hook returns its selected `currency`; basis precedent: `frontend/src/v2/analysis-page.tsx:40,52`, accepted by the orchestrator. Q6 (cached empty or no-holdings after a failed refetch): `PageEmpty` and its one action win, "Error with data" is `content` only; basis precedent: `frontend/src/v2/investments.tsx:179-201`, `frontend/src/v2/crypto.tsx:66-91`, accepted by the orchestrator. Full-plan pass, also precedent: `classLines` counts read `line.value.counted_count`/`position_count` (`analysis-schema.d.ts:154-164`); `keyFigures` widened type-only for Total's cost and gain counts (`investments-model.ts:56-73`); `useAnalysisDocument` made generic over the scope; currency allocation groups carry `crypto` with key `crypto:<symbol>` (implements Decisions needed item 3(a)); fixture Figures follow the server rule (`src/kurafolio/web_v2/analysis.py:148-154`, `frontend/tests/v2-investments.test.ts:30-39`); shell line reference updated. Changed Build plan (Files, Parts A, B and E), Decisions needed, Handoff and Log; status back to `in_progress`. Gated sections unchanged.
+- 2026-12-16 opencode/gpt-6.2-sol: local build outcome: Parts A–E implemented. Independent review not run; 0 review repair rounds. The two plan amendments resolved the missing fixture, model and query details; no remaining spec question. No PR or push.
+- 2026-12-16 opencode/gpt-6.2-sol: review repair round 1: F1, F2, F3, F5 fixed; F4, F6 unchanged. Home now retains its Partial marker alongside the failed-refresh alert; Total uses dedicated locale keys and has browser coverage for loading, snapshot-only and unavailable values. F4 is outside the plan's converted-only grouping rules; the review packet requested no change for F6. Independent re-review by `opencode/opus-5.5` is pending. No PR or push.
+- 2026-12-16 opencode/gpt-6.2-sol: implemented by opencode/gpt-6.2-sol, reviewed by opencode/opus-5.5; two plan-amendment rounds (Q1–Q6, precedent); one review repair round; F4 left for a follow-up; owner approved publication 2026-12-16.
