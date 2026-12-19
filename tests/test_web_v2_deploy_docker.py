@@ -230,7 +230,7 @@ class V2DeploymentTests(unittest.TestCase):
         self.assertEqual((line["value"]["status"], Decimal(line["value"]["known_subtotal"]),
                           line["value"]["counted_count"], line["value"]["position_count"]),
                          ("partial", Decimal("440"), 2, 3))
-        beta = next(row for row in result["rows"] if row["instrument"]["symbol"] == "DEMO-B")
+        beta = next(row for row in result["rows"] if row["instrument"]["ticker"] == "DEMO-B")
         self.assertIn("fx_unavailable", beta["gaps"])
         return {key: value for key, value in result.items() if key not in ("valuation_time", "calculation_id")}
 
