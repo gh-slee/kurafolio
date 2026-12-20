@@ -440,9 +440,10 @@ def _minimal_shape_predicate():
 
 class _MinimalErrorPredicate(_MinimalScalarPredicate):
 
-    def __init__(self, *, profile='r7', bounded=False):
+    def __init__(self, *, profile='r7', bounded=False, static_properties=frozenset()):
         super().__init__(profile=profile)
         self.bounded = bounded
+        self.static_properties = frozenset(static_properties)
 
     def first_error(self, expressions):
         if self.bounded and expressions:
@@ -464,13 +465,25 @@ class _MinimalErrorPredicate(_MinimalScalarPredicate):
             return status
         return '(CASE WHEN (' + value + ') ? ' + literal + ' THEN ' + status + ' ELSE 0 END)'
 
+    def _check_static_properties(self, schema):
+        if not self.static_properties:
+            return
+        if not self.bounded:
+            raise ValueError('static_properties requires bounded=True')
+        properties = schema.get('properties', {})
+        if not set(self.static_properties) <= set(properties):
+            raise ValueError('static_properties must name root properties of the schema')
+
     def assignments(self, schema):
+        self._check_static_properties(schema)
         if not self.bounded:
             return 'shape_status:=' + self.status(schema=schema) + ';\n'
-        return self._bounded_assignments(schema, self._uncached_shape_statement)
+        return self._bounded_assignments(schema, self._uncached_shape_statement,
+                                         self.static_properties)
 
     def static_assignments(self, schema):
         """Render the split static checks used before uncached shape planning."""
+        self._check_static_properties(schema)
         return self._bounded_assignments(schema, lambda expr: f'shape_status:={expr};')
 
     @staticmethod
@@ -484,7 +497,7 @@ class _MinimalErrorPredicate(_MinimalScalarPredicate):
         return (f'EXECUTE $shape$SELECT {expr} FROM (SELECT $1) AS shape_input(payload)'
                 '$shape$ INTO shape_status USING payload;')
 
-    def _bounded_assignments(self, schema, statement):
+    def _bounded_assignments(self, schema, statement, static_properties=frozenset()):
         """Compile independent top-level statements with the same first status."""
         if 'anyOf' in schema:
             lines = ['shape_status:=1;\n']
@@ -503,7 +516,10 @@ class _MinimalErrorPredicate(_MinimalScalarPredicate):
         lines = [statement(root) + '\n']
         for key, child in schema['properties'].items():
             state = self.property_status('payload', key, child, schema['required'], 'core', ())
-            lines.append(f'IF shape_status=0 THEN {statement(state)} END IF;\n')
+            if key in static_properties:
+                lines.append(f'IF shape_status=0 THEN shape_status:={state}; END IF;\n')
+            else:
+                lines.append(f'IF shape_status=0 THEN {statement(state)} END IF;\n')
         return ''.join(lines)
 
     def status(self, value='payload', schema=None, namespace='core', trail=()):
@@ -762,7 +778,9 @@ def minimal_validator_ddl(*, bounded=False):
     """
     header = "\nCREATE FUNCTION wl_ingestion._validate_minimal_v1(p_bytes bytea) RETURNS jsonb\nLANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $minimal$\nDECLARE payload jsonb; shape_status integer; comparison integer; cursor integer;\n depth integer:=0; quoted boolean:=false; escaped boolean:=false; current_byte integer;\n name text; field text; id text; a jsonb; c jsonb; r jsonb; item jsonb; s jsonb;\n link jsonb; life jsonb; at_value jsonb; required text[]; seen text[]:=ARRAY[]::text[];\n acquisitions jsonb; payments jsonb; has_array_limit boolean; has_object_limit boolean;\nBEGIN\n IF p_bytes IS NULL OR pg_catalog.octet_length(p_bytes)=0 OR\n  pg_catalog.octet_length(p_bytes)>4194304 THEN\n  RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_limit';\n END IF;\n -- Bound nesting before JSONB allocates a tree, including strings with escapes.\n FOR cursor IN 0..pg_catalog.octet_length(p_bytes)-1 LOOP\n  current_byte:=pg_catalog.get_byte(p_bytes,cursor);\n  IF quoted THEN\n   IF escaped THEN escaped:=false;\n   ELSIF current_byte=92 THEN escaped:=true;\n   ELSIF current_byte=34 THEN quoted:=false; END IF;\n  ELSIF current_byte=34 THEN quoted:=true;\n  ELSIF current_byte IN (91,123) THEN\n   depth:=depth+1;\n   IF depth>32 THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_limit'; END IF;\n  ELSIF current_byte IN (93,125) THEN depth:=depth-1; END IF;\n END LOOP;\n payload:=pg_catalog.convert_from(p_bytes,'UTF8')::jsonb;\n WITH RECURSIVE nodes(value) AS (\n  SELECT payload UNION ALL\n  SELECT child.value FROM nodes CROSS JOIN LATERAL (\n   SELECT value FROM pg_catalog.jsonb_each(CASE WHEN pg_catalog.jsonb_typeof(nodes.value)='object' THEN nodes.value ELSE '{}'::jsonb END)\n   UNION ALL\n   SELECT value FROM pg_catalog.jsonb_array_elements(CASE WHEN pg_catalog.jsonb_typeof(nodes.value)='array' THEN nodes.value ELSE '[]'::jsonb END)\n  ) child\n ) SELECT pg_catalog.bool_or(CASE WHEN pg_catalog.jsonb_typeof(value)='array'\n   THEN pg_catalog.jsonb_array_length(value)>131072 ELSE false END),\n  pg_catalog.bool_or(CASE WHEN pg_catalog.jsonb_typeof(value)='object'\n   THEN (SELECT count(*) FROM pg_catalog.jsonb_object_keys(value))>131072 ELSE false END)\n INTO has_array_limit,has_object_limit FROM nodes;\n IF has_array_limit THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_limit'; END IF;\n IF has_object_limit THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_invalid'; END IF;\n IF p_bytes<>wl_ingestion._canonical_v1(payload) THEN\n  RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_invalid';\n END IF;\n"
     from ..ingestion.contracts import definition
-    checked = _MinimalErrorPredicate(bounded=bounded).assignments(definition('Minimal', profile='r7'))
+    predicate = (_MinimalErrorPredicate(bounded=True, static_properties=frozenset({'records'}))
+                 if bounded else _MinimalErrorPredicate())
+    checked = predicate.assignments(definition('Minimal', profile='r7'))
     checked += "IF shape_status<>0 THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE=CASE WHEN shape_status=2 THEN 'import_limit' ELSE 'import_invalid' END; END IF;\n"
     footer = "\nEXCEPTION WHEN SQLSTATE '22023' THEN\n IF SQLERRM IN ('import_invalid','import_limit','import_conflict','import_evidence_unsupported') THEN RAISE; END IF;\n RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_invalid';\nWHEN data_exception THEN\n RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_invalid';\nWHEN OTHERS THEN\n RAISE EXCEPTION USING ERRCODE='XX000',MESSAGE='internal_error';\nEND $minimal$;\nREVOKE ALL ON FUNCTION wl_ingestion._validate_minimal_v1(bytea) FROM PUBLIC;\n"
     return header + checked + _minimal_graph_sql() + footer
