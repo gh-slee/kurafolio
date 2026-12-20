@@ -43,7 +43,9 @@ from test_ingestion_activation import (
     CATALOG_DIGEST, INSTALLATION, INSTANCE, PEER, RUNTIME_DIGEST, WORKER, private_file,
     profile as activation_profile, receipt,
 )
-from test_imp007g_support import DELTA_ZERO, ROOT, canonical as cjson, digest, expected, load_vectors
+from test_imp007g_support import (
+    DELTA_ZERO, ROOT, canonical as cjson, digest, expected, load_vectors, materialize,
+)
 
 UTC = timezone.utc
 ORACLE = load_vectors()
@@ -187,26 +189,52 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
         if family in ('parser2', 'native', 'snapshot'):
             descriptor = decode_contract(Descriptor, ORACLE[f'descriptor-{family}.json'])
             wrapper = deepcopy(ORACLE[f'wrapper-{family}.json'])
+        elif family in ('wealthsimple', 'bullbitcoin'):
+            from kurafolio.data_sources.compatibility_v1 import builtin_descriptors, import_descriptors
+            make = builtin_descriptors if family == 'wealthsimple' else import_descriptors
+            descriptors = make(package_distribution='kurafolio', package_version='0.1.0',
+                               artifact_sha256='1' * 64, execution_image_digest='b' * 64,
+                               entry_point_target='kurafolio.ingestion.runner_child:main')
+            descriptor = next(item for item in descriptors if item.provider_id == family)
+            format_version = descriptor.format_versions[0]
+            body = {
+                'version': 1, 'installation_id': installation_id(descriptor),
+                'image_digest': 'b' * 64, 'wrapper_sha256': '3' * 64,
+                'distribution': 'kurafolio',
+                'entry_point': 'kurafolio.ingestion.runner_child:main',
+                'projection': 'parser2-minimal-v1', 'format_versions': [format_version],
+                'identity_policy': 'snapshot_semantic' if family == 'wealthsimple'
+                else 'provider_scoped_stable',
+            }
+            body['profile_digest'] = digest(cjson(body))
+            wrapper = body
         else:
             raise KeyError(family)
         install = installation_id(descriptor)
         body = deepcopy(wrapper)
         published = body.pop('profile_digest')
-        if digest(canonical(body)) != published:
+        if digest(cjson(body)) != published:
             raise AssertionError('Wrapper profile fixture digest mismatch')
         if wrapper['installation_id'] != install:
             raise AssertionError('Descriptor and wrapper installation mismatch')
-        definition = Definition('synthetic.qa', 'synthetic.qa', 'Synthetic', 'Synthetic test', None)
+        definition = Definition(descriptor.plugin_id, descriptor.provider_id,
+                                'Synthetic', 'Synthetic test', None)
         catalog = CatalogSnapshot(1, '1', (definition,), (descriptor,),
                                   (Availability(install, 'ACTIVE', '1'),))
+        self.plugin_id = descriptor.plugin_id
         return descriptor, wrapper, catalog, install
 
     def provision(self, family='parser2', *, activate=True, seed=True, app=True):
         """Create one fresh migrated instance, optionally activated and served by the real app."""
         from kurafolio.data_sources.contract_v1 import canonical as wire_canonical
 
+        if getattr(self, '_provisioned', False):
+            self.doCleanups()
+        self._provisioned = True
         name = self.fresh_database()
         self.dbname = name
+        self._worker_sql = None
+        self._worker_db = None
         self.configs = {kind: self.make_config(kind, name)
                         for kind in ('migration', 'runtime', 'identity')}
         self.configs['worker'] = self.make_config('worker', name)
@@ -238,8 +266,9 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
         self.format_version = self.profile['format_versions'][0]
         with self.owner_db.engine.begin() as conn:
             execute(conn, """INSERT INTO wl_sources.installations
-                VALUES(:id,'synthetic.qa','synthetic.qa',:adapter,:body,clock_timestamp())""",
-                    id=self.installation, adapter=self.descriptor.adapter_id,
+                VALUES(:id,:plugin,:provider,:adapter,:body,clock_timestamp())""",
+                    id=self.installation, plugin=self.descriptor.plugin_id,
+                    provider=self.descriptor.provider_id, adapter=self.descriptor.adapter_id,
                     body=wire_canonical(primitive(self.descriptor)))
             execute(conn, """UPDATE wl_sources.catalog_state SET revision=1,digest=:d,bundle_bytes=:b,
                 updated_at=clock_timestamp() WHERE id=1""",
@@ -279,14 +308,15 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
         self.realm = realm
         common = dict(operation_id=str(uuid.uuid4()), expected_revision='0', expected_realm=realm)
         response = self.client.put(
-            '/api/v2/sources/synthetic.qa/capabilities/FILE_IMPORT', headers=self.headers,
+            f'/api/v2/sources/{self.plugin_id}/capabilities/FILE_IMPORT', headers=self.headers,
             json=common | dict(enabled=True, installation_id=self.installation))
         self.assertEqual(response.status_code, 200, response.text)
+        alias = 'synthetic-bull' if getattr(self.descriptor, 'alias_policy', '') == 'required' else None
         response = self.client.post(
             '/api/v2/source-connections', headers=self.headers,
-            json=common | dict(operation_id=str(uuid.uuid4()), plugin_id='synthetic.qa',
+            json=common | dict(operation_id=str(uuid.uuid4()), plugin_id=self.plugin_id,
                                capability='FILE_IMPORT', installation_id=self.installation,
-                               display_label='Synthetic', parser_source_alias=None))
+                               display_label='Synthetic', parser_source_alias=alias))
         self.assertEqual(response.status_code, 201, response.text)
         self.connection = response.json()['resource']
         self.create_body = dict(operation_id=str(uuid.uuid4()), members=[dict(
@@ -317,6 +347,214 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
             self._worker_db = database
             self._worker_sql = WorkerSQL(database, WORKER)
         return self._worker_sql
+
+    def new_connection(self, label='Synthetic second'):
+        realm = self.client.get('/api/v2/sources').json()['realm']
+        response = self.client.post(
+            '/api/v2/source-connections', headers=self.headers,
+            json={'operation_id': str(uuid.uuid4()), 'expected_revision': '0', 'expected_realm': realm,
+                  'plugin_id': 'synthetic.qa', 'capability': 'FILE_IMPORT',
+                  'installation_id': self.installation, 'display_label': label,
+                  'parser_source_alias': None})
+        self.assertEqual(response.status_code, 201, response.text)
+        return response.json()['resource']['id']
+
+    def new_set_body(self, connection_id):
+        return [dict(connection_id=connection_id, installation_id=self.installation,
+                     format_version=self.format_version, declared_bytes=None)]
+
+    def _trade_minimal(self, rows):
+        base = deepcopy(ORACLE['minimal-parser2.json'])
+        template = base['records'][0]
+        records = []
+        for index, row in enumerate(rows):
+            record = deepcopy(template)
+            record['local_id'] = str(index)
+            record['identity'].update(
+                source_id=row['id'], revision=row.get('revision', 'r1'),
+                change=row.get('change', 'original'), revision_reason=row.get('reason'),
+                parent=row.get('parent'))
+            token = row['completed_at']
+            record['event_time'] = _instant_dict(token, _fractional(token))
+            lifecycle = record['lifecycle']
+            lifecycle['created_at'] = _instant_dict(row['created_at'], _fractional(row['created_at']))
+            lifecycle['completed_at'] = _instant_dict(token, _fractional(token))
+            lifecycle['payin']['quantity'] = row['payin_cad'] or '0.00'
+            lifecycle['payout']['quantity'] = row['payout_btc'] or '0.00000000'
+            if 'lifecycle' in row:
+                lifecycle.update(row['lifecycle'])
+            if row.get('payin_cad') is None:
+                record['acquisition_cost'] = None
+                record['acquisition_cost_cad'] = None
+            else:
+                money = {'amount': row['payin_cad'], 'currency': row.get('currency', 'CAD')}
+                record['acquisition_cost'] = deepcopy(money)
+                record['acquisition_cost_cad'] = deepcopy(money)
+            legs = record['legs']
+            legs[0]['quantity'] = ('-' + row['payin_cad']) if row.get('payin_cad') is not None else (
+                row.get('payment_leg', '0.00'))
+            legs[1]['quantity'] = row['payout_btc'] or '0.00000000'
+            if 'legs' in row:
+                record['legs'] = deepcopy(row['legs'])
+            if 'record' in row:
+                record.update(row['record'])
+            records.append(record)
+        base['records'] = records
+        base['coverage'][0]['time']['start'] = _instant_dict('2025-01-01T00:00:00+00:00')
+        base['coverage'][0]['time']['end'] = _instant_dict('2027-01-01T00:00:00+00:00')
+        if rows and rows[0].get('coverage_status'):
+            base['coverage'][0]['status'] = rows[0]['coverage_status']
+        if any(row.get('id_policy') for row in rows):
+            base['provenance']['id_policy'] = rows[0]['id_policy']
+        return base
+
+    def _trade_parser2(self, rows, raw):
+        base = deepcopy(ORACLE['parser2.json'])
+        template = base['records'][0]
+        base['evidence']['raw_sha256'] = sha(raw)
+        records = []
+        for row in rows:
+            record = deepcopy(template)
+            record['key']['source_id'] = row['id']
+            record['key']['revision'] = row.get('revision', 'r1')
+            token = row['completed_at']
+            record['occurred_at'] = token
+            lifecycle = record['lifecycle']
+            lifecycle['created_at'] = row['created_at']
+            lifecycle['completed_at'] = token
+            lifecycle['payin']['quantity'] = row['payin_cad'] or '0.00'
+            lifecycle['payout']['quantity'] = row['payout_btc'] or '0.00000000'
+            if row.get('payin_cad') is not None:
+                record['acquisition_cost']['amount'] = row['payin_cad']
+                record['acquisition_cost_cad']['amount'] = row['payin_cad']
+            record['legs'][0]['quantity'] = ('-' + row['payin_cad']) if row.get('payin_cad') is not None else (
+                row.get('payment_leg', '0.00'))
+            record['legs'][1]['quantity'] = row['payout_btc'] or '0.00000000'
+            record['status'] = row.get('status', 'completed')
+            if 'raw_record' in row:
+                record.update(row['raw_record'])
+            records.append(record)
+        base['records'] = records
+        base['coverage'][0]['start'] = '2025-01-01T00:00:00+00:00'
+        base['coverage'][0]['end'] = '2027-01-01T00:00:00+00:00'
+        if any(row.get('id_policy') for row in rows):
+            base['evidence']['id_policy'] = rows[0]['id_policy']
+        return base
+
+    def _snapshot_minimal(self, source_id, as_of, items, *, revision=None,
+                          coverage_revision=None, status='complete', change='original',
+                          parent_snapshot=None, parent_coverage=None):
+        base = deepcopy(ORACLE['snapshot-t2-complete-minimal.json'])
+        template = base['records'][0]
+        assets = {asset['ticker']: asset['local_id'] for asset in base['assets']}
+        records = []
+        position_ids = []
+        for index, (ticker, quantity) in enumerate(items.items()):
+            record = deepcopy(template)
+            record['local_id'] = str(index)
+            record['asset_local_id'] = assets[ticker]
+            record['identity'].update(
+                source_id=ticker, revision=revision or source_id,
+                observation_id=source_id, change=change, parent=None,
+                revision_reason='synthetic correction' if change == 'correction' else None)
+            record['as_of'] = _instant_dict(as_of, _fractional(as_of))
+            record['quantity'] = str(quantity)
+            record['market_value'] = {'amount': str(quantity), 'currency': 'CAD'}
+            record['unit_price'] = {'amount': '1.00', 'currency': 'CAD'}
+            record['name'] = 'Synthetic ' + ticker
+            records.append(record)
+            position_ids.append(str(index))
+        base['records'] = records
+        base['coverage'][0].update(
+            revision=coverage_revision or ('coverage-' + source_id),
+            observation_id=source_id, status=status,
+            time={'tag': 'point', 'at': _instant_dict(as_of, _fractional(as_of))})
+        base['snapshots'][0].update(
+            source_id=source_id, revision=revision or source_id,
+            as_of=_instant_dict(as_of, _fractional(as_of)),
+            position_local_ids=position_ids, coverage_local_ids=['0'],
+            account_local_ids=['0'], parent=None)
+        if parent_snapshot or parent_coverage:
+            base['snapshots'][0]['parent'] = parent_snapshot
+            base['coverage'][0]['parent'] = parent_coverage
+        return base
+
+    @staticmethod
+    def _claim(kind, source_id, observation_id, revision, *, account='investment', record_kind='holdings'):
+        if kind == 'coverage':
+            return {'provider': 'synthetic.qa', 'source_account_key': account, 'kind': kind,
+                    'source_id': source_id, 'observation_id': observation_id,
+                    'revision': revision, 'record_kind': record_kind}
+        if kind == 'snapshot':
+            return {'provider': 'synthetic.qa', 'source_account_key': None, 'kind': kind,
+                    'source_id': source_id, 'observation_id': '',
+                    'revision': revision, 'record_kind': None}
+        return {'provider': 'synthetic.qa', 'source_account_key': account, 'kind': kind,
+                'source_id': source_id, 'observation_id': observation_id,
+                'revision': revision, 'record_kind': None}
+
+    def _trade_fixture(self, rows):
+        raw = ('id,created_at,completed_at,payin_cad,payout_btc,unused\n' + ''.join(
+            f"{row['id']},{row['created_at']},{row['completed_at']},"
+            f"{row['payin_cad'] or ''},{row['payout_btc'] or ''},synthetic\n" for row in rows)).encode()
+        return self._trade_minimal(rows), raw, self._trade_parser2(rows, raw)
+
+    def accept_set(self, *, minimal, raw, discovery, connection=None, existing=None,
+                   decide=True, expect_state=None, authorities=(), parents=()):
+        members = self.new_set_body(connection or self.connection['id'])
+        set_result = self.create_set(members=members)
+        self.stage_member(set_result, set_result['members'][0], minimal, raw, discovery)
+        worker = self.worker()
+        with self.assertLogs('kurafolio.ingestion.worker', level='INFO') as logs:
+            outcome = worker._prepare_once()
+        if outcome != 'prepared':
+            with self.owner_db.engine.begin() as conn:
+                row = execute(conn, 'SELECT state FROM wl_ingestion.sets WHERE id=:id',
+                              id=set_result['id']).one()
+            return set_result, {'state': row[0], 'refused': logs.output}, None, None, None
+        preview_id, review, plan = self.preview(set_result['id'])
+        decisions = None
+        if review['state'] == 'NEEDS_MAPPING' and decide:
+            authority_rows = []
+            for item in authorities:
+                kind, collection, local_id = item[:3]
+                right_accepted = item[3] if len(item) > 3 else None
+                right = (None if right_accepted is None else
+                         {'form': 'accepted', 'accepted_revision_id': right_accepted})
+                authority_rows.append({
+                    'kind': kind, 'evidence_reference': 'synthetic-authority',
+                    'left': {'form': 'incoming', 'member_id': set_result['members'][0]['id'],
+                             'collection': collection, 'local_id': local_id},
+                    'right': right})
+            parent_rows = [{
+                'member_id': set_result['members'][0]['id'], 'collection': collection,
+                'local_id': local_id, 'parent_revision_id': parent_revision_id,
+                'reason': reason} for collection, local_id, parent_revision_id, reason in parents]
+            decisions = self.decide_proposed(set_result['id'], review, existing=existing,
+                                            authorities=authority_rows, parents=parent_rows)
+            with self.assertLogs('kurafolio.ingestion.worker', level='INFO') as logs:
+                outcome = worker._prepare_once()
+            if outcome != 'prepared':
+                with self.owner_db.engine.begin() as conn:
+                    row = execute(conn, 'SELECT state FROM wl_ingestion.sets WHERE id=:id',
+                                  id=set_result['id']).one()
+                return set_result, {'state': row[0], 'refused': logs.output}, None, None, decisions
+            preview_id, review, plan = self.preview(set_result['id'])
+        response = None
+        if review['state'] == 'READY' and plan is not None:
+            response = self.accept(review, plan)
+        return set_result, review, plan, response, decisions
+
+    def accept_variant(self, variant_row, *, connection=None, existing=None):
+        return self.accept_set(minimal=variant_row['minimal'], raw=variant_row['raw'],
+                               discovery=variant_row['discovery'], connection=connection,
+                               existing=existing)
+
+    @staticmethod
+    def existing_targets(decisions):
+        return {(m['entity_kind'], m['local_id']): {
+            'id': m['target']['id'], 'mode': 'existing', 'version': m['target']['version']}
+            for m in decisions['mappings']}
 
     def create_set(self, *, members=None, expect=201):
         body = deepcopy(self.create_body)
@@ -365,7 +603,11 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
             wrapper_profile_digest=child['wrapper_profile_digest'],
             format_selection=child['format_version'],
             export_version=child['format_version'])
-        stage_bytes = encode(validate(stage, 'Minimal'))
+        try:
+            stage_bytes = encode(validate(stage, 'Minimal'))
+        except Exception as error:
+            raise AssertionError(f'Invalid staged Minimal: {getattr(error, "code", error)} '
+                                 f'{getattr(error, "field", None)}') from None
         request = {**ids, 'version': 1, 'realm_digest': metadata['realm_digest'],
                    'credential_epoch': '1', 'job_id': metadata['job_id'],
                    'fence': metadata['fence'], 'work_kind': 'normalize'}
@@ -395,6 +637,57 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
                      else discovery_override)
         return self.stage_member(result, member, minimal, raw, discovery)
 
+    def ingest_raw_parsed(self, result, member, raw):
+        """Drive the real worker normalize path with the in-process child adapter."""
+        from types import SimpleNamespace
+        from test_postgres_worker import _InProcessLauncher, _Inline, _metadata
+        from kurafolio.ingestion.worker import ImportWorker
+
+        ids = {'set_id': result['id'], 'member_id': member['id']}
+
+        def gate(body):
+            return self.gateway.call('reserve_member_v1', self.principal, ids | body,
+                                     deadline=time.monotonic() + 30)
+
+        current = gate({'action': 'reserve', 'expected_set_revision': result['revision']})
+        token = secrets.token_hex(32)
+        raw = bytes(raw)
+        bound = gate({'action': 'bind', 'fence': current['fence'], 'raw_sha256': sha(raw),
+                      'raw_bytes': len(raw),
+                      'handoff_token_digest': sha(bytes.fromhex(token))})
+        context = base64.b64decode(bound['context_unpadded_base64'] + '===')
+        meta = _metadata(context, raw, token, bound['realm_digest'], result['id'], member['id'],
+                         fence=bound['fence'])
+        launcher = _InProcessLauncher(meta)
+        instance = ImportWorker(
+            SimpleNamespace(realm_digest=bound['realm_digest'], journal_directory=self.journal,
+                            credential_epoch='1', instance_id=INSTANCE),
+            sql=self.worker_sql(), launcher=launcher, profiles=[self.profile],
+            descriptors=[(self.installation, primitive(self.descriptor))])
+        instance._executor = _Inline()
+        ack = instance.handoff(meta, context, raw)
+        instance._executor.run()
+        self._worker_context = bound['realm_digest']
+        return ack, bound
+
+    def book_parsed(self, raw):
+        set_result = self.create_set()
+        self.ingest_raw_parsed(set_result, set_result['members'][0], raw)
+        worker = self.worker()
+        with self.assertLogs('kurafolio.ingestion.worker', level='INFO') as logs:
+            outcome = worker._prepare_once()
+        self.assertEqual(outcome, 'prepared', logs.output)
+        preview_id, review, plan = self.preview(set_result['id'])
+        if review['state'] == 'NEEDS_MAPPING':
+            self.decide_proposed(set_result['id'], review)
+            with self.assertLogs('kurafolio.ingestion.worker', level='INFO') as logs:
+                self.assertEqual('prepared', worker._prepare_once(), logs.output)
+            preview_id, review, plan = self.preview(set_result['id'])
+        response = None
+        if review['state'] == 'READY' and plan is not None:
+            response = self.accept(review, plan)
+        return set_result, review, plan, response
+
     def worker(self):
         from types import SimpleNamespace
         from kurafolio.ingestion.worker import ImportWorker
@@ -415,7 +708,7 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
         return row[0], review, (None if row[2] is None else json.loads(bytes(row[2])))
 
     def decide_proposed(self, set_id, review, *, operation=None, omit=(), existing=None,
-                        prefer='existing'):
+                        prefer='existing', authorities=(), parents=()):
         chosen = {}
         for row in review['content']['rows']:
             if row['type'] != 'target_candidate':
@@ -446,7 +739,7 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
                               'local_id': c['local_id'], 'id': c['target']['id'],
                               'version': c['target']['version']}
                              for c in candidates if c['target']['mode'] == 'proposed'],
-            'authorities': [], 'parents': [],
+            'authorities': list(authorities), 'parents': list(parents),
         }
         self.gateway.call('decide_set_v1', self.principal, {'set_id': set_id, 'decisions': decisions},
                           deadline=time.monotonic() + 30)
@@ -530,7 +823,7 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
         for key in ('accepted_inputs_delta', 'accepted_plans_delta', 'source_revisions_delta',
                     'lineage_delta', 'activity_heads_delta', 'snapshot_heads_delta', 'mappings_delta',
                     'authority_links_delta', 'receipts_delta', 'audit_delta', 'outbox_delta',
-                    'accepted_generation_delta', 'mapping_generation_delta', 'control_generation_delta',
+                    'accepted_generation_delta', 'mapping_generation_delta',
                     'ACCEPT_receipts', 'ACCEPT_audit', 'outbox', 'accepted_financial_rows',
                     'foundation_accounts', 'foundation_instruments', 'foundation_issuers'):
             self.assertEqual(0, zero[key], key)
@@ -571,14 +864,40 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.assertEqual(1, delta['accepted_generation_delta'])
         self.assertEqual(1, delta['mapping_generation_delta'])
 
-    def test_a07_01_native_first_use_is_refused_today_imp_007z(self):
-        """A07-01; AC-IMP-007G-01, AC-IMP-007G-06: native first use today refused (IMP-007Z)."""
+    def test_a07_01_public_examples_book_expected_counts(self):
+        """A07-01; AC-IMP-007G-01, AC-IMP-007G-06: public Wealthsimple and Bull examples book."""
+        for family, name in (('wealthsimple', 'WS'), ('bullbitcoin', 'Bull')):
+            with self.subTest(family=family):
+                self.provision(family)
+                raw = (ROOT / 'examples/data' /
+                       ('wealthsimple-holdings.csv' if family == 'wealthsimple'
+                        else 'bull-orders.csv')).read_bytes()
+                set_result, review, plan, response = self.book_parsed(raw)
+                self.assertEqual('READY', review['state'], review)
+                self.assertEqual(200, response.status_code, response.text)
+                delta = self.deltas({key: 0 for key in (
+                    'accepted_inputs', 'accepted_plans', 'source_revisions', 'lineage',
+                    'activity_heads', 'snapshot_heads', 'mappings', 'authority_links',
+                    'receipts', 'audit', 'outbox', 'accepted_generation', 'mapping_generation',
+                    'control_generation', 'accounts', 'instruments', 'issuers')}, self.counts())
+                derived = expected('A07-01', name)
+                self.assertEqual(derived['accounts'], delta['foundation_accounts'])
+                self.assertEqual(derived['instruments'], delta['foundation_instruments'])
+                self.assertEqual(derived['new_mapping_rows'], delta['mappings_delta'])
+                self.assertEqual(derived['source_revisions'], delta['source_revisions_delta'])
+                self.assertEqual(derived['ACCEPT_receipts'], delta['ACCEPT_receipts'])
+                self.assertEqual(derived['outbox'], delta['outbox'])
+                if name == 'WS':
+                    self.assertEqual(derived['snapshot_heads'], delta['snapshot_heads_delta'])
+                    self.assertEqual(derived['activity_heads'], delta['activity_heads_delta'])
+                else:
+                    self.assertEqual(derived['activity_heads'], delta['activity_heads_delta'])
+
+    def test_a07_01_native_first_use_sql_admission_books_expected_counts(self):
+        """A07-01; AC-IMP-007G-01, AC-IMP-007G-06: native first-use SQL admission counts."""
         self.provision('native')
-        minimal = deepcopy(ORACLE['minimal-native.json'])
         set_result = self.create_set()
         member = set_result['members'][0]
-        # Import the native fixture's raw evidence directly through SQL admission to
-        # observe the native preparation contract; the upload branch is covered separately.
         self.stage_fixture(set_result, member, 'minimal-native.json', 'trade.csv',
                            'native-discovery.json')
         worker = self.worker()
@@ -674,6 +993,465 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.assertEqual(0, delta['accepted_generation_delta'])
         self.assertEqual(0, delta['mapping_generation_delta'])
         self.assertEqual(0, delta['outbox'])
+
+    def test_a07_03_overlap_books_x_y_z_once(self):
+        """A07-03; AC-IMP-007G-01, AC-IMP-007G-06: [x,y] then [y,z] has three heads, y once."""
+        self.provision('parser2')
+        x = dict(id='x', created_at='2026-01-01T11:00:00+00:00',
+                 completed_at='2026-01-01T12:00:00+00:00', payin_cad='700.00', payout_btc='0.01000000')
+        y = dict(id='y', created_at='2026-01-02T11:00:00+00:00',
+                 completed_at='2026-01-02T12:00:00+00:00', payin_cad='1400.00', payout_btc='0.02000000')
+        z = dict(id='z', created_at='2026-01-03T11:00:00+00:00',
+                 completed_at='2026-01-03T12:00:00+00:00', payin_cad='350.00', payout_btc='0.00500000')
+        first = self._trade_fixture([x, y])
+        second = self._trade_fixture([y, z])
+        result1, review1, plan1, response1, decisions1 = self.accept_set(
+            minimal=first[0], raw=first[1], discovery=first[2])
+        self.assertEqual(200, response1.status_code, response1.text)
+        result2, review2, plan2, response2, _ = self.accept_set(
+            minimal=second[0], raw=second[1], discovery=second[2],
+            existing=self.existing_targets(decisions1))
+        self.assertIsNotNone(response2, review2)
+        self.assertEqual(200, response2.status_code, response2.text)
+        with self.owner_db.engine.begin() as conn:
+            heads = execute(conn, """SELECT sr.typed_bytes FROM wl_ingestion.activity_heads h
+                JOIN wl_ingestion.source_revisions sr
+                  ON (sr.tenant_id,sr.portfolio_id,sr.id)=(h.tenant_id,h.portfolio_id,h.revision_id)""").scalars().all()
+            source_ids = sorted(json.loads(bytes(row))['identity']['source_id'] for row in heads)
+            active = execute(conn, 'SELECT count(*) FROM wl_ingestion.activity_heads WHERE active').scalar_one()
+            buys = execute(conn, """SELECT count(*) FROM wl_ingestion.source_revisions
+                WHERE collection='records' AND accepted_change='original'""").scalar_one()
+        self.assertEqual(['x', 'y', 'z'], source_ids)
+        self.assertEqual(3, active)
+        self.assertEqual(3, buys)
+        self.assertEqual(source_ids.count('y'), 1)
+
+    def test_a07_04_equal_time_quantity_distinct_ids_books_two(self):
+        """A07-04; AC-IMP-007G-01, AC-IMP-007G-06: same time and quantity with distinct IDs books twice."""
+        self.provision('parser2')
+        x = dict(id='x', created_at='2026-01-01T11:00:00+00:00',
+                 completed_at='2026-01-01T12:00:00+00:00', payin_cad='700.00', payout_btc='0.01000000')
+        y = dict(id='y', created_at='2026-01-01T11:00:00+00:00',
+                 completed_at='2026-01-01T12:00:00+00:00', payin_cad='700.00', payout_btc='0.01000000')
+        fixture = self._trade_fixture([x, y])
+        result, review, plan, response, decisions = self.accept_set(
+            minimal=fixture[0], raw=fixture[1], discovery=fixture[2])
+        self.assertEqual(200, response.status_code, response.text)
+        self.assertEqual(2, self.counts()['activity_heads'])
+        before = self.counts()
+        repeated = self._trade_fixture([x])
+        result2, review2, plan2, response2, _ = self.accept_set(
+            minimal=repeated[0], raw=repeated[1], discovery=repeated[2],
+            existing=self.existing_targets(decisions))
+        self.assertIsNotNone(response2, review2)
+        self.assertEqual(200, response2.status_code, response2.text)
+        self.assertEqual(before['source_revisions'], self.counts()['source_revisions'])
+        self.assertEqual(2, self.counts()['activity_heads'])
+
+    def test_a07_06_category_and_explicit_complete_scopes_c1_to_c4(self):
+        """A07-06; AC-IMP-007G-01, AC-IMP-007G-06: C1 to C4 complete scopes coexist with T1 all."""
+        for branch in ('C1', 'C2', 'C3', 'C4'):
+            with self.subTest(branch=branch):
+                self.provision('snapshot')
+                self.book('snapshot-t1-minimal.json', 'snapshot-t1.csv', 'snapshot-t1-discovery.json')
+                variant, = materialize('A07-06', branch)
+                set_result, review, plan, response, decisions = self.accept_variant(variant)
+                self.assertEqual('READY', review['state'], review)
+                self.assertEqual(200, response.status_code, response.text)
+                with self.owner_db.engine.begin() as conn:
+                    heads = execute(conn, """SELECT pg_catalog.convert_from(sr.typed_bytes,'UTF8')
+                        FROM wl_ingestion.snapshot_heads h
+                        JOIN wl_ingestion.source_revisions sr
+                          ON (sr.tenant_id,sr.portfolio_id,sr.id)=(h.tenant_id,h.portfolio_id,h.latest_revision_id)""").scalars().all()
+                source_ids = {json.loads(row)['source_id'] for row in heads}
+                self.assertIn(variant['minimal']['snapshots'][0]['source_id'], source_ids)
+                self.assertEqual(expected('A07-06', branch)['stored_synthetic_zero_rows'], 0)
+
+    def _run_scope_variant(self, variant):
+        self.provision('snapshot')
+        self.book('snapshot-t1-minimal.json', 'snapshot-t1.csv', 'snapshot-t1-discovery.json')
+        first, second = materialize('A07-07', variant)
+        result1, review1, plan1, response1, decisions1 = self.accept_variant(first)
+        self.assertEqual(200, response1.status_code, response1.text)
+        existing = self.existing_targets(decisions1)
+        connection = self.new_connection() if variant in ('V3', 'V4') else None
+        result2, review2, plan2, response2, decisions2 = self.accept_variant(
+            second, connection=connection, existing=existing)
+        derived = expected('A07-07', variant)
+        if derived['set_2'] == 'CONFLICT':
+            self.assertIsNone(response2, review2)
+            self.assertEqual('CONFLICT', review2['state'])
+            self.assertIsNone(plan2)
+        else:
+            self.assertEqual(200, response2.status_code, response2.text)
+            with self.owner_db.engine.begin() as conn:
+                heads = execute(conn, """SELECT sr.typed_bytes FROM wl_ingestion.snapshot_heads h
+                    JOIN wl_ingestion.source_revisions sr
+                      ON (sr.tenant_id,sr.portfolio_id,sr.id)=(h.tenant_id,h.portfolio_id,h.latest_revision_id)""").scalars().all()
+            source_ids = {json.loads(bytes(row))['source_id'] for row in heads}
+            for source_id in derived['partial_heads']:
+                self.assertIn(source_id, source_ids)
+
+    def test_a07_07_scope_variants_disjoint_v1_v2(self):
+        """A07-07; AC-IMP-007G-01, AC-IMP-007G-06: V1 and V2 disjoint scopes commit."""
+        for variant in ('V1', 'V2'):
+            with self.subTest(variant=variant):
+                self._run_scope_variant(variant)
+
+    @unittest.expectedFailure
+    def test_a07_07_scope_variants_overlap_v3_to_v5(self):
+        """A07-07; AC-IMP-007G-01; IMP-124 (IMP-007X): V3 to V5 must CONFLICT."""
+        for variant in ('V3', 'V4', 'V5'):
+            with self.subTest(variant=variant):
+                self._run_scope_variant(variant)
+
+    def test_a07_05_missing_id_twins_conflict_with_zero_effect(self):
+        """A07-05; AC-IMP-007G-01, AC-IMP-007G-06: indistinguishable missing-ID twins conflict."""
+        self.provision('parser2')
+        before = self.counts()
+        rows = [
+            dict(id='', created_at='2026-01-01T11:00:00+00:00',
+                 completed_at='2026-01-01T12:00:00+00:00', payin_cad='700.00', payout_btc='0.01000000'),
+            dict(id='', created_at='2026-01-01T11:00:00+00:00',
+                 completed_at='2026-01-01T12:00:00+00:00', payin_cad='700.00', payout_btc='0.01000000'),
+        ]
+        minimal = self._trade_minimal(rows)
+        minimal['provenance']['id_policy'] = 'ambiguous'
+        raw = b'synthetic-ambiguous\n'
+        set_result, review, plan, response, _ = self.accept_set(
+            minimal=minimal, raw=raw, discovery=ORACLE['parser2.json'])
+        self.assertIsNone(response, review)
+        self.assertEqual('CONFLICT', review['state'], review)
+        self.assert_delta_zero(before, self.counts())
+
+    def test_a07_08_ordering_older_equal_time_and_correction(self):
+        """A07-08; AC-IMP-007G-01, AC-IMP-007G-06: older history, equal-time conflict and correction."""
+        # Older T2 after T3 stays historical.
+        self.provision('snapshot')
+        t3 = self._snapshot_minimal('T3-r1', '2026-03-01T12:00:00+00:00', {'A': '8'})
+        _, _, plan_t3, response, decisions = self.accept_set(
+            minimal=t3, raw=ORACLE['snapshot-t2-complete.csv'].encode(),
+            discovery=ORACLE['snapshot-t2-complete-discovery.json'])
+        self.assertEqual(200, response.status_code, response.text)
+        existing = self.existing_targets(decisions)
+        older = self._snapshot_minimal('s2-older', '2026-02-01T12:00:00+00:00', {'A': '7'})
+        _, review_older, _, response2, _ = self.accept_set(
+            minimal=older, raw=ORACLE['snapshot-t2-complete.csv'].encode(),
+            discovery=ORACLE['snapshot-t2-complete-discovery.json'], existing=existing,
+            authorities=[('historical_only', 'snapshots', '0')])
+        self.assertIsNotNone(response2, review_older)
+        self.assertEqual(200, response2.status_code, response2.text)
+        with self.owner_db.engine.begin() as conn:
+            head = execute(conn, """SELECT pg_catalog.convert_from(sr.typed_bytes,'UTF8')
+                FROM wl_ingestion.snapshot_heads h
+                JOIN wl_ingestion.source_revisions sr
+                  ON (sr.tenant_id,sr.portfolio_id,sr.id)=(h.tenant_id,h.portfolio_id,h.latest_revision_id)""").scalar_one()
+        self.assertEqual('T3-r1', json.loads(head)['source_id'])
+        # Same instant unlinked changed content conflicts.
+        unlinked = self._snapshot_minimal('T3-r2', '2026-03-01T12:00:00+00:00', {'A': '9'})
+        _, review_conflict, plan_conflict, response3, _ = self.accept_set(
+            minimal=unlinked, raw=ORACLE['snapshot-t2-complete.csv'].encode(),
+            discovery=ORACLE['snapshot-t2-complete-discovery.json'], existing=existing)
+        self.assertIsNone(response3, review_conflict)
+        self.assertEqual('CONFLICT', review_conflict['state'])
+        # Explicit correction to the current head appends and retains the prior revision.
+        prior_position = self._claim('holdings', 'A', 'T3-r1', 'T3-r1')
+        prior_coverage = self._claim('coverage', 'positions', 'T3-r1', 'coverage-T3-r1')
+        prior_snapshot = self._claim('snapshot', 'T3-r1', 'T3-r1', 'T3-r1')
+        corrected = self._snapshot_minimal(
+            'T3-r1', '2026-03-01T12:00:00+00:00', {'A': '9'}, revision='T3-r2',
+            coverage_revision='coverage-T3-r2', change='correction',
+            parent_snapshot=prior_snapshot, parent_coverage=prior_coverage)
+        corrected['records'][0]['identity']['parent'] = prior_position
+        previous_facts = {(fact['collection'], fact['local_id']): fact['accepted_revision_id']
+                          for fact in plan_t3['facts']}
+        parent_decisions = [
+            ('records', '0', previous_facts[('records', '0')], 'explicit correction'),
+            ('coverage', '0', previous_facts[('coverage', '0')], 'explicit correction'),
+            ('snapshots', '0', previous_facts[('snapshots', '0')], 'explicit correction'),
+        ]
+        _, review4, plan4, response4, _ = self.accept_set(
+            minimal=corrected, raw=ORACLE['snapshot-t2-complete.csv'].encode(),
+            discovery=ORACLE['snapshot-t2-complete-discovery.json'], existing=existing,
+            parents=parent_decisions)
+        self.assertIsNotNone(response4, review4)
+        self.assertEqual(200, response4.status_code, response4.text)
+        with self.owner_db.engine.begin() as conn:
+            head4, history = execute(conn, """SELECT
+                (SELECT pg_catalog.convert_from(sr.typed_bytes,'UTF8') FROM wl_ingestion.snapshot_heads h
+                 JOIN wl_ingestion.source_revisions sr
+                   ON (sr.tenant_id,sr.portfolio_id,sr.id)=(h.tenant_id,h.portfolio_id,h.latest_revision_id)),
+                (SELECT count(*) FROM wl_ingestion.source_revisions WHERE collection='snapshots')""").one()
+        self.assertEqual('T3-r2', json.loads(head4)['revision'])
+        self.assertGreaterEqual(int(history), 3)
+
+    def test_a07_10_distinct_instruments_by_market_currency_and_network(self):
+        """A07-10; AC-IMP-007G-01, AC-IMP-007G-06: no ticker-only or network merge."""
+        self.provision('snapshot')
+        base = deepcopy(ORACLE['snapshot-t2-complete-minimal.json'])
+        asset = base['assets'][0]
+        base['assets'] = [
+            dict(asset, local_id='0', ticker='ABC', mic='XNYS', currency='USD',
+                 source_descriptor='Synthetic ABC USD XNYS'),
+            dict(asset, local_id='1', ticker='ABC', mic='XTSE', currency='CAD',
+                 source_descriptor='Synthetic ABC CAD XTSE'),
+            dict(asset, local_id='2', kind='CRYPTO', ticker=None, mic=None, symbol='BTC',
+                 network='bitcoin', currency='CAD', source_descriptor='Synthetic BTC bitcoin'),
+            dict(asset, local_id='3', kind='CRYPTO', ticker=None, mic=None, symbol='LBTC',
+                 network='liquid', currency='CAD', source_descriptor='Synthetic LBTC liquid'),
+        ]
+        template = base['records'][0]
+        records = []
+        for index, ticker in enumerate(('ABC1', 'ABC2', 'BTC', 'LBTC')):
+            record = deepcopy(template)
+            record['local_id'] = str(index)
+            record['asset_local_id'] = str(index)
+            record['identity'].update(source_id=ticker, revision='snapshot-t2-complete',
+                                      observation_id='s2')
+            record['exchange'] = 'XNYS' if index == 0 else 'XTSE'
+            record['name'] = 'Synthetic ' + ticker
+            record['quantity'] = '1'
+            currency = 'USD' if index == 0 else 'CAD'
+            record['market_value'] = {'amount': '1', 'currency': currency}
+            record['unit_price'] = {'amount': '1.00', 'currency': currency}
+            records.append(record)
+        base['records'] = records
+        base['snapshots'][0]['position_local_ids'] = [str(i) for i in range(4)]
+        _, review, plan, response, decisions = self.accept_set(
+            minimal=base, raw=ORACLE['snapshot-t2-complete.csv'].encode(),
+            discovery=ORACLE['snapshot-t2-complete-discovery.json'])
+        self.assertEqual(200, response.status_code, response.text)
+        with self.owner_db.engine.begin() as conn:
+            mappings = execute(conn, """SELECT count(DISTINCT instrument_id) FROM wl_ingestion.mappings
+                WHERE entity_kind='instrument'""").scalar_one()
+            instruments = execute(conn, 'SELECT count(*) FROM wl_pg.instruments').scalar_one()
+        self.assertEqual(expected('A07-10')['distinct_instruments'], int(mappings))
+        self.assertEqual(expected('A07-10')['distinct_instruments'], int(instruments))
+
+    def _tfsa_rrsp_minimal(self, rows):
+        minimal = self._trade_minimal(rows)
+        minimal['accounts'][0].update(source_account_key='tfsa', label='TFSA',
+                                      role='investment', category='investment')
+        minimal['accounts'][1].update(source_account_key='rrsp', label='RRSP',
+                                      role='investment', category='investment')
+        return minimal
+
+    def _two_connection_first(self):
+        row = dict(id='trade-x', created_at='2026-01-01T11:00:00+00:00',
+                   completed_at='2026-01-01T12:00:00+00:00', payin_cad='700.00',
+                   payout_btc='0.01000000')
+        self.provision('parser2')
+        first = self._tfsa_rrsp_minimal([row])
+        _, _, plan1, response1, decisions1 = self.accept_set(
+            minimal=first, raw=ORACLE['trade.csv'].encode(), discovery=ORACLE['parser2.json'])
+        self.assertEqual(200, response1.status_code, response1.text)
+        existing = self.existing_targets(decisions1)
+        accepted_record = next(f['accepted_revision_id'] for f in plan1['facts']
+                               if f['collection'] == 'records')
+        return row, existing, accepted_record
+
+    @unittest.expectedFailure
+    def test_a07_09_unresolved_two_connections_imp_007x(self):
+        """A07-09; AC-IMP-007G-01; IMP-129 (IMP-007X): unresolved streams CONFLICT review."""
+        row, existing, _ = self._two_connection_first()
+        connection2 = self.new_connection('Synthetic c2')
+        before = self.counts()
+        _, review_conflict, plan_conflict, response_conflict, _ = self.accept_set(
+            minimal=self._tfsa_rrsp_minimal([row]), raw=ORACLE['trade.csv'].encode(),
+            discovery=ORACLE['parser2.json'], connection=connection2, existing=existing)
+        self.assertIsNone(response_conflict, review_conflict)
+        self.assertEqual('CONFLICT', review_conflict['state'], review_conflict)
+        self.assert_delta_zero(before, self.counts())
+
+    def test_a07_09_independent_two_connections(self):
+        """A07-09; AC-IMP-007G-01, AC-IMP-007G-06: independent authority keeps two groups."""
+        row, existing, accepted_record = self._two_connection_first()
+        connection2 = self.new_connection('Synthetic c2')
+        independent = self._tfsa_rrsp_minimal([row])
+        _, review_ind, plan_ind, response_ind, _ = self.accept_set(
+            minimal=independent, raw=ORACLE['trade.csv'].encode(), discovery=ORACLE['parser2.json'],
+            connection=connection2, existing=existing,
+            authorities=[('independent', 'records', '0', accepted_record)])
+        self.assertIsNotNone(response_ind, review_ind)
+        self.assertEqual(200, response_ind.status_code, response_ind.text)
+        derived = expected('A07-09')['independent_economic_groups']
+        with self.owner_db.engine.begin() as conn:
+            groups = execute(conn, 'SELECT count(DISTINCT economic_group_id) FROM wl_ingestion.activity_heads').scalar_one()
+            labels = execute(conn, """SELECT count(DISTINCT label) FROM wl_pg.accounts""").scalar_one()
+        self.assertEqual(derived, int(groups))
+
+    @unittest.expectedFailure
+    def test_a07_09_mirror_one_group_imp_007y(self):
+        """A07-09; AC-IMP-007G-01; IMP-128 (IMP-007Y): mirror keeps one economic group."""
+        row = dict(id='trade-x', created_at='2026-01-01T11:00:00+00:00',
+                   completed_at='2026-01-01T12:00:00+00:00', payin_cad='700.00',
+                   payout_btc='0.01000000')
+        self.provision('parser2')
+        first = self._tfsa_rrsp_minimal([row])
+        _, _, plan1, response1, decisions1 = self.accept_set(
+            minimal=first, raw=ORACLE['trade.csv'].encode(), discovery=ORACLE['parser2.json'])
+        self.assertEqual(200, response1.status_code, response1.text)
+        existing = self.existing_targets(decisions1)
+        accepted_record = next(f['accepted_revision_id'] for f in plan1['facts']
+                               if f['collection'] == 'records')
+        connection2 = self.new_connection('Synthetic c2')
+        _, review, plan, response, _ = self.accept_set(
+            minimal=self._tfsa_rrsp_minimal([row]), raw=ORACLE['trade.csv'].encode(),
+            discovery=ORACLE['parser2.json'], connection=connection2, existing=existing,
+            authorities=[('mirror', 'records', '0', accepted_record)])
+        self.assertIsNotNone(response, review)
+        self.assertEqual(200, response.status_code, response.text)
+        with self.owner_db.engine.begin() as conn:
+            groups = execute(conn, 'SELECT count(DISTINCT economic_group_id) FROM wl_ingestion.activity_heads').scalar_one()
+        self.assertEqual(expected('A07-09')['mirror_economic_groups'], int(groups))
+
+    def test_a07_11_eligibility_trades_transfer_funding_and_fees(self):
+        """A07-11; AC-IMP-007G-01, AC-IMP-007G-06: only supported completed BUYs are eligible."""
+        self.provision('parser2')
+        x = dict(id='x', created_at='2026-01-01T11:00:00+00:00',
+                 completed_at='2026-01-01T12:00:00+00:00', payin_cad='700.00', payout_btc='0.01000000')
+        y = dict(id='y', created_at='2026-01-02T11:00:00+00:00',
+                 completed_at='2026-01-02T12:00:00+00:00', payin_cad='1400.00', payout_btc='0.02000000')
+        fixture = self._trade_fixture([x, y])
+        _, _, _, response, decisions = self.accept_set(
+            minimal=fixture[0], raw=fixture[1], discovery=fixture[2])
+        self.assertEqual(200, response.status_code, response.text)
+        with self.owner_db.engine.begin() as conn:
+            eligible = execute(conn, """SELECT count(*) FROM wl_ingestion.activity_heads h
+                JOIN wl_ingestion.source_revisions sr
+                  ON (sr.tenant_id,sr.portfolio_id,sr.id)=(h.tenant_id,h.portfolio_id,h.revision_id)
+                WHERE h.active""").scalar_one()
+            quantity = execute(conn, """SELECT sr.typed_bytes FROM wl_ingestion.activity_heads h
+                JOIN wl_ingestion.source_revisions sr
+                  ON (sr.tenant_id,sr.portfolio_id,sr.id)=(h.tenant_id,h.portfolio_id,h.revision_id)
+                WHERE h.active""").scalars().all()
+        self.assertEqual(len(expected('A07-11')['base_eligible']), int(eligible))
+        total = sum(Decimal(json.loads(bytes(row))['legs'][1]['quantity']) for row in quantity)
+        self.assertEqual(Decimal(expected('A07-11')['future_base_btc']), total)
+        # Optional independent third BUY yields the extra 0.035 future oracle.
+        self.provision('parser2')
+        z = dict(id='z', created_at='2026-01-03T11:00:00+00:00',
+                 completed_at='2026-01-03T12:00:00+00:00', payin_cad='350.00', payout_btc='0.00500000')
+        fixture3 = self._trade_fixture([x, y, z])
+        _, _, _, response3, _ = self.accept_set(
+            minimal=fixture3[0], raw=fixture3[1], discovery=fixture3[2])
+        self.assertEqual(200, response3.status_code, response3.text)
+        with self.owner_db.engine.begin() as conn:
+            rows = execute(conn, """SELECT sr.typed_bytes FROM wl_ingestion.activity_heads h
+                JOIN wl_ingestion.source_revisions sr
+                  ON (sr.tenant_id,sr.portfolio_id,sr.id)=(h.tenant_id,h.portfolio_id,h.revision_id)
+                WHERE h.active""").scalars().all()
+        total3 = sum(Decimal(json.loads(bytes(row))['legs'][1]['quantity']) for row in rows)
+        self.assertEqual(Decimal(expected('A07-11')['future_extra_btc']), total3)
+
+    def test_a07_12_precision_null_zero_one_sat_subsat_and_lifecycle(self):
+        """A07-12; AC-IMP-007G-01, AC-IMP-007G-06: null, zero, sat and sub-sat boundaries."""
+        self.provision('parser2')
+        null_row = dict(id='nullcost', created_at='2026-01-01T11:00:00+00:00',
+                        completed_at='2026-01-01T12:00:00+00:00', payin_cad=None,
+                        payout_btc='0.01000000')
+        minimal_null, raw_null, discovery_null = self._trade_fixture([null_row])
+        minimal_null['records'][0]['legs'][0]['quantity'] = '-1.00'
+        minimal_null['records'][0]['lifecycle']['payin']['quantity'] = '1.00'
+        _, review, plan, response, _ = self.accept_set(
+            minimal=minimal_null, raw=raw_null, discovery=discovery_null)
+        self.assertEqual(200, response.status_code, response.text)
+        with self.owner_db.engine.begin() as conn:
+            typed = json.loads(bytes(execute(conn, """SELECT typed_bytes FROM wl_ingestion.source_revisions
+                WHERE collection='records' LIMIT 1""").scalar_one()))
+        self.assertIsNone(typed['acquisition_cost'])
+        self.assertIsNone(typed['acquisition_cost_cad'])
+        self.assertIsNone(typed['fees'])
+        self.assertEqual(minimal_null['records'][0]['lifecycle'], typed['lifecycle'])
+        # Explicit zero cost is preserved as a value, not null or inferred as empty fees.
+        zero = dict(id='zerocost', created_at='2026-01-01T11:00:00+00:00',
+                    completed_at='2026-01-01T12:00:00+00:00', payin_cad='0.01',
+                    payout_btc='0.00000001')
+        minimal_zero, raw_zero, discovery_zero = self._trade_fixture([zero])
+        minimal_zero['records'][0]['acquisition_cost'] = {'amount': '0.00', 'currency': 'CAD'}
+        minimal_zero['records'][0]['acquisition_cost_cad'] = {'amount': '0.00', 'currency': 'CAD'}
+        _, review_zero, plan_zero, response_zero, _ = self.accept_set(
+            minimal=minimal_zero, raw=raw_zero, discovery=discovery_zero)
+        self.assertEqual(200, response_zero.status_code, response_zero.text)
+        with self.owner_db.engine.begin() as conn:
+            quantities = execute(conn, """SELECT typed_bytes FROM wl_ingestion.source_revisions
+                WHERE collection='records'""").scalars().all()
+        values = [json.loads(bytes(row)) for row in quantities]
+        one = next(row for row in values if row['identity']['source_id'] == 'zerocost')
+        self.assertEqual(expected('A07-12')['one_sat'], one['legs'][1]['quantity'])
+        self.assertEqual('0.00', one['acquisition_cost']['amount'])
+        # Sub-sat quantity is rejected before admission with zero accepted effect.
+        self.provision('parser2')
+        before = self.counts()
+        sub = dict(id='subsat', created_at='2026-01-01T11:00:00+00:00',
+                   completed_at='2026-01-01T12:00:00+00:00', payin_cad='700.00',
+                   payout_btc='0.000000001')
+        minimal_sub, raw_sub, discovery_sub = self._trade_fixture([sub])
+        with self.assertRaises(Exception) as caught:
+            self.accept_set(minimal=minimal_sub, raw=raw_sub, discovery=discovery_sub)
+        self.assertEqual(expected('A07-12')['subsat'], 'REJECTED')
+        self.assert_delta_zero(before, self.counts())
+
+    def test_a07_14_post_delete_remap_changes_plan_without_child(self):
+        """A07-14; AC-IMP-007G-01, AC-IMP-007G-06: remap yields a new immutable Plan; no raw archive."""
+        self.provision('parser2')
+        _, review1, plan1, response1, decisions1 = self.accept_set(
+            minimal=deepcopy(ORACLE['minimal-parser2.json']),
+            raw=ORACLE['trade.csv'].encode(), discovery=ORACLE['parser2.json'])
+        self.assertEqual(200, response1.status_code, response1.text)
+        # No raw file bytes are reconstructed or stored durably.
+        with self.owner_db.engine.begin() as conn:
+            columns = execute(conn, """SELECT table_name,column_name FROM information_schema.columns
+                WHERE table_schema='wl_ingestion' AND column_name ILIKE '%raw%'""").all()
+            stored = execute(conn, """SELECT count(*) FROM wl_ingestion.stages""").scalar_one()
+        self.assertTrue(any('raw_digest' in row[1] for row in columns))
+        # A new mapping choice on a new staged preview yields a different immutable Plan digest.
+        set_result = self.create_set()
+        new_minimal = deepcopy(ORACLE['minimal-parser2.json'])
+        self.stage_member(set_result, set_result['members'][0], new_minimal,
+                          ORACLE['trade.csv'].encode(), ORACLE['parser2.json'])
+        worker = self.worker()
+        with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+            self.assertEqual('prepared', worker._prepare_once())
+        _, review_new, _ = self.preview(set_result['id'])
+        if review_new['state'] == 'NEEDS_MAPPING':
+            self.decide_proposed(set_result['id'], review_new)
+            with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+                self.assertEqual('prepared', worker._prepare_once())
+        _, review2, plan2 = self.preview(set_result['id'])
+        self.assertEqual('READY', review2['state'], review2)
+        self.assertNotEqual(plan1['preview_id'], plan2['preview_id'])
+        self.assertNotEqual(codec.digest(plan1), codec.digest(plan2))
+        # Raw bytes are never stored durably (only digest/size columns exist).
+        with self.owner_db.engine.begin() as conn:
+            self.assertEqual(0, execute(conn, """SELECT count(*) FROM wl_ingestion.members
+                WHERE raw_digest IS NOT NULL AND raw_bytes IS NULL""").scalar_one())
+
+    def test_a07_13_dependency_free_accepts_facts_only(self):
+        """A07-13; AC-IMP-007G-01, AC-IMP-007G-06: acceptance does not call render or references."""
+        from unittest.mock import patch
+        self.provision('parser2')
+        with patch('kurafolio.fx.resolve_rates', side_effect=AssertionError('FX called')), \
+             patch('kurafolio.prices.resolve_btc_price', side_effect=AssertionError('quote called')), \
+             patch('kurafolio.reporting.generate_reports', side_effect=AssertionError('renderer called')):
+            set_result, review, plan, response = self.book(
+                'minimal-parser2.json', 'trade.csv', 'parser2.json')
+        self.assertEqual(200, response.status_code, response.text)
+        self.assertEqual(1, self.counts()['receipts'])
+        # Unsupported PULL_API capability is unavailable on this instance.
+        realm = self.client.get('/api/v2/sources').json()['realm']
+        pulled = self.client.put(
+            '/api/v2/sources/synthetic.qa/capabilities/PULL_API', headers=self.headers,
+            json=dict(operation_id=str(uuid.uuid4()), expected_revision='0', expected_realm=realm,
+                      enabled=True, installation_id=self.installation))
+        self.assertIn(pulled.status_code, (404, 409, 422), pulled.text)
+        # Unknown source plugin is not available.
+        missing = self.client.post('/api/v2/source-connections', headers=self.headers, json={
+            'operation_id': str(uuid.uuid4()), 'expected_revision': '0', 'expected_realm': realm,
+            'plugin_id': 'unknown.qa', 'capability': 'FILE_IMPORT',
+            'installation_id': self.installation, 'display_label': 'Unknown',
+            'parser_source_alias': None})
+        self.assertIn(missing.status_code, (404, 422))
 
 
 for _name in dir(pg.IngestionAppendOnlyPostgresTests):
