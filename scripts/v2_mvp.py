@@ -305,6 +305,7 @@ class Project:
             text = result.stderr.decode(errors="replace")
             documented = next((code for code in (
                 "schema_unsupported", "invalid_config", "setup_required", "restore_required",
+                "migration_role_required", "migration_target_invalid", "operation_failed",
                 "native_readiness_failed", "realm_mismatch", "restore_key_mismatch",
             ) if re.search(r"\b" + code + r"\b", text)), None)
             raise DeploymentError(documented or "Operator command failed.")

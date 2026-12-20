@@ -408,8 +408,8 @@ class StartTests(unittest.TestCase):
     def test_failed_step_preserves_last_checkpoint_and_can_retry(self):
         """AC-OPS-021-01: a migration refusal leaves the last success and retries only pending steps."""
         project, state, _ = self.make_project("0004_ingestion")
-        project.migrate_step.side_effect = [None, v2_mvp.DeploymentError("schema_unsupported")]
-        with self.assertRaisesRegex(v2_mvp.DeploymentError, "^schema_unsupported$"):
+        project.migrate_step.side_effect = [None, v2_mvp.DeploymentError("migration_target_invalid")]
+        with self.assertRaisesRegex(v2_mvp.DeploymentError, "^migration_target_invalid$"):
             project.start()
         self.assertEqual(state["schema_step"], "0005_invite_status")
         self.assertFalse(state["ingestion_installed"])
@@ -419,6 +419,16 @@ class StartTests(unittest.TestCase):
         self.assertEqual([entry.args[0] for entry in project.migrate_step.call_args_list],
                          ["migrate-preferences", "migrate-account-closures", "activate-ingestion"])
         self.assertEqual(state["schema_step"], "0007_account_closures")
+
+    def test_migration_refusal_surfaces_only_the_documented_code(self):
+        """AC-OPS-021-01: operator failure keeps the migration code without diagnostic text."""
+        project = v2_mvp.Project("synthetic-test-v2")
+        for code in ("migration_role_required", "migration_target_invalid", "operation_failed"):
+            with self.subTest(code=code), patch.object(project, "compose", return_value=SimpleNamespace(
+                returncode=2, stderr=b'synthetic log\n' + json.dumps({"error": code}).encode(),
+            )):
+                with self.assertRaisesRegex(v2_mvp.DeploymentError, "^" + code + "$"):
+                    project.migrate_step("migrate-preferences")
 
     def test_admin_refuses_recorded_ingestion_progress_and_status_reads_revision(self):
         """AC-OPS-021-01: intermediate ingestion is visible in status and blocks admin."""
