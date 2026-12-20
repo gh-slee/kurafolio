@@ -2,7 +2,7 @@
 id: IMP-007G
 title: Prove V2 import acceptance: recovery, concurrency, containment and restore
 priority: P0
-status: blocked
+status: in_progress
 type: review
 parent: IMP-007
 depends_on: [IMP-007E, IMP-007F, IMP-007U, IMP-007S, IMP-007V]
@@ -242,11 +242,42 @@ The PR adds tests, one document, CI steps and ticket files, and changes no runti
 - `KURAFOLIO_LAUNCHER_TEST=1 KURAFOLIO_LAUNCHER_CHILD_IMAGE=<image id from python scripts/check_pr_image.py> PYTHONPATH=src .venv/bin/python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_imp007g_containment.py'`
 - `.venv/bin/python scripts/check_language.py`, `.venv/bin/python scripts/check_publication.py --staged`, `python3 scripts/tickets.py check`, `python scripts/check_pr_image.py`.
 
+### Amendment 1 (2026-12-20): A07-07 scope variants
+
+The owner chose Decisions needed item 5 (a): these inputs are fixed here, and the builder uses exactly these and no others. They extend the "only explicit overrides from the case matrix" rule for A07-07 only. The main A07-07 branches (partial T2 A7, empty partial) still use the published fixtures unchanged.
+
+Evidence for the shape and the rule (merged, `origin/main` at `7e6c9a3`): `docs/specs/imp-007-r7/codec-schema.json` `$defs/InstrumentScope`; `src/kurafolio/ingestion/codec.py:145-149` (`all`: no IDs, null category; `category`: no IDs, non-null category; `instruments`: one or more sorted IDs, null category); `docs/specs/imp-007-r7/reconciliation.md:37,50-51`; disjointness in `src/kurafolio/persistence/ingestion_schema.py:1236-1239` and `src/kurafolio/ingestion/review_bundle.py:517-523` (two `category` scopes with different categories, or two `instruments` scopes with no shared instrument, are disjoint; every other pair overlaps, including mixed tags).
+
+Base fixtures, from `tests/fixtures/ingestion/oracle.json`: seed `snapshot-t1-native.json` and `snapshot-t1-minimal.json` first (complete, `scope_id` `positions`, `observation_id` `s1`, A `10`, B `5`, scope `all`). In every variant, asset local ID `"0"` is A and `"1"` is B (both `SECURITY`, `CAD`, `XTSE`), in both the minimal and native fixtures. Each variant set starts from a fresh state with T1 seeded.
+
+How each variant is built: copy the named T2 fixture pair (native and minimal). Change only the coverage entry's `instrument_scope`, `scope_id` and `observation_id`, and for the second-connection branches the connection and alias as stated. Apply the same change to the native `instrument_scope` (`{"tag", "category", "instruments": [<instrument refs of the same assets, sorted>]}`) and to the minimal `instrument_scope` (`{"tag", "category", "asset_local_ids": [<sorted>]}`). Recompute every digest that covers a changed body with `canonical()` from `tests/imp007g_oracle.py`. Nothing else changes: positions, quantities, times, revisions and status stay as published.
+
+| Variant | Set 1 (accepted first) | Set 2 | Expected |
+|---|---|---|---|
+| V1 category disjoint | `snapshot-t2-partial` pair; scope `{tag: category, category: SECURITY}`; `scope_id` `positions-security`; `observation_id` `s2-security` | `snapshot-t2-empty-partial` pair; scope `{tag: category, category: CASH}`; `scope_id` `positions-cash`; `observation_id` `s2-cash` | Both sets accepted, one ACCEPT receipt each; two partial heads coexist and neither replaces the other; T1 `s1` stays the complete base for the `all` domain; A latest `7` in the SECURITY domain; B current `null`, B last seen `5`; the CASH domain empty partial is not zero; stored synthetic zero rows 0 |
+| V2 explicit disjoint | `snapshot-t2-partial` pair; scope `{tag: instruments, asset_local_ids: ["0"]}` (A); `scope_id` `positions-a`; `observation_id` `s2-a` | `snapshot-t2-empty-partial` pair; scope `{tag: instruments, asset_local_ids: ["1"]}` (B); `scope_id` `positions-b`; `observation_id` `s2-b` | As V1: both accepted, two heads coexist, `s1` complete base, B current `null`, B last seen `5`, no zero row |
+| V3 explicit overlap, two connections | `snapshot-t2-partial` pair from the published connection `10000000-0000-4000-8000-000000000030`; scope `{tag: instruments, asset_local_ids: ["0","1"]}`; `scope_id` `positions-ab`; `observation_id` `s2-ab` | `snapshot-t2-empty-partial` pair from a second connection `10000000-0000-4000-8000-000000000031`, kind `FILE_IMPORT`, provider `synthetic.qa`, its alias mapping `source_account_key` `investment` to the same account; scope `{tag: instruments, asset_local_ids: ["0"]}`; `scope_id` `positions-a`; `observation_id` `s2-a` | Set 1 accepted. Set 2: `CONFLICT` with no authority choice; it never reaches `READY`; Δ0 |
+| V4 mixed-tag overlap, two connections | As V3 set 1, but scope `{tag: category, category: SECURITY}`; `scope_id` `positions-security`; `observation_id` `s2-security` | As V3 set 2 (connection `...031`), scope `{tag: instruments, asset_local_ids: ["0"]}`; `scope_id` `positions-a`; `observation_id` `s2-a` | As V3: set 2 `CONFLICT`, Δ0 |
+| V5 overlap, one connection | V3 set 1 | V3 set 2 scope and keys, but from the published connection `...030` | `CONFLICT` per `reconciliation.md:51`; Δ0. Record what is observed |
+
+Raw input: the native domain JSON is the raw input for V1 to V5. No CSV encoding of a category or explicit scope exists in merged code: parser2 discovery always emits scope `all` (`src/kurafolio/ingestion/discovery.py:461`), only native discovery carries a domain scope (`discovery.py:229-231`), and nothing under `src/` parses the snapshot CSVs. Do not invent a CSV column or value; record the CSV form as not applicable.
+
+Two branches for each variant:
+
+- Upload branch: upload the variant through the upload route and worker. The worker refuses native members before launch today (IMP-007Z), so record the branch as `FAIL` under Decisions needed item 1 (a), observed `import_evidence_unsupported`, with the bug ticket for the IMP-007Z root cause (item 2 (a)), and mark the test `@unittest.expectedFailure` (item 3 (a)).
+- SQL-level branch: admit the variant's minimal evidence through native admission for its own namespace context, as `test_admit_accepts_native_evidence_for_its_own_namespace_context` in `tests/test_postgres_migration.py` does, then prepare, decide and confirm through the gateway functions. This branch gives the reconciliation verdict for the table above. If V3 or V4 ends in a database refusal of the Plan instead of a `CONFLICT` review, record `FAIL` with that observed code; the root cause is the one IMP-007X describes.
+
+O4 covers V1 to V5: `expected('A07-07', <variant>)` returns the values in the Expected column, built from these literals and the base fixture rows, never from production code.
+
+Results document: label every A07-07 V1 to V5 row "planner-authored inputs (IMP-007G Build plan, Amendment 1), not r7-frozen vectors", next to its verdict.
+
+Stop and ask if: a variant fails `codec.py` shape validation as written; the native fixture's instrument references cannot be mapped one to one onto asset local IDs `"0"` and `"1"`; or the second connection cannot be added without changing a published fixture file.
+
 ## Plan
 
 - [x] Owner answers Decisions needed items 1 to 4 (2026-12-19, all option (a)).
 - [ ] Session 1: `tests/imp007g_oracle.py` and `tests/test_imp007g_oracle.py` (O1 to O4); `docs/web-v2-import-acceptance.md` with all 36 rows `NOT RUN`.
-- [ ] Session 2: booking A07-01 to 07 in `test_imp007g_pg.py`.
+- [ ] Session 2: booking A07-01 to 07 in `test_imp007g_pg.py`, including the A07-07 variants V1 to V5 of Amendment 1.
 - [ ] Session 3: booking A07-08 to 14.
 - [ ] Session 4: tampering and staleness A07-15 to 18; isolation A07-19, 27, 33.
 - [ ] Session 5: races and faults A07-20 to 25, 35.
@@ -289,13 +320,15 @@ Only the owner answers. All four items were answered on 2026-12-19.
 
 5. **Which fixture overrides define the A07-07 scope branches for O4?** The Build plan permits only explicit overrides from the case matrix, applied to both raw CSV and the expected typed shape. The A07-07 action says to clone category and explicit scopes for disjoint and overlapping variants, but does not give the category, asset membership or raw representation for either variant. The referenced snapshot Minimal fixtures have `instrument_scope.tag = "all"`; their CSV rows use `scope=positions`. O07-07 and O07-08 specify all-scope partial and empty snapshots, not the category or explicit variants. Which frozen values and raw representation should `materialize()` use for the two branches, or may the builder define deterministic test-only inputs under the existing acceptance contract?
 
+   **Resolved 2026-12-20: option (a).** The owner chose, in the orchestrator session: "(a) The planner fixes the test inputs in the Build plan (Recommended)" (translated from Traditional Chinese). Build plan Amendment 1 holds the inputs.
+
 ## Handoff
 
-- State: Blocked on Decisions needed item 5. Claim retained by `opencode/gpt-6.2-sol`. The approved spec matches `origin/main` at `7e6c9a3`; all 20 published r7 bundle hashes and both public CSV hashes match their literals. A synthetic expected-failure check ran one test with zero skips and passed the gated runner's skip guard.
-- Next step: After the planner records the missing fixture direction, resume Session 1 (O1–O4 and the 36-row results document). No oracle or product acceptance tests have been added. A07-01 through A07-36 are all NOT RUN; no product failure was observed and no bug ticket was filed.
+- State: Decisions needed item 5 resolved on 2026-12-20; Build plan Amendment 1 fixes the A07-07 variant inputs. Claim retained by `opencode/gpt-6.2-sol`. The approved spec matches `origin/main` at `7e6c9a3`; all 20 published r7 bundle hashes and both public CSV hashes match their literals. A synthetic expected-failure check ran one test with zero skips and passed the gated runner's skip guard. No oracle or product acceptance tests have been added. A07-01 through A07-36 are all NOT RUN; no product failure was observed and no bug ticket was filed.
+- Next step: Re-read this ticket, including Build plan Amendment 1, and resume Session 1 (O1 to O4, with O4 covering the A07-07 variants V1 to V5, and the 36-row results document).
 - Verify: `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_postgres_migration.py' -v` and `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v`; environment setup in [postgres-foundation.md](../docs/postgres-foundation.md) and [web-v2-imports.md](../docs/web-v2-imports.md)
 - Gotchas: Must be a different agent session from the implementers of 007A-F.
-- Open questions: Decisions needed item 5.
+- Open questions: None.
 
 ## Log
 
@@ -312,3 +345,4 @@ Only the owner answers. All four items were answered on 2026-12-19.
 - 2026-12-19 opencode/opus-5.5: opened plan PR https://github.com/gh-slee/kurafolio/pull/206 with the owner's approval of this publication scope. `pr:` stays empty for the build PR.
 - 2026-12-19 opencode/gpt-6.2-sol: claimed the build after checking the merged plan and approved spec. This session implemented none of IMP-007A to IMP-007F, IMP-007U, IMP-007S or IMP-007V.
 - 2026-12-19 opencode/gpt-6.2-sol: blocked during Session 1 on the missing raw and typed fixture overrides for the A07-07 scope branches. Kept the claim and returned Decisions needed item 5 to the orchestrator without changing the approved spec or Build plan.
+- 2026-12-20 opencode/opus-5.5: Plan amendment (round 1). Question: Decisions needed item 5, which fixture overrides define the A07-07 category and explicit scope branches, given that the published vectors use scope `all` and the case matrix gives no category, asset membership or raw form. Basis: owner: "(a) The planner fixes the test inputs in the Build plan (Recommended)" (translated from Traditional Chinese), answered in the orchestrator session on 2026-12-20. Added Build plan Amendment 1 (variants V1 to V5, native-JSON raw input, IMP-007Z upload-branch FAIL rule, SQL-level native admission branch, planner-authored labelling), resolved item 5, refreshed Handoff and set `status: in_progress`. Goal, Requirements and Acceptance criteria are unchanged.
