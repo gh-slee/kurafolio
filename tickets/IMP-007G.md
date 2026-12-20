@@ -2,7 +2,7 @@
 id: IMP-007G
 title: Prove V2 import acceptance: recovery, concurrency, containment and restore
 priority: P0
-status: blocked
+status: in_progress
 type: review
 parent: IMP-007
 depends_on: [IMP-007E, IMP-007F, IMP-007U, IMP-007S, IMP-007V]
@@ -336,6 +336,33 @@ Applies to every branch whose r7 `oracle.json` `given` literals are not already 
 7. Label every such row planner-authored (IMP-007G Build plan, Amendment 3) in the results.
 8. A literal or default that cannot be represented under the codec schema is recorded `FAIL` with the observed validation error, and gets a bug ticket under Decisions needed item 2 (a). It is not a reason to stop.
 
+### Amendment 4 (2026-12-20): A07-35 delivery and other cases on inactive or unbuilt interfaces
+
+Decisions needed item 10 (owner) and the planner's scan of A07-20 to A07-36 (precedent, accepted by the orchestrator after checking `origin/main` at `7e6c9a3`).
+
+#### A07-35 (item 10, owner)
+
+In 007 no consumer exists: "Consumer failure cannot undo COMMIT; no consumer/valuation/report work is activated here" (`docs/specs/imp-007-r7/protocol-appendix.md:51`). Merged code keeps every `wl_ingestion.outbox` row undispatched: the CHECK `dispatched_at IS NULL` and the `_outbox_guard_v1` trigger on INSERT, UPDATE and DELETE (`src/kurafolio/persistence/ingestion_schema.py`). The existing dispatcher (`src/kurafolio/persistence/outbox.py`) reads and updates `wl_pg.outbox`, the foundation outbox; it does not test this path and is not used. A07-35's expected values (`acceptance.md` A07-35; matrix `accepted_effect` `preserved`, `financial_outbox_per_effect` 1, `render_inside_commit` false, `second_acceptance` false; `failure-restore.md` "Outbox consumer/rendering failure") concern acceptance staying intact. Verify the 007 contract as written, with no runtime change, on the first-use fixtures:
+
+| Branch | What happens | Expected |
+|---|---|---|
+| B1 consumer disabled or failing | No consumer runs. A read-only test double in `tests/test_imp007g_pg.py`, connected as the ordinary financial role (SELECT only, `sql-appendix.md:31`), reads the event and then raises; done before and after ACCEPT | Acceptance preserved (receipt, heads and generations equal the first-use expected values); exactly 1 `wl_ingestion.outbox` row for the receipt; `dispatched_at` NULL |
+| B2 duplicate delivery | The double reads the same event twice | Same `id`, `payload_digest` and `payload_bytes`; 0 new rows; no second receipt or head change |
+| B3 redelivery attempts through SQL | INSERT of a copy, UPDATE of `dispatched_at`, DELETE, each as the gateway, worker and runtime roles | Refused (`import_invalid` or no privilege); Δ0 |
+| B4 render inside the commit | ACCEPT with quote, FX and report backends unavailable and patched to raise if called; plus a static check that the ingestion accept path imports no report or render module | ACCEPT succeeds; render and reference calls 0 |
+| B5 replay | Exact same-operation retry; then a new operation on the same preview | Retry: 0 new outbox rows (as A07-02). New operation: refused; outbox stays 1 |
+
+The double never writes and grants no delivery authority; do not add a dispatcher, grant or guard change. Results-row note: "Dispatch and consumer retry are outside 007 (`protocol-appendix.md:51`); the double is read-only and grants no delivery authority. A real consumer's own retry needs acceptance under the ticket that activates it." A07-35 may be `PASS`; it is `FAIL` only if a branch observes otherwise.
+
+#### Other cases (scan, precedent)
+
+- A07-21 restore branch, A07-34 "ready last" and receipt history on the restored target, and A07-18's "restore after wait" branch: no command ends the restore quarantine (IMP-109, `backlog`). Record each such branch `FAIL` with the observed `instance_not_ready` refusal, under the IMP-109 root-cause bug ticket (Decisions needed items 1 (a) and 2 (a)). Everything up to quarantine (two empty targets, barrier faults, refusals, realm rotation, old sessions invalid) runs and gets its own verdict.
+- A07-23: no gap. The retry and deadline are merged in `src/kurafolio/persistence/ingestion_store.py:49-83` (3 attempts on 40001/40P01 within the deadline). Inject 40001 and 40P01 with the A07-22 test-trigger method.
+- A07-30: no gap. Merged limits equal the r7 literals: `src/kurafolio/ingestion/launcher_engine.py:24-25` (`--memory 268435456`, `--pids-limit 16`, `--ulimit cpu=2:2`); stderr limit 65536 (`src/kurafolio/ingestion/runner_client.py:135`).
+- A07-25: no gap. The late launcher proof (IMP-007Q) is not merged, but A07-25's expected values do not include slot release; record slot behaviour as observed.
+- A07-29 and A07-31: no gap. Use the merged containment and readiness harnesses (`tests/test_ingestion_containment.py`, `tests/test_ingestion_readiness.py`); native Linux `arm64` per Decisions needed item 4 (a).
+- A07-36 "all 3 locale contracts preserved": the import UI (APP-011D) is not merged, so V2 import errors are code-only DTOs with no locale copy. Assert that the error DTOs carry codes only, and run the existing en-CA, zh-TW and zh-CN locale suites unchanged.
+
 ## Plan
 
 - [x] Owner answers Decisions needed items 1 to 4 (2026-12-19, all option (a)).
@@ -343,8 +370,8 @@ Applies to every branch whose r7 `oracle.json` `given` literals are not already 
 - [ ] Session 2: booking A07-01 to 07 in `test_imp007g_pg.py`, including the A07-07 variants V1 to V5 of Amendments 1 and 2, the A07-06 variants C1 to C4 and the A07-01 combined and four-member sets of Amendment 3.
 - [ ] Session 3: booking A07-08 to 14, with inputs built by the Amendment 3 general construction rule.
 - [ ] Session 4: tampering and staleness A07-15 to 18; isolation A07-19, 27, 33.
-- [ ] Session 5: races and faults A07-20 to 25, 35.
-- [ ] Session 6: restore A07-34 and the restore branch of A07-21 and A07-12.
+- [ ] Session 5: races and faults A07-20 to 25, 35 (A07-35 branches B1 to B5 of Amendment 4).
+- [ ] Session 6: restore A07-34 and the restore branch of A07-21 and A07-12; IMP-109 branches per Amendment 4.
 - [ ] Session 7: HTTP A07-28, 36; canaries A07-26.
 - [ ] Session 8: containment A07-29 to 31 (Linux CI and Desktop rows); compatibility A07-32.
 - [ ] Session 9: CI steps (item 3), results table final, bug tickets for every FAIL, docs status paragraph, PR with the OPS-015 statement, independent QA and Architect review.
@@ -406,13 +433,15 @@ Only the owner answers. All four items were answered on 2026-12-19.
 
 10. **What interface should the A07-35 consumer-failure and duplicate-delivery branches exercise?** The Build plan calls for an outbox consumer failure and duplicate delivery after a real financial commit. The r7 SQL appendix says `facts.accepted.v1` events remain undispatched in 007 and grant no delivery authority. The protocol appendix explicitly leaves the consumer inactive. The existing dispatcher uses `wl_pg.outbox`, not `wl_ingestion.outbox`. What should produce the observed failure and redelivery for the ingestion event without adding runtime code, changing a guard, or claiming that the unrelated dispatcher tested this path? This is a delivery-interface question, not input construction under Amendment 3.
 
+   **Resolved 2026-12-20: option (a), owner.** The owner chose, in the orchestrator session: "(a) Verify against the 007 contract, without changing runtime code (Recommended)" (translated from Traditional Chinese). Build plan Amendment 4 holds branches B1 to B5 and the results-row note.
+
 ## Handoff
 
 - State: Session 1 partially complete. The draft now lives on the branch at the approved paths. Seven focused tests passed with zero skips: bundle and independence checks, selected canonical wire bindings, A07-01 first-use and combined counts, and A07-06/A07-07 expected scope outcomes and three-way probes of 13 fixture copies. O3 and O4 are not exhaustive. The 36-row interim results are in `docs/web-v2-imports.md`; no product cases ran and no bug ticket was filed. Claim retained by `opencode/gpt-6.2-sol`.
-- Next step: Resolve item 10, finish O3 and O4, then proceed to the PostgreSQL booking tests. The original stash is historical; do not apply it over the branch.
+- Next step: Re-read this ticket, including Build plan Amendment 4 (A07-35 branches B1 to B5; IMP-109 restore branches; no-gap notes). Finish O3 and O4, then proceed to the PostgreSQL booking tests. The original stash is historical; do not apply it over the branch.
 - Verify: `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_postgres_migration.py' -v` and `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v`; environment setup in [postgres-foundation.md](../docs/postgres-foundation.md) and [web-v2-imports.md](../docs/web-v2-imports.md)
-- Gotchas: Must be a different agent session from the implementers of 007A-F. Round 3 was the final planner round in this routing session; Amendment 3's general construction rule and its FAIL handling cover inputs the plan does not list, so a further input gap is recorded, not escalated, unless it would change a gated section, production code, a fixture file or a guard.
-- Open questions: Decisions needed item 10.
+- Gotchas: Must be a different agent session from the implementers of 007A-F. Round 4 ran beyond the three-round cap on the owner's explicit authorization ("CONTINUE NEXT ROUND HERE", 2026-12-20). As after round 3, Amendment 3's general construction rule and its FAIL handling cover inputs the plan does not list, so a further input gap is recorded, not escalated, unless it would change a gated section, production code, a fixture file or a guard.
+- Open questions: None.
 
 ## Log
 
@@ -435,3 +464,4 @@ Only the owner answers. All four items were answered on 2026-12-19.
 - 2026-12-20 opencode/gpt-6.2-sol: implemented and verified the amended A07-07 fixture probe. The publication guard rejected two plan-named paths, so the partial oracle checkpoint is preserved locally in a stash rather than committed on the branch. Blocked on Decisions needed items 7 and 8; the claim is retained and gated sections and Build plan are unchanged.
 - 2026-12-20 opencode/opus-5.5: Plan amendment (round 3), the final planner round in this routing session. Questions: Decisions needed item 7 (A07-06 category and explicit complete-scope inputs; A07-01 four-member set), item 8 (publishable paths for the oracle helper and results) and item 9 (inputs for branches with only elementary r7 literals, found by the planner's scan). Basis: item 8 precedent: `tests/test_identity_support.py`, and `PUBLIC_DOCS` and lines 202-204 of `scripts/check_publication.py`, on `origin/main`, accepted by the orchestrator; item 7 owner: "(a) C1 to C4 variants + mixed-set + four-member set (Recommended)"; item 9 owner: "(a) Adopt the general construction rule (Recommended)" (both translated from Traditional Chinese, orchestrator session 2026-12-20). Added Build plan Amendment 3, replaced the two old paths throughout the Build plan and Plan, resolved items 7 to 9, refreshed Handoff and set `status: in_progress`. Goal, Requirements and Acceptance criteria are unchanged.
 - 2026-12-20 opencode/gpt-6.2-sol: recovered the draft at the Amendment 3 paths and extended the static oracle checks. Blocked on Decisions needed item 10, the A07-35 delivery interface. The claim is retained; the Build plan and gated sections are unchanged.
+- 2026-12-20 opencode/opus-5.5: Plan amendment (round 4), authorized beyond the three-round cap by the owner's words "CONTINUE NEXT ROUND HERE" (2026-12-20). Question: Decisions needed item 10, what interface the A07-35 consumer-failure and duplicate-delivery branches exercise when 007 activates no consumer; plus the planner's scan of A07-20 to A07-36 for other inactive or unbuilt interfaces. Basis: item 10 owner: "(a) Verify against the 007 contract, without changing runtime code (Recommended)" (translated from Traditional Chinese, orchestrator session 2026-12-20); scan rows precedent: `protocol-appendix.md:51`, the `wl_ingestion.outbox` CHECK `dispatched_at IS NULL` in `ingestion_schema.py`, `persistence/outbox.py` targeting `wl_pg.outbox`, `ingestion_store.py` retry (3 attempts, 40001/40P01, deadline), `launcher_engine.py:24-25` limits and IMP-109 `backlog`, on `origin/main` at `7e6c9a3`, accepted by the orchestrator. Added Build plan Amendment 4, resolved item 10, refreshed Handoff and set `status: in_progress`. Goal, Requirements and Acceptance criteria are unchanged.
