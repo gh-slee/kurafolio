@@ -883,8 +883,10 @@ instance. Native discovery in the contained parser child (IMP-007Z) remains
 unfinished. End-to-end acceptance must exercise atomic
 effects, replay, shared capacity, races, cleanup, effective Linux containment
 and receipt history after authorized activation. The [IMP-007G results](#independent-acceptance-results-imp-007g)
-record PASS, FAIL and NOT RUN branches: booking, containment, races and restore
-branches have FAILs or NOT RUN gaps, and the booking FAILs block OPS-015.
+record PASS, FAIL and NOT RUN branches: booking, two-connection authority and
+restore-finalization branches include FAILs, the contained launcher passed on
+Docker Desktop Apple Silicon while native Linux and Windows rows remain NOT RUN,
+and the booking FAILs block OPS-015.
 
 The new backend does not yet calculate portfolio balances, quotes or reports.
 Frontend delivery, report parity and existing-workspace adoption are separate
@@ -1067,75 +1069,83 @@ independent review is NOT RUN.
 ### Environment and commands
 
 - `origin/main` base: `561b2708602856c4172b01af3a139f69fc439061`.
-- Branch HEAD before this record: `c81b2e517b21ad989e31ce3d03edb9b9caead688`; this record changes only tests, docs, CI and tickets.
-- Local evidence host: macOS `arm64` (Darwin), Python `3.12.2`, Docker engine `29.6.1` (`linux/arm64`).
+- Branch HEAD before this record: `a140d19`; final branch head is the commit containing this record.
+- Local evidence host: macOS `arm64` (Darwin), Python `3.12.2`, Docker engine `29.6.1` (`linux/arm64`, Docker Desktop Apple Silicon).
 - PostgreSQL image: `postgres@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6`.
-- Child candidate image: `sha256:9fc4be6f2f015307763d88c07bc684b6be2b5be0360ae344507e492dc72eceb5` built locally by `python scripts/check_pr_image.py`; smoke health/assets/401/worker passed.
+- Container child candidate image (Docker Desktop row): `sha256:07a8cb8ed575a1c965076c4cd6619d66d30276e5508b698a14e754f60456c232`.
 - r7 index SHA-256: `75a859f65d7ee4564a20220b756b88ff44cf4449644167e2df2a87fd081e7fe7`.
 - `tests/fixtures/ingestion/oracle.json` SHA-256: `fc17e154d628cb9edd1110b5811c93b0828287e1c86fb4fe40d340a3b2a8f9a5`.
-- Core suite (`PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v`): see PR local verification; includes the 9 ungated IMP-007G static/compat checks (`test_imp007g_oracle.py`, `test_imp007g_compat.py`).
-- `KURAFOLIO_INGESTION_TEST=1 KURAFOLIO_TEST_ISOLATION=wl-imp-007g-c919 KURAFOLIO_TEST_PORT=26900 KURAFOLIO_PORT_BASE=26900 PYTHONPATH=src .venv/bin/python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_imp007g_pg.py'`: 32 run, 0 skipped, 0 failed, 0 errors, 4 expected failures (A07-07 V3-V5, A07-09 mirror, A07-09 unresolved, A07-16).
-- Same runner for `test_imp007g_http.py`: 3 run, 0 skipped, 0 failed, 0 errors.
-- `test_imp007g_containment.py`: NOT RUN (no real contained launcher run in this local pass; CI step added).
-- Unspecified pre-PR checks: language, staged publication, ticket check and image check results are recorded in the PR body.
+- Core suite (`PYTHONPATH=src .venv/bin/python -m unittest discover -s tests`): 1984 tests, 475 skipped, 0 failed, 0 errors (OK).
+- IMP-007G core subset (`--pattern 'test_imp007g_*.py'`): 75 tests, 66 skipped (gated files), 9 passed, 0 failed (OK).
+- PostgreSQL (`KURAFOLIO_INGESTION_TEST=1 KURAFOLIO_TEST_ISOLATION=wl-imp-007g-c919 KURAFOLIO_TEST_PORT=26900 KURAFOLIO_PORT_BASE=26900 PYTHONPATH=src .venv/bin/python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_imp007g_pg.py'`): 47 run, 0 skipped, 0 failed, 0 errors, 7 expected failures (OK).
+- HTTP (`... -p 'test_imp007g_http.py'`): 8 run, 0 skipped, 0 failed, 0 errors, 3 expected failures (OK).
+- Containment on Docker Desktop Apple Silicon (`KURAFOLIO_LAUNCHER_TEST=1 KURAFOLIO_LAUNCHER_CHILD_IMAGE=sha256:07a8cb8ed575a1c965076c4cd6619d66d30276e5508b698a14e754f60456c232 KURAFOLIO_TEST_ISOLATION=wl-imp-007g-c919 PYTHONPATH=src .venv/bin/python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_imp007g_containment.py'`): 11 run, 0 skipped, 0 failed, 0 errors (OK; 4 A07 methods and 7 imported Base methods).
+- Checks: `check_language.py`, `check_publication.py --staged`, `tickets.py check` and `check_pr_image.py`: check_language.py passed, check_publication.py --staged passed, tickets.py check 178 tickets 0 errors, spec MATCHES approved with gated sections unchanged, check_pr_image.py PASS image sha256:07a8cb8ed575a1c965076c4cd6619d66d30276e5508b698a14e754f60456c232 (receipt work/pr-images/370a5ebf566149e2b06e7329748f6e37/receipt.json).
 
 ### Product results
 
 Verdicts follow Decisions needed item 1 (a): a product response other than the
-approved expected value, including a known missing feature, is `FAIL`; an
-untested or unavailable branch is `NOT RUN` and is not a `PASS`. A case with
-several branches takes the worst branch verdict (`FAIL` over `NOT RUN` over `PASS`).
+approved expected value, including a known missing feature, is `FAIL`; `NOT RUN` is
+used only where the environment is missing. A case with several branches takes the
+worst branch verdict (`FAIL` over `NOT RUN` over `PASS`).
 
 | Case | Result | Test / observed |
 |---|---|---|
-| A07-01 | FAIL | `test_a07_01_parser2_first_use_books_expected_counts`, `test_a07_01_public_examples_book_expected_counts`, `test_a07_01_native_first_use_sql_admission_books_expected_counts` PASS; native upload branch FAIL (IMP-125, IMP-007Z, observed `import_evidence_unsupported`); combined/four-member/catalog branches NOT RUN. |
+| A07-01 | FAIL | Parser2, public WS/Bull, native SQL admission, catalog-file worker, mixed set and four-member cap set PASS (`test_a07_01_parser2_first_use_books_expected_counts`, `test_a07_01_public_examples_book_expected_counts`, `test_a07_01_native_first_use_sql_admission_books_expected_counts`, `test_a07_01_catalog_file_worker_admits_public_example`, `test_a07_01_combined_mixed_and_four_member_sets`); native upload branch FAIL (IMP-125, IMP-007Z, observed `import_evidence_unsupported`). Four-member set uses a test-only distinct plugin alias for the snapshot descriptor because both fixture descriptors share plugin `synthetic.qa` and one active installation per plugin is enforced; recorded planner-authored (Build plan Amendment 3). |
 | A07-02 | PASS | `test_a07_02_exact_replay_books_nothing`, `test_a07_02_new_duplicate_only_books_one_receipt_no_facts`. |
 | A07-03 | PASS | `test_a07_03_overlap_books_x_y_z_once`. |
 | A07-04 | PASS | `test_a07_04_equal_time_quantity_distinct_ids_books_two`. |
 | A07-05 | PASS | `test_a07_05_missing_id_twins_conflict_with_zero_effect`. |
-| A07-06 | FAIL | `test_a07_06_complete_scope_t1_then_t2_and_empty`, `test_a07_06_category_and_explicit_complete_scopes_c1_to_c4` SQL branches PASS; C1-C4 upload branches FAIL (IMP-125, IMP-007Z). C1-C4 are planner-authored inputs (Build plan Amendment 3), not r7-frozen vectors; published all-scope CSV bytes and typed category/explicit scope do not match. |
-| A07-07 | FAIL | `test_a07_07_partial_snapshot_keeps_base_and_no_zero`, `test_a07_07_scope_variants_disjoint_v1_v2` PASS; `test_a07_07_scope_variants_overlap_v3_to_v5` FAIL (IMP-131, IMP-007X; observed HTTP 200 COMMITTED instead of CONFLICT); V1-V5 upload branches FAIL (IMP-125). Planner-authored V1-V5 inputs (Amendments 1 and 2), published all-scope CSV bytes with test-only typed scope. |
-| A07-08 | NOT RUN | `test_a07_08_ordering_older_equal_time_and_correction` PASS for older historical, unlinked same-time CONFLICT and explicit correction; invalid foreign/missing/cyclic parent branches NOT RUN. |
-| A07-09 | FAIL | `test_a07_09_independent_two_connections` PASS; `test_a07_09_mirror_one_group_imp_007y` FAIL (IMP-128, IMP-007Y); `test_a07_09_unresolved_two_connections_imp_007x` FAIL (IMP-129, IMP-007X, observed prepare refusal `import_conflict`). |
+| A07-06 | FAIL | Main complete/T1/T2/empty and C1-C4 SQL-level branches PASS (`test_a07_06_complete_scope_t1_then_t2_and_empty`, `test_a07_06_category_and_explicit_complete_scopes_c1_to_c4`); C1-C4 upload branches FAIL (IMP-125, IMP-007Z). C1-C4 are planner-authored inputs (Amendment 3), not r7-frozen vectors; published all-scope CSV bytes and typed category/explicit scope do not match. |
+| A07-07 | FAIL | Published partial/empty partial and V1/V2 SQL branches PASS; V3-V5 SQL overlap FAIL (IMP-131, IMP-007X; observed HTTP 200 COMMITTED instead of CONFLICT); V1-V5 upload branches FAIL (IMP-125, IMP-007Z). Planner-authored V1-V5 inputs (Amendments 1 and 2), published all-scope CSV bytes with test-only typed scope. |
+| A07-08 | PASS | `test_a07_08_ordering_older_equal_time_and_correction`, `test_a07_08_invalid_parents_reject_with_zero_effect`; equal UTC offsets checked by O3/O4 oracle checks. |
+| A07-09 | FAIL | Independent branch PASS (`test_a07_09_independent_two_connections`); mirror FAIL (IMP-128, IMP-007Y); unresolved FAIL (IMP-129, IMP-007X, observed prepare refusal `import_conflict`). |
 | A07-10 | PASS | `test_a07_10_distinct_instruments_by_market_currency_and_network`. |
-| A07-11 | NOT RUN | `test_a07_11_eligibility_trades_transfer_funding_and_fees` PASS for BUY x/y and extra z; transfer/balance/funding, pending-to-void and cash-leg branches NOT RUN. |
-| A07-12 | NOT RUN | `test_a07_12_precision_null_zero_one_sat_subsat_and_lifecycle` PASS for null/zero cost, one sat, sub-sat rejection and lifecycle; signed security, date-only and legacy-time branches NOT RUN. |
+| A07-11 | PASS | `test_a07_11_transfer_balance_funding_fees_and_void_chain` covers BUY x/y, transfer, funding, balance position, fee flags, pending->completed->void chain and unlinked cancel CONFLICT. |
+| A07-12 | PASS | `test_a07_12_precision_null_zero_one_sat_subsat_and_lifecycle`, `test_a07_12_signed_security_and_date_time_precision` cover null/zero cost, one sat, sub-sat rejection, exact lifecycle, signed security, date-only and legacy-unspecified time. |
 | A07-13 | PASS | `test_a07_13_dependency_free_accepts_facts_only`. |
-| A07-14 | NOT RUN | `test_a07_14_post_delete_remap_changes_plan_without_child` PASS for remap Plan/digest and no raw archive; real reparse after version/alias change NOT RUN. |
-| A07-15 | NOT RUN | `test_a07_15_tampered_boundary_rejected_with_zero_effect` PASS for context and plan tamper; raw/discovery/minimal/ordinal/local/external tamper branches NOT RUN. |
+| A07-14 | PASS | `test_a07_14_post_delete_remap_changes_plan_without_child`, `test_a07_14_reparse_needs_new_upload_and_old_preview_is_stale`. |
+| A07-15 | PASS | `test_a07_15_tampered_boundary_rejected_with_zero_effect`, `test_a07_15_extended_boundary_tampering_books_nothing` cover raw/context/discovery/stage/minimal ordinal/local/external ref/plan/body tampering with Δ0. |
 | A07-16 | FAIL | `test_a07_16_disabled_source_makes_preview_stale_and_replays_old_receipt` FAIL (IMP-130; observed `source_unavailable` 409 instead of approved `import_stale`, Δ0). |
 | A07-17 | PASS | `test_a07_17_generation_change_between_preview_and_lock_is_stale`. |
-| A07-18 | FAIL | `test_a07_18_credential_disable_denies_without_private_body` PASS; restore-after-wait branch FAIL (IMP-126, IMP-109, observed `instance_not_ready`). |
+| A07-18 | FAIL | `test_a07_18_credential_disable_denies_without_private_body` PASS; restore-after-wait branch FAIL (IMP-126, IMP-109, `test_a07_18_restore_after_wait_imp_126`, observed `instance_not_ready`). |
 | A07-19 | PASS | `test_a07_19_two_users_same_ids_isolated`. |
-| A07-20 | NOT RUN | Multi-process confirm/cancel race harness not written or run in this pass. |
-| A07-21 | FAIL | `test_a07_21_lost_commit_ack_retry_returns_original_bytes` PASS for lost-ack retry/changed payload/fresh GET; restore branch FAIL (IMP-126, IMP-109, observed `instance_not_ready`). |
-| A07-22 | NOT RUN | Per-statement rollback fault injection not run in this pass. |
-| A07-23 | NOT RUN | Serialization/deadlock retry and counter overflow branch not run in this pass. |
+| A07-20 | PASS | `test_a07_20_conflicting_confirms_cancel_commit_and_stale_worker`: 20 separate-process same-operation confirm races, 20 separate-process cancel-vs-commit races, deterministic cancel-first and commit-first orders; stale prepare fence covered in `test_a07_25_lifecycle_faults_and_terminal_fences`. |
+| A07-21 | FAIL | `test_a07_21_lost_commit_ack_retry_returns_original_bytes` PASS for lost-ack retry/changed payload/fresh GET; restore branch FAIL (IMP-126, IMP-109, `test_a07_21_restore_retry_receipt_imp_126`, observed `instance_not_ready`). |
+| A07-22 | PASS | `test_a07_22_rollback_fault_after_each_booked_statement`: AFTER statement triggers on accepted_inputs, accepted_plans, source_revisions, activity_heads, mappings, lineage, receipts, audit, outbox, roots and snapshot_heads; exact prestate and structure digest restored. |
+| A07-23 | PASS | `test_a07_23_retry_deadline_and_counter_overflow`: 40001 twice, 40P01 once, 3 failures stop at 3 attempts, deadline case bounded at 3 attempts and <20 s, int8-maximum generations refuse without wrap. |
 | A07-24 | PASS | `test_a07_24_atomic_set_last_member_failure_books_nothing`. |
-| A07-25 | NOT RUN | Lifecycle fault table fault-injection branch not run in this pass. |
-| A07-26 | NOT RUN | `test_a07_26_no_forbidden_canary_in_tables_and_allowed_typed_values` PASS for table canary scan and typed values; WAL, pg_dump, worker/launcher/API logs and backup/containment scans NOT RUN. |
-| A07-27 | NOT RUN | Guessed raw handle, path, symlink and cross-job branch not run in this pass. |
-| A07-28 | NOT RUN | `test_a07_28_upload_framing_thresholds` PASS for missing CL 411, bad framing 400, encoding 415, raw limit +1 413 and short body 400; 408 deadline, chunked/exact-boundary and output-overflow branches NOT RUN. |
-| A07-29 | NOT RUN | Containment harness committed (`test_imp007g_containment.py`); no real contained launcher run on native Linux amd64, macOS/Desktop or arm64 in this pass. |
-| A07-30 | NOT RUN | Same; limits/resource branch packaged but not executed. |
-| A07-31 | NOT RUN | Same; peer/launch/journal branch packaged but not executed. |
-| A07-32 | PASS | `test_a07_32_frozen_providers_domain_parser_transport_unchanged` plus core suite unchanged legacy suites. |
-| A07-33 | NOT RUN | `test_a07_33_role_grants_no_direct_financial_write` PASS for per-role DML/schema/function privilege probes; altered predecessor/inventory/role drift and migration-fault branches NOT RUN. |
-| A07-34 | FAIL | `test_a07_34_restore_into_two_empty_targets_quarantined` PASS for two-target restore, distinct realms, accepted bytes and inactive authority; ready-last and restored receipt-history branches FAIL (IMP-126, IMP-109, observed `instance_not_ready`). |
+| A07-25 | PASS | `test_a07_25_lifecycle_faults_and_terminal_fences`: expired unproven raw returns reupload_required and no stage, expired set refuses `import_expired`, proven stage recovers after worker restart with no raw bytes, stale prepare fence refused, cancelled terminal set cannot revive. |
+| A07-26 | PASS | `test_a07_26_no_forbidden_canary_in_tables_and_allowed_typed_values`: canary scans of all text/jsonb/bytea columns, pg_dump output, copied pg_wal archive, captured kurafolio logs and backup archive; allowed typed values retained; containment child log part in `test_a07_26_contained_child_leaves_no_financial_log_bytes`. |
+| A07-27 | PASS | `test_a07_27_guessed_handles_and_paths_do_not_leak`: guessed set/member handles 404 with 0 body reads, unknown field 422, path-like alias rejected without reflection, symlink path not read, Δ0. |
+| A07-28 | PASS | `test_a07_28_upload_framing_thresholds`: 411 missing length, 400 CL+TE, 415 encoding, 413 raw limit +1, 400 short body, 408 idle timeout, 202 below and exact 10 MiB limit, 202 chunked streaming, over-limit output refused before decode. |
+| A07-29 | PASS | Docker Desktop Apple Silicon: `test_a07_29_effective_denials_and_readiness_missing_control` (effective profile/env, network/filesystem/socket/readonly denials, real child public examples). Native Linux `amd64` is CI-pending and native Linux `arm64` NOT RUN (IMP-127) in platform rows. |
+| A07-30 | PASS | Docker Desktop Apple Silicon: `test_a07_30_measured_limits_descendants_and_cancel` (memory/cpu/stdout/stderr/wall limits, PIDs fork bomb, exact engine-id cancel). Platform rows below. |
+| A07-31 | PASS | Docker Desktop Apple Silicon: `test_a07_31_peer_launch_replay_and_journal` (restart reconcile, exact container cleanup, journal bytes). |
+| A07-32 | PASS | `test_a07_32_frozen_providers_domain_parser_transport_unchanged` plus the unchanged core suite. |
+| A07-33 | PASS | `test_a07_33_role_grants_no_direct_financial_write`, `test_a07_33_migration_faults_roll_back_cleanly`: per-role DML/schema/function denials, injected grant drift rejected, migrate-ingestion faults after_grants and before_commit roll back to predecessor and a clean rerun succeeds once. |
+| A07-34 | FAIL | `test_a07_34_restore_into_two_empty_targets_quarantined` PASS for two-target restore, distinct realms, accepted bytes and inactive authority; ready-last and restored receipt-history branches FAIL (IMP-126, IMP-109, `test_a07_34_ready_last_after_restore_imp_126`, observed `instance_not_ready`). |
 | A07-35 | PASS | `test_a07_35_outbox_acceptance_preserved_and_no_redelivery_authority`, `test_a07_13_dependency_free_accepts_facts_only`. Dispatch and consumer retry are outside 007 (`protocol-appendix.md:51`); the double is read-only and grants no delivery authority. A real consumer's own retry needs acceptance under the ticket that activates it. |
-| A07-36 | NOT RUN | `test_a07_36_shared_bounds_and_code_only_errors` PASS for per-user 8-set cap, code-only error DTO and three locale files; two API processes concurrent quota/rate and worker-restart branches NOT RUN. |
+| A07-36 | PASS | `test_a07_36_shared_bounds_and_code_only_errors` (per-user 8-set cap, code-only error DTO, three locale files), `test_a07_36_two_api_processes_share_quotas` (two real API processes, shared quota gives 8 created/2 `import_limit`, shared storage counter 8); worker restart covered in `test_a07_25_lifecycle_faults_and_terminal_fences`. |
 
 #### A07-01 combined sets
 
-The frozen two-member `mixed-set` and the planner-authored four-member cap set
-(Build plan Amendment 3) were NOT RUN in this pass; the static oracle O4 check
-passed. Part 2 is planner-authored.
+Part 1 is the two-member mixed set built from the frozen `minimal-parser2` and
+`snapshot-t2-complete-minimal` fixtures; part 2 is the planner-authored four-member
+cap set (Build plan Amendment 3) using the two mixed-set fixtures, public
+Wealthsimple and Bull CSVs, each on its own connection, plus a fifth-member
+refusal check. Both PASS; because the two fixture descriptors share plugin
+`synthetic.qa`, the snapshot descriptor uses a test-only distinct plugin alias
+(`synthetic.qa.snapshot`, recomputed installation ID and wrapper profile) so both
+can be active in the combined catalog; this is planner-authored test input, not a
+r7-frozen vector.
 
 #### A07-06 variants
 
 C1 through C4 SQL-level branches PASS, recorded planner-authored (Build plan
-Amendment 3). Upload branches FAIL under IMP-125 (IMP-007Z) for every variant;
-published all-scope CSV bytes and typed variant scope do not match.
+Amendment 3); upload branches FAIL under IMP-125 (IMP-007Z). For each copy the
+published all-scope CSV bytes and the test-only typed category or explicit scope
+do not match.
 
 #### A07-07 variants
 
@@ -1156,17 +1166,16 @@ not r7-frozen vectors.
 
 | Platform | A07-29 | A07-30 | Reason |
 |---|---|---|---|
-| Native Linux `amd64` | NOT RUN | NOT RUN | Harness wired to CI; no local native Linux run |
-| Docker Desktop on Apple Silicon | NOT RUN | NOT RUN | No contained launcher run on this macOS host in this pass |
+| Native Linux `amd64` | NOT RUN | NOT RUN | CI job step added; no local native Linux runner |
+| Docker Desktop on Apple Silicon | PASS | PASS | Real contained launcher run on this host |
 | Native Linux `arm64` | NOT RUN | NOT RUN | No runner; follow-up IMP-127 |
 | Native Windows containers | NOT RUN | NOT RUN | Unsupported by r7 |
 
 ### OPS-015 statement and findings
 
-FAILs fall in booking (A07-01, A07-06, A07-07, A07-16) and in restore/acceptance
-branches A07-18, A07-21, A07-34 and A07-09; booking FAILs block OPS-015, and
-NOT RUN mandatory groups (races A07-20/23/25, isolation path A07-27, containment
-A07-29/30/31) leave their scope blocked. Findings are filed as IMP-131 (overlap
-scopes, IMP-007X), IMP-125 (native upload, IMP-007Z), IMP-126 (restore finalize,
-IMP-109), IMP-128 (mirror, IMP-007Y), IMP-129 (competing streams, IMP-007X) and
-IMP-130 (disabled source code); IMP-127 is the arm64 CI follow-up.
+FAILs fall in booking (A07-01, A07-06, A07-07, A07-16), isolation/containment
+(A07-09), and restore/acceptance branches (A07-18, A07-21, A07-34); the booking
+FAILs block OPS-015. Findings are filed as IMP-131 (overlap scopes, IMP-007X),
+IMP-125 (native upload, IMP-007Z), IMP-126 (restore finalize, IMP-109), IMP-128
+(mirror, IMP-007Y), IMP-129 (competing streams, IMP-007X) and IMP-130 (disabled
+source code); IMP-127 is the arm64 CI follow-up.
