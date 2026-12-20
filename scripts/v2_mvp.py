@@ -29,6 +29,13 @@ SUBNET = "172.30.231.0/24"
 PORT = 8100
 POSTGRES = "postgres@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6"
 REVISION = "0007_account_closures"
+INGESTION_CHAIN = (
+    ("0003_source_lifecycle", None),
+    ("0004_ingestion", "migrate-ingestion"),
+    ("0005_invite_status", "migrate-invite-status"),
+    ("0006_user_preferences", "migrate-preferences"),
+    (REVISION, "migrate-account-closures"),
+)
 SECRETS = "/run/kurafolio"
 OPERATOR = SECRETS + "/operator"
 BACKUPS = "/var/lib/kurafolio-backups"
@@ -216,7 +223,8 @@ class Project:
         self.name = validate_project(name)
         self.path = ROOT / "work/v2" / name / "settings.json"
         self.settings = settings
-        self.socket_gid = 0
+        # The launcher probe needs stat, not privileged socket access.
+        self.socket_gid = 65534
 
     @property
     def origin(self):
@@ -315,6 +323,17 @@ class Project:
     def update_state(self, **changes):
         self.operator("set-state", data=json.dumps(changes).encode())
 
+    def revision(self):
+        result = self.operator("revision", ok=False)
+        if not result.returncode:
+            try:
+                value = parsed(result)["schema_revision"]
+            except (ValueError, KeyError, TypeError):
+                return None
+            if isinstance(value, str):
+                return value
+        return None
+
     def persist(self):
         self.update_state(settings=self.settings)
         save_settings(self.path, self.settings, new=False)
@@ -346,7 +365,8 @@ class Project:
     def admin(self):
         self.check_images()
         state = self.state()
-        if not state["migrated"] or state["ingestion_installed"] or state["quarantined"]:
+        if (not state["migrated"] or state["ingestion_installed"] or state["quarantined"]
+                or state.get("schema_step") is not None):
             raise DeploymentError("Admin requires a migrated sources-only project.")
         self.up(*SETUP_SERVICES)
         token = parsed(self.operator("arm"))["token"]
@@ -362,14 +382,22 @@ class Project:
             raise DeploymentError("Run migrate and finish setup first.")
         self.up("postgres")
         if not state["ingestion_installed"]:
-            status = parsed(self.web("identity", "status", "--schema-profile", "sources"))
-            if not status["bootstrap_closed"]:
-                raise DeploymentError("Finish setup first.")
+            revision = self.revision()
+            positions = {target: index for index, (target, _) in enumerate(INGESTION_CHAIN)}
+            if revision not in positions:
+                raise DeploymentError("Unexpected schema revision; no migration was run.")
+            current = positions[revision]
+            if positions.get(state.get("schema_step"), -1) > current:
+                raise DeploymentError("Recorded schema step is ahead of the database.")
+            if current == 0:
+                status = parsed(self.web("identity", "status", "--schema-profile", "sources"))
+                if not status["bootstrap_closed"]:
+                    raise DeploymentError("Finish setup first.")
             self.compose("stop", *SETUP_SERVICES)
             self.compose("rm", "--force", *SETUP_SERVICES)
-            for migration in ("migrate-ingestion", "migrate-invite-status", "migrate-preferences",
-                              "migrate-account-closures"):
+            for target, migration in INGESTION_CHAIN[current + 1:]:
                 self.migrate_step(migration, *WORKER_FLAG, *CATALOG_FLAG)
+                self.update_state(schema_step=target)
             self.update_state(ingestion_installed=True)
         self.operator("worker", full=True)
         self.detect_socket()
@@ -397,13 +425,8 @@ class Project:
 
     def status(self):
         running = self.compose("ps", "--services", "--status", "running").stdout.decode().splitlines()
-        state = self.state()
-        revision = None
-        if "postgres" in running:
-            status = self.web("identity", "status", "--schema-profile",
-                              "ingestion" if state["ingestion_installed"] else "sources", ok=False)
-            if not status.returncode:
-                revision = parsed(status)["schema_revision"]
+        self.state()
+        revision = self.revision() if "postgres" in running else None
         client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         health = {}
         for endpoint in ("/healthz", "/readyz"):
@@ -565,6 +588,9 @@ def parser():
 
 
 def main(argv=None):
+    if os.name == "nt":
+        print("Run this script from a WSL 2 shell on Windows; native Windows is not supported.", file=sys.stderr)
+        return 2
     args = parser().parse_args(argv)
     try:
         project = Project(args.project)

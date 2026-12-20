@@ -7,8 +7,9 @@ modify or migrate an existing SQLite portfolio.
 ## Prerequisites
 
 Use Git, Python 3.12 or later, and a local Linux Docker engine on amd64 or arm64,
-with cgroup v2 and at least two CPUs. Docker Desktop on macOS or Windows supplies
-a Linux engine; native Linux is also an option. Volume subpaths require
+with cgroup v2 and at least two CPUs. On Windows, run the script from a WSL 2
+shell connected to a local Docker engine. The WSL 2 path has not been verified
+on the reference engine; cross-platform acceptance is OPS-015. Volume subpaths require
 [Docker Engine 26.0](https://docs.docker.com/engine/release-notes/26.0/#2600)
 and [Compose 2.26](https://github.com/docker/compose/releases/tag/v2.26.0) or later.
 The reference engine is Docker Desktop with classic `overlay2`, Engine 29.6.1
@@ -19,6 +20,7 @@ Python stages in `Dockerfile`, the Docker CLI stage in `Dockerfile.ingestion`,
 and the PostgreSQL image from `compose.pg-foundation.yaml`. The parser child is
 built locally and never pulled. Builds for `init`, `upgrade` and `restore`
 need network access when image or npm, pip, Debian or PGDG package caches miss.
+`init` and `upgrade` keep their source-only build contexts under `work/`.
 
 ## First run
 
@@ -39,7 +41,8 @@ The default project is `kurafolio-v2`, and its browser address is
 `http://127.0.0.1:8100`. To choose a different project, pass `--project NAME`
 to every command. Set `--port` and `--db-subnet` at `init`. The default database
 subnet is `172.30.231.0/24`; PostgreSQL takes address `.10` and has no published
-port. Use a non-overlapping private subnet when running a second project. Port
+port. The PostgreSQL container has a `mem_limit` of `1g`. Use a non-overlapping
+private subnet when running a second project. Port
 and subnet are fixed for that project.
 
 After setup, sign in, enable a source in the Parser Plugin Store, import a file
@@ -56,7 +59,9 @@ python3 scripts/v2_mvp.py upgrade
 ```
 
 `status` shows service state, readiness and schema revision. `stop` keeps all
-volumes. Reference fetches are on initially; `--no-reference-fetch` persists
+volumes. If the first `start` is interrupted during ingestion migrations, rerun
+`start`. It reads the database revision and runs only the remaining migrations.
+Reference fetches are on initially; `--no-reference-fetch` persists
 across restarts and upgrades. Use `start --reference-fetch` to turn them back
 on. `start`, `stop`, `status`, `backup` and `export-key` do not need an Internet
 connection when the required local images are present and reference fetches
@@ -116,6 +121,7 @@ reverting the deployment code does not remove the volumes.
 ## What the MVP leaves out
 
 - No public prebuilt image (OPS-104) or cross-platform release acceptance (OPS-015).
+- No native Windows execution; use a WSL 2 shell on Windows.
 - No SQLite migration (OPS-014). Start fresh and import the original files again.
 - No usable restored instance until IMP-109, and no child image rotation (IMP-121).
 - No verified containerd-store deployment (IMP-120) or native discovery (IMP-007Z).

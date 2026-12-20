@@ -36,6 +36,15 @@ def resources(project):
     }
 
 
+def resource_names(project):
+    label = f"label=com.docker.compose.project={project}"
+    return {
+        "containers": docker("ps", "-a", "--filter", label, "--format", "{{.Names}}").splitlines(),
+        "volumes": docker("volume", "ls", "--filter", label, "--format", "{{.Name}}").splitlines(),
+        "networks": docker("network", "ls", "--filter", label, "--format", "{{.Name}}").splitlines(),
+    }
+
+
 def cleanup(project):
     found = resources(project)
     for kind, verb, flags in (("containers", "container", ("--force",)), ("networks", "network", ()),
@@ -93,11 +102,16 @@ class V2DeploymentTests(unittest.TestCase):
         if settings.is_dir() and not settings.is_symlink():
             shutil.rmtree(settings)
 
-    def cli(self, action, *args, project=None, failure=None):
+    def cli(self, action, *args, project=None, failure=None, private_failure=False):
         result = subprocess.run(
             [sys.executable, "scripts/v2_mvp.py", action, "--project", project or self.a, *map(str, args)],
             cwd=ROOT, capture_output=True, text=True, timeout=900)
-        if failure is None:
+        if private_failure:
+            self.assertNotEqual(result.returncode, 0, f"{action} unexpectedly succeeded")
+            # Assert the entire output without echoing potential secret or archive contents on failure.
+            self.assertTrue(result.stdout == "" and result.stderr == failure + "\n",
+                            f"{action} emitted output other than its fixed refusal")
+        elif failure is None:
             self.assertEqual(result.returncode, 0, f"{action}: {result.stderr.strip()}")
         else:
             self.assertNotEqual(result.returncode, 0, f"{action} unexpectedly succeeded")
@@ -305,6 +319,12 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
         with self.sqlite_project():
             self.cli("stop")
             self.cli("start")
+            v2 = resource_names(self.a)
+            sqlite = resource_names(self.sqlite)
+            for kind, names in v2.items():
+                self.assertTrue(names, kind)
+                self.assertTrue(all(name.startswith(self.a) for name in names), kind)
+                self.assertTrue(set(names).isdisjoint(sqlite[kind]), kind)
         self.login()
         self.assertEqual(self.get(receipt_path).json(), receipt)
         self.assertEqual(self.securities(), analysis)
@@ -337,11 +357,15 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
         target = self.sql_state(self.b)
         self.assertNotEqual(target[0], source[0])
         self.assertEqual(target[1:], [source[1] + 1, 0, source[3]])
+        before = resources(self.b)
         self.cli("restore", *restore, project=self.b, failure="already exists")
+        self.assertEqual(resources(self.b), before)
+        self.assertEqual(self.sql_state(self.b), target)
         self.cli("start", project=self.b, failure="quarantined")
         self.remove_project(self.b)
         key.write_bytes(secrets.token_bytes(32))
-        self.cli("restore", *restore, project=self.b, failure="target remains quarantined")
+        self.cli("restore", *restore, project=self.b, private_failure=True,
+                 failure="Restore instance key does not match; target remains quarantined.")
         self.assertEqual(json.loads(self.cli("status", project=self.b))["services"], ["postgres"])
         docker("image", "rm", child["id"])
         before = resources(self.a)

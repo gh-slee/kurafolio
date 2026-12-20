@@ -112,7 +112,7 @@ def init_secrets(settings, *, restore):
         private(SECRETS / "launcher/launcher.json", json_bytes(launcher))
     private(OPERATOR / "state.json", json_bytes(dict(
         settings=settings, migrated=False, setup_armed=False, ingestion_installed=False,
-        activated=False, quarantined=restore, realm_digest=None)))
+        activated=False, quarantined=restore, realm_digest=None, schema_step=None)))
 
 
 def create_roles():
@@ -258,6 +258,17 @@ def realm():
         ).fetchone()[0]
 
 
+def revision():
+    import psycopg
+
+    with psycopg.connect(read_private(OPERATOR / "operator.conninfo", 4096).decode()) as connection:
+        connection.read_only = True
+        rows = connection.execute("SELECT version_num FROM wl_pg.alembic_version").fetchmany(2)
+        if len(rows) != 1 or not isinstance(rows[0][0], str):
+            raise ValueError("Unexpected schema revision result.")
+        return rows[0][0]
+
+
 def prepare_worker():
     state = read_state()
     settings = state["settings"]
@@ -385,7 +396,7 @@ def main(argv=None):
     parser.add_argument("command", choices=("directories", "secrets", "roles", "proof", "catalog", "profiles",
                                             "realm", "tls", "state", "set-state", "worker",
                                             "export-key", "import-key", "verify-key", "arm", "migrate-proven",
-                                            "backup-stream", "restore-stream"))
+                                            "backup-stream", "restore-stream", "revision"))
     parser.add_argument("--pg-uid", type=int)
     parser.add_argument("--pg-gid", type=int)
     parser.add_argument("--manifest", type=Path)
@@ -407,6 +418,8 @@ def main(argv=None):
                 publish_catalog()
             case "realm":
                 print(json.dumps({"realm_digest": realm()}))
+            case "revision":
+                print(json.dumps({"schema_revision": revision()}))
             case "tls":
                 tls(read_state()["settings"]["instance_id"])
             case "state":
@@ -428,7 +441,7 @@ def main(argv=None):
             case "restore-stream":
                 restore_stream()
     except Exception as error:
-        code = str(error)
+        code = "operator_bootstrap_failed" if args.command == "revision" else str(error)
         if code not in {"invalid_instance_key", "realm_mismatch", "restore_key_mismatch",
                         "schema_unsupported", "invalid_config", "restore_required", "setup_required"}:
             code = "operator_bootstrap_failed"

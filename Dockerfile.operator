@@ -18,6 +18,7 @@ RUN set -eu; \
     apt-get install -y --no-install-recommends \
         openssl=3.0.22-1~deb12u2 postgresql-client-18=18.7-1.pgdg12+5; \
     apt-get purge -y gpg; \
+    apt-get autoremove --purge -y; \
     rm -rf "$key_home" /tmp/pgdg.asc /var/lib/apt/lists/*
 COPY requirements.lock requirements-web.lock requirements-web-test.lock \
     requirements-pg.lock requirements-pg-test.lock /app/
