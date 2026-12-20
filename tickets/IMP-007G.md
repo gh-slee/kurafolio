@@ -2,7 +2,7 @@
 id: IMP-007G
 title: Prove V2 import acceptance: recovery, concurrency, containment and restore
 priority: P0
-status: in_progress
+status: blocked
 type: review
 parent: IMP-007
 depends_on: [IMP-007E, IMP-007F, IMP-007U, IMP-007S, IMP-007V]
@@ -17,7 +17,7 @@ branch: ticket/imp-007g-prove-v2-import-acceptance-recovery-conc
 pr: 
 spec: docs/specs/imp-007-r7/spec.md
 spec_approved: sha256:664665500763474ff48fd3779d3e8052c27f181133a0db1193bd429171b5e2b0
-updated: 2026-12-19
+updated: 2026-12-20
 ---
 
 # IMP-007G: Prove V2 import acceptance: recovery, concurrency, containment and restore
@@ -322,13 +322,15 @@ Only the owner answers. All four items were answered on 2026-12-19.
 
    **Resolved 2026-12-20: option (a).** The owner chose, in the orchestrator session: "(a) The planner fixes the test inputs in the Build plan (Recommended)" (translated from Traditional Chinese). Build plan Amendment 1 holds the inputs.
 
+6. **Which linked identity fields may change in Amendment 1?** The amendment changes the coverage observation ID from `s2` but permits no related changes to snapshot or position fields. Both unmodified V1 Minimal inputs decode successfully. Applying exactly the authorized coverage edits in memory makes the populated SECURITY set fail with `import_invalid` at `$.records[].coverage` and the empty CASH set fail with `import_invalid` at `$.snapshots[].coverage_local_ids`. The snapshot `source_id` and populated position `identity.observation_id` still contain `s2`. The native snapshot also carries a coverage selector with the original `positions`/`s2` keys. Should the amendment authorize updating the linked identities and native coverage selectors in each copy (and specify which connection references change), or prescribe other fixture inputs? No published fixture or guard was changed.
+
 ## Handoff
 
-- State: Decisions needed item 5 resolved on 2026-12-20; Build plan Amendment 1 fixes the A07-07 variant inputs. Claim retained by `opencode/gpt-6.2-sol`. The approved spec matches `origin/main` at `7e6c9a3`; all 20 published r7 bundle hashes and both public CSV hashes match their literals. A synthetic expected-failure check ran one test with zero skips and passed the gated runner's skip guard. No oracle or product acceptance tests have been added. A07-01 through A07-36 are all NOT RUN; no product failure was observed and no bug ticket was filed.
-- Next step: Re-read this ticket, including Build plan Amendment 1, and resume Session 1 (O1 to O4, with O4 covering the A07-07 variants V1 to V5, and the 36-row results document).
+- State: Blocked on Decisions needed item 6 under Amendment 1's shape-validation stop rule. Claim retained by `opencode/gpt-6.2-sol`. The approved spec still matches `origin/main` at `7e6c9a3`. The in-memory codec probe checked two unchanged controls and two exactly amended V1 Minimal inputs; both controls passed and both amended inputs were rejected. This was fixture validation, not a product acceptance run. No oracle or product acceptance tests have been added. A07-01 through A07-36 remain NOT RUN; no bug ticket was filed.
+- Next step: After the planner resolves item 6, resume Session 1 (O1 to O4 and the 36-row results document). Validate the authorized variants before using them for booking acceptance.
 - Verify: `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_postgres_migration.py' -v` and `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v`; environment setup in [postgres-foundation.md](../docs/postgres-foundation.md) and [web-v2-imports.md](../docs/web-v2-imports.md)
 - Gotchas: Must be a different agent session from the implementers of 007A-F.
-- Open questions: None.
+- Open questions: Decisions needed item 6.
 
 ## Log
 
@@ -346,3 +348,4 @@ Only the owner answers. All four items were answered on 2026-12-19.
 - 2026-12-19 opencode/gpt-6.2-sol: claimed the build after checking the merged plan and approved spec. This session implemented none of IMP-007A to IMP-007F, IMP-007U, IMP-007S or IMP-007V.
 - 2026-12-19 opencode/gpt-6.2-sol: blocked during Session 1 on the missing raw and typed fixture overrides for the A07-07 scope branches. Kept the claim and returned Decisions needed item 5 to the orchestrator without changing the approved spec or Build plan.
 - 2026-12-20 opencode/opus-5.5: Plan amendment (round 1). Question: Decisions needed item 5, which fixture overrides define the A07-07 category and explicit scope branches, given that the published vectors use scope `all` and the case matrix gives no category, asset membership or raw form. Basis: owner: "(a) The planner fixes the test inputs in the Build plan (Recommended)" (translated from Traditional Chinese), answered in the orchestrator session on 2026-12-20. Added Build plan Amendment 1 (variants V1 to V5, native-JSON raw input, IMP-007Z upload-branch FAIL rule, SQL-level native admission branch, planner-authored labelling), resolved item 5, refreshed Handoff and set `status: in_progress`. Goal, Requirements and Acceptance criteria are unchanged.
+- 2026-12-20 opencode/gpt-6.2-sol: resumed on the existing claim, reproduced both V1 fixture validation refusals with the exact coverage edits, and blocked under Amendment 1's stop rule. Kept the claim and recorded Decisions needed item 6; the approved spec and Build plan are unchanged.
