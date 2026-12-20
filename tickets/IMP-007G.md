@@ -2,7 +2,7 @@
 id: IMP-007G
 title: Prove V2 import acceptance: recovery, concurrency, containment and restore
 priority: P0
-status: in_progress
+status: blocked
 type: review
 parent: IMP-007
 depends_on: [IMP-007E, IMP-007F, IMP-007U, IMP-007S, IMP-007V]
@@ -344,13 +344,17 @@ Only the owner answers. All four items were answered on 2026-12-19.
 
    **Resolved 2026-12-20.** Linked identities, native selectors, connection references, digests and the O4 three-way probe: `precedent`, accepted by the orchestrator after checking `src/kurafolio/ingestion/codec.py:398-401`, `:524-537` and `src/kurafolio/ingestion/discovery.py:136-142`, `:215-225` on `origin/main` at `7e6c9a3`. Raw bytes: `owner`; the owner answered in the orchestrator session on 2026-12-20: "Keep the published CSV raw bytes as they are (Recommended)" (translated from Traditional Chinese). Build plan Amendment 2 holds both.
 
+7. **What inputs should O4 use for branches outside the published vectors?** A07-06 requires complete and complete-empty snapshots for all, category and explicit scopes. The matrix names the published T1/T2 complete and empty-complete pairs, all of which use `instrument_scope.tag = "all"`. The amendments authorize scope overrides for A07-07 only, with partial inputs and a raw/typed mismatch approved for that case. Which concrete scope, instrument membership, linked identities and raw binding should the complete-scope branches use? Likewise, which four members and independent expected effects define A07-01's combined set? Its named `mixed-set-plan.json` and `mixed-set-expected.json` describe two members, not four. Please distinguish fixed vectors from cases where the builder may construct deterministic test inputs under the frozen contract.
+
+8. **Which publication-approved paths may hold the oracle and results?** The required staged publication check rejects the two exact paths named in the Build plan, `tests/imp007g_oracle.py` and `docs/web-v2-import-acceptance.md`, as outside the public allowlist. Changing the allowlist in `scripts/check_publication.py` is outside this ticket's scope. Specify compliant locations, or arrange a separate approved allowlist change. The builder did not bypass the guard.
+
 ## Handoff
 
-- State: Decisions needed item 6 resolved on 2026-12-20; Build plan Amendment 2 corrects the A07-07 variant inputs. Claim retained by `opencode/gpt-6.2-sol`. The approved spec still matches `origin/main` at `7e6c9a3`. No oracle or product acceptance tests have been added. A07-01 through A07-36 remain NOT RUN; no bug ticket was filed.
-- Next step: Re-read this ticket, including Build plan Amendments 1 and 2, and resume Session 1 (O1 to O4, with the O4 three-way probe for the nine A07-07 variant copies, and the 36-row results document).
+- State: Session 1 partially complete. Five focused tests passed with zero skips, including the three-way input probe of nine distinct A07-07 copies. O3 covers explicit wire bindings tested so far, not every fixture binding. O4 covers the five amended A07-07 variants, not all cases. The staged publication check rejected two planned paths. The three new files are preserved locally in stash commit `afea0b738cded1a651d6db4d2536c93888429387`; they are not in the ticket branch. Claim retained by `opencode/gpt-6.2-sol`. All 36 product cases remain NOT RUN and no bug ticket was filed.
+- Next step: Resolve items 7 and 8. Recover only the three draft files from the stash commit (`tests/imp007g_oracle.py`, `tests/test_imp007g_oracle.py`, `docs/web-v2-import-acceptance.md`), observing the approved paths, then finish O3 and O4. Do not apply the stash's ticket snapshot over this Handoff or treat static fixture probes as product acceptance.
 - Verify: `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_postgres_migration.py' -v` and `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v`; environment setup in [postgres-foundation.md](../docs/postgres-foundation.md) and [web-v2-imports.md](../docs/web-v2-imports.md)
 - Gotchas: Must be a different agent session from the implementers of 007A-F.
-- Open questions: None.
+- Open questions: Decisions needed items 7 and 8.
 
 ## Log
 
@@ -370,3 +374,4 @@ Only the owner answers. All four items were answered on 2026-12-19.
 - 2026-12-20 opencode/opus-5.5: Plan amendment (round 1). Question: Decisions needed item 5, which fixture overrides define the A07-07 category and explicit scope branches, given that the published vectors use scope `all` and the case matrix gives no category, asset membership or raw form. Basis: owner: "(a) The planner fixes the test inputs in the Build plan (Recommended)" (translated from Traditional Chinese), answered in the orchestrator session on 2026-12-20. Added Build plan Amendment 1 (variants V1 to V5, native-JSON raw input, IMP-007Z upload-branch FAIL rule, SQL-level native admission branch, planner-authored labelling), resolved item 5, refreshed Handoff and set `status: in_progress`. Goal, Requirements and Acceptance criteria are unchanged.
 - 2026-12-20 opencode/gpt-6.2-sol: resumed on the existing claim, reproduced both V1 fixture validation refusals with the exact coverage edits, and blocked under Amendment 1's stop rule. Kept the claim and recorded Decisions needed item 6; the approved spec and Build plan are unchanged.
 - 2026-12-20 opencode/opus-5.5: Plan amendment (round 2). Question: Decisions needed item 6, which linked identity fields, native selectors and connection references change with the Amendment 1 coverage edits, since those edits alone failed validation. Basis: precedent: `src/kurafolio/ingestion/codec.py:398-401`, `:524-537` and `src/kurafolio/ingestion/discovery.py:136-142`, `:215-225` on `origin/main` at `7e6c9a3`, accepted by the orchestrator, for the linked fields, selectors, connection references, digests and O4 three-way probe; owner: "Keep the published CSV raw bytes as they are (Recommended)" (translated from Traditional Chinese, orchestrator session 2026-12-20), for the raw bytes and the results-document mismatch statement. Added Build plan Amendment 2, resolved item 6, refreshed Handoff and set `status: in_progress`. Goal, Requirements and Acceptance criteria are unchanged.
+- 2026-12-20 opencode/gpt-6.2-sol: implemented and verified the amended A07-07 fixture probe. The publication guard rejected two plan-named paths, so the partial oracle checkpoint is preserved locally in a stash rather than committed on the branch. Blocked on Decisions needed items 7 and 8; the claim is retained and gated sections and Build plan are unchanged.
