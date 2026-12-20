@@ -2,7 +2,7 @@
 id: IMP-007G
 title: Prove V2 import acceptance: recovery, concurrency, containment and restore
 priority: P0
-status: blocked
+status: in_progress
 type: review
 parent: IMP-007
 depends_on: [IMP-007E, IMP-007F, IMP-007U, IMP-007S, IMP-007V]
@@ -250,7 +250,7 @@ Evidence for the shape and the rule (merged, `origin/main` at `7e6c9a3`): `docs/
 
 Base fixtures, from `tests/fixtures/ingestion/oracle.json`: seed `snapshot-t1-native.json` and `snapshot-t1-minimal.json` first (complete, `scope_id` `positions`, `observation_id` `s1`, A `10`, B `5`, scope `all`). In every variant, asset local ID `"0"` is A and `"1"` is B (both `SECURITY`, `CAD`, `XTSE`), in both the minimal and native fixtures. Each variant set starts from a fresh state with T1 seeded.
 
-How each variant is built: copy the named T2 fixture pair (native and minimal). Change only the coverage entry's `instrument_scope`, `scope_id` and `observation_id`, and for the second-connection branches the connection and alias as stated. Apply the same change to the native `instrument_scope` (`{"tag", "category", "instruments": [<instrument refs of the same assets, sorted>]}`) and to the minimal `instrument_scope` (`{"tag", "category", "asset_local_ids": [<sorted>]}`). Recompute every digest that covers a changed body with `canonical()` from `tests/imp007g_oracle.py`. Nothing else changes: positions, quantities, times, revisions and status stay as published.
+How each variant is built: copy the named T2 fixture pair (native and minimal). Change only the coverage entry's `instrument_scope`, `scope_id` and `observation_id`, and for the second-connection branches the connection and alias as stated. Apply the same change to the native `instrument_scope` (`{"tag", "category", "instruments": [<instrument refs of the same assets, sorted>]}`) and to the minimal `instrument_scope` (`{"tag", "category", "asset_local_ids": [<sorted>]}`). Recompute every digest that covers a changed body with `canonical()` from `tests/imp007g_oracle.py`. The linked fields listed in Amendment 2 change with them (amended 2026-12-20). Nothing else changes: positions, quantities, times, revisions and status stay as published.
 
 | Variant | Set 1 (accepted first) | Set 2 | Expected |
 |---|---|---|---|
@@ -260,7 +260,7 @@ How each variant is built: copy the named T2 fixture pair (native and minimal). 
 | V4 mixed-tag overlap, two connections | As V3 set 1, but scope `{tag: category, category: SECURITY}`; `scope_id` `positions-security`; `observation_id` `s2-security` | As V3 set 2 (connection `...031`), scope `{tag: instruments, asset_local_ids: ["0"]}`; `scope_id` `positions-a`; `observation_id` `s2-a` | As V3: set 2 `CONFLICT`, Δ0 |
 | V5 overlap, one connection | V3 set 1 | V3 set 2 scope and keys, but from the published connection `...030` | `CONFLICT` per `reconciliation.md:51`; Δ0. Record what is observed |
 
-Raw input: the native domain JSON is the raw input for V1 to V5. No CSV encoding of a category or explicit scope exists in merged code: parser2 discovery always emits scope `all` (`src/kurafolio/ingestion/discovery.py:461`), only native discovery carries a domain scope (`discovery.py:229-231`), and nothing under `src/` parses the snapshot CSVs. Do not invent a CSV column or value; record the CSV form as not applicable.
+Raw input (amended 2026-12-20 by Amendment 2): the native discovery JSON is the payload for V1 to V5, and the raw bytes are the published snapshot CSV bytes, unchanged. No CSV encoding of a category or explicit scope exists in merged code: parser2 discovery always emits scope `all` (`src/kurafolio/ingestion/discovery.py:461`), only native discovery carries a domain scope (`discovery.py:229-231`), and nothing under `src/` parses the snapshot CSVs. Do not invent a CSV column or value; record the CSV form as not applicable.
 
 Two branches for each variant:
 
@@ -269,15 +269,33 @@ Two branches for each variant:
 
 O4 covers V1 to V5: `expected('A07-07', <variant>)` returns the values in the Expected column, built from these literals and the base fixture rows, never from production code.
 
-Results document: label every A07-07 V1 to V5 row "planner-authored inputs (IMP-007G Build plan, Amendment 1), not r7-frozen vectors", next to its verdict.
+Results document: label every A07-07 V1 to V5 row "planner-authored inputs (IMP-007G Build plan, Amendments 1 and 2), not r7-frozen vectors", next to its verdict, and add the raw-bytes statement of Amendment 2.
 
 Stop and ask if: a variant fails `codec.py` shape validation as written; the native fixture's instrument references cannot be mapped one to one onto asset local IDs `"0"` and `"1"`; or the second connection cannot be added without changing a published fixture file.
+
+### Amendment 2 (2026-12-20): linked fields, connection references and raw bytes for the A07-07 variants
+
+Amendment 1 changed the coverage `observation_id` without the fields merged code links to it, so every V1 to V5 copy failed validation (Decisions needed item 6). This amendment keeps the same variants, scopes, connections and expected results.
+
+Linked fields (precedent, accepted by the orchestrator). Merged rules on `origin/main` at `7e6c9a3`: in Minimal, each record needs a coverage entry with its `observation_id` (`src/kurafolio/ingestion/codec.py:398-401`), and each snapshot's coverage `observation_id` and each position's `identity.observation_id` must equal `snapshot.source_id` (`codec.py:524-537`); in native discovery, each snapshot's coverage reference is resolved through a selector built from the coverage row's `scope_id`, `observation_id` and `revision` (`src/kurafolio/ingestion/discovery.py:215-225`), and the frozen domain validator `decode_domain_v1` checks the same link. In each copy, with `<obs>` and `<scope_id>` the variant's values from the Amendment 1 table:
+
+- Minimal copy: `coverage[0]` `instrument_scope`, `scope_id = <scope_id>`, `observation_id = <obs>` (as Amendment 1); every `snapshots[].source_id = <obs>`; every `records[].identity.observation_id = <obs>` (only the t2-partial copy has a record, the position for A).
+- Native copy (the discovery `domain`): `coverage[0]` `instrument_scope` (`instruments` = instrument references `10000000-0000-4000-8000-000000000101` for `"0"` and `...102` for `"1"`, sorted), `scope_id`, `observation_id`; every `snapshots[].source_id = <obs>`; every `snapshots[].coverage[].selector.source_id = <scope_id>` and `.observation_id = <obs>`; every `snapshots[].items[].identity.source.observation_id = <obs>`.
+- Connection references, set 2 of V3 and V4 only: replace `10000000-0000-4000-8000-000000000030` with `10000000-0000-4000-8000-000000000031` in every connection reference of the native domain: `connections[].id`, `aliases[].connection`, `coverage[].connection`, `snapshots[].connection`, `snapshots[].coverage[].selector.connection` and `snapshots[].items[].identity.source.connection`. The Minimal copy has no connection field; create that set on connection `...031`, so its child context namespace names `...031`. V5 keeps `...030`.
+- Unchanged: position `identity.source_id` (`A`), every `revision`, times, quantities, status, ephemeral snapshot and fact IDs, accounts and assets.
+- Digests: recompute every digest over a changed body with `canonical()`, including the Minimal `provenance.discovery_sha256` (the hash of the changed discovery payload).
+
+Raw bytes (owner, 2026-12-20, Decisions needed item 6). The SQL-level native admission branch passes the published snapshot CSV bytes unchanged as `raw` (`snapshot-t2-partial.csv` or `snapshot-t2-empty-partial.csv` from `tests/fixtures/ingestion/oracle.json`); `admit_native` requires `provenance.raw_sha256 == sha256(raw)` (`discovery.py:136-142`), so the published `raw_sha256` stays valid. Only the typed scope is planner-authored. The upload branch uses the same raw bytes.
+
+Results document: for every A07-07 V1 to V5 row, state that the raw CSV bytes are the published all-scope snapshot CSV while the typed scope is the variant's category or explicit scope, so raw and typed scope do not match, and that these are test-only, planner-authored inputs, not r7-frozen vectors.
+
+O4 three-way probe: `tests/test_imp007g_oracle.py` adds one check per variant copy (V1a, V1b, V2a, V2b, V3a, V3b, V4a, V4b, V5b; V5a is V3a) that the Minimal copy passes `decode(..., 'Minimal')`, the native domain passes `decode_domain_v1`, and `_native_projection` of the native copy equals the Minimal copy in `accounts`, `assets`, `coverage`, `snapshots` and `records`. These calls only prove the inputs are well formed; they never compute an expected value, so the O2 import rule does not apply to `tests/test_imp007g_oracle.py` (it still applies to `tests/imp007g_oracle.py`). A planner probe on 2026-12-20 passed all nine copies with these edits and failed all nine with Amendment 1 alone.
 
 ## Plan
 
 - [x] Owner answers Decisions needed items 1 to 4 (2026-12-19, all option (a)).
 - [ ] Session 1: `tests/imp007g_oracle.py` and `tests/test_imp007g_oracle.py` (O1 to O4); `docs/web-v2-import-acceptance.md` with all 36 rows `NOT RUN`.
-- [ ] Session 2: booking A07-01 to 07 in `test_imp007g_pg.py`, including the A07-07 variants V1 to V5 of Amendment 1.
+- [ ] Session 2: booking A07-01 to 07 in `test_imp007g_pg.py`, including the A07-07 variants V1 to V5 of Amendments 1 and 2.
 - [ ] Session 3: booking A07-08 to 14.
 - [ ] Session 4: tampering and staleness A07-15 to 18; isolation A07-19, 27, 33.
 - [ ] Session 5: races and faults A07-20 to 25, 35.
@@ -324,13 +342,15 @@ Only the owner answers. All four items were answered on 2026-12-19.
 
 6. **Which linked identity fields may change in Amendment 1?** The amendment changes the coverage observation ID from `s2` but permits no related changes to snapshot or position fields. Both unmodified V1 Minimal inputs decode successfully. Applying exactly the authorized coverage edits in memory makes the populated SECURITY set fail with `import_invalid` at `$.records[].coverage` and the empty CASH set fail with `import_invalid` at `$.snapshots[].coverage_local_ids`. The snapshot `source_id` and populated position `identity.observation_id` still contain `s2`. The native snapshot also carries a coverage selector with the original `positions`/`s2` keys. Should the amendment authorize updating the linked identities and native coverage selectors in each copy (and specify which connection references change), or prescribe other fixture inputs? No published fixture or guard was changed.
 
+   **Resolved 2026-12-20.** Linked identities, native selectors, connection references, digests and the O4 three-way probe: `precedent`, accepted by the orchestrator after checking `src/kurafolio/ingestion/codec.py:398-401`, `:524-537` and `src/kurafolio/ingestion/discovery.py:136-142`, `:215-225` on `origin/main` at `7e6c9a3`. Raw bytes: `owner`; the owner answered in the orchestrator session on 2026-12-20: "Keep the published CSV raw bytes as they are (Recommended)" (translated from Traditional Chinese). Build plan Amendment 2 holds both.
+
 ## Handoff
 
-- State: Blocked on Decisions needed item 6 under Amendment 1's shape-validation stop rule. Claim retained by `opencode/gpt-6.2-sol`. The approved spec still matches `origin/main` at `7e6c9a3`. The in-memory codec probe checked two unchanged controls and two exactly amended V1 Minimal inputs; both controls passed and both amended inputs were rejected. This was fixture validation, not a product acceptance run. No oracle or product acceptance tests have been added. A07-01 through A07-36 remain NOT RUN; no bug ticket was filed.
-- Next step: After the planner resolves item 6, resume Session 1 (O1 to O4 and the 36-row results document). Validate the authorized variants before using them for booking acceptance.
+- State: Decisions needed item 6 resolved on 2026-12-20; Build plan Amendment 2 corrects the A07-07 variant inputs. Claim retained by `opencode/gpt-6.2-sol`. The approved spec still matches `origin/main` at `7e6c9a3`. No oracle or product acceptance tests have been added. A07-01 through A07-36 remain NOT RUN; no bug ticket was filed.
+- Next step: Re-read this ticket, including Build plan Amendments 1 and 2, and resume Session 1 (O1 to O4, with the O4 three-way probe for the nine A07-07 variant copies, and the 36-row results document).
 - Verify: `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_postgres_migration.py' -v` and `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v`; environment setup in [postgres-foundation.md](../docs/postgres-foundation.md) and [web-v2-imports.md](../docs/web-v2-imports.md)
 - Gotchas: Must be a different agent session from the implementers of 007A-F.
-- Open questions: Decisions needed item 6.
+- Open questions: None.
 
 ## Log
 
@@ -349,3 +369,4 @@ Only the owner answers. All four items were answered on 2026-12-19.
 - 2026-12-19 opencode/gpt-6.2-sol: blocked during Session 1 on the missing raw and typed fixture overrides for the A07-07 scope branches. Kept the claim and returned Decisions needed item 5 to the orchestrator without changing the approved spec or Build plan.
 - 2026-12-20 opencode/opus-5.5: Plan amendment (round 1). Question: Decisions needed item 5, which fixture overrides define the A07-07 category and explicit scope branches, given that the published vectors use scope `all` and the case matrix gives no category, asset membership or raw form. Basis: owner: "(a) The planner fixes the test inputs in the Build plan (Recommended)" (translated from Traditional Chinese), answered in the orchestrator session on 2026-12-20. Added Build plan Amendment 1 (variants V1 to V5, native-JSON raw input, IMP-007Z upload-branch FAIL rule, SQL-level native admission branch, planner-authored labelling), resolved item 5, refreshed Handoff and set `status: in_progress`. Goal, Requirements and Acceptance criteria are unchanged.
 - 2026-12-20 opencode/gpt-6.2-sol: resumed on the existing claim, reproduced both V1 fixture validation refusals with the exact coverage edits, and blocked under Amendment 1's stop rule. Kept the claim and recorded Decisions needed item 6; the approved spec and Build plan are unchanged.
+- 2026-12-20 opencode/opus-5.5: Plan amendment (round 2). Question: Decisions needed item 6, which linked identity fields, native selectors and connection references change with the Amendment 1 coverage edits, since those edits alone failed validation. Basis: precedent: `src/kurafolio/ingestion/codec.py:398-401`, `:524-537` and `src/kurafolio/ingestion/discovery.py:136-142`, `:215-225` on `origin/main` at `7e6c9a3`, accepted by the orchestrator, for the linked fields, selectors, connection references, digests and O4 three-way probe; owner: "Keep the published CSV raw bytes as they are (Recommended)" (translated from Traditional Chinese, orchestrator session 2026-12-20), for the raw bytes and the results-document mismatch statement. Added Build plan Amendment 2, resolved item 6, refreshed Handoff and set `status: in_progress`. Goal, Requirements and Acceptance criteria are unchanged.
