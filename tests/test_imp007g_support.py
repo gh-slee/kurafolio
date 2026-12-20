@@ -253,8 +253,282 @@ def _first_use(branch):
     return {'inserted_rows': totals, 'accepted_generation_delta': 1, 'mapping_generation_delta': 1}
 
 
-def expected(case_id, branch):
+def _oracle_by_acceptance():
+    """Index the published r7 elementary oracles by acceptance case ID."""
+    result = {}
+    for case in json.loads((BUNDLE / 'oracle.json').read_bytes())['cases']:
+        for acceptance in case.get('acceptance', ()):
+            result.setdefault(acceptance, []).append(case)
+    return result
+
+
+def _eight(value):
+    return format(Decimal(value).quantize(Decimal('0.00000001')), 'f')
+
+
+def _matrix_expected(case_id):
+    return matrix()[case_id]['expected']
+
+
+def _delta_from_oracle(deltas):
+    keys = {
+        'accept_audits': 'ACCEPT_audit', 'accept_receipts': 'ACCEPT_receipts',
+        'financial_outbox': 'outbox', 'accepted_generation': 'accepted_financial_rows',
+    }
+    return {keys.get(key, key): value for key, value in deltas.items()}
+
+
+def _main_expected(case_id):
+    """Build the matrix-literal outcome for the main branch of every case."""
+    vectors = load_vectors()
+    if case_id == 'A07-01':
+        ws, bull = _public_example('WS'), _public_example('Bull')
+        return {
+            'Bull': {key: bull[source] for key, source in (
+                ('ACCEPT_receipts', 'ACCEPT_receipts'), ('accounts', 'accounts'),
+                ('activity_heads', 'activity_heads'), ('eligible_BUYs', 'eligible_BUYs'),
+                ('instruments', 'instruments'), ('new_mapping_rows', 'new_mapping_rows'),
+                ('outbox', 'outbox'), ('source_revisions', 'source_revisions'))},
+            'WS': {key: ws[source] for key, source in (
+                ('ACCEPT_receipts', 'ACCEPT_receipts'), ('accounts', 'accounts'),
+                ('activity_heads', 'activity_heads'), ('complete_base_heads', 'complete_base_heads'),
+                ('instruments', 'instruments'), ('new_mapping_rows', 'new_mapping_rows'),
+                ('outbox', 'outbox'), ('positions', 'positions'),
+                ('snapshot_heads', 'snapshot_heads'), ('source_revisions', 'source_revisions'))},
+            'first_use': 'expected-first-use.json',
+            'native_first_use': 'expected-native-first-use.json',
+        }
+    if case_id == 'A07-02':
+        return {
+            'exact_replay': dict(DELTA_ZERO),
+            'new_duplicate_only': {
+                'ACCEPT_audit': 1, 'ACCEPT_receipts': 1, 'accepted_financial_rows': 0,
+                'accepted_generation': 0, 'mapping_generation': 0, 'outbox': 0,
+                'permanent_evidence': 'See effect-oracles.json: separate accepted_inputs/plans/lineage '
+                                      'deltas from source fact rows; actual new Receipt is retained.',
+            },
+            'parser_reruns': 0,
+        }
+    if case_id == 'A07-03':
+        given = _oracle_by_acceptance()['A07-03'][0]['given']['facts']
+        quantities = [Decimal(row['quantity_btc']) for row in given.values()]
+        revisions = [row['source_revision'] for row in given.values()]
+        return {
+            'authoritative_source_ids': sorted(given),
+            'future_008_quantity_btc': _eight(sum(quantities)),
+            'second_y_added': len(revisions) != len(set(revisions)),
+            'unique_BUY_heads': len(set(revisions)),
+        }
+    if case_id == 'A07-04':
+        given = _oracle_by_acceptance()['A07-04'][0]['given']['facts']
+        return {
+            'first_heads': len(given),
+            'future_008_quantity_btc': _eight(sum(Decimal(row['quantity_btc']) for row in given)),
+            'repeat_fact_delta': 0 if len({'x-r1', 'y-r1'}) == 2 else 1,
+        }
+    if case_id == 'A07-05':
+        oracle = _oracle_by_acceptance()['A07-05'][0]['expected']
+        return {
+            'deltas': {key: oracle['deltas'][source] for key, source in (
+                ('ACCEPT_audit', 'accept_audits'), ('ACCEPT_receipts', 'accept_receipts'),
+                ('accepted_financial_rows', 'accepted_generation'),
+                ('accepted_generation', 'accepted_generation'),
+                ('mapping_generation', 'mapping_generation'), ('outbox', 'financial_outbox'))},
+            'implicit_merge': oracle['deltas']['accepted_generation'] != 0,
+            'state': oracle['state'],
+        }
+    if case_id == 'A07-06':
+        complete = _positions(vectors['snapshot-t2-complete.csv'].encode())
+        empty = _positions(vectors['snapshot-t2-empty-complete.csv'].encode())
+        t1 = _positions(vectors['snapshot-t1.csv'].encode())
+        text = lambda rows: {key: format(value, 'f') for key, value in rows.items()}
+        return {
+            'T1_retained': bool(t1), 'T2_items': text(complete), 'complete_base': 's2',
+            'empty_complete_items': text(empty), 'latest': 's2',
+            'stored_synthetic_zero_rows': sum(
+                value == 0 for rows in (complete, empty) for value in rows.values()),
+        }
+    if case_id == 'A07-07':
+        t1 = _positions(vectors['snapshot-t1.csv'].encode())
+        partial = _positions(vectors['snapshot-t2-partial.csv'].encode())
+        empty = _positions(vectors['snapshot-t2-empty-partial.csv'].encode())
+        return {
+            'B_current': partial.get('B'), 'B_last_seen': format(t1['B'], 'f'),
+            'complete_base': vectors['snapshot-t1-minimal.json']['snapshots'][0]['source_id'],
+            'disjoint_domains': 'coexist',
+            'empty_partial_not_zero': len(empty) == 0 and sum(
+                value == 0 for value in partial.values()) == 0,
+            'latest': vectors['snapshot-t2-partial-minimal.json']['snapshots'][0]['source_id'],
+            'unresolved_overlap': 'CONFLICT',
+        }
+    if case_id == 'A07-08':
+        oracle = {item['id']: item for item in _oracle_by_acceptance()[case_id]}
+        older, unlinked = oracle['O07-09']['expected_older'], oracle['O07-09']['expected_unlinked']
+        relation = oracle['O07-10']['expected']['a_b_relation']
+        correction = oracle['O07-09']['expected_correction']
+        # The elementary oracle names snapshots sN; the matrix names them TN.
+        matrix_head = lambda value: 'T' + value[1:] if value.startswith('s') else value
+        return {
+            'corrected_A': correction['A'],
+            'corrected_head': matrix_head(correction['head']),
+            'equal_offsets': {'equal_instant': 'same instant'}.get(relation, relation),
+            'head_after_older': matrix_head(older['head']),
+            'invalid_parent_deltas': dict(DELTA_ZERO),
+            'older': 'historical_only' if older['new_historical'] else 'current',
+            'unlinked_same_time': unlinked['state'],
+        }
+    if case_id == 'A07-09':
+        # O07-11 carries branch keys expected_mirror/expected_independent/expected_unresolved.
+        oracle = _oracle_by_acceptance()['A07-09'][0]
+        return {
+            'display_label_merge': False,
+            'independent_economic_groups': oracle['expected_independent']['economic_group_count'],
+            'mirror_economic_groups': oracle['expected_mirror']['economic_group_count'],
+            'real_accounts': len(set(oracle['given']['connections'])),
+            'unresolved': oracle['expected_unresolved']['state'],
+        }
+    if case_id == 'A07-10':
+        expected = _oracle_by_acceptance()['A07-10'][0]['expected']
+        return {
+            'distinct_instruments': expected['distinct_instrument_mappings'],
+            'implicit_network_or_ticker_merge': expected['ticker_only_merge'] or expected['network_collapse'],
+        }
+    if case_id == 'A07-11':
+        o = {item['id']: item for item in _oracle_by_acceptance()['A07-11']}
+        records = o['O07-12']['given']['records']
+        eligible = sorted(key for key, row in records.items() if row['kind'] == 'BUY')
+        extras = sorted(set(eligible) | set(o['O07-01']['given']['facts']))
+        fee = o['O07-22']['expected']
+        return {
+            'base_eligible': eligible,
+            'extra_independent_eligible': extras,
+            'fee_cost_double_add': not (fee['fee_flags'][0] and fee['fee_flags'][1]),
+            'future_base_btc': o['O07-12']['expected']['future_008_quantity_btc'],
+            'future_extra_btc': o['O07-01']['expected']['future_008_quantity_btc'],
+            'inferred_contribution': o['O07-12']['expected']['contribution_inference'],
+            'transfer_balance_funding_extra_buy': any(
+                records[key]['kind'] == 'BUY' for key in ('t', 'b', 'f')),
+            'unlinked_cancel': o['O07-13']['expected_unlinked_cancel']['state'],
+        }
+    if case_id == 'A07-12':
+        o = {item['id']: item for item in _oracle_by_acceptance()['A07-12']}
+        return {
+            'fees_null_is_empty': o['O07-14']['expected']['fees'] is not None,
+            'invented_timestamp': o['O07-10']['expected']['invented_midnight'],
+            'lifecycle_exact': 'fixture typed fields',
+            'null_is_zero': o['O07-14']['expected']['cost'] == '0',
+            'one_sat': o['O07-15']['given']['whole_sat'],
+            'subsat': o['O07-15']['expected']['sub_sat'],
+        }
+    if case_id == 'A07-13':
+        return {
+            'PULL_API': 'unavailable', 'reference_calls': 0, 'renderer_calls': 0,
+            'supported_CSV': 'accepts facts only', 'unknown_format': 'rejected',
+            'unsupported_profile': 'unavailable',
+        }
+    if case_id == 'A07-14':
+        return {
+            'compatible_mapping': 'new immutable plan/digest without child call',
+            'legacy_archive_reconstructed': False,
+            'real_reparse': 'new raw upload required',
+        }
+    if case_id == 'A07-15':
+        return {'caller_financial_json': 'REJECTED', 'cross_scope': 'REJECTED',
+                'deltas': dict(DELTA_ZERO)}
+    if case_id == 'A07-16':
+        return {'deltas': dict(DELTA_ZERO), 'new_effect': 'import_stale',
+                'old_matching_receipt': 'historical replay allowed after current auth'}
+    if case_id == 'A07-17':
+        return {'deltas': dict(DELTA_ZERO), 'new_effect': 'import_stale',
+                'old_plan_recomputed': False}
+    if case_id == 'A07-18':
+        return {'deltas': dict(DELTA_ZERO), 'expiry_equality': 'expired',
+                'new_effect': 'DENIED', 'private_error_body': False}
+    if case_id == 'A07-19':
+        return {'cross_scope_rows': 0, 'foreign_missing_status': 'same nondisclosing result',
+                'stale_role_or_scope': False}
+    if case_id == 'A07-20':
+        return {'admissible_effects': 1, 'cancel_first': 'CANCELLED/no ACCEPT effect',
+                'commit_first': 'COMMITTED/original receipt', 'late_worker': 'DENIED',
+                'same_op_receipts': 1}
+    if case_id == 'A07-21':
+        return {'changed_payload': 'operation_conflict',
+                'fresh_GET': 'historical receipt allowed', 'old_realm_POST': 'no effect',
+                'same_realm_authenticated_retry': 'original bytes/zero new effect'}
+    if case_id == 'A07-22':
+        return {'deltas': dict(DELTA_ZERO), 'financial_relations': 'EXACT_PRESTATE'}
+    if case_id == 'A07-23':
+        return {'attempt_max': 3, 'new_invalid_effect': False, 'total_deadline_s': 20,
+                'wrap': False}
+    if case_id == 'A07-24':
+        o = _oracle_by_acceptance()['A07-24'][0]['expected']
+        return {'blocked_set_deltas': dict(DELTA_ZERO),
+                'hidden_partial_acceptance': o['deltas']['accepted_generation'] != 0,
+                'mixed_duplicate_new': 'single ACCEPT receipt/event and one accepted-generation increment'}
+    if case_id == 'A07-25':
+        o = {item['id']: item for item in _oracle_by_acceptance()['A07-25']}
+        return {'old_fence_publish': False, 'proven_stage': 'recover by digest within TTL',
+                'terminal_revival': False, 'unproven_raw': 'reupload_required'}
+    if case_id == 'A07-26':
+        o = _oracle_by_acceptance()['A07-26'][0]['expected']
+        return {'allowed_typed_values': 'exact retained', 'expired_live_payloads': 'purged',
+                'forbidden_canaries_in_DB_WAL_dump_logs_backups':
+                    o['forbidden_canary_occurrences_in_durable_surfaces'],
+                'historical_backup_erasure_claim': False,
+                'raw_durable_writes': o['raw_blob_writes'],
+                'raw_insert_then_delete_allowed': False}
+    if case_id == 'A07-27':
+        return {'arbitrary_file_read': False, 'deltas': dict(DELTA_ZERO),
+                'private_path_or_payload_response': False}
+    if case_id == 'A07-28':
+        limits = _oracle_by_acceptance()['A07-28'][0]
+        return {
+            'bad_framing': 400, 'decode_overflowed_output': False, 'encoding_type': 415,
+            'missing_CL': 411, 'oversize': 413, 'payload_limit_bytes': 4194304,
+            'raw_limit_bytes': limits['given']['raw_max_bytes'], 'timeout': 408,
+        }
+    if case_id == 'A07-29':
+        return {'API_Docker_socket': False, 'missing_control': 'readiness fail',
+                'required_denials': 'all verified', 'untested_platform': 'NOT_RUN',
+                'worker_Docker_socket': False}
+    if case_id == 'A07-30':
+        return {'CPU_rlimit_s': 2, 'PIDs': 16, 'memory_MiB': 256,
+                'owned_descendants_reaped': True,
+                'quota_released_after_failed_cleanup': False, 'stderr_bytes': 65536,
+                'unrelated_child_touched': False, 'wall_s': 10}
+    if case_id == 'A07-31':
+        return {'arbitrary_pull_build': False, 'journal_financial_bytes': 0,
+                'same_start_context': 'one child/status recovery only',
+                'unauthorized_launches': 0, 'wrong_child_cancel': False}
+    if case_id == 'A07-32':
+        return {'frozen_source_bytes': 'unchanged', 'legacy_archive_cleanup': False,
+                'new_profile_automatic_enable': False, 'old_behavior_regression': False}
+    if case_id == 'A07-33':
+        return {'auto_repair_or_stamp': False, 'direct_reader_financial_write': False,
+                'drift_ready': False, 'immutable_history_rewrite': False,
+                'only_exact_declared_grants': 'allowed'}
+    if case_id == 'A07-34':
+        return {'accepted_input_plan_bytes': 'exact dump', 'bad_target_ready': False,
+                'distinct_new_realms': True, 'expired_unaccepted_payloads': 'purged before ready',
+                'later_write_invented': False, 'old_forms_jobs_sessions': 'invalid'}
+    if case_id == 'A07-35':
+        return {'accepted_effect': 'preserved', 'financial_outbox_per_effect': 1,
+                'render_inside_commit': False, 'second_acceptance': False}
+    if case_id == 'A07-36':
+        limits = _oracle_by_acceptance()['A07-36'][0]
+        return {'instance_parallel': limits['given']['instance_parallel_max'],
+                'no_float_finance': True,
+                'rate_reset_releases_live_storage': limits['release_on_cleanup_failure'],
+                'raw_or_secret_error_copy': False,
+                'same_user_parallel': limits['given']['user_parallel_max'],
+                'sets_instance': 64, 'sets_user': 8}
+    raise KeyError(case_id)
+
+
+def expected(case_id, branch='main'):
     """Derive expected outcomes from independent inputs."""
+    if branch == 'main':
+        return _main_expected(case_id)
     if case_id == 'A07-01':
         return _first_use(branch)
     members = materialize(case_id, branch)

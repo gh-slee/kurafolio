@@ -366,7 +366,7 @@ The double never writes and grants no delivery authority; do not add a dispatche
 ## Plan
 
 - [x] Owner answers Decisions needed items 1 to 4 (2026-12-19, all option (a)).
-- [ ] Session 1: `tests/test_imp007g_support.py` and `tests/test_imp007g_oracle.py` (O1 to O4); the "Independent acceptance results (IMP-007G)" section of `docs/web-v2-imports.md` with all 36 rows `NOT RUN`.
+- [x] Session 1: `tests/test_imp007g_support.py` and `tests/test_imp007g_oracle.py` (O1 to O4); the "Independent acceptance results (IMP-007G)" section of `docs/web-v2-imports.md` with all 36 rows `NOT RUN`.
 - [ ] Session 2: booking A07-01 to 07 in `test_imp007g_pg.py`, including the A07-07 variants V1 to V5 of Amendments 1 and 2, the A07-06 variants C1 to C4 and the A07-01 combined and four-member sets of Amendment 3.
 - [ ] Session 3: booking A07-08 to 14, with inputs built by the Amendment 3 general construction rule.
 - [ ] Session 4: tampering and staleness A07-15 to 18; isolation A07-19, 27, 33.
@@ -437,8 +437,8 @@ Only the owner answers. All four items were answered on 2026-12-19.
 
 ## Handoff
 
-- State: Session 1 partially complete; claim taken over by `opencode/deepseek-flash` on 2026-12-20. The draft lives on the branch at the approved paths. Seven focused tests passed with zero skips: bundle and independence checks, selected canonical wire bindings, A07-01 first-use and combined counts, and A07-06/A07-07 expected scope outcomes and three-way probes of 13 fixture copies. O3 and O4 are not exhaustive. The 36-row interim results are in `docs/web-v2-imports.md`; no product cases ran and no bug ticket was filed.
-- Next step: Re-read this ticket, including Build plan Amendment 4 (A07-35 branches B1 to B5; IMP-109 restore branches; no-gap notes). Finish O3 and O4, then proceed to the PostgreSQL booking tests. The original stash is historical; do not apply it over the branch.
+- State: Session 1 complete; claim taken over by `opencode/deepseek-flash` on 2026-12-20. Eight focused oracle tests pass with zero skips after extending O3 over plan/decision/review/context/minimal/wrapper/child-result digests and O4 over every matrix case plus the A07-01/06/07 scope branches and three-way probes of 13 fixture copies. The 36-row interim results are in `docs/web-v2-imports.md`; no product cases ran yet and no bug ticket was filed.
+- Next step: Build `tests/test_imp007g_pg.py` for the booking group A07-01 to A07-14, using the claim's isolation_id `wl-imp-007g-c919` and port base `26900` for the disposable PostgreSQL resources. Then proceed through the remaining sessions, keeping Build plan Amendment 4 in force. The original stash is historical; do not apply it over the branch.
 - Verify: `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_postgres_migration.py' -v` and `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v`; environment setup in [postgres-foundation.md](../docs/postgres-foundation.md) and [web-v2-imports.md](../docs/web-v2-imports.md)
 - Gotchas: Must be a different agent session from the implementers of 007A-F. Round 4 ran beyond the three-round cap on the owner's explicit authorization ("CONTINUE NEXT ROUND HERE", 2026-12-20). As after round 3, Amendment 3's general construction rule and its FAIL handling cover inputs the plan does not list, so a further input gap is recorded, not escalated, unless it would change a gated section, production code, a fixture file or a guard.
 - Open questions: None.

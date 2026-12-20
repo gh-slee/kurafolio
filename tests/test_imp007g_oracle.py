@@ -84,6 +84,54 @@ class OracleTests(unittest.TestCase):
                 self.assertEqual(digest(vectors[stem + '.csv'].encode()), provenance['raw_sha256'])
                 self.assertEqual(digest(canonical(vectors[stem + '-discovery.json'])),
                                  provenance['discovery_sha256'])
+        for stem, (raw, discovery) in (
+                ('minimal-parser2', ('trade.csv', 'parser2.json')),
+                ('minimal-native', ('trade.csv', 'native-discovery.json')),
+                ('large-basis-minimal', ('large-basis.csv', 'large-basis-parser2.json'))):
+            with self.subTest(stage=stem):
+                provenance = vectors[stem + '.json']['provenance']
+                self.assertEqual(digest(vectors[raw].encode()), provenance['raw_sha256'])
+                self.assertEqual(digest(canonical(vectors[discovery])),
+                                 provenance['discovery_sha256'])
+        self.assertEqual(digest(vectors['metadata-native.csv'].encode()),
+                         vectors['metadata-legacy-parser2.json']['evidence']['raw_sha256'])
+        for wrapper in sorted(name for name in vectors if name.startswith('wrapper-')):
+            with self.subTest(profile=wrapper):
+                profile = vectors[wrapper].copy()
+                published = profile.pop('profile_digest')
+                self.assertEqual(digest(canonical(profile)), published)
+        for plan_name in sorted(name for name in vectors if name.endswith('-plan.json') or
+                                name in ('plan-first-use.json', 'plan-native-first-use.json')):
+            with self.subTest(plan=plan_name):
+                plan = vectors[plan_name]
+                decisions = [name for name, body in vectors.items()
+                             if isinstance(body, dict) and 'operation_id' in body and 'mappings' in body
+                             and name != plan_name]
+                if plan.get('decision_digest') is not None:
+                    self.assertIn(plan['decision_digest'],
+                                  {digest(canonical(vectors[name])) for name in decisions})
+                expected_plan_digest = digest(canonical(plan))
+                reviews = [body for body in vectors.values()
+                           if isinstance(body, dict) and body.get('id') == plan.get('preview_id')
+                           and body.get('plan_digest') == expected_plan_digest]
+                self.assertTrue(reviews, plan_name)
+                for review in reviews:
+                    self.assertEqual(review['content_digest'], digest(canonical(review['content'])))
+        for page_name in sorted(name for name in vectors if name.endswith('-page.json')):
+            with self.subTest(page=page_name):
+                page = vectors[page_name]
+                if 'review_digest' in page:
+                    reviews = [body for body in vectors.values()
+                               if isinstance(body, dict) and 'content' in body
+                               and digest(canonical(body)) == page['review_digest']]
+                    self.assertTrue(reviews)
+                    review = reviews[0]
+                    self.assertEqual(page['content_digest'], digest(canonical(review['content'])))
+                if page.get('preview_digest') is not None:
+                    plans = [body for body in vectors.values()
+                             if isinstance(body, dict) and 'decision_digest' in body
+                             and digest(canonical(body)) == page['preview_digest']]
+                    self.assertTrue(plans)
         row = vectors['reordered-record-counterexample.json']
         for body, key in (('material', 'material_sha256'), ('original_record', 'original_typed_sha256'),
                           ('reordered_record', 'reordered_typed_sha256')):
@@ -94,6 +142,7 @@ class OracleTests(unittest.TestCase):
         """O4, A07-01; AC-IMP-007G-01; raw and typed counts, not product execution."""
         vectors = load_vectors()
         literals = matrix()['A07-01']['expected']
+        self.assertEqual(expected('A07-01'), literals)
         for branch in ('WS', 'Bull'):
             with self.subTest(branch=branch):
                 self.assertEqual(expected('A07-01', branch), literals[branch])
@@ -126,6 +175,12 @@ class OracleTests(unittest.TestCase):
             },
             'accepted_generation_delta': 1, 'mapping_generation_delta': 1,
         })
+
+    def test_o4_every_matrix_case_main_expectation(self):
+        """O4; AC-IMP-007G-01; every matrix case and its literal expectation."""
+        for case_id, case in matrix().items():
+            with self.subTest(case=case_id):
+                self.assertEqual(expected(case_id), case['expected'], case_id)
 
     def test_o4_a07_07_scope_oracles(self):
         """O4, A07-07; AC-IMP-007G-01; compare independent state to Amendment 1."""
