@@ -1070,7 +1070,7 @@ independent review is NOT RUN.
 - Branch HEAD before this record: `c81b2e517b21ad989e31ce3d03edb9b9caead688`; this record changes only tests, docs, CI and tickets.
 - Local evidence host: macOS `arm64` (Darwin), Python `3.12.2`, Docker engine `29.6.1` (`linux/arm64`).
 - PostgreSQL image: `postgres@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6`.
-- Child candidate image: built locally by `python scripts/check_pr_image.py` after the final commit; ID recorded in PR pre-PR validation.
+- Child candidate image: `sha256:9fc4be6f2f015307763d88c07bc684b6be2b5be0360ae344507e492dc72eceb5` built locally by `python scripts/check_pr_image.py`; smoke health/assets/401/worker passed.
 - r7 index SHA-256: `75a859f65d7ee4564a20220b756b88ff44cf4449644167e2df2a87fd081e7fe7`.
 - `tests/fixtures/ingestion/oracle.json` SHA-256: `fc17e154d628cb9edd1110b5811c93b0828287e1c86fb4fe40d340a3b2a8f9a5`.
 - Core suite (`PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v`): see PR local verification; includes the 9 ungated IMP-007G static/compat checks (`test_imp007g_oracle.py`, `test_imp007g_compat.py`).
