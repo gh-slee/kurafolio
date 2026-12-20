@@ -103,6 +103,28 @@ private file modes. Do not paste setup links, keys or backups into issue reports
   exact local image or seek assistance.
 - `realm_mismatch` or `native_readiness_failed`: leave the project stopped
   and inspect the project settings, pinned addresses and readiness controls.
+- `migration_role_required`: the operator connection or a configured role is
+  not the distinct unprivileged role this migration expects. Do not grant extra
+  privileges or edit roles; leave the project stopped and seek assistance.
+- `migration_target_invalid`: the database schema, functions, roles or grants
+  do not match the expected revision. Do not repair tables, grants or roles by
+  hand; leave the project stopped and seek assistance.
+- `operation_failed`: the operator command failed without a more specific
+  documented code, and diagnostics are withheld. Do not edit state or database
+  files; leave the project stopped and inspect the project logs.
+- `schema_unsupported`: the database revision, PostgreSQL server version,
+  restore client version or server encoding is not one this command accepts.
+  Do not stamp or edit the revision or substitute another client; leave the
+  project stopped and seek assistance.
+- `Unexpected schema revision; no migration was run.` The revision read is not
+  one of the ingestion chain revisions, including a failed read. No migration
+  ran; do not edit the revision or state by hand, and leave the project stopped.
+- `Recorded schema step is ahead of the database.` The state file records a
+  later chain step than the database. Do not edit the state file or database
+  revision; leave the project stopped and seek assistance.
+- `Recorded schema step is not in the ingestion chain.` The state file records
+  a schema step that is not a V2 ingestion revision. Do not edit the state file;
+  leave the project stopped and seek assistance.
 - A failed `init` does not delete volumes or resume. Inspect the project before
   deliberately removing the failed attempt and choosing a new project.
 
