@@ -384,6 +384,44 @@ class StartTests(unittest.TestCase):
                 self.assertEqual(project.migrate_step.call_args.args[0], "activate-ingestion")
                 self.assertTrue(state["activated"])
 
+    def test_start_on_sources_revision_runs_all_chain_steps_with_checkpoints(self):
+        """AC-OPS-021-01: a fresh 0003 start runs all four migrations and records each step."""
+        project, state, events = self.make_project("0003_source_lifecycle")
+        project.web.return_value = SimpleNamespace(stdout=b'{"bootstrap_closed": true}')
+        project.start()
+        expected = [call.check_images(), call.state(), call.up("postgres"),
+                    call.operator("revision", ok=False),
+                    call.web("identity", "status", "--schema-profile", "sources"),
+                    call.compose("stop", *v2_mvp.SETUP_SERVICES),
+                    call.compose("rm", "--force", *v2_mvp.SETUP_SERVICES)]
+        for target, migration in v2_mvp.INGESTION_CHAIN[1:]:
+            expected.extend([call.migrate_step(migration, *v2_mvp.WORKER_FLAG, *v2_mvp.CATALOG_FLAG),
+                             call.update_state(schema_step=target)])
+        expected.extend([call.update_state(ingestion_installed=True), call.operator("worker", full=True)])
+        self.assertEqual(events.mock_calls[:len(expected)], expected)
+        self.assertEqual([entry.args[0] for entry in project.migrate_step.call_args_list],
+                         ["migrate-ingestion", "migrate-invite-status", "migrate-preferences",
+                          "migrate-account-closures", "activate-ingestion"])
+        self.assertEqual(state["schema_step"], "0007_account_closures")
+        self.assertTrue(state["activated"])
+
+    def test_start_refuses_recorded_schema_step_outside_chain_before_setup(self):
+        """AC-OPS-021-01: a non-null schema_step outside the chain is refused before changes."""
+        for revision, recorded in (
+            ("0003_source_lifecycle", "0002_identity"),
+            ("0003_source_lifecycle", ""),
+            ("0004_ingestion", "unknown_revision"),
+            ("0007_account_closures", "0003_source_lifecycle_extra"),
+        ):
+            with self.subTest(revision=revision, recorded=recorded):
+                project, state, events = self.make_project(revision)
+                state["schema_step"] = recorded
+                with self.assertRaises(v2_mvp.DeploymentError) as failed:
+                    project.start()
+                self.assertEqual(str(failed.exception), "Recorded schema step is not in the ingestion chain.")
+                self.assertEqual(events.mock_calls, [call.check_images(), call.state(), call.up("postgres"),
+                                                     call.operator("revision", ok=False)])
+
     def test_start_refuses_invalid_or_ahead_revision_before_stopping_setup(self):
         """AC-OPS-021-01: preserve setup services on revision or setup refusal."""
         for revision, recorded, message in (

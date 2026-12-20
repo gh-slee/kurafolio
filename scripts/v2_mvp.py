@@ -388,8 +388,12 @@ class Project:
             if revision not in positions:
                 raise DeploymentError("Unexpected schema revision; no migration was run.")
             current = positions[revision]
-            if positions.get(state.get("schema_step"), -1) > current:
-                raise DeploymentError("Recorded schema step is ahead of the database.")
+            recorded = state.get("schema_step")
+            if recorded is not None:
+                if recorded not in positions:
+                    raise DeploymentError("Recorded schema step is not in the ingestion chain.")
+                if positions[recorded] > current:
+                    raise DeploymentError("Recorded schema step is ahead of the database.")
             if current == 0:
                 status = parsed(self.web("identity", "status", "--schema-profile", "sources"))
                 if not status["bootstrap_closed"]:
