@@ -1066,7 +1066,7 @@ independent review is NOT RUN.
 
 ### Environment and commands
 
-- `origin/main` base: `7e6c9a38ee00a929d2236df855f9e707fa206109`.
+- `origin/main` base: `561b2708602856c4172b01af3a139f69fc439061`.
 - Branch HEAD before this record: `c81b2e517b21ad989e31ce3d03edb9b9caead688`; this record changes only tests, docs, CI and tickets.
 - Local evidence host: macOS `arm64` (Darwin), Python `3.12.2`, Docker engine `29.6.1` (`linux/arm64`).
 - PostgreSQL image: `postgres@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6`.
