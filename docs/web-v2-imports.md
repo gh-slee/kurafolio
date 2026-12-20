@@ -886,7 +886,8 @@ and receipt history after authorized activation. The [IMP-007G results](#indepen
 record PASS, FAIL and NOT RUN branches: booking, two-connection authority and
 restore-finalization branches include FAILs, the contained launcher passed on
 Docker Desktop Apple Silicon while native Linux and Windows rows remain NOT RUN,
-and the booking FAILs block OPS-015.
+and the booking FAILs (A07-01, A07-06, A07-07, A07-09) and races-and-faults FAIL
+(A07-21) block OPS-015; there is no isolation-group FAIL.
 
 The new backend does not yet calculate portfolio balances, quotes or reports.
 Frontend delivery, report parity and existing-workspace adoption are separate
@@ -1063,24 +1064,25 @@ is established by this internal service.
 ## Independent acceptance results (IMP-007G)
 
 This section is the AC-IMP-007G-02 results record and AC-IMP-007G-03 evidence. Synthetic
-fixtures only; no host paths, user names or account labels. Developer self-tests only;
-independent review is NOT RUN.
+fixtures only; no host paths, user names or account labels. It records developer
+self-test evidence; independent QA/Architect review is a separate evidence category
+and is not represented by these results (reviewer status is recorded separately).
 
 ### Environment and commands
 
 - `origin/main` base: `561b2708602856c4172b01af3a139f69fc439061`.
-- Branch HEAD before this record: `a140d19`; final branch head is the commit containing this record.
+- Branch HEAD before this record: `f231ad0`; final branch head is the commit containing this record.
 - Local evidence host: macOS `arm64` (Darwin), Python `3.12.2`, Docker engine `29.6.1` (`linux/arm64`, Docker Desktop Apple Silicon).
 - PostgreSQL image: `postgres@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6`.
-- Container child candidate image (Docker Desktop row): `sha256:07a8cb8ed575a1c965076c4cd6619d66d30276e5508b698a14e754f60456c232`.
+- Container child candidate image (Docker Desktop row): `sha256:ef4965a1ebd819d0c5d4d354ec64b3a5caae6134bff3e78a720313a773aebd94`.
 - r7 index SHA-256: `75a859f65d7ee4564a20220b756b88ff44cf4449644167e2df2a87fd081e7fe7`.
 - `tests/fixtures/ingestion/oracle.json` SHA-256: `fc17e154d628cb9edd1110b5811c93b0828287e1c86fb4fe40d340a3b2a8f9a5`.
-- Core suite (`PYTHONPATH=src .venv/bin/python -m unittest discover -s tests`): 1984 tests, 475 skipped, 0 failed, 0 errors (OK).
-- IMP-007G core subset (`--pattern 'test_imp007g_*.py'`): 75 tests, 66 skipped (gated files), 9 passed, 0 failed (OK).
-- PostgreSQL (`KURAFOLIO_INGESTION_TEST=1 KURAFOLIO_TEST_ISOLATION=wl-imp-007g-c919 KURAFOLIO_TEST_PORT=26900 KURAFOLIO_PORT_BASE=26900 PYTHONPATH=src .venv/bin/python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_imp007g_pg.py'`): 47 run, 0 skipped, 0 failed, 0 errors, 7 expected failures (OK).
-- HTTP (`... -p 'test_imp007g_http.py'`): 8 run, 0 skipped, 0 failed, 0 errors, 3 expected failures (OK).
-- Containment on Docker Desktop Apple Silicon (`KURAFOLIO_LAUNCHER_TEST=1 KURAFOLIO_LAUNCHER_CHILD_IMAGE=sha256:07a8cb8ed575a1c965076c4cd6619d66d30276e5508b698a14e754f60456c232 KURAFOLIO_TEST_ISOLATION=wl-imp-007g-c919 PYTHONPATH=src .venv/bin/python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_imp007g_containment.py'`): 11 run, 0 skipped, 0 failed, 0 errors (OK; 4 A07 methods and 7 imported Base methods).
-- Checks: `check_language.py`, `check_publication.py --staged`, `tickets.py check` and `check_pr_image.py`: check_language.py passed, check_publication.py --staged passed, tickets.py check 178 tickets 0 errors, spec MATCHES approved with gated sections unchanged; `check_pr_image.py` passed on source context sha256:6644bfa578d3acf3bd41a7a5eba11facdcebfdd2050c186d1f1f0208b38f9534 with smoke health/assets/401/worker true (containment child image sha256:07a8cb8ed575a1c965076c4cd6619d66d30276e5508b698a14e754f60456c232, receipt work/pr-images/370a5ebf566149e2b06e7329748f6e37/receipt.json; the final-head candidate image and receipt are recorded in the PR description).
+- Core suite (`PYTHONPATH=src .venv/bin/python -m unittest discover -s tests`): {{CORE_RESULT}}.
+- IMP-007G core subset (`--pattern 'test_imp007g_*.py'`): {{SUB_RESULT}}.
+- PostgreSQL (`KURAFOLIO_INGESTION_TEST=1 KURAFOLIO_TEST_ISOLATION=wl-imp-007g-c919 KURAFOLIO_TEST_PORT=26900 KURAFOLIO_PORT_BASE=26900 PYTHONPATH=src .venv/bin/python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_imp007g_pg.py'`): {{PG_RESULT}}.
+- HTTP (`... -p 'test_imp007g_http.py'`): {{HTTP_RESULT}}.
+- Containment on Docker Desktop Apple Silicon (`KURAFOLIO_LAUNCHER_TEST=1 KURAFOLIO_LAUNCHER_CHILD_IMAGE=sha256:ef4965a1ebd819d0c5d4d354ec64b3a5caae6134bff3e78a720313a773aebd94 KURAFOLIO_TEST_ISOLATION=wl-imp-007g-c919 PYTHONPATH=src .venv/bin/python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_imp007g_containment.py'`): {{CONT_RESULT}}.
+- Checks: `check_language.py`, `check_publication.py --staged`, `tickets.py check` and `check_pr_image.py`: {{CHECK_RESULT}}.
 
 ### Product results
 
@@ -1091,54 +1093,53 @@ worst branch verdict (`FAIL` over `NOT RUN` over `PASS`).
 
 | Case | Result | Test / observed |
 |---|---|---|
-| A07-01 | FAIL | Parser2, public WS/Bull, native SQL admission, catalog-file worker, mixed set and four-member cap set PASS (`test_a07_01_parser2_first_use_books_expected_counts`, `test_a07_01_public_examples_book_expected_counts`, `test_a07_01_native_first_use_sql_admission_books_expected_counts`, `test_a07_01_catalog_file_worker_admits_public_example`, `test_a07_01_combined_mixed_and_four_member_sets`); native upload branch FAIL (IMP-125, IMP-007Z, observed `import_evidence_unsupported`). Four-member set uses a test-only distinct plugin alias for the snapshot descriptor because both fixture descriptors share plugin `synthetic.qa` and one active installation per plugin is enforced; recorded planner-authored (Build plan Amendment 3). |
+| A07-01 | FAIL | Parser2 first use, public Wealthsimple/Bull examples, native SQL admission and catalog-file worker PASS (`test_a07_01_parser2_first_use_books_expected_counts`, `test_a07_01_public_examples_book_expected_counts`, `test_a07_01_native_first_use_sql_admission_books_expected_counts`, `test_a07_01_catalog_file_worker_admits_public_example`). Part 1 mixed set and Part 2 four-member cap set FAIL under IMP-133: exact frozen descriptors `descriptor-parser2.json` and `descriptor-snapshot.json` both use plugin/provider `synthetic.qa` and both ACTIVE, and product `catalog_digest`/`validate_catalog` refuses with `source_context_invalid` (one active installation per plugin/capability); observed inserted rows `{}`. The builder-invented `synthetic.qa.snapshot` alias was removed. Part 2's four-member input composition is planner-authored (Build plan Amendment 3), not an r7-frozen vector. Native upload branch FAIL (IMP-125, IMP-007Z, observed `import_evidence_unsupported`). |
 | A07-02 | PASS | `test_a07_02_exact_replay_books_nothing`, `test_a07_02_new_duplicate_only_books_one_receipt_no_facts`. |
-| A07-03 | PASS | `test_a07_03_overlap_books_x_y_z_once`. |
-| A07-04 | PASS | `test_a07_04_equal_time_quantity_distinct_ids_books_two`. |
-| A07-05 | PASS | `test_a07_05_missing_id_twins_conflict_with_zero_effect`. |
-| A07-06 | FAIL | Main complete/T1/T2/empty and C1-C4 SQL-level branches PASS (`test_a07_06_complete_scope_t1_then_t2_and_empty`, `test_a07_06_category_and_explicit_complete_scopes_c1_to_c4`); C1-C4 upload branches FAIL (IMP-125, IMP-007Z). C1-C4 are planner-authored inputs (Amendment 3), not r7-frozen vectors; published all-scope CSV bytes and typed category/explicit scope do not match. |
-| A07-07 | FAIL | Published partial/empty partial and V1/V2 SQL branches PASS; V3-V5 SQL overlap FAIL (IMP-131, IMP-007X; observed HTTP 200 COMMITTED instead of CONFLICT); V1-V5 upload branches FAIL (IMP-125, IMP-007Z). Planner-authored V1-V5 inputs (Amendments 1 and 2), published all-scope CSV bytes with test-only typed scope. |
-| A07-08 | PASS | `test_a07_08_ordering_older_equal_time_and_correction`, `test_a07_08_invalid_parents_reject_with_zero_effect`; equal UTC offsets checked by O3/O4 oracle checks. |
-| A07-09 | FAIL | Independent branch PASS (`test_a07_09_independent_two_connections`); mirror FAIL (IMP-128, IMP-007Y); unresolved FAIL (IMP-129, IMP-007X, observed prepare refusal `import_conflict`). |
+| A07-03 | PASS | `test_a07_03_overlap_books_x_y_z_once`: heads x/y/z once each, observed future quantity sum `0.03500000`. |
+| A07-04 | PASS | `test_a07_04_equal_time_quantity_distinct_ids_books_two`: two heads, observed future quantity `0.02000000`; duplicate-only reimport adds no fact/head/generation/outbox row and only its permanent input/plan/lineage/receipt evidence (accounted explicitly). |
+| A07-05 | PASS | `test_a07_05_missing_id_twins_conflict_with_zero_effect`; literal deltas and Δ0 checked. |
+| A07-06 | FAIL | Main T1 complete/T2 complete and fresh empty-complete branches PASS with observed latest/base `s2`, items `{A: 7}` and `{}`, zero stored zero rows; C1-C4 SQL-level branches PASS with observed latest/base and items and T1 `all` head retained (`test_a07_06_complete_scope_t1_then_t2_and_empty`, `test_a07_06_category_and_explicit_complete_scopes_c1_to_c4`). C1-C4 upload branches FAIL (IMP-125, IMP-007Z). C1-C4 are planner-authored inputs (Amendment 3), not r7-frozen vectors. |
+| A07-07 | FAIL | Main partial/empty partial branches PASS with observed latest `s2`, base `s1`, B current null, B last seen `5`, no zero rows; V1/V2 SQL branches PASS with both partial heads present; V3-V5 SQL overlap FAIL (IMP-131, IMP-007X; observed HTTP 200 and READY/COMMITTED instead of CONFLICT); V1-V5 upload branches FAIL (IMP-125, IMP-007Z). V1-V5 are planner-authored inputs (Amendments 1-2). |
+| A07-08 | PASS | `test_a07_08_ordering_older_equal_time_and_correction`, `test_a07_08_invalid_parents_reject_with_zero_effect`: older history, equal UTC offset instant conflict, same-time unlinked conflict, explicit parent correction with prior retained, foreign/missing/wrong-claim/cyclic parent refusal (cyclic edge refused by product `_verify_history` with `restore_required`, rolled back). |
+| A07-09 | FAIL | Independent branch PASS (`test_a07_09_independent_two_connections`); mirror FAIL (IMP-128, IMP-007Y; observed review state `CONFLICT` with fact action `conflict`/`required_decision: unsupported`, no confirm response); unresolved FAIL (IMP-129, IMP-007X; observed set state `RECONCILING` and prepare refusal `import_conflict` instead of a CONFLICT review choice). |
 | A07-10 | PASS | `test_a07_10_distinct_instruments_by_market_currency_and_network`. |
 | A07-11 | PASS | `test_a07_11_transfer_balance_funding_fees_and_void_chain` covers BUY x/y, transfer, funding, balance position, fee flags, pending->completed->void chain and unlinked cancel CONFLICT. |
-| A07-12 | PASS | `test_a07_12_precision_null_zero_one_sat_subsat_and_lifecycle`, `test_a07_12_signed_security_and_date_time_precision` cover null/zero cost, one sat, sub-sat rejection, exact lifecycle, signed security, date-only and legacy-unspecified time. |
+| A07-12 | PASS | `test_a07_12_precision_null_zero_one_sat_subsat_and_lifecycle`, `test_a07_12_signed_security_and_date_time_precision` cover null/zero cost, one sat, product sub-sat refusal code `import_invalid`, exact lifecycle, signed security, date-only and legacy-unspecified time. |
 | A07-13 | PASS | `test_a07_13_dependency_free_accepts_facts_only`. |
 | A07-14 | PASS | `test_a07_14_post_delete_remap_changes_plan_without_child`, `test_a07_14_reparse_needs_new_upload_and_old_preview_is_stale`. |
-| A07-15 | PASS | `test_a07_15_tampered_boundary_rejected_with_zero_effect`, `test_a07_15_extended_boundary_tampering_books_nothing` cover raw/context/discovery/stage/minimal ordinal/local/external ref/plan/body tampering with Δ0. |
-| A07-16 | FAIL | `test_a07_16_disabled_source_makes_preview_stale_and_replays_old_receipt` FAIL (IMP-130; observed `source_unavailable` 409 instead of approved `import_stale`, Δ0). |
+| A07-15 | PASS | `test_a07_15_tampered_boundary_rejected_with_zero_effect`, `test_a07_15_extended_boundary_tampering_books_nothing`. |
+| A07-16 | FAIL | `test_a07_16_disabled_source_makes_preview_stale_imp_130` FAIL (IMP-130; pinned observed 409 `source_unavailable` instead of approved `import_stale`, Δ0); historical replay after re-enable/accept/disable PASS (`test_a07_16_re_enable_accept_and_historical_replay`). |
 | A07-17 | PASS | `test_a07_17_generation_change_between_preview_and_lock_is_stale`. |
-| A07-18 | FAIL | `test_a07_18_credential_disable_denies_without_private_body` PASS; restore-after-wait branch FAIL (IMP-126, IMP-109, `test_a07_18_restore_after_wait_imp_126`, observed `instance_not_ready`). |
-| A07-19 | PASS | `test_a07_19_two_users_same_ids_isolated`. |
-| A07-20 | PASS | `test_a07_20_conflicting_confirms_cancel_commit_and_stale_worker`: 20 separate-process same-operation confirm races, 20 separate-process cancel-vs-commit races, deterministic cancel-first and commit-first orders; stale prepare fence covered in `test_a07_25_lifecycle_faults_and_terminal_fences`. |
-| A07-21 | FAIL | `test_a07_21_lost_commit_ack_retry_returns_original_bytes` PASS for lost-ack retry/changed payload/fresh GET; restore branch FAIL (IMP-126, IMP-109, `test_a07_21_restore_retry_receipt_imp_126`, observed `instance_not_ready`). |
-| A07-22 | PASS | `test_a07_22_rollback_fault_after_each_booked_statement`: AFTER statement triggers on accepted_inputs, accepted_plans, source_revisions, activity_heads, mappings, lineage, receipts, audit, outbox, roots and snapshot_heads; exact prestate and structure digest restored. |
-| A07-23 | PASS | `test_a07_23_retry_deadline_and_counter_overflow`: 40001 twice, 40P01 once, 3 failures stop at 3 attempts, deadline case bounded at 3 attempts and <20 s, int8-maximum generations refuse without wrap. |
+| A07-18 | FAIL | Credential-disable denial, real logout denial, and expiry equality (`import_expired` at exact `expires_at` using disposable product-clock injection) PASS (`test_a07_18_credential_disable_denies_without_private_body`); restore-after-wait branch FAIL (IMP-126, IMP-109, `test_a07_18_restore_after_wait_imp_126`; observed `create_app`/Auth startup `instance_not_ready`, no private body). |
+| A07-19 | PASS | `test_a07_19_two_users_same_ids_isolated`, including pooled connection reuse after a failed transaction and savepoint with scope absent. |
+| A07-20 | PASS | `test_a07_20_conflicting_confirms_cancel_commit_and_stale_worker`: 20 same-operation and 20 cancel-vs-commit separate-process races, each proven to overlap by `pg_stat_activity` lock waits on the set row; identical receipt bytes for same operation; explicit loser code `import_stale` for cancel-first; deterministic cancel-first/commit-first orders on fresh instances. |
+| A07-21 | FAIL | `test_a07_21_lost_commit_ack_retry_returns_original_bytes` PASS for dropped client acknowledgement after gateway commit, new-session retry, changed payload `import_operation_conflict`, fresh GET, mapping change, expiry equality retry, and disabled-source replay; restore branch FAIL (IMP-126, IMP-109; `test_a07_21_restore_retry_receipt_imp_126` observed startup `instance_not_ready`; `test_a07_21_restore_old_realm_post_no_effect_imp_126` pins old-realm no-effect evidence). |
+| A07-22 | PASS | `test_a07_22_rollback_fault_after_each_booked_statement`: AFTER INSERT OR UPDATE statement triggers on accepted_inputs, accepted_plans, source_revisions, activity_heads, mappings, lineage, receipts, audit, outbox, roots, wl_pg.accounts, wl_pg.instruments, snapshot_heads (snapshot branch) and authority_links (authority branch); product returns `import_invalid`, sequence firing count increments once, exact prestate restored, structure digest checked in both branches, success after dropping triggers. |
+| A07-23 | PASS | `test_a07_23_retry_deadline_and_counter_overflow`: 40001 twice and 40P01 once succeed; 3 failures stop at 3 attempts; deadline case bounded at <=3 attempts and <20 s; int8-maximum generations refuse without wrap; replica used only for the documented int8-maximum counter setup. |
 | A07-24 | PASS | `test_a07_24_atomic_set_last_member_failure_books_nothing`. |
-| A07-25 | PASS | `test_a07_25_lifecycle_faults_and_terminal_fences`: expired unproven raw returns reupload_required and no stage, expired set refuses `import_expired`, proven stage recovers after worker restart with no raw bytes, stale prepare fence refused, cancelled terminal set cannot revive. |
-| A07-26 | PASS | `test_a07_26_no_forbidden_canary_in_tables_and_allowed_typed_values`: canary scans of all text/jsonb/bytea columns, pg_dump output, copied pg_wal archive, captured kurafolio logs and backup archive; allowed typed values retained; containment child log part in `test_a07_26_contained_child_leaves_no_financial_log_bytes`. |
-| A07-27 | PASS | `test_a07_27_guessed_handles_and_paths_do_not_leak`: guessed set/member handles 404 with 0 body reads, unknown field 422, path-like alias rejected without reflection, symlink path not read, Δ0. |
-| A07-28 | PASS | `test_a07_28_upload_framing_thresholds`: 411 missing length, 400 CL+TE, 415 encoding, 413 raw limit +1, 400 short body, 408 idle timeout, 202 below and exact 10 MiB limit, 202 chunked streaming, over-limit output refused before decode. |
-| A07-29 | PASS | Docker Desktop Apple Silicon: `test_a07_29_effective_denials_and_readiness_missing_control` (effective profile/env, network/filesystem/socket/readonly denials, real child public examples). Native Linux `amd64` is CI-pending and native Linux `arm64` NOT RUN (IMP-127) in platform rows. |
-| A07-30 | PASS | Docker Desktop Apple Silicon: `test_a07_30_measured_limits_descendants_and_cancel` (memory/cpu/stdout/stderr/wall limits, PIDs fork bomb, exact engine-id cancel). Platform rows below. |
-| A07-31 | PASS | Docker Desktop Apple Silicon: `test_a07_31_peer_launch_replay_and_journal` (restart reconcile, exact container cleanup, journal bytes). |
-| A07-32 | PASS | `test_a07_32_frozen_providers_domain_parser_transport_unchanged` plus the unchanged core suite. |
-| A07-33 | PASS | `test_a07_33_role_grants_no_direct_financial_write`, `test_a07_33_migration_faults_roll_back_cleanly`: per-role DML/schema/function denials, injected grant drift rejected, migrate-ingestion faults after_grants and before_commit roll back to predecessor and a clean rerun succeeds once. |
-| A07-34 | FAIL | `test_a07_34_restore_into_two_empty_targets_quarantined` PASS for two-target restore, distinct realms, accepted bytes and inactive authority; ready-last and restored receipt-history branches FAIL (IMP-126, IMP-109, `test_a07_34_ready_last_after_restore_imp_126`, observed `instance_not_ready`). |
-| A07-35 | PASS | `test_a07_35_outbox_acceptance_preserved_and_no_redelivery_authority`, `test_a07_13_dependency_free_accepts_facts_only`. Dispatch and consumer retry are outside 007 (`protocol-appendix.md:51`); the double is read-only and grants no delivery authority. A real consumer's own retry needs acceptance under the ticket that activates it. |
-| A07-36 | PASS | `test_a07_36_shared_bounds_and_code_only_errors` (per-user 8-set cap, code-only error DTO, three locale files), `test_a07_36_two_api_processes_share_quotas` (two real API processes, shared quota gives 8 created/2 `import_limit`, shared storage counter 8); worker restart covered in `test_a07_25_lifecycle_faults_and_terminal_fences`. |
+| A07-25 | PASS | `test_a07_25_lifecycle_faults_and_terminal_fences`: unproven raw past deadline returns `reupload_required` then stale refusal with no stage; prepared stage recovers by digest after worker restart with no raw bytes; lease expiry uses product clock injection for a new fence and old fence `import_stale`; cancelled terminal set cannot revive. |
+| A07-26 | PASS | `test_a07_26_no_forbidden_canary_in_tables_and_allowed_typed_values`: raw Bull CSV driven through the product worker path with canaries in ignored MESSAGE/ORDER_NUMBER/ADDRESS/TRANSACTION_ID fields and allowed financial markers; scans of all text/jsonb/bytea columns, pg_dump output, pg_wal archive, captured API/worker logs and backup archive before and after cleanup; typed values retained; contained child logs checked separately (`test_a07_26_contained_child_log_has_no_financial_bytes`). |
+| A07-27 | PASS | `test_a07_27_guessed_handles_and_paths_do_not_leak`: guessed and cross-job set/member handles 404 with 0 body reads and no handle/path reflection, unknown field 422, path-like alias and symlink input not reflected, Δ0. |
+| A07-28 | PASS | `test_a07_28_upload_framing_thresholds`: 411 missing length, 400 CL+TE, 415 encoding, 413 raw limit +1, 400 short body, 408 idle timeout, 202 below/exact 10 MiB raw limit and chunked streaming; payload limit 4194303 and 4194304 accepted, 4194305 refused with `import_limit` before decode; fresh instance per raw attempt. |
+| A07-29 | NOT RUN | Docker Desktop Apple Silicon: `test_a07_29_effective_denials_and_missing_control` PASS (effective profile/environment, network/filesystem/socket/readonly denials, API/worker no Docker socket, missing control `native_readiness_failed`). Native Linux `amd64` is CI-pending and native Linux `arm64`/Windows NOT RUN (IMP-127), so worst-branch verdict is `NOT RUN`. |
+| A07-30 | NOT RUN | Docker Desktop Apple Silicon: `test_a07_30_measured_limits_descendants_and_cancel` PASS (CPU/memory/PIDs/stdout/stderr/wall limits, stderr 65536 literal, descendant cleanup, exact engine-id cancel without touching unrelated child); failed-cleanup quota retention and release covered in `test_a07_36_instance_parallel_four_and_failed_cleanup_quota`. Native Linux rows NOT RUN, so worst-branch verdict is `NOT RUN`. |
+| A07-31 | PASS | Docker Desktop Apple Silicon: `test_a07_31_peer_launch_replay_and_journal` independent probes for exact peer DNS/role mTLS, wrong context/raw/instance/epoch/image/profile/format bindings, arbitrary fields/labels/flags, absent registry image no pull/build, same job/fence/nonce replay, changed nonce conflict, substituted output refusal, wrong control handle/job/member denials, and journal free of canary/raw/financial bytes. |
+| A07-32 | PASS | `test_a07_32_frozen_providers_domain_parser_transport_unchanged` compares declared legacy archive SHA-256 pins and frozen reserve predecessor SHA-256; unchanged core suite. |
+| A07-33 | PASS | `test_a07_33_role_grants_no_direct_financial_write`, `test_a07_33_migration_faults_roll_back_cleanly`. |
+| A07-34 | FAIL | `test_a07_34_restore_into_two_empty_targets_quarantined` PASS for two-target restore with exact accepted input/plan bytes, distinct realms, READY preview/stage/session invalidation, corrupt/missing/foreign/dangling/newer/wrong-receipt/nonempty/uninitialized refusals, all five barrier faults with resume, and startup refusal on quarantined targets; ready-last and restored receipt-history branches FAIL (IMP-126, IMP-109, `test_a07_34_ready_last_after_restore_imp_126` observed startup `instance_not_ready`). |
+| A07-35 | FAIL | Authentication/FX/quote/render absence during ACCEPT, read-only event, duplicate delivery, SQL INSERT/UPDATE/DELETE refusals for all three roles, static no-render-import check and exact same-operation retry PASS (`test_a07_35_outbox_acceptance_preserved_and_no_redelivery_authority`). B5 new-operation-on-same-preview branch FAIL under IMP-132: observed 200 with original receipt bytes and outbox still 1 instead of refusal. Dispatch and consumer retry are outside 007 (`protocol-appendix.md:51`); the double is read-only and grants no delivery authority. |
+| A07-36 | PASS | `test_a07_36_shared_bounds_and_code_only_errors` (read rate 60/busy, per-user 8-set cap, code-only DTO, full three-locale catalog validation/rendering, worker-restart cleanup quota release), `test_a07_36_two_api_processes_share_quotas` (two real API processes shared 8 sets), `test_a07_36_same_user_raw_parallel_is_one` (raw slot 1 per user), `test_a07_36_instance_parallel_four_and_failed_cleanup_quota` (instance raw slots 4, failed cleanup keeps quota then releases after clock expiry, instance sets 64), rate/cleanup/rate-reset literal bounds. |
 
 #### A07-01 combined sets
 
 Part 1 is the two-member mixed set built from the frozen `minimal-parser2` and
-`snapshot-t2-complete-minimal` fixtures; part 2 is the planner-authored four-member
-cap set (Build plan Amendment 3) using the two mixed-set fixtures, public
-Wealthsimple and Bull CSVs, each on its own connection, plus a fifth-member
-refusal check. Both PASS; because the two fixture descriptors share plugin
-`synthetic.qa`, the snapshot descriptor uses a test-only distinct plugin alias
-(`synthetic.qa.snapshot`, recomputed installation ID and wrapper profile) so both
-can be active in the combined catalog; this is planner-authored test input, not a
-r7-frozen vector.
+`snapshot-t2-complete-minimal` fixtures; Part 2 is the planner-authored four-member
+cap set (Build plan Amendment 3) using the same two mixed-set fixtures, public
+Wealthsimple and Bull CSVs, each on its own connection, plus a fifth-member refusal.
+Both are recorded `FAIL` under IMP-133: the exact frozen descriptors share plugin
+`synthetic.qa` and both are ACTIVE, which the product catalog validator refuses with
+`source_context_invalid` (one active installation per plugin/capability). No builder
+alias is used. Observed inserted rows are `{}`.
 
 #### A07-06 variants
 
@@ -1153,9 +1154,9 @@ do not match.
 |---|---|---|
 | V1 | FAIL / PASS | Planner-authored inputs (Build plan Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only category scope do not match. |
 | V2 | FAIL / PASS | Planner-authored inputs (Build plan Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only explicit scope do not match. |
-| V3 | FAIL / FAIL (IMP-131) | Planner-authored inputs (Build plan Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only explicit scope do not match. SQL branch observed COMMITTED instead of CONFLICT. |
-| V4 | FAIL / FAIL (IMP-131) | Planner-authored inputs (Build plan Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only category/explicit scope do not match. SQL branch observed COMMITTED instead of CONFLICT. |
-| V5 | FAIL / FAIL (IMP-131) | Planner-authored inputs (Build plan Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only explicit scope do not match. SQL branch observed COMMITTED instead of CONFLICT. |
+| V3 | FAIL / FAIL (IMP-131) | Planner-authored inputs (Build plan Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only explicit scope do not match. SQL branch observed HTTP 200 READY/COMMITTED instead of CONFLICT. |
+| V4 | FAIL / FAIL (IMP-131) | Planner-authored inputs (Build plan Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only category/explicit scope do not match. SQL branch observed HTTP 200 READY/COMMITTED instead of CONFLICT. |
+| V5 | FAIL / FAIL (IMP-131) | Planner-authored inputs (Build plan Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only explicit scope do not match. SQL branch observed HTTP 200 READY/COMMITTED instead of CONFLICT. |
 
 For every A07-07 V1 to V5 row the raw CSV bytes are the published all-scope
 snapshot CSV while the typed scope is the variant's category or explicit scope,
@@ -1171,11 +1172,35 @@ not r7-frozen vectors.
 | Native Linux `arm64` | NOT RUN | NOT RUN | No runner; follow-up IMP-127 |
 | Native Windows containers | NOT RUN | NOT RUN | Unsupported by r7 |
 
+#### Method deviations and test-only setup recorded
+
+- Provisioning uses direct SQL migrations and `activate_ingestion()` in disposable
+  databases instead of `ActivationPostgresTests.provision()`/`run_cli()`, so that
+  the r7 fixture descriptors, isolated wrappers and combined-catalog probes can be
+  inspected directly; all resources are nonce-named and disposable.
+- A07-22 fault objects are test-only objects in `public` (outside every inventoried
+  schema) and use AFTER INSERT OR UPDATE statement triggers plus a sequence firing
+  counter; the confirm is issued in a direct gateway-role transaction to observe the
+  closed `import_invalid` code after the trigger fires, then rolled back; after
+  dropping triggers the same review confirms once.
+- A07-18, A07-25 and A07-36 use a disposable-database product-clock injection
+  (`wl_identity._clock_timestamp_v1`) to test exact expiry/deadline/backoff
+  boundaries; the original function is restored after each block. No guard is
+  bypassed. The only `session_replication_role=replica` setup is the documented
+  int8-maximum root counter placement in A07-23.
+- Tests require `KURAFOLIO_TEST_ISOLATION` and `KURAFOLIO_TEST_PORT` (or
+  `KURAFOLIO_PORT_BASE`) when gated; CI uses `wl-imp-007g-ci` and port base `27800`.
+
 ### OPS-015 statement and findings
 
-FAILs fall in booking (A07-01, A07-06, A07-07, A07-16), isolation/containment
-(A07-09), and restore/acceptance branches (A07-18, A07-21, A07-34); the booking
-FAILs block OPS-015. Findings are filed as IMP-131 (overlap scopes, IMP-007X),
-IMP-125 (native upload, IMP-007Z), IMP-126 (restore finalize, IMP-109), IMP-128
-(mirror, IMP-007Y), IMP-129 (competing streams, IMP-007X) and IMP-130 (disabled
-source code); IMP-127 is the arm64 CI follow-up.
+Booking cases A07-01 to A07-14 include FAILs at A07-01, A07-06, A07-07 and A07-09;
+tampering/staleness cases A07-15 to A07-18 include FAILs at A07-16 and A07-18;
+races-and-faults cases A07-20 to A07-25 include FAIL at A07-21; compatibility and
+restore cases A07-32/A07-34 include FAIL at A07-34; A07-35 also FAILs at B5. The
+booking FAILs (A07-01, A07-06, A07-07, A07-09) and the races-and-faults FAIL
+(A07-21) block OPS-015; there is no isolation-group FAIL (A07-19, 26, 27, 33 all
+PASS). Findings are filed as IMP-133 (exact combined catalog/plugin identity),
+IMP-131 (overlap scopes, IMP-007X), IMP-125 (native upload, IMP-007Z), IMP-126
+(restore finalize, IMP-109), IMP-128 (mirror, IMP-007Y), IMP-129 (competing
+streams, IMP-007X), IMP-130 (disabled source code) and IMP-132 (new confirm
+operation after commit); IMP-127 is the arm64 CI follow-up.

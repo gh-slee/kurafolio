@@ -359,6 +359,39 @@ class Imp007gContainmentTests(unittest.TestCase):
                 with self.assertRaises(IngestionError) as caught:
                     peer.verify_peer(wrong)
                 self.assertEqual('import_runner_unavailable', caught.exception.code)
+            # Real TLS 1.3 handshake with the wrong client role URI is rejected by verify_peer.
+            listener = socket.socket()
+            listener.bind(('127.0.0.1', 0))
+            listener.listen(1)
+            port = listener.getsockname()[1]
+            rejected = []
+            server_context = PeerTLS(ca, cert, key, peers['api'][3], INSTANCE, 'api').context(server=True)
+
+            def serve():
+                try:
+                    raw_sock, _ = listener.accept()
+                    with server_context.wrap_socket(raw_sock, server_side=True) as tls:
+                        try:
+                            peer.verify_peer(tls)
+                            rejected.append('accepted')
+                        except IngestionError as error:
+                            rejected.append(error.code)
+                except Exception as error:
+                    rejected.append(type(error).__name__)
+
+            thread = threading.Thread(target=serve)
+            thread.start()
+            intruder_ca, intruder_cert, intruder_key, _ = peers['intruder']
+            client_context = PeerTLS(intruder_ca, intruder_cert, intruder_key, dns, INSTANCE, 'worker').context()
+            with socket.create_connection(('127.0.0.1', port), timeout=5) as raw_client:
+                try:
+                    with client_context.wrap_socket(raw_client, server_hostname=dns) as tls:
+                        tls.read(1)
+                except (ssl.SSLError, OSError):
+                    pass
+            thread.join(timeout=5)
+            listener.close()
+            self.assertEqual(['import_runner_unavailable'], rejected)
         with tempfile.TemporaryDirectory(prefix=self.isolation + '-launch-') as temporary:
             directory = Path(temporary)
             response = json.loads((ROOT / 'tests/fixtures/ingestion/oracle.json').read_text())

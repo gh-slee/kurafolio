@@ -1551,6 +1551,22 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 (SELECT count(*) FROM wl_ingestion.source_revisions WHERE collection='snapshots')""").one()
         self.assertEqual('T3-r2', json.loads(head4)['revision'])
         self.assertGreaterEqual(int(history), 3)
+        # A cyclic parent edge is refused by the product history verifier with restore_required.
+        from kurafolio.persistence.errors import PersistenceError
+        from kurafolio.persistence.ingestion_restore import _verify_history
+        with self.owner_db.engine.begin() as conn:
+            savepoint = conn.begin_nested()
+            try:
+                execute(conn, 'ALTER TABLE wl_ingestion.source_revisions DISABLE TRIGGER source_revisions_guard')
+                execute(conn, """UPDATE wl_ingestion.source_revisions child
+                    SET parent_id=(SELECT id FROM wl_ingestion.source_revisions
+                        WHERE collection='snapshots' AND source_revision='T3-r2')
+                    WHERE collection='snapshots' AND source_revision='T3-r1'""")
+                with self.assertRaises(PersistenceError) as caught:
+                    _verify_history(conn)
+                self.assertEqual('restore_required', caught.exception.code)
+            finally:
+                savepoint.rollback()
 
     def test_a07_10_distinct_instruments_by_market_currency_and_network(self):
         """A07-10; AC-IMP-007G-01, AC-IMP-007G-06: no ticker-only or network merge."""
@@ -3585,6 +3601,34 @@ finally:
                         t=tenant, p=portfolio)
         with self.owner_db.engine.begin() as conn:
             self.assertEqual(0, int(execute(conn, "SELECT lease_count FROM wl_ingestion.instance_budgets WHERE bucket='raw'").scalar_one()))
+        # Instance outstanding-sets limit is 64 across portfolios.
+        set_portfolios = []
+        with self.owner_db.engine.begin() as conn:
+            for _ in range(65):
+                tenant, portfolio = str(uuid.uuid4()), str(uuid.uuid4())
+                execute(conn, 'INSERT INTO wl_pg.tenant_roots VALUES(:t,:p)', t=tenant, p=portfolio)
+                execute(conn, 'INSERT INTO wl_pg.portfolios(tenant_id,portfolio_id) VALUES(:t,:p)',
+                        t=tenant, p=portfolio)
+                set_portfolios.append((tenant, portfolio))
+        for tenant, portfolio in set_portfolios[:64]:
+            with self.owner_db.engine.begin() as conn:
+                execute(conn, "SELECT wl_ingestion._quota_v1(CAST(:t AS uuid),CAST(:p AS uuid),'storage',1,16777216)",
+                        t=tenant, p=portfolio)
+        with self.owner_db.engine.begin() as conn:
+            self.assertEqual(64, int(execute(conn, "SELECT outstanding_sets FROM wl_ingestion.instance_budgets WHERE bucket='storage'").scalar_one()))
+        tenant, portfolio = set_portfolios[64]
+        with self.assertRaises(DBAPIError) as caught:
+            with self.owner_db.engine.begin() as conn:
+                execute(conn, "SELECT wl_ingestion._quota_v1(CAST(:t AS uuid),CAST(:p AS uuid),'storage',1,16777216)",
+                        t=tenant, p=portfolio)
+        self.assertEqual('22023', caught.exception.orig.sqlstate)
+        self.assertIn('import_limit', str(caught.exception.orig))
+        for tenant, portfolio in set_portfolios[:64]:
+            with self.owner_db.engine.begin() as conn:
+                execute(conn, "SELECT wl_ingestion._quota_v1(CAST(:t AS uuid),CAST(:p AS uuid),'storage',-1,-16777216)",
+                        t=tenant, p=portfolio)
+        with self.owner_db.engine.begin() as conn:
+            self.assertEqual(0, int(execute(conn, "SELECT outstanding_sets FROM wl_ingestion.instance_budgets WHERE bucket='storage'").scalar_one()))
 
     def test_a07_13_dependency_free_accepts_facts_only(self):
         """A07-13; AC-IMP-007G-01, AC-IMP-007G-06: acceptance does not call render or references."""
