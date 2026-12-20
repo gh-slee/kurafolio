@@ -114,6 +114,8 @@ def validate_project(value):
 
 
 def bind_available(port):
+    if command("ps", "--quiet", "--filter", f"publish={port}/tcp").stdout.strip():
+        raise DeploymentError("Loopback port is in use.")
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
             probe.bind(("127.0.0.1", port))
@@ -534,7 +536,7 @@ def initialize(project, args, *, restore=False):
                          data=json.dumps(project.settings).encode())
         project.up("postgres")
         project.operator("roles", full=True)
-    except DeploymentError:
+    except BaseException:
         print("Volumes are retained. Deliberate removal after stopping and removing the project containers:",
               file=sys.stderr)
         print("docker volume rm", *(project.name + "_" + volume for volume in VOLUMES), file=sys.stderr)

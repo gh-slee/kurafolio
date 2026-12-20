@@ -1,6 +1,8 @@
 """Offline V2 deployment contract tests use source-only synthetic inputs."""
 
+from contextlib import redirect_stderr
 import hashlib
+import io
 import json
 from pathlib import Path
 import re
@@ -8,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from scripts import v2_bootstrap
 from kurafolio.data_sources.contract_v1 import installation_id
@@ -129,6 +131,56 @@ class HostTests(unittest.TestCase):
             ))), patch("builtins.print") as printer:
                 v2_mvp.engine_info()
                 self.assertEqual(printer.call_count, int(containerd))
+
+    def test_port_check_checks_docker_then_local_tcp(self):
+        """AC-OPS-021-04: refuse a Docker publication even if a local bind could succeed."""
+        with patch.object(v2_mvp, "command") as docker, patch.object(v2_mvp.socket, "socket") as socket:
+            docker.return_value.stdout = b"published-container\n"
+            with self.assertRaisesRegex(v2_mvp.DeploymentError, "port is in use"):
+                v2_mvp.bind_available(39200)
+            docker.assert_called_once_with("ps", "--quiet", "--filter", "publish=39200/tcp")
+            socket.assert_not_called()
+            docker.return_value.stdout = b""
+            v2_mvp.bind_available(39200)
+            bind = socket.return_value.__enter__.return_value.bind
+            bind.assert_called_once_with(("127.0.0.1", 39200))
+            bind.side_effect = OSError("in use")
+            with self.assertRaisesRegex(v2_mvp.DeploymentError, "port is in use"):
+                v2_mvp.bind_available(39200)
+
+    def test_failed_init_reports_retained_volumes_and_never_deletes(self):
+        """AC-OPS-021-01: preserve initialized resources and give decision 47 cleanup names."""
+        for failure in (v2_mvp.DeploymentError, OSError, KeyboardInterrupt):
+            with self.subTest(failure=failure.__name__), tempfile.TemporaryDirectory() as temporary:
+                project = v2_mvp.Project("synthetic-test-v2")
+                project.path = Path(temporary) / "new-project" / "settings.json"
+                args = v2_mvp.parser().parse_args(["init", "--project", project.name])
+                error = failure()
+                stderr = io.StringIO()
+                with (
+                    patch.object(v2_mvp, "command", side_effect=[
+                        Mock(stdout=b""), Mock(), error,
+                    ]) as docker,
+                    patch.object(v2_mvp, "bind_available"),
+                    patch.object(v2_mvp, "select_subnet", return_value=("10.20.30.0/24", "10.20.30.10")),
+                    patch.object(v2_mvp, "engine_info"),
+                    patch.object(v2_mvp, "require_postgres"),
+                    patch.object(v2_mvp, "pg_user", return_value=("999", "999")),
+                    patch.object(v2_mvp, "build", return_value={}),
+                    redirect_stderr(stderr),
+                    self.assertRaises(failure) as raised,
+                ):
+                    v2_mvp.initialize(project, args)
+                self.assertIs(raised.exception, error)
+                self.assertTrue(project.path.is_file())
+                self.assertEqual([entry.args[:2] for entry in docker.call_args_list],
+                                 [("volume", "ls"), ("volume", "create"), ("volume", "create")])
+                self.assertIn(
+                    "docker volume rm synthetic-test-v2_pg-data synthetic-test-v2_secrets "
+                    "synthetic-test-v2_backups synthetic-test-v2_import-worker-journal "
+                    "synthetic-test-v2_import-launcher-journal",
+                    stderr.getvalue(),
+                )
 
     def test_missing_settings_state_mismatch_and_wrong_tag(self):
         """AC-OPS-021-01: refuse inconsistent instance identity."""
