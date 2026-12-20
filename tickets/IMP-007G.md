@@ -2,7 +2,7 @@
 id: IMP-007G
 title: Prove V2 import acceptance: recovery, concurrency, containment and restore
 priority: P0
-status: in_progress
+status: blocked
 type: review
 parent: IMP-007
 depends_on: [IMP-007E, IMP-007F, IMP-007U, IMP-007S, IMP-007V]
@@ -287,13 +287,15 @@ Only the owner answers. All four items were answered on 2026-12-19.
 
    **Resolved 2026-12-19: option (a).** The owner chose, in the orchestrator session: "Record as NOT RUN, open a follow-up ticket (Recommended)" (translated from Traditional Chinese).
 
+5. **Which fixture overrides define the A07-07 scope branches for O4?** The Build plan permits only explicit overrides from the case matrix, applied to both raw CSV and the expected typed shape. The A07-07 action says to clone category and explicit scopes for disjoint and overlapping variants, but does not give the category, asset membership or raw representation for either variant. The referenced snapshot Minimal fixtures have `instrument_scope.tag = "all"`; their CSV rows use `scope=positions`. O07-07 and O07-08 specify all-scope partial and empty snapshots, not the category or explicit variants. Which frozen values and raw representation should `materialize()` use for the two branches, or may the builder define deterministic test-only inputs under the existing acceptance contract?
+
 ## Handoff
 
-- State: Claim held by `opencode/gpt-6.2-sol`. The approved spec matches `origin/main` at `7e6c9a3`; all 20 published r7 bundle hashes match the index. No product acceptance cases have run.
-- Next step: Read `acceptance.md` and `oracle.json` in the r7 bundle and build the 36-row results table with every row NOT RUN. Then start with the booking group, which needs only PostgreSQL.
+- State: Blocked on Decisions needed item 5. Claim retained by `opencode/gpt-6.2-sol`. The approved spec matches `origin/main` at `7e6c9a3`; all 20 published r7 bundle hashes and both public CSV hashes match their literals. A synthetic expected-failure check ran one test with zero skips and passed the gated runner's skip guard.
+- Next step: After the planner records the missing fixture direction, resume Session 1 (O1–O4 and the 36-row results document). No oracle or product acceptance tests have been added. A07-01 through A07-36 are all NOT RUN; no product failure was observed and no bug ticket was filed.
 - Verify: `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_postgres_migration.py' -v` and `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v`; environment setup in [postgres-foundation.md](../docs/postgres-foundation.md) and [web-v2-imports.md](../docs/web-v2-imports.md)
 - Gotchas: Must be a different agent session from the implementers of 007A-F.
-- Open questions: None.
+- Open questions: Decisions needed item 5.
 
 ## Log
 
@@ -309,3 +311,4 @@ Only the owner answers. All four items were answered on 2026-12-19.
 - 2026-12-19 opencode/opus-5.5: recorded the owner's answers to Decisions needed items 1 to 4, given in the orchestrator session on 2026-12-19, all option (a): item 1 "Run now, record as FAIL (Recommended)", item 2 "Open one new bug ticket per root cause (Recommended)", item 3 "Add to the existing jobs, FAIL uses expectedFailure (Recommended)", item 4 "Record as NOT RUN, open a follow-up ticket (Recommended)" (translated from Traditional Chinese). Merged `origin/main` at `8962afc` and refreshed the plan for IMP-123 (done, #204). No `depends_on` change; Goal, Requirements and Acceptance criteria are unchanged.
 - 2026-12-19 opencode/opus-5.5: opened plan PR https://github.com/gh-slee/kurafolio/pull/206 with the owner's approval of this publication scope. `pr:` stays empty for the build PR.
 - 2026-12-19 opencode/gpt-6.2-sol: claimed the build after checking the merged plan and approved spec. This session implemented none of IMP-007A to IMP-007F, IMP-007U, IMP-007S or IMP-007V.
+- 2026-12-19 opencode/gpt-6.2-sol: blocked during Session 1 on the missing raw and typed fixture overrides for the A07-07 scope branches. Kept the claim and returned Decisions needed item 5 to the orchestrator without changing the approved spec or Build plan.
