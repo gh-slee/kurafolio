@@ -2,7 +2,7 @@
 id: IMP-007G
 title: Prove V2 import acceptance: recovery, concurrency, containment and restore
 priority: P0
-status: blocked
+status: in_progress
 type: review
 parent: IMP-007
 depends_on: [IMP-007E, IMP-007F, IMP-007U, IMP-007S, IMP-007V]
@@ -104,7 +104,7 @@ This is a `review` ticket. It adds tests, one results document, CI steps and bug
 
 ### Files
 
-- `tests/imp007g_oracle.py` (new, helper; the name has no `test_` prefix so discovery does not run it). Independent expected values. Imports only the standard library (`json`, `hashlib`, `decimal`, `csv`, `pathlib`). It reads `docs/specs/imp-007-r7/oracle.json`, `docs/specs/imp-007-r7/fixtures/case-matrix.json`, `docs/specs/imp-007-r7/README.md` and `tests/fixtures/ingestion/oracle.json`. It contains:
+- `tests/test_imp007g_support.py` (new, helper; renamed by Amendment 3 so the publication allowlist accepts it; it defines no test methods, like `tests/test_identity_support.py`, so discovery imports it and runs nothing). Independent expected values. Imports only the standard library (`json`, `hashlib`, `decimal`, `csv`, `pathlib`). It reads `docs/specs/imp-007-r7/oracle.json`, `docs/specs/imp-007-r7/fixtures/case-matrix.json`, `docs/specs/imp-007-r7/README.md` and `tests/fixtures/ingestion/oracle.json`. It contains:
   - `bundle_hashes()`: SHA-256 of each r7 bundle file, checked against the index in `README.md` (index sha256 `75a859f65d7ee4564a20220b756b88ff44cf4449644167e2df2a87fd081e7fe7`).
   - `canonical(value) -> bytes`: its own canonical JSON serializer, written from `docs/specs/imp-007-r7/contract-appendix.md` and `codec-schema.json`, not imported from `kurafolio.ingestion.codec`. It must reproduce every digest the fixture files carry; a mismatch is a stop condition, not a reason to switch to the production codec.
   - `materialize(case_id, branch)`: builds a branch variant only by the explicit source-ID/time/quantity/status/coverage overrides the case matrix lists, applied to the raw CSV and the expected typed shape together, with hashes recomputed by `canonical` (`fixture-appendix.md`, "Matrix and independent execution").
@@ -115,7 +115,7 @@ This is a `review` ticket. It adds tests, one results document, CI steps and bug
 - `tests/test_imp007g_http.py` (new, gated by `KURAFOLIO_INGESTION_TEST=1`). A07-28 on the real ASGI application, A07-18 and A07-21 over HTTP, and A07-36 with two API processes.
 - `tests/test_imp007g_containment.py` (new, gated by `KURAFOLIO_LAUNCHER_TEST=1` and `KURAFOLIO_LAUNCHER_CHILD_IMAGE`). A07-26 log part, A07-29, A07-30, A07-31.
 - `tests/test_imp007g_compat.py` (new, ungated). A07-32 frozen-hash part.
-- `docs/web-v2-import-acceptance.md` (new). The results table of AC-IMP-007G-02 and the environment record (below). AC-IMP-007G-02 allows `docs/` or a PR link; a committed file is what OPS-015 can cite.
+- `docs/web-v2-imports.md`, new section "Independent acceptance results (IMP-007G)" (Amendment 3). The results table of AC-IMP-007G-02 and the environment record (below). AC-IMP-007G-02 allows `docs/` or a PR link; a committed section is what OPS-015 can cite.
 - `docs/web-v2-imports.md`, section "Remaining acceptance": one paragraph that links the results document and states, truthfully, which groups passed. `docs/capability-status.md`: only if a row there claims or denies import acceptance; change that row and nothing else.
 - `.github/workflows/ci.yml`: the steps of Decisions needed item 3 (a): two steps in the `postgres-ingestion` job (`test_imp007g_pg.py`, `test_imp007g_http.py`) and one in `launcher-readiness` (`test_imp007g_containment.py`), each `scripts/run_gated_tests.py --expect-skipped 0`. Raise a job's `timeout-minutes` only as far as measured runs need, and say why in the PR.
 - `tickets/<new bug IDs>.md` (new): one per distinct root cause behind a FAIL (Decisions needed item 2 (a)): it lists every affected case with its expected and observed value, and names the existing owning ticket, if any, in Context and `depends_on`. Also one follow-up ticket for a native Linux `arm64` CI runner for the containment tests (item 4 (a)). Each is filed with the next free `IMP` number (`python3 scripts/tickets.py check` catches collisions).
@@ -134,7 +134,7 @@ This is a `review` ticket. It adds tests, one results document, CI steps and bug
 
 ### Independence rules (AC-IMP-007G-01)
 
-- `tests/imp007g_oracle.py` and every expected value in the new tests come from the fixture files and the literals of `case-matrix.json` and r7 `oracle.json`. Never call `kurafolio.ingestion.reconciliation`, `review_bundle`, projection, prepare, approval or any SQL function to compute an expected value. Driving the implementation to get the observed value is the point of the test.
+- `tests/test_imp007g_support.py` and every expected value in the new tests come from the fixture files and the literals of `case-matrix.json` and r7 `oracle.json`. Never call `kurafolio.ingestion.reconciliation`, `review_bundle`, projection, prepare, approval or any SQL function to compute an expected value. Driving the implementation to get the observed value is the point of the test.
 - Where `case-matrix.json` gives a literal (for example A07-03 `future_008_quantity_btc` `0.03500000`, A07-28 `raw_limit_bytes` `10485760`), compute the same value from the raw rows in `expected()` and assert the two agree in `test_imp007g_oracle.py`. The matrix status is `R6_COORDINATOR_PROPOSED_NOT_INDEPENDENT_QA`; agreement is the independent approval the r7 `acceptance.md` asks for.
 - Each branch starts from a fresh synthetic state. Never sum effects across branches, and never compare 008 future quantities with 007 balances (`fixture-appendix.md`).
 
@@ -147,7 +147,7 @@ Oracle tests (`tests/test_imp007g_oracle.py`, core suite):
 | Row | Case | Expected |
 |---|---|---|
 | O1 | Every r7 bundle file hashed | Equals the index in `docs/specs/imp-007-r7/README.md` |
-| O2 | AST of `tests/imp007g_oracle.py` | No `import kurafolio` or `from kurafolio` anywhere |
+| O2 | AST of `tests/test_imp007g_support.py` | No `import kurafolio` or `from kurafolio` anywhere |
 | O3 | `canonical()` over each fixture body that carries a digest | Every fixture digest reproduced |
 | O4 | `expected(case, branch)` for every case and branch the matrix lists | Equals the matrix literal; for A07-01 WS: accounts 3, instruments 5, new mapping rows 8, positions 6, snapshot heads 3, source revisions 11, ACCEPT receipts 1, outbox 1; Bull: accounts 2, instruments 3, new mapping rows 5, activity heads 3, eligible BUYs 2, source revisions 6, ACCEPT receipts 1, outbox 1; parser2 first use: 2 accounts, 2 instruments, 4 mappings, 3 source revisions, 1 activity head, 3 lineage rows, `accepted_generation` and `mapping_generation` 0 to 1; native first use: 2 source revisions and 2 lineage rows |
 
@@ -198,7 +198,7 @@ A07-20, A07-23 and A07-36 races: real separate processes or connections, ordered
 
 ### Results document (AC-IMP-007G-02, -03, -05)
 
-`docs/web-v2-import-acceptance.md` holds:
+The section "Independent acceptance results (IMP-007G)" of `docs/web-v2-imports.md` holds:
 
 - An environment record: `main` base and HEAD commits, OS, architecture, Docker engine version, PostgreSQL image digest, child image ID, Python version, the r7 index hash and the `tests/fixtures/ingestion/oracle.json` hash, the exact commands and the counts of tests run, skipped and failed.
 - One row per case, A07-01 to A07-36: verdict `PASS`, `FAIL` or `NOT RUN`, the test ID that produced it, and for a FAIL the expected value, the observed value and the bug ticket. A case with several branches takes the worst branch verdict (FAIL over NOT RUN over PASS) and lists each branch.
@@ -250,7 +250,7 @@ Evidence for the shape and the rule (merged, `origin/main` at `7e6c9a3`): `docs/
 
 Base fixtures, from `tests/fixtures/ingestion/oracle.json`: seed `snapshot-t1-native.json` and `snapshot-t1-minimal.json` first (complete, `scope_id` `positions`, `observation_id` `s1`, A `10`, B `5`, scope `all`). In every variant, asset local ID `"0"` is A and `"1"` is B (both `SECURITY`, `CAD`, `XTSE`), in both the minimal and native fixtures. Each variant set starts from a fresh state with T1 seeded.
 
-How each variant is built: copy the named T2 fixture pair (native and minimal). Change only the coverage entry's `instrument_scope`, `scope_id` and `observation_id`, and for the second-connection branches the connection and alias as stated. Apply the same change to the native `instrument_scope` (`{"tag", "category", "instruments": [<instrument refs of the same assets, sorted>]}`) and to the minimal `instrument_scope` (`{"tag", "category", "asset_local_ids": [<sorted>]}`). Recompute every digest that covers a changed body with `canonical()` from `tests/imp007g_oracle.py`. The linked fields listed in Amendment 2 change with them (amended 2026-12-20). Nothing else changes: positions, quantities, times, revisions and status stay as published.
+How each variant is built: copy the named T2 fixture pair (native and minimal). Change only the coverage entry's `instrument_scope`, `scope_id` and `observation_id`, and for the second-connection branches the connection and alias as stated. Apply the same change to the native `instrument_scope` (`{"tag", "category", "instruments": [<instrument refs of the same assets, sorted>]}`) and to the minimal `instrument_scope` (`{"tag", "category", "asset_local_ids": [<sorted>]}`). Recompute every digest that covers a changed body with `canonical()` from `tests/test_imp007g_support.py`. The linked fields listed in Amendment 2 change with them (amended 2026-12-20). Nothing else changes: positions, quantities, times, revisions and status stay as published.
 
 | Variant | Set 1 (accepted first) | Set 2 | Expected |
 |---|---|---|---|
@@ -289,14 +289,59 @@ Raw bytes (owner, 2026-12-20, Decisions needed item 6). The SQL-level native adm
 
 Results document: for every A07-07 V1 to V5 row, state that the raw CSV bytes are the published all-scope snapshot CSV while the typed scope is the variant's category or explicit scope, so raw and typed scope do not match, and that these are test-only, planner-authored inputs, not r7-frozen vectors.
 
-O4 three-way probe: `tests/test_imp007g_oracle.py` adds one check per variant copy (V1a, V1b, V2a, V2b, V3a, V3b, V4a, V4b, V5b; V5a is V3a) that the Minimal copy passes `decode(..., 'Minimal')`, the native domain passes `decode_domain_v1`, and `_native_projection` of the native copy equals the Minimal copy in `accounts`, `assets`, `coverage`, `snapshots` and `records`. These calls only prove the inputs are well formed; they never compute an expected value, so the O2 import rule does not apply to `tests/test_imp007g_oracle.py` (it still applies to `tests/imp007g_oracle.py`). A planner probe on 2026-12-20 passed all nine copies with these edits and failed all nine with Amendment 1 alone.
+O4 three-way probe: `tests/test_imp007g_oracle.py` adds one check per variant copy (V1a, V1b, V2a, V2b, V3a, V3b, V4a, V4b, V5b; V5a is V3a) that the Minimal copy passes `decode(..., 'Minimal')`, the native domain passes `decode_domain_v1`, and `_native_projection` of the native copy equals the Minimal copy in `accounts`, `assets`, `coverage`, `snapshots` and `records`. These calls only prove the inputs are well formed; they never compute an expected value, so the O2 import rule does not apply to `tests/test_imp007g_oracle.py` (it still applies to `tests/test_imp007g_support.py`). A planner probe on 2026-12-20 passed all nine copies with these edits and failed all nine with Amendment 1 alone.
+
+### Amendment 3 (2026-12-20): publishable paths, A07-06 and A07-01 inputs, and a general construction rule
+
+Decisions needed items 7, 8 and 9 (resolved 2026-12-20). This amendment replaces the two unpublishable paths everywhere above and fixes the remaining inputs, so that no case waits for another planner round.
+
+#### Paths (item 8, precedent)
+
+- The helper is `tests/test_imp007g_support.py`; the earlier name `tests/imp007g_oracle.py` is not used. `scripts/check_publication.py:202-204` admits a depth-2 `tests/` file only when its name starts with `test_` and ends with `.py`. Precedent: `tests/test_identity_support.py` is a `test_`-prefixed helper with a base class and no test methods, imported by eight test modules. O2 checks the AST of `tests/test_imp007g_support.py`. `tests/test_imp007g_oracle.py` keeps its name.
+- The results go in a new section, "Independent acceptance results (IMP-007G)", of `docs/web-v2-imports.md`, which `PUBLIC_DOCS` in `scripts/check_publication.py` lists; no separate results document is created. This meets AC-IMP-007G-02 ("committed under `docs/`"). Precedent for a committed evidence table in an allowlisted document: the platform matrix in `docs/web-v2-import-worker.md`. The "Remaining acceptance" paragraph of the same file links to the new section.
+- Do not change `scripts/check_publication.py`.
+
+#### A07-06 category and explicit complete scopes (item 7, owner)
+
+Variants C1 to C4 follow every rule of Amendments 1 and 2: the same linked-field edits, raw bytes = the published CSV bytes unchanged (`snapshot-t2-complete.csv` or `snapshot-t2-empty-complete.csv`), the planner-authored label and the raw/typed scope mismatch statement in the results, an upload branch recorded `FAIL` under IMP-007Z, a SQL-level native admission branch, and the O4 three-way probe. Each starts from a fresh state with T1 seeded (`snapshot-t1` pair: scope `all`, complete, `s1`, A `10`, B `5`). The main A07-06 branches (published T2 complete and complete-empty, scope `all`) are unchanged.
+
+| Variant | Base pair | Scope; `scope_id` / `observation_id` | Expected |
+|---|---|---|---|
+| C1 | `snapshot-t2-complete` | `{tag: category, category: SECURITY}`; `positions-security` / `s2-security` | SECURITY domain: latest = complete base = `s2-security`, items {A: 7}; `all` domain stays `s1` {A: 10, B: 5}; stored synthetic zero rows 0 |
+| C2 | `snapshot-t2-empty-complete` | `{tag: category, category: CASH}`; `positions-cash` / `s2-cash` | CASH domain: empty complete valid, latest = complete base = `s2-cash`, items {}; `all` domain unchanged; zero rows 0 |
+| C3 | `snapshot-t2-complete` | `{tag: instruments, asset_local_ids: ["0"]}`; `positions-a` / `s2-a` | {A} domain: latest = complete base = `s2-a`, items {A: 7}; `all` domain unchanged; zero rows 0 |
+| C4 | `snapshot-t2-empty-complete` | `{tag: instruments, asset_local_ids: ["1"]}`; `positions-b` / `s2-b` | {B} domain: latest = complete base = `s2-b`, items {}, no B zero row; `all` domain keeps B `5`; zero rows 0 |
+
+The coexistence of each variant with the T1 `all` head follows the coverage domain key, which includes the scope selector (`docs/specs/imp-007-r7/reconciliation.md:37`), as V1 already assumes. A planner probe on 2026-12-20 passed C1 to C4 with these edits (Minimal decode, `decode_domain_v1`, projection equals Minimal). O4's three-way probe covers C1 to C4.
+
+#### A07-01 combined set (item 7, owner)
+
+The cap is 1 to 4 members per set (`docs/specs/imp-007-r7/ingestion-api.md:11`; Create schema `maxItems` 4 in `src/kurafolio/ingestion/contracts.py:110`). Two parts:
+
+1. Frozen r7 combined vector, SQL level: the two `mixed-set` members (`minimal-parser2.json` and `snapshot-t2-complete-minimal.json`) with `mixed-set-decisions.json`, asserted against `mixed-set-expected.json`: inserted rows `accepted_inputs` 2, `accepted_plans` 1, `activity_heads` 1, `snapshot_heads` 1, `foundation_accounts` 3, `foundation_instruments` 4, `foundation_issuers` 0, `mappings` 7, `lineage` 6, `source_revisions` 6, `authority_links` 0, `receipts` 1, `audit` 1, `outbox` 1; `accepted_generation_delta` 1, `mapping_generation_delta` 1. Any required member invalid: every listed count 0.
+2. Four-member cap set: one set of exactly four members, each on its own connection: the two `mixed-set` members, the public `examples/data/wealthsimple-holdings.csv` and the public `examples/data/bull-orders.csv`. WS and Bull are parsed by the in-process launcher (`_InProcessLauncher`) and admitted at SQL level. Every first-use mapping decision creates a new target; no member maps to an entity another member proposes (r7 B07-07: no fuzzy matching). Expected: the mixed-set inserted rows above plus the case-matrix WS counts (accounts 3, instruments 5, new mapping rows 8, source revisions 11, snapshot heads 3, positions 6, activity heads 0) plus the case-matrix Bull counts (accounts 2, instruments 3, new mapping rows 5, source revisions 6, activity heads 3, eligible BUYs 2); receipts 1, audit 1, outbox 1, `accepted_generation` +1 and `mapping_generation` +1, each once for the set and not summed. A create with a fifth member is refused by the Create schema with Δ0. The upload branch of the four-member set is `FAIL` under IMP-007Z (it contains a native member), recorded as for the A07-07 variants. If the review offers no way to give each member its own new targets, record `FAIL` with the observed review.
+
+Label part 2 planner-authored in the results; part 1 is an r7 frozen vector.
+
+#### General construction rule (item 9, owner)
+
+Applies to every branch whose r7 `oracle.json` `given` literals are not already a complete fixture: A07-08 (O07-09, O07-10), A07-09 (O07-11), A07-10 (O07-21), A07-11 (O07-12, O07-13, O07-22) and A07-12 (O07-15), and any other branch in the same position. The builder constructs each input deterministically:
+
+1. Base fixture: snapshot branches (A07-08, the signed-security branch of A07-12) start from the `snapshot-t2-complete` pair; activity branches start from the parser2 trade fixture (`trade.csv`, `parser2.json`, `minimal-parser2.json`); A07-10 starts from the `snapshot-t1` pair with asset fields overridden.
+2. Literal values come only from the cited O07 `given` and the case-matrix action.
+3. Fixed defaults for anything those do not give: accounts `source_account_key` `tfsa` with label `TFSA` and `rrsp` with label `RRSP`, both role investment; connections c1 = `10000000-0000-4000-8000-000000000030` and c2 = `10000000-0000-4000-8000-000000000031` (as Amendment 2); the BTC balance observation is a CRYPTO BTC (network `bitcoin`) holdings position of `0.03000000`; the transfer is an activity with `source_type` `transfer`; funding is `source_type` `deposit`, CAD `2200.00`, direction `in`.
+4. Linked fields change as the merged validators require (the Amendment 2 rule), and every digest over a changed body is recomputed with `canonical()` from `tests/test_imp007g_support.py`.
+5. Probe: native copies pass the O4 three-way probe; parser2 copies pass Minimal decode, and parser2 admission where a raw form exists.
+6. Raw bytes: parser2 branches rewrite the raw CSV consistently in the `trade.csv` grammar (`id,created_at,completed_at,payin_cad,payout_btc,unused`), as the A07-03 action directs; native branches keep the published raw bytes, with the raw/typed mismatch statement.
+7. Label every such row planner-authored (IMP-007G Build plan, Amendment 3) in the results.
+8. A literal or default that cannot be represented under the codec schema is recorded `FAIL` with the observed validation error, and gets a bug ticket under Decisions needed item 2 (a). It is not a reason to stop.
 
 ## Plan
 
 - [x] Owner answers Decisions needed items 1 to 4 (2026-12-19, all option (a)).
-- [ ] Session 1: `tests/imp007g_oracle.py` and `tests/test_imp007g_oracle.py` (O1 to O4); `docs/web-v2-import-acceptance.md` with all 36 rows `NOT RUN`.
-- [ ] Session 2: booking A07-01 to 07 in `test_imp007g_pg.py`, including the A07-07 variants V1 to V5 of Amendments 1 and 2.
-- [ ] Session 3: booking A07-08 to 14.
+- [ ] Session 1: `tests/test_imp007g_support.py` and `tests/test_imp007g_oracle.py` (O1 to O4); the "Independent acceptance results (IMP-007G)" section of `docs/web-v2-imports.md` with all 36 rows `NOT RUN`.
+- [ ] Session 2: booking A07-01 to 07 in `test_imp007g_pg.py`, including the A07-07 variants V1 to V5 of Amendments 1 and 2, the A07-06 variants C1 to C4 and the A07-01 combined and four-member sets of Amendment 3.
+- [ ] Session 3: booking A07-08 to 14, with inputs built by the Amendment 3 general construction rule.
 - [ ] Session 4: tampering and staleness A07-15 to 18; isolation A07-19, 27, 33.
 - [ ] Session 5: races and faults A07-20 to 25, 35.
 - [ ] Session 6: restore A07-34 and the restore branch of A07-21 and A07-12.
@@ -346,15 +391,26 @@ Only the owner answers. All four items were answered on 2026-12-19.
 
 7. **What inputs should O4 use for branches outside the published vectors?** A07-06 requires complete and complete-empty snapshots for all, category and explicit scopes. The matrix names the published T1/T2 complete and empty-complete pairs, all of which use `instrument_scope.tag = "all"`. The amendments authorize scope overrides for A07-07 only, with partial inputs and a raw/typed mismatch approved for that case. Which concrete scope, instrument membership, linked identities and raw binding should the complete-scope branches use? Likewise, which four members and independent expected effects define A07-01's combined set? Its named `mixed-set-plan.json` and `mixed-set-expected.json` describe two members, not four. Please distinguish fixed vectors from cases where the builder may construct deterministic test inputs under the frozen contract.
 
+   **Resolved 2026-12-20: option (a), owner.** The owner chose, in the orchestrator session: "(a) C1 to C4 variants + mixed-set + four-member set (Recommended)" (translated from Traditional Chinese). Build plan Amendment 3 holds the A07-06 variants C1 to C4 and the two-part A07-01 specification.
+
 8. **Which publication-approved paths may hold the oracle and results?** The required staged publication check rejects the two exact paths named in the Build plan, `tests/imp007g_oracle.py` and `docs/web-v2-import-acceptance.md`, as outside the public allowlist. Changing the allowlist in `scripts/check_publication.py` is outside this ticket's scope. Specify compliant locations, or arrange a separate approved allowlist change. The builder did not bypass the guard.
+
+   **Resolved 2026-12-20: option (a), precedent**, accepted by the orchestrator after checking on `origin/main` that `tests/test_identity_support.py` is a helper with a base class and no test methods, imported by eight test files, and that `web-v2-imports.md` is in `PUBLIC_DOCS` of `scripts/check_publication.py` (depth-2 `tests/` rule at lines 202-204). The helper becomes `tests/test_imp007g_support.py`; the results go in a new section of `docs/web-v2-imports.md` (Build plan Amendment 3).
+
+9. **How are inputs built for branches whose r7 `given` literals are not a complete fixture?** Found by the planner's scan in round 3: A07-08, A07-09, A07-10, A07-11 and A07-12 have only elementary literals in r7 `oracle.json` (`given` of O07-09 to O07-15, O07-21, O07-22), and the rule "overrides only from the matrix" does not cover their asset, kind or account-label fields.
+   - (a) **Recommended.** A general construction rule with fixed defaults, written in the Build plan.
+   - (b) Answer case by case in further amendments; no planner rounds remain in this routing session.
+   - (c) Frozen r7 vectors for each case; needs Gate A and a separate ticket.
+
+   **Resolved 2026-12-20: option (a), owner.** The owner chose, in the orchestrator session: "(a) Adopt the general construction rule (Recommended)" (translated from Traditional Chinese). Build plan Amendment 3 holds the rule and its defaults.
 
 ## Handoff
 
-- State: Session 1 partially complete. Five focused tests passed with zero skips, including the three-way input probe of nine distinct A07-07 copies. O3 covers explicit wire bindings tested so far, not every fixture binding. O4 covers the five amended A07-07 variants, not all cases. The staged publication check rejected two planned paths. The three new files are preserved locally in stash commit `afea0b738cded1a651d6db4d2536c93888429387`; they are not in the ticket branch. Claim retained by `opencode/gpt-6.2-sol`. All 36 product cases remain NOT RUN and no bug ticket was filed.
-- Next step: Resolve items 7 and 8. Recover only the three draft files from the stash commit (`tests/imp007g_oracle.py`, `tests/test_imp007g_oracle.py`, `docs/web-v2-import-acceptance.md`), observing the approved paths, then finish O3 and O4. Do not apply the stash's ticket snapshot over this Handoff or treat static fixture probes as product acceptance.
+- State: Session 1 partially complete. Five focused tests passed with zero skips, including the three-way input probe of nine distinct A07-07 copies. O3 covers explicit wire bindings tested so far, not every fixture binding. O4 covers the five amended A07-07 variants, not all cases. The staged publication check rejected two planned paths; Amendment 3 (2026-12-20) moves them. The three new files are preserved locally in stash commit `afea0b738cded1a651d6db4d2536c93888429387`; they are not in the ticket branch. Claim retained by `opencode/gpt-6.2-sol`. All 36 product cases remain NOT RUN and no bug ticket was filed.
+- Next step: Re-read this ticket, including Build plan Amendments 1 to 3. Move the draft content from stash commit `afea0b738cded1a651d6db4d2536c93888429387` to the new paths: the stashed helper `tests/imp007g_oracle.py` becomes `tests/test_imp007g_support.py` (update imports and the O2 target), `tests/test_imp007g_oracle.py` keeps its name, and the stashed results draft becomes the "Independent acceptance results (IMP-007G)" section of `docs/web-v2-imports.md`. Do not apply the stash's ticket snapshot over this file. Then resume Session 1: finish O3 and O4, with O4 covering V1 to V5, C1 to C4 and the A07-01 sets.
 - Verify: `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_postgres_migration.py' -v` and `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v`; environment setup in [postgres-foundation.md](../docs/postgres-foundation.md) and [web-v2-imports.md](../docs/web-v2-imports.md)
-- Gotchas: Must be a different agent session from the implementers of 007A-F.
-- Open questions: Decisions needed items 7 and 8.
+- Gotchas: Must be a different agent session from the implementers of 007A-F. Round 3 was the final planner round in this routing session; Amendment 3's general construction rule and its FAIL handling cover inputs the plan does not list, so a further input gap is recorded, not escalated, unless it would change a gated section, production code, a fixture file or a guard.
+- Open questions: None.
 
 ## Log
 
@@ -375,3 +431,4 @@ Only the owner answers. All four items were answered on 2026-12-19.
 - 2026-12-20 opencode/gpt-6.2-sol: resumed on the existing claim, reproduced both V1 fixture validation refusals with the exact coverage edits, and blocked under Amendment 1's stop rule. Kept the claim and recorded Decisions needed item 6; the approved spec and Build plan are unchanged.
 - 2026-12-20 opencode/opus-5.5: Plan amendment (round 2). Question: Decisions needed item 6, which linked identity fields, native selectors and connection references change with the Amendment 1 coverage edits, since those edits alone failed validation. Basis: precedent: `src/kurafolio/ingestion/codec.py:398-401`, `:524-537` and `src/kurafolio/ingestion/discovery.py:136-142`, `:215-225` on `origin/main` at `7e6c9a3`, accepted by the orchestrator, for the linked fields, selectors, connection references, digests and O4 three-way probe; owner: "Keep the published CSV raw bytes as they are (Recommended)" (translated from Traditional Chinese, orchestrator session 2026-12-20), for the raw bytes and the results-document mismatch statement. Added Build plan Amendment 2, resolved item 6, refreshed Handoff and set `status: in_progress`. Goal, Requirements and Acceptance criteria are unchanged.
 - 2026-12-20 opencode/gpt-6.2-sol: implemented and verified the amended A07-07 fixture probe. The publication guard rejected two plan-named paths, so the partial oracle checkpoint is preserved locally in a stash rather than committed on the branch. Blocked on Decisions needed items 7 and 8; the claim is retained and gated sections and Build plan are unchanged.
+- 2026-12-20 opencode/opus-5.5: Plan amendment (round 3), the final planner round in this routing session. Questions: Decisions needed item 7 (A07-06 category and explicit complete-scope inputs; A07-01 four-member set), item 8 (publishable paths for the oracle helper and results) and item 9 (inputs for branches with only elementary r7 literals, found by the planner's scan). Basis: item 8 precedent: `tests/test_identity_support.py`, and `PUBLIC_DOCS` and lines 202-204 of `scripts/check_publication.py`, on `origin/main`, accepted by the orchestrator; item 7 owner: "(a) C1 to C4 variants + mixed-set + four-member set (Recommended)"; item 9 owner: "(a) Adopt the general construction rule (Recommended)" (both translated from Traditional Chinese, orchestrator session 2026-12-20). Added Build plan Amendment 3, replaced the two old paths throughout the Build plan and Plan, resolved items 7 to 9, refreshed Handoff and set `status: in_progress`. Goal, Requirements and Acceptance criteria are unchanged.
