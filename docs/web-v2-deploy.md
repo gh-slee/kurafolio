@@ -106,12 +106,12 @@ private file modes. Do not paste setup links, keys or backups into issue reports
 - `migration_role_required`: the operator connection or a configured role is
   not the distinct unprivileged role this migration expects. Do not grant extra
   privileges or edit roles; leave the project stopped and seek assistance.
-- `migration_target_invalid`: the database schema, functions, roles or grants
-  do not match the expected revision. Do not repair tables, grants or roles by
-  hand; leave the project stopped and seek assistance.
+- `migration_target_invalid`: the database schema, functions or grants
+  do not match the expected revision. Do not repair tables or grants by hand;
+  leave the project stopped and seek assistance.
 - `operation_failed`: the operator command failed without a more specific
   documented code, and diagnostics are withheld. Do not edit state or database
-  files; leave the project stopped and inspect the project logs.
+  files; leave the project stopped and seek assistance.
 - `schema_unsupported`: the database revision, PostgreSQL server version,
   restore client version or server encoding is not one this command accepts.
   Do not stamp or edit the revision or substitute another client; leave the
