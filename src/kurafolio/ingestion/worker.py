@@ -187,7 +187,7 @@ class ImportWorker:
             from ..data_sources import catalog_v1
             catalog = catalog_v1.read_catalog_file(config.catalog_file)
             self._descriptors = tuple((source.installation_id(desc),
-                                       source.canonical(source.primitive(desc)))
+                                       source.primitive(desc))
                                       for desc in catalog.installations)
 
     # lifecycle ---------------------------------------------------------------
