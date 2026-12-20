@@ -2,7 +2,7 @@
 id: IMP-007G
 title: Prove V2 import acceptance: recovery, concurrency, containment and restore
 priority: P0
-status: ready
+status: in_progress
 type: review
 parent: IMP-007
 depends_on: [IMP-007E, IMP-007F, IMP-007U, IMP-007S, IMP-007V]
@@ -13,11 +13,11 @@ agent_tier: frontier
 gate: owner
 gate_approval: "owner 2026-10-31, IMP-007 spec r7 (covers all child tickets)"
 review: independent
-branch: 
+branch: ticket/imp-007g-prove-v2-import-acceptance-recovery-conc
 pr: 
 spec: docs/specs/imp-007-r7/spec.md
 spec_approved: sha256:664665500763474ff48fd3779d3e8052c27f181133a0db1193bd429171b5e2b0
-updated: 2026-11-18
+updated: 2026-12-19
 ---
 
 # IMP-007G: Prove V2 import acceptance: recovery, concurrency, containment and restore
@@ -289,7 +289,7 @@ Only the owner answers. All four items were answered on 2026-12-19.
 
 ## Handoff
 
-- State: Not started.
+- State: Claim held by `opencode/gpt-6.2-sol`. The approved spec matches `origin/main` at `7e6c9a3`; all 20 published r7 bundle hashes match the index. No product acceptance cases have run.
 - Next step: Read `acceptance.md` and `oracle.json` in the r7 bundle and build the 36-row results table with every row NOT RUN. Then start with the booking group, which needs only PostgreSQL.
 - Verify: `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_postgres_migration.py' -v` and `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_ingestion_*.py' -v`; environment setup in [postgres-foundation.md](../docs/postgres-foundation.md) and [web-v2-imports.md](../docs/web-v2-imports.md)
 - Gotchas: Must be a different agent session from the implementers of 007A-F.
@@ -308,3 +308,4 @@ Only the owner answers. All four items were answered on 2026-12-19.
 - 2026-12-19 opencode/opus-5.5: wrote the first Build plan from `main` at `a51214e` on the owner's request "plan IMP-007G". Added Context "State of main", Build plan, Plan and Decisions needed items 1 to 4 (open; a builder waits for them). Goal, Requirements and Acceptance criteria are unchanged; the spec hash still matches `spec_approved`.
 - 2026-12-19 opencode/opus-5.5: recorded the owner's answers to Decisions needed items 1 to 4, given in the orchestrator session on 2026-12-19, all option (a): item 1 "Run now, record as FAIL (Recommended)", item 2 "Open one new bug ticket per root cause (Recommended)", item 3 "Add to the existing jobs, FAIL uses expectedFailure (Recommended)", item 4 "Record as NOT RUN, open a follow-up ticket (Recommended)" (translated from Traditional Chinese). Merged `origin/main` at `8962afc` and refreshed the plan for IMP-123 (done, #204). No `depends_on` change; Goal, Requirements and Acceptance criteria are unchanged.
 - 2026-12-19 opencode/opus-5.5: opened plan PR https://github.com/gh-slee/kurafolio/pull/206 with the owner's approval of this publication scope. `pr:` stays empty for the build PR.
+- 2026-12-19 opencode/gpt-6.2-sol: claimed the build after checking the merged plan and approved spec. This session implemented none of IMP-007A to IMP-007F, IMP-007U, IMP-007S or IMP-007V.
