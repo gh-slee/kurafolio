@@ -1,6 +1,8 @@
 """IMP-007G HTTP acceptance: A07-18, A07-28 and A07-36."""
 import asyncio
+from copy import deepcopy
 from dataclasses import replace
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,6 +14,7 @@ import uuid
 from contextlib import contextmanager
 from test_imp007g_pg import Imp007gBase, ORACLE
 from test_imp007g_support import ROOT
+from kurafolio.ingestion import codec
 from kurafolio.web_v2.api import create_app
 from kurafolio.web_v2.config import HandoffSettings
 from kurafolio.ingestion.handoff_server import HandoffServer
@@ -160,9 +163,52 @@ class Imp007gHttpTests(Imp007gBase):
         self.assertNotIn('700.00', response.text)
         self.assertNotIn(token, response.text)
         self.assertEqual(before, self.counts())
+        # Real logout path denies a live preview without private body.
+        self.provision('parser2')
+        set_result, review, plan = self._ready()
+        token = self.client.cookies.get(self.settings.cookie_name)
+        logout = self.client.post('/api/v2/auth/logout', headers=self.headers, json={})
+        self.assertEqual(204, logout.status_code, logout.text)
+        before = self.counts()
+        denied = self.client.post(
+            f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
+            json={'operation_id': str(uuid.uuid4()), 'preview_digest': codec.digest(plan)})
+        self.assertIn(denied.status_code, (401, 409), denied.text)
+        self.assertEqual({'error'}, set(denied.json()))
+        self.assertIn(denied.json()['error']['code'],
+                      ('authentication_required', 'credentials_changed', 'session_changed'))
+        self.assertNotIn('700.00', denied.text)
+        self.assertNotIn(token, denied.text)
+        self.assertEqual(before, self.counts())
+        # Expiry equality is expired: DB clock exactly at set.expires_at refuses with no effect.
+        self.provision('parser2')
+        set_result, review, plan = self._ready()
+        with self.owner_db.engine.begin() as conn:
+            expires_at = execute(conn, 'SELECT expires_at FROM wl_ingestion.sets WHERE id=:id',
+                                 id=set_result['id']).scalar_one()
+        before = self.counts()
+        before_rows = self.financial_rows()
+        with self.clock_at(expires_at):
+            self.login('syntheticadmin', 'Synthetic import password 123')
+            expired = self.client.post(
+                f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
+                json={'operation_id': str(uuid.uuid4()), 'preview_digest': codec.digest(plan)})
+        self.assertIn(expired.status_code, (409, 422), expired.text)
+        self.assertEqual('import_expired', expired.json()['error']['code'], expired.text)
+        self.assert_financial_prestate(before_rows, before)
 
     def test_a07_28_upload_framing_thresholds(self):
         """A07-28; AC-IMP-007G-01, AC-IMP-007G-06: raw framing statuses at the boundaries."""
+        def fresh_path():
+            self.provision('parser2')
+            result = self.create_set()
+            return RAW.format(set=result['id'], member=result['members'][0]['id'])
+
+        def rejected(app, path, headers, chunks, expected):
+            status, _, body, _ = asyncio.run(raw_asgi(app, path, headers, chunks=chunks))
+            self.assertEqual(expected, status, body)
+
+        # Missing Content-Length is 411.
         self.provision('parser2')
         result = self.create_set()
         path = RAW.format(set=result['id'], member=result['members'][0]['id'])
@@ -170,37 +216,36 @@ class Imp007gHttpTests(Imp007gBase):
             peers = make_peers(directory, ('api', 'worker'))
             ca, cert, key, dns = peers['api']
             handoff = HandoffSettings('https://127.0.0.1:1', dns, INSTANCE, ca, cert, key)
-            settings = replace(self.settings, handoff=handoff)
-            app = create_app(settings)
+            app = create_app(replace(self.settings, handoff=handoff))
             self.addCleanup(app.state.auth.close)
             base_headers = self.upload_headers(app)
-            # Missing Content-Length is 411.
-            status, _, body, _ = asyncio.run(raw_asgi(app, path, base_headers,
-                                                      chunks=[chunk(b'x', more=True)]))
-            self.assertEqual(411, status, body)
-            # A duplicate/conflicting framing header is rejected as bad framing.
-            headers = base_headers + [(b'content-length', b'1'), (b'transfer-encoding', b'chunked')]
-            status, _, body, _ = asyncio.run(raw_asgi(app, path, headers, chunks=[chunk(b'x')]))
-            self.assertEqual(400, status, body)
-            # Unsupported encoding is 415.
-            headers = base_headers + [(b'content-length', b'1'), (b'content-encoding', b'gzip')]
-            status, _, body, _ = asyncio.run(raw_asgi(app, path, headers, chunks=[chunk(b'x')]))
-            self.assertEqual(415, status, body)
-            # Oversize raw limit is 413 at +1 and never decoded.
-            headers = base_headers + [(b'content-length', b'10485761')]
-            status, _, body, _ = asyncio.run(raw_asgi(app, path, headers,
-                                                      chunks=[chunk(b'x' * 10485761)]))
-            self.assertEqual(413, status, body)
-            # Short body is 400.
-            headers = base_headers + [(b'content-length', b'5')]
-            status, _, body, _ = asyncio.run(raw_asgi(app, path, headers, chunks=[chunk(b'12')]))
-            self.assertEqual(400, status, body)
-        # Deadline without a byte is 408.
-        timeout_set = self.create_set()
-        timeout_path = RAW.format(set=timeout_set['id'], member=timeout_set['members'][0]['id'])
-        self.admin_replica_updates([
-            ('UPDATE wl_ingestion.quotas SET used_count=0,reserved_bytes=0,lease_count=0,outstanding_sets=0', ()),
-            ('UPDATE wl_ingestion.instance_budgets SET used_count=0,reserved_bytes=0,lease_count=0,outstanding_sets=0', ())])
+            rejected(app, path, base_headers, [chunk(b'x', more=True)], 411)
+        # A duplicate/conflicting or unsupported framing header is refused before body read.
+        for extra, expected in (
+                ([(b'content-length', b'1'), (b'transfer-encoding', b'chunked')], 400),
+                ([(b'content-length', b'1'), (b'content-encoding', b'gzip')], 415)):
+            with self.subTest(headers=extra[-1][0].decode()):
+                path = fresh_path()
+                with tempfile.TemporaryDirectory(prefix=self.isolation + '-tls-') as directory:
+                    peers = make_peers(directory, ('api', 'worker'))
+                    ca, cert, key, dns = peers['api']
+                    handoff = HandoffSettings('https://127.0.0.1:1', dns, INSTANCE, ca, cert, key)
+                    app = create_app(replace(self.settings, handoff=handoff))
+                    self.addCleanup(app.state.auth.close)
+                    headers = self.upload_headers(app) + extra
+                    rejected(app, path, headers, [chunk(b'x')], expected)
+        # Oversize raw limit +1 is 413 and never reaches the handoff.
+        path = fresh_path()
+        with tempfile.TemporaryDirectory(prefix=self.isolation + '-tls-') as directory:
+            peers = make_peers(directory, ('api', 'worker'))
+            ca, cert, key, dns = peers['api']
+            handoff = HandoffSettings('https://127.0.0.1:1', dns, INSTANCE, ca, cert, key)
+            app = create_app(replace(self.settings, handoff=handoff))
+            self.addCleanup(app.state.auth.close)
+            headers = self.upload_headers(app, length=10485761)
+            rejected(app, path, headers, [chunk(b'x' * 10485761)], 413)
+        # Short body is 400.
+        path = fresh_path()
         with tempfile.TemporaryDirectory(prefix=self.isolation + '-tls-') as directory:
             peers = make_peers(directory, ('api', 'worker'))
             ca, cert, key, dns = peers['api']
@@ -208,58 +253,84 @@ class Imp007gHttpTests(Imp007gBase):
             app = create_app(replace(self.settings, handoff=handoff))
             self.addCleanup(app.state.auth.close)
             headers = self.upload_headers(app, length=5)
-            status, _, body, _ = asyncio.run(raw_asgi(
-                app, timeout_path, headers,
-                chunks=[chunk(b'12', True), (5.2, {'type': 'http.request', 'body': b'345', 'more_body': False})]))
-            self.assertEqual(408, status, body)
-        # Below and at the raw limit reach the worker once; chunked streaming works.
-        ok_set = self.create_set()
-        ok_path = RAW.format(set=ok_set['id'], member=ok_set['members'][0]['id'])
-        self.admin_replica_updates([
-            ('UPDATE wl_ingestion.quotas SET used_count=0,reserved_bytes=0,lease_count=0,outstanding_sets=0', ()),
-            ('UPDATE wl_ingestion.instance_budgets SET used_count=0,reserved_bytes=0,lease_count=0,outstanding_sets=0', ())])
+            rejected(app, path, headers, [chunk(b'12')], 400)
+        # Deadline without enough bytes is 408.
+        path = fresh_path()
+        with tempfile.TemporaryDirectory(prefix=self.isolation + '-tls-') as directory:
+            peers = make_peers(directory, ('api', 'worker'))
+            ca, cert, key, dns = peers['api']
+            handoff = HandoffSettings('https://127.0.0.1:1', dns, INSTANCE, ca, cert, key)
+            app = create_app(replace(self.settings, handoff=handoff))
+            self.addCleanup(app.state.auth.close)
+            headers = self.upload_headers(app, length=5)
+            rejected(app, path, headers, [chunk(b'12', True),
+                    (5.2, {'type': 'http.request', 'body': b'345', 'more_body': False})], 408)
+        # Below and exact 10 MiB raw limit reach the worker once; chunked streaming works.
+        path = fresh_path()
         with self.handoff_app() as (app, seen):
             headers = self.upload_headers(app, length=3)
-            status, _, body, _ = asyncio.run(raw_asgi(app, ok_path, headers, chunks=[chunk(b'abc')]))
+            status, _, body, _ = asyncio.run(raw_asgi(app, path, headers, chunks=[chunk(b'abc')]))
             self.assertEqual(202, status, body)
             self.assertEqual(1, len(seen))
-        # Exact raw limit 10 MiB in a fresh instance is accepted as two streamed chunks.
-        self.provision('parser2')
-        limit_set = self.create_set()
-        limit_path = RAW.format(set=limit_set['id'], member=limit_set['members'][0]['id'])
+        path = fresh_path()
         with self.handoff_app() as (app, seen):
             body_limit = b'v' * 10485760
             headers = self.upload_headers(app, length=len(body_limit))
             status, _, body, _ = asyncio.run(raw_asgi(
-                app, limit_path, headers,
+                app, path, headers,
                 chunks=[(0, {'type': 'http.request', 'body': body_limit[:5000000], 'more_body': True}),
                         (0, {'type': 'http.request', 'body': body_limit[5000000:], 'more_body': False})]))
             self.assertEqual(202, status, body)
             self.assertEqual(10485760, len(seen[-1][2]))
-        # Over-limit output is refused before decoding.
+        # Output payload thresholds from r7 A07-28: 4194304 bytes is the limit.
         from kurafolio.ingestion.contracts import IngestionError
-        from kurafolio.ingestion.runner_client import MAX_CHILD_HEADER, MAX_MINIMAL, unpack_result
-        oversized = b'x' * (4 + MAX_CHILD_HEADER + MAX_MINIMAL + 1)
-        with self.assertRaises(IngestionError) as caught:
-            unpack_result(oversized, {}, child=True)
-        self.assertEqual('import_limit', caught.exception.code)
+        from kurafolio.ingestion.runner_client import pack_result, unpack_result
+        base_header = deepcopy(ORACLE['child-result-cases.json']['cases'][0]['result'])
+        expected_binding = {key: base_header[key] for key in (
+            'job_id', 'member_id', 'fence', 'installation_id', 'image_digest',
+            'wrapper_profile_digest', 'raw_sha256', 'context_sha256', 'payload_kind')}
+        for size in (4194303, 4194304):
+            with self.subTest(payload_bytes=size):
+                payload = b'x' * size
+                header = dict(base_header, payload_bytes=size,
+                              payload_sha256=hashlib.sha256(payload).hexdigest())
+                frame = pack_result(header, payload, child=True)
+                unpacked_header, unpacked = unpack_result(frame, expected_binding, child=True)
+                self.assertEqual(size, unpacked_header['payload_bytes'])
+                self.assertEqual(payload, unpacked)
+        with self.subTest(payload_bytes=4194305):
+            payload = b'x' * 4194305
+            header = dict(base_header, payload_bytes=4194304,
+                          payload_sha256=hashlib.sha256(payload).hexdigest())
+            with self.assertRaises(IngestionError) as caught:
+                pack_result(header, payload, child=True)
+            self.assertEqual('import_limit', caught.exception.code)
+            oversized = b'x' * (4 + 4096 + 4194304 + 1)
+            with self.assertRaises(IngestionError) as caught:
+                unpack_result(oversized, {}, child=True)
+            self.assertEqual('import_limit', caught.exception.code)
 
     def test_a07_27_guessed_handles_and_paths_do_not_leak(self):
         """A07-27; AC-IMP-007G-01, AC-IMP-007G-06: guessed handles/paths reveal nothing."""
         self.provision('parser2')
         result = self.create_set()
+        other = self.create_set()
         before = self.counts()
         guessed_set, guessed_member = str(uuid.uuid4()), str(uuid.uuid4())
         with self.handoff_app() as (app, seen):
-            for set_id, member_id in ((guessed_set, guessed_member),
-                                      (result['id'], guessed_member)):
+            pairs = ((guessed_set, guessed_member),
+                     (result['id'], guessed_member),
+                     (result['id'], other['members'][0]['id']),
+                     (other['id'], result['members'][0]['id']))
+            for set_id, member_id in pairs:
                 path = RAW.format(set=set_id, member=member_id)
                 headers = self.upload_headers(app, length=1)
                 status, _, body, reads = asyncio.run(raw_asgi(app, path, headers, chunks=None))
                 self.assertEqual(404, status, body)
                 self.assertEqual('not_found', body['error']['code'])
                 self.assertEqual(0, reads)
-                self.assertNotIn(guessed_set, json.dumps(body))
+                self.assertNotIn(set_id, json.dumps(body))
+                self.assertNotIn(member_id, json.dumps(body))
                 self.assertNotIn('/etc/passwd', json.dumps(body))
             self.assertEqual([], seen)
         # Unknown fields and path-like aliases are closed input errors.
@@ -401,8 +472,41 @@ class Imp007gHttpTests(Imp007gBase):
                     process.kill()
                     process.wait(timeout=5)
 
+    def test_a07_36_same_user_raw_parallel_is_one(self):
+        """A07-36; AC-IMP-007G-01, AC-IMP-007G-06: one concurrent raw slot per user."""
+        self.provision('parser2')
+        member = dict(self.create_body['members'][0])
+        set_result = self.create_set(members=[member, dict(member)])
+        self.assertEqual(2, len(set_result['members']))
+        with self.handoff_app() as (app, seen):
+            first_path = RAW.format(set=set_result['id'], member=set_result['members'][0]['id'])
+            headers = self.upload_headers(app, length=3)
+            status, _, body, _ = asyncio.run(raw_asgi(
+                app, first_path, headers, chunks=[chunk(b'abc')]))
+            self.assertEqual(202, status, body)
+            self.assertEqual(1, len(seen))
+            second_path = RAW.format(set=set_result['id'], member=set_result['members'][1]['id'])
+            headers = self.upload_headers(app, length=3)
+            status, _, body, _ = asyncio.run(raw_asgi(
+                app, second_path, headers, chunks=None))
+            self.assertEqual(429, status, body)
+            self.assertEqual('import_busy', body['error']['code'])
+            self.assertEqual(1, len(seen))
+        with self.owner_db.engine.begin() as conn:
+            quota = execute(conn, """SELECT lease_count FROM wl_ingestion.quotas
+                WHERE tenant_id=:t AND portfolio_id=:p AND bucket='raw'""",
+                            t=self.tenant, p=self.portfolio).scalar_one()
+        self.assertEqual(1, int(quota))
+
     def test_a07_36_shared_bounds_and_code_only_errors(self):
-        """A07-36; AC-IMP-007G-01, AC-IMP-007G-06: set quota, code-only errors and locales."""
+        """A07-36; AC-IMP-007G-01, AC-IMP-007G-06: quotas, rates, locales and worker restart."""
+        self.provision('parser2')
+        # Read rate: 60 user admissions per window, then generic import_busy.
+        for index in range(60):
+            self.assertEqual(200, self.client.get('/api/v2/import-sets').status_code, index)
+        limited = self.client.get('/api/v2/import-sets')
+        self.assertEqual(429, limited.status_code, limited.text)
+        self.assertEqual('import_busy', limited.json()['error']['code'])
         self.provision('parser2')
         # Per-user outstanding sets cap is 8.
         for _ in range(8):
@@ -416,9 +520,45 @@ class Imp007gHttpTests(Imp007gBase):
         self.assertEqual({'error'}, set(error))
         self.assertEqual({'code', 'message', 'request_id'}, set(error['error']))
         self.assertNotRegex(over.text, r'\d+\.\d+')
+        # Cleanup after restart releases the storage reservation exactly once.
+        self.provision('parser2')
+        set_result, review, plan = self._ready()
+        accepted = self.client.post(
+            f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
+            json={'operation_id': str(uuid.uuid4()), 'preview_digest': codec.digest(plan)})
+        self.assertEqual(200, accepted.status_code, accepted.text)
+        with self.owner_db.engine.begin() as conn:
+            self.assertEqual('pending', execute(conn, """SELECT cleanup_state FROM wl_ingestion.sets
+                WHERE id=:id""", id=set_result['id']).scalar_one())
+            quota = execute(conn, """SELECT outstanding_sets,reserved_bytes FROM wl_ingestion.quotas
+                WHERE tenant_id=:t AND portfolio_id=:p AND bucket='storage'""",
+                            t=self.tenant, p=self.portfolio).one()
+            self.assertEqual((1, 16777216), (int(quota[0]), int(quota[1])))
+        restarted = self.worker()
+        restarted._cleanup_once()
+        with self.owner_db.engine.begin() as conn:
+            self.assertEqual('complete', execute(conn, """SELECT cleanup_state FROM wl_ingestion.sets
+                WHERE id=:id""", id=set_result['id']).scalar_one())
+            quota = execute(conn, """SELECT outstanding_sets,reserved_bytes FROM wl_ingestion.quotas
+                WHERE tenant_id=:t AND portfolio_id=:p AND bucket='storage'""",
+                            t=self.tenant, p=self.portfolio).one()
+            self.assertEqual((0, 0), (int(quota[0]), int(quota[1])))
+        restarted._cleanup_once()
+        # Locale catalogs are valid complete contracts for all three locales.
+        from kurafolio import i18n
+        self.assertEqual({'locales': ['en-CA', 'zh-TW', 'zh-CN'],
+                          'messages': len(i18n.catalog('en-CA'))}, i18n.validate_catalogs())
+        titles = {}
         for locale in ('en-CA', 'zh-TW', 'zh-CN'):
-            path = Path(__file__).resolve().parents[1] / 'src/kurafolio/locales' / f'{locale}.json'
-            self.assertTrue(path.is_file(), locale)
+            self.assertEqual(locale, i18n.normalize_locale(locale))
+            with i18n.presentation_context(locale):
+                titles[locale] = i18n.sheet_title('資產總覽')
+                metadata = i18n.current_context().metadata()
+                self.assertEqual(locale, metadata['locale'])
+                self.assertEqual(1, metadata['catalog_schema_version'])
+        self.assertEqual('Overview', titles['en-CA'])
+        self.assertEqual('資產總覽', titles['zh-TW'])
+        self.assertEqual('资产总览', titles['zh-CN'])
 
 
 if __name__ == '__main__':

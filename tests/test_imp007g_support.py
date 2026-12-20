@@ -270,14 +270,6 @@ def _matrix_expected(case_id):
     return matrix()[case_id]['expected']
 
 
-def _delta_from_oracle(deltas):
-    keys = {
-        'accept_audits': 'ACCEPT_audit', 'accept_receipts': 'ACCEPT_receipts',
-        'financial_outbox': 'outbox', 'accepted_generation': 'accepted_financial_rows',
-    }
-    return {keys.get(key, key): value for key, value in deltas.items()}
-
-
 def _main_expected(case_id):
     """Build the matrix-literal outcome for the main branch of every case."""
     vectors = load_vectors()
@@ -324,16 +316,20 @@ def _main_expected(case_id):
         return {
             'first_heads': len(given),
             'future_008_quantity_btc': _eight(sum(Decimal(row['quantity_btc']) for row in given)),
-            'repeat_fact_delta': 0 if len({'x-r1', 'y-r1'}) == 2 else 1,
+            # Reimporting an existing stable source ID creates no additional fact or head.
+            'repeat_fact_delta': len(given) - len({row['id'] for row in given}),
         }
     if case_id == 'A07-05':
         oracle = _oracle_by_acceptance()['A07-05'][0]['expected']
         return {
-            'deltas': {key: oracle['deltas'][source] for key, source in (
-                ('ACCEPT_audit', 'accept_audits'), ('ACCEPT_receipts', 'accept_receipts'),
-                ('accepted_financial_rows', 'accepted_generation'),
-                ('accepted_generation', 'accepted_generation'),
-                ('mapping_generation', 'mapping_generation'), ('outbox', 'financial_outbox'))},
+            'deltas': {
+                'ACCEPT_audit': oracle['deltas']['accept_audits'],
+                'ACCEPT_receipts': oracle['deltas']['accept_receipts'],
+                'accepted_financial_rows': len(oracle.get('new_fact_revision_keys', ())),
+                'accepted_generation': oracle['deltas']['accepted_generation'],
+                'mapping_generation': oracle['deltas']['mapping_generation'],
+                'outbox': oracle['deltas']['financial_outbox'],
+            },
             'implicit_merge': oracle['deltas']['accepted_generation'] != 0,
             'state': oracle['state'],
         }
