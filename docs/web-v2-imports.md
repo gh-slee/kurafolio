@@ -882,7 +882,8 @@ Activation does not finalize a restore, rotate credentials or deactivate an
 instance. Native discovery in the contained parser child (IMP-007Z) remains
 unfinished. End-to-end acceptance must exercise atomic
 effects, replay, shared capacity, races, cleanup, effective Linux containment
-and receipt history after authorized activation.
+and receipt history after authorized activation. The [IMP-007G results](#independent-acceptance-results-imp-007g)
+do not yet establish a pass for any group.
 
 The new backend does not yet calculate portfolio balances, quotes or reports.
 Frontend delivery, report parity and existing-workspace adoption are separate
@@ -1055,3 +1056,103 @@ runs against an isolated migrated PostgreSQL instance when
 `KURAFOLIO_INGESTION_TEST=1`. These are developer tests; independent review remains
 a separate acceptance step. No browser import, parser sale support or deployment
 is established by this internal service.
+
+## Independent acceptance results (IMP-007G)
+
+This is an interim results record for AC-IMP-007G-02. Static checks validate
+fixture inputs; they do not establish product acceptance or independent review.
+A failure in booking, isolation, or races and faults blocks OPS-015. No
+product failure has been observed because no product case has run.
+
+### Environment and commands
+
+- Base: `7e6c9a38ee00a929d2236df855f9e707fa206109`.
+- Evidence was gathered after planning amendment `7c5ad2d1a29665d85c6a970c02d42e73125e14e2`.
+- Static check environment: macOS `arm64`, Python 3.12.2. No PostgreSQL
+  instance or launcher child was started; engine version and runtime image
+  identities were not measured for acceptance.
+- Published r7 index SHA-256:
+  `75a859f65d7ee4564a20220b756b88ff44cf4449644167e2df2a87fd081e7fe7`.
+- Tracked test vectors SHA-256:
+  `fc17e154d628cb9edd1110b5811c93b0828287e1c86fb4fe40d340a3b2a8f9a5`.
+- `PYTHONPATH=src python3 -m unittest discover -s tests -p 'test_imp007g*.py' -v`:
+  seven static checks passed, zero skips or failures. The checks include 13
+  three-way variant input probes, not PostgreSQL or HTTP acceptance.
+
+### Product results
+
+All cases are **NOT RUN**: the build stopped during the static oracle
+checkpoint pending a decision about how to exercise outbox delivery. No
+product test or command produced a verdict. See the
+[frozen acceptance matrix](specs/imp-007-r7/acceptance.md) for the required branches.
+
+| Case | Result |
+|---|---|
+| A07-01 | NOT RUN |
+| A07-02 | NOT RUN |
+| A07-03 | NOT RUN |
+| A07-04 | NOT RUN |
+| A07-05 | NOT RUN |
+| A07-06 | NOT RUN |
+| A07-07 | NOT RUN |
+| A07-08 | NOT RUN |
+| A07-09 | NOT RUN |
+| A07-10 | NOT RUN |
+| A07-11 | NOT RUN |
+| A07-12 | NOT RUN |
+| A07-13 | NOT RUN |
+| A07-14 | NOT RUN |
+| A07-15 | NOT RUN |
+| A07-16 | NOT RUN |
+| A07-17 | NOT RUN |
+| A07-18 | NOT RUN |
+| A07-19 | NOT RUN |
+| A07-20 | NOT RUN |
+| A07-21 | NOT RUN |
+| A07-22 | NOT RUN |
+| A07-23 | NOT RUN |
+| A07-24 | NOT RUN |
+| A07-25 | NOT RUN |
+| A07-26 | NOT RUN |
+| A07-27 | NOT RUN |
+| A07-28 | NOT RUN |
+| A07-29 | NOT RUN |
+| A07-30 | NOT RUN |
+| A07-31 | NOT RUN |
+| A07-32 | NOT RUN |
+| A07-33 | NOT RUN |
+| A07-34 | NOT RUN |
+| A07-35 | NOT RUN |
+| A07-36 | NOT RUN |
+
+#### A07-01 combined sets
+
+The frozen two-member mixed set and the planner-authored four-member cap set
+(IMP-007G Build plan, Amendment 3) are both NOT RUN. The static member-count
+check does not exercise confirmation or upload.
+
+#### A07-06 variants
+
+The C1 through C4 upload and SQL-level branches are all NOT RUN. They use
+planner-authored inputs (IMP-007G Build plan, Amendment 3), not r7-frozen
+vectors. For each copy the published all-scope CSV bytes and the test-only
+typed category or explicit scope do not match.
+
+#### A07-07 variants
+
+| Variant | Upload / SQL-level result | Input provenance |
+|---|---|---|
+| V1 | NOT RUN / NOT RUN | Planner-authored inputs (IMP-007G Build plan, Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only category scope do not match. |
+| V2 | NOT RUN / NOT RUN | Planner-authored inputs (IMP-007G Build plan, Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only explicit scope do not match. |
+| V3 | NOT RUN / NOT RUN | Planner-authored inputs (IMP-007G Build plan, Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only explicit scope do not match. |
+| V4 | NOT RUN / NOT RUN | Planner-authored inputs (IMP-007G Build plan, Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only category or explicit scope do not match. |
+| V5 | NOT RUN / NOT RUN | Planner-authored inputs (IMP-007G Build plan, Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only explicit scope do not match. |
+
+#### A07-29 and A07-30 platform results
+
+| Platform | A07-29 | A07-30 | Reason |
+|---|---|---|---|
+| Native Linux `amd64` | NOT RUN | NOT RUN | No candidate run in CI |
+| Docker Desktop on Apple Silicon | NOT RUN | NOT RUN | No acceptance smoke container started |
+| Native Linux `arm64` | NOT RUN | NOT RUN | No runner |
+| Native Windows containers | NOT RUN | NOT RUN | Unsupported by r7 |
