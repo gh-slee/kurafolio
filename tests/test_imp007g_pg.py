@@ -2732,6 +2732,66 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.assert_delta_zero(before, self.counts())
 
 
+    def _race_worker_script(self):
+        return r'''
+import json, sys, psycopg
+cfg = json.loads(sys.argv[1])
+conn = psycopg.connect(cfg["dsn"], autocommit=False)
+print("READY", flush=True)
+sys.stdin.readline()
+try:
+    with conn.transaction():
+        row = conn.execute(
+            "SELECT wl_ingestion." + cfg["fn"] + "(%s::text,%s::uuid,%s::bigint,%s::jsonb,%s::text,%s::jsonb)",
+            (cfg["session"], cfg["user"], cfg["version"], json.dumps(cfg["realm"]), cfg["catalog"],
+             json.dumps(cfg["payload"], sort_keys=True, separators=(",", ":"), ensure_ascii=False))
+        ).fetchone()[0]
+    print(json.dumps({"result": row}), flush=True)
+except Exception as error:
+    print(json.dumps({"error": getattr(error, "sqlstate", None), "message": str(error)[:100]}), flush=True)
+finally:
+    conn.close()
+'''
+
+    def _race_pair(self, operations):
+        """Run two SQL gateway calls in separate processes behind an explicit pipe barrier."""
+        from kurafolio.persistence.identity import REALM_KEYS
+        realm = dict(zip(REALM_KEYS, self.principal.realm))
+        catalog = self.app.state.auth.imports.catalog_digest
+        processes = []
+        for function, payload in operations:
+            config = {'dsn': self.conninfo('gateway', self.dbname), 'fn': function,
+                      'session': self.principal.session_digest, 'user': self.principal.user_id,
+                      'version': self.principal.credential_version, 'realm': realm,
+                      'catalog': catalog, 'payload': payload}
+            process = subprocess.Popen(
+                [sys.executable, '-c', self._race_worker_script(), json.dumps(config)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            processes.append(process)
+        try:
+            for process in processes:
+                line = process.stdout.readline().strip()
+                if line != 'READY':
+                    raise AssertionError('Race worker did not reach barrier: ' + line + process.stderr.read())
+            for process in processes:
+                process.stdin.write('GO\n')
+                process.stdin.flush()
+            results = [json.loads(process.stdout.readline()) for process in processes]
+            for process in processes:
+                process.wait(timeout=20)
+                if process.returncode:
+                    raise AssertionError('Race worker failed: ' + process.stderr.read())
+            return results
+        finally:
+            for process in processes:
+                if process.poll() is None:
+                    process.kill()
+                for pipe in (process.stdin, process.stdout, process.stderr):
+                    try:
+                        pipe.close()
+                    except Exception:
+                        pass
+
     def test_a07_20_conflicting_confirms_cancel_commit_and_stale_worker(self):
         """A07-20; AC-IMP-007G-01, AC-IMP-007G-06: one effect per race across separate processes."""
         self.provision('parser2')
