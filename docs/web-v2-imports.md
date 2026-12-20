@@ -1094,7 +1094,7 @@ several branches takes the worst branch verdict (`FAIL` over `NOT RUN` over `PAS
 | A07-04 | PASS | `test_a07_04_equal_time_quantity_distinct_ids_books_two`. |
 | A07-05 | PASS | `test_a07_05_missing_id_twins_conflict_with_zero_effect`. |
 | A07-06 | FAIL | `test_a07_06_complete_scope_t1_then_t2_and_empty`, `test_a07_06_category_and_explicit_complete_scopes_c1_to_c4` SQL branches PASS; C1-C4 upload branches FAIL (IMP-125, IMP-007Z). C1-C4 are planner-authored inputs (Build plan Amendment 3), not r7-frozen vectors; published all-scope CSV bytes and typed category/explicit scope do not match. |
-| A07-07 | FAIL | `test_a07_07_partial_snapshot_keeps_base_and_no_zero`, `test_a07_07_scope_variants_disjoint_v1_v2` PASS; `test_a07_07_scope_variants_overlap_v3_to_v5` FAIL (IMP-124, IMP-007X; observed HTTP 200 COMMITTED instead of CONFLICT); V1-V5 upload branches FAIL (IMP-125). Planner-authored V1-V5 inputs (Amendments 1 and 2), published all-scope CSV bytes with test-only typed scope. |
+| A07-07 | FAIL | `test_a07_07_partial_snapshot_keeps_base_and_no_zero`, `test_a07_07_scope_variants_disjoint_v1_v2` PASS; `test_a07_07_scope_variants_overlap_v3_to_v5` FAIL (IMP-131, IMP-007X; observed HTTP 200 COMMITTED instead of CONFLICT); V1-V5 upload branches FAIL (IMP-125). Planner-authored V1-V5 inputs (Amendments 1 and 2), published all-scope CSV bytes with test-only typed scope. |
 | A07-08 | NOT RUN | `test_a07_08_ordering_older_equal_time_and_correction` PASS for older historical, unlinked same-time CONFLICT and explicit correction; invalid foreign/missing/cyclic parent branches NOT RUN. |
 | A07-09 | FAIL | `test_a07_09_independent_two_connections` PASS; `test_a07_09_mirror_one_group_imp_007y` FAIL (IMP-128, IMP-007Y); `test_a07_09_unresolved_two_connections_imp_007x` FAIL (IMP-129, IMP-007X, observed prepare refusal `import_conflict`). |
 | A07-10 | PASS | `test_a07_10_distinct_instruments_by_market_currency_and_network`. |
@@ -1143,9 +1143,9 @@ published all-scope CSV bytes and typed variant scope do not match.
 |---|---|---|
 | V1 | FAIL / PASS | Planner-authored inputs (Build plan Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only category scope do not match. |
 | V2 | FAIL / PASS | Planner-authored inputs (Build plan Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only explicit scope do not match. |
-| V3 | FAIL / FAIL (IMP-124) | Planner-authored inputs (Build plan Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only explicit scope do not match. SQL branch observed COMMITTED instead of CONFLICT. |
-| V4 | FAIL / FAIL (IMP-124) | Planner-authored inputs (Build plan Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only category/explicit scope do not match. SQL branch observed COMMITTED instead of CONFLICT. |
-| V5 | FAIL / FAIL (IMP-124) | Planner-authored inputs (Build plan Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only explicit scope do not match. SQL branch observed COMMITTED instead of CONFLICT. |
+| V3 | FAIL / FAIL (IMP-131) | Planner-authored inputs (Build plan Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only explicit scope do not match. SQL branch observed COMMITTED instead of CONFLICT. |
+| V4 | FAIL / FAIL (IMP-131) | Planner-authored inputs (Build plan Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only category/explicit scope do not match. SQL branch observed COMMITTED instead of CONFLICT. |
+| V5 | FAIL / FAIL (IMP-131) | Planner-authored inputs (Build plan Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only explicit scope do not match. SQL branch observed COMMITTED instead of CONFLICT. |
 
 For every A07-07 V1 to V5 row the raw CSV bytes are the published all-scope
 snapshot CSV while the typed scope is the variant's category or explicit scope,
@@ -1166,7 +1166,7 @@ not r7-frozen vectors.
 FAILs fall in booking (A07-01, A07-06, A07-07, A07-16) and in restore/acceptance
 branches A07-18, A07-21, A07-34 and A07-09; booking FAILs block OPS-015, and
 NOT RUN mandatory groups (races A07-20/23/25, isolation path A07-27, containment
-A07-29/30/31) leave their scope blocked. Findings are filed as IMP-124 (overlap
+A07-29/30/31) leave their scope blocked. Findings are filed as IMP-131 (overlap
 scopes, IMP-007X), IMP-125 (native upload, IMP-007Z), IMP-126 (restore finalize,
 IMP-109), IMP-128 (mirror, IMP-007Y), IMP-129 (competing streams, IMP-007X) and
 IMP-130 (disabled source code); IMP-127 is the arm64 CI follow-up.
