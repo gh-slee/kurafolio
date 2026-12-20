@@ -883,7 +883,8 @@ instance. Native discovery in the contained parser child (IMP-007Z) remains
 unfinished. End-to-end acceptance must exercise atomic
 effects, replay, shared capacity, races, cleanup, effective Linux containment
 and receipt history after authorized activation. The [IMP-007G results](#independent-acceptance-results-imp-007g)
-do not yet establish a pass for any group.
+record PASS, FAIL and NOT RUN branches: booking, containment, races and restore
+branches have FAILs or NOT RUN gaps, and the booking FAILs block OPS-015.
 
 The new backend does not yet calculate portfolio balances, quotes or reports.
 Frontend delivery, report parity and existing-workspace adoption are separate
@@ -1059,100 +1060,113 @@ is established by this internal service.
 
 ## Independent acceptance results (IMP-007G)
 
-This is an interim results record for AC-IMP-007G-02. Static checks validate
-fixture inputs; they do not establish product acceptance or independent review.
-A failure in booking, isolation, or races and faults blocks OPS-015. No
-product failure has been observed because no product case has run.
+This section is the AC-IMP-007G-02 results record and AC-IMP-007G-03 evidence. Synthetic
+fixtures only; no host paths, user names or account labels. Developer self-tests only;
+independent review is NOT RUN.
 
 ### Environment and commands
 
-- Base: `7e6c9a38ee00a929d2236df855f9e707fa206109`.
-- Evidence was gathered after planning amendment `7c5ad2d1a29665d85c6a970c02d42e73125e14e2`.
-- Static check environment: macOS `arm64`, Python 3.12.2. No PostgreSQL
-  instance or launcher child was started; engine version and runtime image
-  identities were not measured for acceptance.
-- Published r7 index SHA-256:
-  `75a859f65d7ee4564a20220b756b88ff44cf4449644167e2df2a87fd081e7fe7`.
-- Tracked test vectors SHA-256:
-  `fc17e154d628cb9edd1110b5811c93b0828287e1c86fb4fe40d340a3b2a8f9a5`.
-- `PYTHONPATH=src python3 -m unittest discover -s tests -p 'test_imp007g*.py' -v`:
-  seven static checks passed, zero skips or failures. The checks include 13
-  three-way variant input probes, not PostgreSQL or HTTP acceptance.
+- `origin/main` base: `7e6c9a38ee00a929d2236df855f9e707fa206109`.
+- Branch HEAD before this record: `c81b2e517b21ad989e31ce3d03edb9b9caead688`; this record changes only tests, docs, CI and tickets.
+- Local evidence host: macOS `arm64` (Darwin), Python `3.12.2`, Docker engine `29.6.1` (`linux/arm64`).
+- PostgreSQL image: `postgres@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6`.
+- Child candidate image: built locally by `python scripts/check_pr_image.py` after the final commit; ID recorded in PR pre-PR validation.
+- r7 index SHA-256: `75a859f65d7ee4564a20220b756b88ff44cf4449644167e2df2a87fd081e7fe7`.
+- `tests/fixtures/ingestion/oracle.json` SHA-256: `fc17e154d628cb9edd1110b5811c93b0828287e1c86fb4fe40d340a3b2a8f9a5`.
+- Core suite (`PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v`): see PR local verification; includes the 9 ungated IMP-007G static/compat checks (`test_imp007g_oracle.py`, `test_imp007g_compat.py`).
+- `KURAFOLIO_INGESTION_TEST=1 KURAFOLIO_TEST_ISOLATION=wl-imp-007g-c919 KURAFOLIO_TEST_PORT=26900 KURAFOLIO_PORT_BASE=26900 PYTHONPATH=src .venv/bin/python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_imp007g_pg.py'`: 32 run, 0 skipped, 0 failed, 0 errors, 4 expected failures (A07-07 V3-V5, A07-09 mirror, A07-09 unresolved, A07-16).
+- Same runner for `test_imp007g_http.py`: 3 run, 0 skipped, 0 failed, 0 errors.
+- `test_imp007g_containment.py`: NOT RUN (no real contained launcher run in this local pass; CI step added).
+- Unspecified pre-PR checks: language, staged publication, ticket check and image check results are recorded in the PR body.
 
 ### Product results
 
-All cases are **NOT RUN**: the build stopped during the static oracle
-checkpoint pending a decision about how to exercise outbox delivery. No
-product test or command produced a verdict. See the
-[frozen acceptance matrix](specs/imp-007-r7/acceptance.md) for the required branches.
+Verdicts follow Decisions needed item 1 (a): a product response other than the
+approved expected value, including a known missing feature, is `FAIL`; an
+untested or unavailable branch is `NOT RUN` and is not a `PASS`. A case with
+several branches takes the worst branch verdict (`FAIL` over `NOT RUN` over `PASS`).
 
-| Case | Result |
-|---|---|
-| A07-01 | NOT RUN |
-| A07-02 | NOT RUN |
-| A07-03 | NOT RUN |
-| A07-04 | NOT RUN |
-| A07-05 | NOT RUN |
-| A07-06 | NOT RUN |
-| A07-07 | NOT RUN |
-| A07-08 | NOT RUN |
-| A07-09 | NOT RUN |
-| A07-10 | NOT RUN |
-| A07-11 | NOT RUN |
-| A07-12 | NOT RUN |
-| A07-13 | NOT RUN |
-| A07-14 | NOT RUN |
-| A07-15 | NOT RUN |
-| A07-16 | NOT RUN |
-| A07-17 | NOT RUN |
-| A07-18 | NOT RUN |
-| A07-19 | NOT RUN |
-| A07-20 | NOT RUN |
-| A07-21 | NOT RUN |
-| A07-22 | NOT RUN |
-| A07-23 | NOT RUN |
-| A07-24 | NOT RUN |
-| A07-25 | NOT RUN |
-| A07-26 | NOT RUN |
-| A07-27 | NOT RUN |
-| A07-28 | NOT RUN |
-| A07-29 | NOT RUN |
-| A07-30 | NOT RUN |
-| A07-31 | NOT RUN |
-| A07-32 | NOT RUN |
-| A07-33 | NOT RUN |
-| A07-34 | NOT RUN |
-| A07-35 | NOT RUN |
-| A07-36 | NOT RUN |
+| Case | Result | Test / observed |
+|---|---|---|
+| A07-01 | FAIL | `test_a07_01_parser2_first_use_books_expected_counts`, `test_a07_01_public_examples_book_expected_counts`, `test_a07_01_native_first_use_sql_admission_books_expected_counts` PASS; native upload branch FAIL (IMP-125, IMP-007Z, observed `import_evidence_unsupported`); combined/four-member/catalog branches NOT RUN. |
+| A07-02 | PASS | `test_a07_02_exact_replay_books_nothing`, `test_a07_02_new_duplicate_only_books_one_receipt_no_facts`. |
+| A07-03 | PASS | `test_a07_03_overlap_books_x_y_z_once`. |
+| A07-04 | PASS | `test_a07_04_equal_time_quantity_distinct_ids_books_two`. |
+| A07-05 | PASS | `test_a07_05_missing_id_twins_conflict_with_zero_effect`. |
+| A07-06 | FAIL | `test_a07_06_complete_scope_t1_then_t2_and_empty`, `test_a07_06_category_and_explicit_complete_scopes_c1_to_c4` SQL branches PASS; C1-C4 upload branches FAIL (IMP-125, IMP-007Z). C1-C4 are planner-authored inputs (Build plan Amendment 3), not r7-frozen vectors; published all-scope CSV bytes and typed category/explicit scope do not match. |
+| A07-07 | FAIL | `test_a07_07_partial_snapshot_keeps_base_and_no_zero`, `test_a07_07_scope_variants_disjoint_v1_v2` PASS; `test_a07_07_scope_variants_overlap_v3_to_v5` FAIL (IMP-124, IMP-007X; observed HTTP 200 COMMITTED instead of CONFLICT); V1-V5 upload branches FAIL (IMP-125). Planner-authored V1-V5 inputs (Amendments 1 and 2), published all-scope CSV bytes with test-only typed scope. |
+| A07-08 | NOT RUN | `test_a07_08_ordering_older_equal_time_and_correction` PASS for older historical, unlinked same-time CONFLICT and explicit correction; invalid foreign/missing/cyclic parent branches NOT RUN. |
+| A07-09 | FAIL | `test_a07_09_independent_two_connections` PASS; `test_a07_09_mirror_one_group_imp_007y` FAIL (IMP-128, IMP-007Y); `test_a07_09_unresolved_two_connections_imp_007x` FAIL (IMP-129, IMP-007X, observed prepare refusal `import_conflict`). |
+| A07-10 | PASS | `test_a07_10_distinct_instruments_by_market_currency_and_network`. |
+| A07-11 | NOT RUN | `test_a07_11_eligibility_trades_transfer_funding_and_fees` PASS for BUY x/y and extra z; transfer/balance/funding, pending-to-void and cash-leg branches NOT RUN. |
+| A07-12 | NOT RUN | `test_a07_12_precision_null_zero_one_sat_subsat_and_lifecycle` PASS for null/zero cost, one sat, sub-sat rejection and lifecycle; signed security, date-only and legacy-time branches NOT RUN. |
+| A07-13 | PASS | `test_a07_13_dependency_free_accepts_facts_only`. |
+| A07-14 | NOT RUN | `test_a07_14_post_delete_remap_changes_plan_without_child` PASS for remap Plan/digest and no raw archive; real reparse after version/alias change NOT RUN. |
+| A07-15 | NOT RUN | `test_a07_15_tampered_boundary_rejected_with_zero_effect` PASS for context and plan tamper; raw/discovery/minimal/ordinal/local/external tamper branches NOT RUN. |
+| A07-16 | FAIL | `test_a07_16_disabled_source_makes_preview_stale_and_replays_old_receipt` FAIL (IMP-130; observed `source_unavailable` 409 instead of approved `import_stale`, Δ0). |
+| A07-17 | PASS | `test_a07_17_generation_change_between_preview_and_lock_is_stale`. |
+| A07-18 | FAIL | `test_a07_18_credential_disable_denies_without_private_body` PASS; restore-after-wait branch FAIL (IMP-126, IMP-109, observed `instance_not_ready`). |
+| A07-19 | PASS | `test_a07_19_two_users_same_ids_isolated`. |
+| A07-20 | NOT RUN | Multi-process confirm/cancel race harness not written or run in this pass. |
+| A07-21 | FAIL | `test_a07_21_lost_commit_ack_retry_returns_original_bytes` PASS for lost-ack retry/changed payload/fresh GET; restore branch FAIL (IMP-126, IMP-109, observed `instance_not_ready`). |
+| A07-22 | NOT RUN | Per-statement rollback fault injection not run in this pass. |
+| A07-23 | NOT RUN | Serialization/deadlock retry and counter overflow branch not run in this pass. |
+| A07-24 | PASS | `test_a07_24_atomic_set_last_member_failure_books_nothing`. |
+| A07-25 | NOT RUN | Lifecycle fault table fault-injection branch not run in this pass. |
+| A07-26 | NOT RUN | `test_a07_26_no_forbidden_canary_in_tables_and_allowed_typed_values` PASS for table canary scan and typed values; WAL, pg_dump, worker/launcher/API logs and backup/containment scans NOT RUN. |
+| A07-27 | NOT RUN | Guessed raw handle, path, symlink and cross-job branch not run in this pass. |
+| A07-28 | NOT RUN | `test_a07_28_upload_framing_thresholds` PASS for missing CL 411, bad framing 400, encoding 415, raw limit +1 413 and short body 400; 408 deadline, chunked/exact-boundary and output-overflow branches NOT RUN. |
+| A07-29 | NOT RUN | Containment harness committed (`test_imp007g_containment.py`); no real contained launcher run on native Linux amd64, macOS/Desktop or arm64 in this pass. |
+| A07-30 | NOT RUN | Same; limits/resource branch packaged but not executed. |
+| A07-31 | NOT RUN | Same; peer/launch/journal branch packaged but not executed. |
+| A07-32 | PASS | `test_a07_32_frozen_providers_domain_parser_transport_unchanged` plus core suite unchanged legacy suites. |
+| A07-33 | NOT RUN | `test_a07_33_role_grants_no_direct_financial_write` PASS for per-role DML/schema/function privilege probes; altered predecessor/inventory/role drift and migration-fault branches NOT RUN. |
+| A07-34 | FAIL | `test_a07_34_restore_into_two_empty_targets_quarantined` PASS for two-target restore, distinct realms, accepted bytes and inactive authority; ready-last and restored receipt-history branches FAIL (IMP-126, IMP-109, observed `instance_not_ready`). |
+| A07-35 | PASS | `test_a07_35_outbox_acceptance_preserved_and_no_redelivery_authority`, `test_a07_13_dependency_free_accepts_facts_only`. Dispatch and consumer retry are outside 007 (`protocol-appendix.md:51`); the double is read-only and grants no delivery authority. A real consumer's own retry needs acceptance under the ticket that activates it. |
+| A07-36 | NOT RUN | `test_a07_36_shared_bounds_and_code_only_errors` PASS for per-user 8-set cap, code-only error DTO and three locale files; two API processes concurrent quota/rate and worker-restart branches NOT RUN. |
 
 #### A07-01 combined sets
 
-The frozen two-member mixed set and the planner-authored four-member cap set
-(IMP-007G Build plan, Amendment 3) are both NOT RUN. The static member-count
-check does not exercise confirmation or upload.
+The frozen two-member `mixed-set` and the planner-authored four-member cap set
+(Build plan Amendment 3) were NOT RUN in this pass; the static oracle O4 check
+passed. Part 2 is planner-authored.
 
 #### A07-06 variants
 
-The C1 through C4 upload and SQL-level branches are all NOT RUN. They use
-planner-authored inputs (IMP-007G Build plan, Amendment 3), not r7-frozen
-vectors. For each copy the published all-scope CSV bytes and the test-only
-typed category or explicit scope do not match.
+C1 through C4 SQL-level branches PASS, recorded planner-authored (Build plan
+Amendment 3). Upload branches FAIL under IMP-125 (IMP-007Z) for every variant;
+published all-scope CSV bytes and typed variant scope do not match.
 
 #### A07-07 variants
 
 | Variant | Upload / SQL-level result | Input provenance |
 |---|---|---|
-| V1 | NOT RUN / NOT RUN | Planner-authored inputs (IMP-007G Build plan, Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only category scope do not match. |
-| V2 | NOT RUN / NOT RUN | Planner-authored inputs (IMP-007G Build plan, Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only explicit scope do not match. |
-| V3 | NOT RUN / NOT RUN | Planner-authored inputs (IMP-007G Build plan, Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only explicit scope do not match. |
-| V4 | NOT RUN / NOT RUN | Planner-authored inputs (IMP-007G Build plan, Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only category or explicit scope do not match. |
-| V5 | NOT RUN / NOT RUN | Planner-authored inputs (IMP-007G Build plan, Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only explicit scope do not match. |
+| V1 | FAIL / PASS | Planner-authored inputs (Build plan Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only category scope do not match. |
+| V2 | FAIL / PASS | Planner-authored inputs (Build plan Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only explicit scope do not match. |
+| V3 | FAIL / FAIL (IMP-124) | Planner-authored inputs (Build plan Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only explicit scope do not match. SQL branch observed COMMITTED instead of CONFLICT. |
+| V4 | FAIL / FAIL (IMP-124) | Planner-authored inputs (Build plan Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only category/explicit scope do not match. SQL branch observed COMMITTED instead of CONFLICT. |
+| V5 | FAIL / FAIL (IMP-124) | Planner-authored inputs (Build plan Amendments 1 and 2), not r7-frozen vectors. Published all-scope CSV bytes and test-only explicit scope do not match. SQL branch observed COMMITTED instead of CONFLICT. |
+
+For every A07-07 V1 to V5 row the raw CSV bytes are the published all-scope
+snapshot CSV while the typed scope is the variant's category or explicit scope,
+so raw and typed scope do not match; these are test-only planner-authored inputs,
+not r7-frozen vectors.
 
 #### A07-29 and A07-30 platform results
 
 | Platform | A07-29 | A07-30 | Reason |
 |---|---|---|---|
-| Native Linux `amd64` | NOT RUN | NOT RUN | No candidate run in CI |
-| Docker Desktop on Apple Silicon | NOT RUN | NOT RUN | No acceptance smoke container started |
-| Native Linux `arm64` | NOT RUN | NOT RUN | No runner |
+| Native Linux `amd64` | NOT RUN | NOT RUN | Harness wired to CI; no local native Linux run |
+| Docker Desktop on Apple Silicon | NOT RUN | NOT RUN | No contained launcher run on this macOS host in this pass |
+| Native Linux `arm64` | NOT RUN | NOT RUN | No runner; follow-up IMP-127 |
 | Native Windows containers | NOT RUN | NOT RUN | Unsupported by r7 |
+
+### OPS-015 statement and findings
+
+FAILs fall in booking (A07-01, A07-06, A07-07, A07-16) and in restore/acceptance
+branches A07-18, A07-21, A07-34 and A07-09; booking FAILs block OPS-015, and
+NOT RUN mandatory groups (races A07-20/23/25, isolation path A07-27, containment
+A07-29/30/31) leave their scope blocked. Findings are filed as IMP-124 (overlap
+scopes, IMP-007X), IMP-125 (native upload, IMP-007Z), IMP-126 (restore finalize,
+IMP-109), IMP-128 (mirror, IMP-007Y), IMP-129 (competing streams, IMP-007X) and
+IMP-130 (disabled source code); IMP-127 is the arm64 CI follow-up.

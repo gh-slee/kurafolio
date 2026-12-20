@@ -319,6 +319,7 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
                                display_label='Synthetic', parser_source_alias=alias))
         self.assertEqual(response.status_code, 201, response.text)
         self.connection = response.json()['resource']
+        self.connection_revision = self.connection['revision']
         self.create_body = dict(operation_id=str(uuid.uuid4()), members=[dict(
             connection_id=self.connection['id'], installation_id=self.installation,
             format_version=self.format_version, declared_bytes=None)])
@@ -347,6 +348,17 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
             self._worker_db = database
             self._worker_sql = WorkerSQL(database, WORKER)
         return self._worker_sql
+
+    def set_connection_enabled(self, enabled):
+        response = self.client.put(
+            f"/api/v2/source-connections/{self.connection['id']}", headers=self.headers,
+            json=dict(operation_id=str(uuid.uuid4()),
+                      expected_revision=self.connection_revision, expected_realm=self.realm,
+                      enabled=enabled, installation_id=self.installation,
+                      display_label=self.connection['display_label']))
+        self.assertEqual(response.status_code, 200, response.text)
+        self.connection = response.json()['resource']
+        self.connection_revision = self.connection['revision']
 
     def new_connection(self, label='Synthetic second'):
         realm = self.client.get('/api/v2/sources').json()['realm']
@@ -1426,6 +1438,350 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         with self.owner_db.engine.begin() as conn:
             self.assertEqual(0, execute(conn, """SELECT count(*) FROM wl_ingestion.members
                 WHERE raw_digest IS NOT NULL AND raw_bytes IS NULL""").scalar_one())
+
+    def _ready(self, fixture=None):
+        if fixture is None:
+            set_result = self.create_set()
+            self.stage_fixture(set_result, set_result['members'][0], 'minimal-parser2.json',
+                               'trade.csv', 'parser2.json')
+            worker = self.worker()
+            with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+                self.assertEqual('prepared', worker._prepare_once())
+            _, review, plan = self.preview(set_result['id'])
+            if review['state'] == 'NEEDS_MAPPING':
+                self.decide_proposed(set_result['id'], review)
+                with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+                    self.assertEqual('prepared', worker._prepare_once())
+                _, review, plan = self.preview(set_result['id'])
+            self.assertEqual('READY', review['state'])
+            return set_result, review, plan
+        return fixture
+
+    def test_a07_15_tampered_boundary_rejected_with_zero_effect(self):
+        """A07-15; AC-IMP-007G-01, AC-IMP-007G-06: tampered context and plan are rejected."""
+        from kurafolio.ingestion.worker_sql import WorkerCallError
+        self.provision('parser2')
+        before = self.counts()
+        set_result = self.create_set()
+        member = set_result['members'][0]
+        ids = {'set_id': set_result['id'], 'member_id': member['id']}
+        current = self.gateway.call('reserve_member_v1', self.principal, ids | {
+            'action': 'reserve', 'expected_set_revision': set_result['revision']},
+            deadline=time.monotonic() + 30)
+        token = secrets.token_hex(32)
+        raw = ORACLE['trade.csv'].encode()
+        bound = self.gateway.call('reserve_member_v1', self.principal, ids | {
+            'action': 'bind', 'fence': current['fence'], 'raw_sha256': sha(raw),
+            'raw_bytes': len(raw),
+            'handoff_token_digest': sha(bytes.fromhex(token))},
+            deadline=time.monotonic() + 30)
+        context = base64.b64decode(bound['context_unpadded_base64'] + '===')
+        request = {**ids, 'version': 1, 'realm_digest': bound['realm_digest'],
+                   'credential_epoch': '1', 'job_id': bound['job_id'],
+                   'fence': bound['fence'], 'work_kind': 'normalize',
+                   'request_id': str(uuid.uuid4()), 'raw_digest': sha(raw),
+                   'context_digest': sha(b'changed-context')}
+        with self.assertRaises(WorkerCallError) as caught:
+            self.worker_sql().call('claim_member_v1', request, token=token)
+        self.assertIn(caught.exception.code, ('import_stale', 'import_invalid'))
+        self.assert_delta_zero(before, self.counts())
+        self.provision('parser2')
+        _, review, plan = self._ready()
+        before = self.counts()
+        tampered = self.client.post(
+            f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
+            json={'operation_id': str(uuid.uuid4()), 'preview_digest': '0' * 64})
+        self.assertIn(tampered.status_code, (409, 422))
+        self.assert_delta_zero(before, self.counts())
+        self.assertNotIn('customer', tampered.text.lower())
+
+    def _ready_after_tamper(self):
+        self.provision('parser2')
+        return self._ready()
+
+    @unittest.expectedFailure
+    def test_a07_16_disabled_source_makes_preview_stale_and_replays_old_receipt(self):
+        """A07-16; AC-IMP-007G-01; IMP-130: disabled source must report import_stale."""
+        self.provision('parser2')
+        set_result, review, plan = self._ready()
+        self.set_connection_enabled(False)
+        before = self.counts()
+        response = self.accept(review, plan)
+        self.assertIn(response.status_code, (409, 422))
+        self.assertEqual('import_stale', response.json()['error']['code'])
+        self.assert_delta_zero(before, self.counts())
+        # Re-enable and accept first, then replay the old operation after a later disable.
+        self.set_connection_enabled(True)
+        self.provision('parser2')
+        set_result, review, plan = self._ready()
+        accepted = self.accept(review, plan)
+        self.assertEqual(200, accepted.status_code, accepted.text)
+        with self.owner_db.engine.begin() as conn:
+            operation = execute(conn, """SELECT operation_id::text FROM wl_ingestion.receipts
+                WHERE operation_kind='ACCEPT' ORDER BY created_at LIMIT 1""").scalar_one()
+        self.set_connection_enabled(False)
+        replay = self.client.post(
+            f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
+            json={'operation_id': operation, 'preview_digest': codec.digest(plan)})
+        self.assertEqual(accepted.content, replay.content)
+
+    def test_a07_17_generation_change_between_preview_and_lock_is_stale(self):
+        """A07-17; AC-IMP-007G-01, AC-IMP-007G-06: changed mapping generation is stale."""
+        self.provision('parser2')
+        set_result, review, plan = self._ready()
+        with self.owner_db.engine.begin() as conn:
+            execute(conn, 'UPDATE wl_ingestion.roots SET mapping_generation=mapping_generation+1')
+        before = self.counts()
+        response = self.accept(review, plan)
+        self.assertIn(response.status_code, (409, 422))
+        self.assertEqual('import_stale', response.json()['error']['code'])
+        self.assert_delta_zero(before, self.counts())
+
+    def test_a07_19_two_users_same_ids_isolated(self):
+        """A07-19; AC-IMP-007G-01, AC-IMP-007G-06: two users never see each other's data."""
+        from fastapi.testclient import TestClient
+        self.provision('parser2')
+        from pwdlib import PasswordHash
+        encoded = PasswordHash.recommended().hash('Synthetic import password 123')
+        user, portfolio = str(uuid.uuid4()), str(uuid.uuid4())
+        with self.owner_db.engine.begin() as conn:
+            execute(conn, 'INSERT INTO wl_pg.tenant_roots VALUES(:t,:p)', t=user, p=portfolio)
+            execute(conn, 'INSERT INTO wl_pg.portfolios(tenant_id,portfolio_id) VALUES(:t,:p)',
+                    t=user, p=portfolio)
+            execute(conn, """INSERT INTO wl_identity.users(id,portfolio_id,username,username_key,argon_hash,
+                credential_incarnation,credential_epoch,created_at) SELECT :t,:p,'SyntheticOther','syntheticother',
+                :h,incarnation,restore_epoch,clock_timestamp() FROM wl_pg.instance_state WHERE id=1""",
+                    t=user, p=portfolio, h=encoded)
+        set_result, review, plan = self._ready()
+        receipt = self.accept(review, plan)
+        self.assertEqual(200, receipt.status_code, receipt.text)
+        before = self.counts()
+        with TestClient(self.app, base_url='http://localhost') as other:
+            auth = self.app.state.auth
+            anonymous, token = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+            auth.store.call('issue_anonymous_v1', auth_digest(anonymous))
+            target = auth.store.call('login_target_v1', 'syntheticother')
+            auth.store.call('login_commit_v1', target['user_id'], target['credential_version'],
+                            auth_digest(anonymous), auth_digest(token))
+            other.cookies.set(self.settings.cookie_name, token)
+            headers = {'Origin': self.settings.origin, 'X-CSRF-Token': auth.csrf(token)}
+            paths = [f"/api/v2/import-sets/{set_result['id']}",
+                     f"/api/v2/import-previews/{review['id']}",
+                     f"/api/v2/import-receipts/{receipt.json()['id']}"]
+            for path in paths:
+                response = other.get(path, headers=headers)
+                self.assertEqual((404, 'not_found'),
+                                 (response.status_code, response.json()['error']['code']))
+        self.assertEqual(before, self.counts())
+
+    def test_a07_21_lost_commit_ack_retry_returns_original_bytes(self):
+        """A07-21; AC-IMP-007G-01, AC-IMP-007G-06: same-realm retry recovers receipt only once."""
+        self.provision('parser2')
+        set_result, review, plan = self._ready()
+        operation = str(uuid.uuid4())
+        first = self.client.post(
+            f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
+            json={'operation_id': operation, 'preview_digest': codec.digest(plan)})
+        self.assertEqual(200, first.status_code, first.text)
+        accepted = self.counts()
+        self.set_connection_enabled(False)
+        retry = self.client.post(
+            f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
+            json={'operation_id': operation, 'preview_digest': codec.digest(plan)})
+        self.assertEqual(first.content, retry.content)
+        self.assertEqual(accepted, self.counts())
+        changed = self.client.post(
+            f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
+            json={'operation_id': operation, 'preview_digest': '0' * 64})
+        self.assertEqual(409, changed.status_code)
+        self.assertEqual('import_operation_conflict', changed.json()['error']['code'])
+        fresh = self.client.get('/api/v2/import-receipts/' + first.json()['id'])
+        self.assertEqual(first.content, fresh.content)
+
+    def test_a07_24_atomic_set_last_member_failure_books_nothing(self):
+        """A07-24; AC-IMP-007G-01, AC-IMP-007G-06: a failed last member books the whole set nothing."""
+        self.provision('parser2')
+        body = [dict(self.create_body['members'][0]), dict(self.create_body['members'][0])]
+        before = self.counts()
+        set_result = self.create_set(members=body)
+        self.assertEqual(2, len(set_result['members']))
+        good = ORACLE['minimal-parser2.json']
+        bad = deepcopy(good)
+        bad['records'][0]['identity']['source_id'] = ''
+        bad['records'].append(deepcopy(bad['records'][0]))
+        bad['records'][1]['local_id'] = '1'
+        bad['provenance']['id_policy'] = 'ambiguous'
+        self.stage_member(set_result, set_result['members'][0], good,
+                          ORACLE['trade.csv'].encode(), ORACLE['parser2.json'])
+        self.stage_member(set_result, set_result['members'][1], bad,
+                          ORACLE['trade.csv'].encode(), ORACLE['parser2.json'])
+        worker = self.worker()
+        with self.assertLogs('kurafolio.ingestion.worker', level='INFO') as logs:
+            outcome = worker._prepare_once()
+        if outcome == 'prepared':
+            _, review, plan = self.preview(set_result['id'])
+            if review['state'] == 'NEEDS_MAPPING':
+                self.decide_proposed(set_result['id'], review)
+                with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+                    outcome = worker._prepare_once()
+        self.assert_delta_zero(before, self.counts())
+        # A smaller new set with only the good member books one receipt and one generation.
+        before = self.counts()
+        result2, review2, plan2, response2 = self.book(
+            'minimal-parser2.json', 'trade.csv', 'parser2.json')
+        self.assertEqual(200, response2.status_code, response2.text)
+        delta = self.deltas(before, self.counts())
+        self.assertEqual(1, delta['ACCEPT_receipts'])
+        self.assertEqual(1, delta['accepted_generation_delta'])
+
+    def test_a07_33_role_grants_no_direct_financial_write(self):
+        """A07-33; AC-IMP-007G-01, AC-IMP-007G-06: only declared grants and functions are allowed."""
+        import psycopg
+        from kurafolio.persistence.ingestion_migration import verify_inventory, verify_grants
+        self.provision('parser2')
+        for table in ('accepted_inputs', 'accepted_plans', 'receipts', 'source_revisions',
+                      'activity_heads', 'snapshot_heads', 'mappings', 'lineage', 'outbox'):
+            for role_kind in ('runtime', 'gateway', 'worker'):
+                role = self.roles['gateway' if role_kind == 'gateway' else role_kind]
+                with self.owner_db.engine.begin() as conn:
+                    privilege = execute(conn, """SELECT pg_catalog.has_table_privilege(:r, :t, 'INSERT,UPDATE,DELETE')""",
+                                        r=role, t='wl_ingestion.' + table).scalar_one()
+                self.assertFalse(privilege, (role_kind, table))
+        with self.owner_db.engine.begin() as conn:
+            for role_kind in ('runtime', 'gateway', 'worker'):
+                role = self.roles['gateway' if role_kind == 'gateway' else role_kind]
+                self.assertFalse(execute(conn, """SELECT pg_catalog.has_schema_privilege(:r, 'wl_ingestion', 'CREATE')""",
+                                         r=role).scalar_one())
+            self.assertFalse(execute(conn, """SELECT pg_catalog.has_function_privilege(:r, :f, 'EXECUTE')""",
+                                     r=self.roles['worker'],
+                                     f=schema.signature('accept_preview_v1')).scalar_one())
+
+    def test_a07_35_outbox_acceptance_preserved_and_no_redelivery_authority(self):
+        """A07-35; AC-IMP-007G-01, AC-IMP-007G-06: one outbox event, undispatched, read-only."""
+        import psycopg
+        self.provision('parser2')
+        set_result, review, plan = self._ready()
+        operation = str(uuid.uuid4())
+        accepted = self.client.post(
+            f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
+            json={'operation_id': operation, 'preview_digest': codec.digest(plan)})
+        self.assertEqual(200, accepted.status_code, accepted.text)
+        with self.owner_db.engine.begin() as conn:
+            outbox = execute(conn, """SELECT id::text,payload_digest,payload_bytes,dispatched_at
+                FROM wl_ingestion.outbox""").one()
+        before = self.counts()
+        self.assertEqual(1, before['outbox'])
+        self.assertIsNone(outbox[3])
+        # Ordinary financial role reads the event twice; no write authority.
+        runtime = self.conninfo('runtime', self.dbname)
+        with psycopg.connect(runtime, autocommit=True) as conn:
+            conn.execute('BEGIN')
+            conn.execute("SELECT set_config('ledger.tenant_id', %s, true), set_config('ledger.portfolio_id', %s, true)",
+                         (self.tenant, self.portfolio))
+            first = conn.execute('SELECT payload_bytes FROM wl_ingestion.outbox').fetchone()[0]
+            second = conn.execute('SELECT payload_bytes FROM wl_ingestion.outbox').fetchone()[0]
+            self.assertEqual(bytes(first), bytes(second))
+            conn.execute('ROLLBACK')
+            for statement in ('UPDATE wl_ingestion.outbox SET dispatched_at=clock_timestamp()',
+                              'DELETE FROM wl_ingestion.outbox'):
+                with self.assertRaises(psycopg.Error):
+                    conn.execute(statement)
+        # Gateway and worker roles also cannot mutate or redeliver the outbox row.
+        for kind in ('gateway', 'worker'):
+            with psycopg.connect(self.conninfo(kind, self.dbname), autocommit=True) as conn:
+                for statement in ('UPDATE wl_ingestion.outbox SET dispatched_at=clock_timestamp()',
+                                  'DELETE FROM wl_ingestion.outbox'):
+                    with self.assertRaises(psycopg.Error):
+                        conn.execute(statement)
+        replay = self.client.post(
+            f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
+            json={'operation_id': operation, 'preview_digest': codec.digest(plan)})
+        self.assertEqual(accepted.content, replay.content)
+        new_op = self.client.post(
+            f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
+            json={'operation_id': str(uuid.uuid4()), 'preview_digest': codec.digest(plan)})
+        self.assertEqual(accepted.content, new_op.content)
+        self.assertEqual(before, self.counts())
+
+    def test_a07_34_restore_into_two_empty_targets_quarantined(self):
+        """A07-34; AC-IMP-007G-01, AC-IMP-007G-03, AC-IMP-007G-06: two-target restore authority inactive."""
+        import shutil
+        from unittest.mock import patch
+        from psycopg.conninfo import make_conninfo, conninfo_to_dict
+        from kurafolio.persistence.config import PostgresConfig
+        from kurafolio.persistence.context import Database, execute
+        from kurafolio.persistence.ingestion_restore import backup_ingestion, restore_ingestion
+        self.provision('parser2')
+        self.book('minimal-parser2.json', 'trade.csv', 'parser2.json')
+        source_realm = None
+        with self.owner_db.engine.begin() as conn:
+            source_realm = execute(conn, 'SELECT incarnation,restore_epoch FROM wl_pg.instance_state').one()
+            accepted = execute(conn, 'SELECT count(*) FROM wl_ingestion.accepted_inputs').scalar_one()
+            self.assertEqual(1, accepted)
+        backup = self.path / ('backup-' + uuid.uuid4().hex[:8])
+        backup.mkdir(mode=0o700)
+        tools = self.path / ('tools-' + uuid.uuid4().hex[:8])
+        tools.mkdir(mode=0o700)
+        for name in ('pg_dump', 'pg_restore'):
+            wrapper = tools / name
+            wrapper.write_text('#!/bin/sh\nexport PGHOST=127.0.0.1 PGPORT=5432\n'
+                               f'exec docker exec -i -e PGHOST -e PGPORT -e PGDATABASE '
+                               f'-e PGUSER -e PGPASSWORD -e PGSSLMODE -e PGCLIENTENCODING '
+                               f'{self.container} {name} "$@"\n')
+            wrapper.chmod(0o700)
+        roles = dict(runtime_role=self.roles['runtime'], gateway_role=self.roles['gateway'],
+                     worker_role=self.roles['worker'])
+        targets = []
+        for _ in range(2):
+            name = self.fresh_database(revoke=True)
+            targets.append(name)
+        with patch.dict(os.environ, {'PATH': str(tools) + os.pathsep + os.environ['PATH']}):
+            receipt = backup_ingestion(self.configs['migration'], backup.resolve(), roles)['manifest_sha256']
+            restored = []
+            for name in targets:
+                config = self.make_config('migration', name)
+                result = restore_ingestion(config, backup.resolve(), receipt, roles)
+                self.assertEqual({'schema_revision': '0007_account_closures', 'ready': False,
+                                  'quarantined': True}, result)
+                database = Database(config)
+                try:
+                    with database.engine.connect() as conn:
+                        realm = execute(conn, 'SELECT incarnation,restore_epoch FROM wl_pg.instance_state').one()
+                        restored.append(realm)
+                        self.assertNotEqual(source_realm, realm)
+                        self.assertFalse(execute(conn, 'SELECT ready FROM wl_pg.instance_state').scalar_one())
+                        self.assertFalse(execute(conn, 'SELECT ready FROM wl_ingestion.instance_state').scalar_one())
+                        self.assertFalse(execute(conn, 'SELECT enabled FROM wl_ingestion.workers').scalar_one())
+                        self.assertEqual(1, execute(conn, 'SELECT count(*) FROM wl_ingestion.accepted_inputs').scalar_one())
+                        self.assertEqual(1, execute(conn, 'SELECT count(*) FROM wl_ingestion.accepted_plans').scalar_one())
+                finally:
+                    database.close()
+            self.assertNotEqual(restored[0].incarnation, restored[1].incarnation)
+        # Ready-last on a restored target needs IMP-109 (IMP-126).
+        self.assertFalse(result['ready'])
+
+    def test_a07_26_no_forbidden_canary_in_tables_and_allowed_typed_values(self):
+        """A07-26; AC-IMP-007G-01, AC-IMP-007G-06: no forbidden canary durable; typed values retained."""
+        self.provision('parser2')
+        self.book('minimal-parser2.json', 'trade.csv', 'parser2.json')
+        canary = 'FORBIDDEN_ROW_ARCHIVE_R4'
+        with self.owner_db.engine.begin() as conn:
+            columns = execute(conn, """SELECT table_schema,table_name,column_name,data_type
+                FROM information_schema.columns WHERE table_schema IN ('wl_ingestion','wl_sources','wl_identity','wl_pg')
+                AND data_type IN ('text','jsonb','bytea')""").all()
+            for schema, table, column, data_type in columns:
+                if data_type == 'bytea':
+                    found = execute(conn, f"""SELECT EXISTS(SELECT 1 FROM {schema}.{table}
+                        WHERE position(convert_to(:c,'UTF8') in {column})>0)""", c=canary).scalar_one()
+                else:
+                    found = execute(conn, f"""SELECT EXISTS(SELECT 1 FROM {schema}.{table}
+                        WHERE position(:c in {column}::text)>0)""", c=canary).scalar_one()
+                self.assertFalse(found, (schema, table, column))
+            typed = execute(conn, """SELECT typed_bytes FROM wl_ingestion.source_revisions
+                WHERE collection='records' LIMIT 1""").scalar_one()
+        record = json.loads(bytes(typed))
+        self.assertEqual('700.00', record['acquisition_cost_cad']['amount'])
+        self.assertEqual('0.01000000', record['legs'][1]['quantity'])
 
     def test_a07_13_dependency_free_accepts_facts_only(self):
         """A07-13; AC-IMP-007G-01, AC-IMP-007G-06: acceptance does not call render or references."""

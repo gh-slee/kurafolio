@@ -251,7 +251,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.ticket_only != 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       PYTHONDONTWRITEBYTECODE: "1"
       KURAFOLIO_INGESTION_TEST: "1"
@@ -307,6 +307,14 @@ jobs:
         run: |
           PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_web_v2_import*.py'
           PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_ingestion_store.py'
+      - name: Verify independent IMP-007G PostgreSQL booking, isolation, races, restore and outbox acceptance
+        env:
+          KURAFOLIO_TEST_ISOLATION: "wl-imp-007g-c919"
+          KURAFOLIO_PORT_BASE: "26900"
+          KURAFOLIO_TEST_PORT: "26900"
+        run: |
+          PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_imp007g_pg.py'
+          PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_imp007g_http.py'
 
   postgres-closures:
     needs: changes
@@ -369,6 +377,8 @@ jobs:
         run: docker version --format '{{.Server.Version}} {{.Server.Os}} {{.Server.Arch}}'
       - name: Verify effective launcher readiness on native Linux
         run: KURAFOLIO_LAUNCHER_TEST=1 PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_ingestion_readiness.py'
+      - name: Verify independent IMP-007G contained launcher acceptance on native Linux amd64
+        run: KURAFOLIO_LAUNCHER_TEST=1 KURAFOLIO_LAUNCHER_BASE_IMAGE="$KURAFOLIO_LAUNCHER_CHILD_IMAGE" PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_imp007g_containment.py'
 
   postgres-identity:
     needs: changes
