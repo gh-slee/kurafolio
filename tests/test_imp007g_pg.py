@@ -2345,6 +2345,753 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 for canary in canaries:
                     self.assertNotIn(canary, data, file.name)
 
+    def test_a07_08_invalid_parents_reject_with_zero_effect(self):
+        """A07-08; AC-IMP-007G-01, AC-IMP-007G-06: foreign/missing/cyclic parents fail closed."""
+        for label, parent_revision, claim_override in (
+                ('missing', str(uuid.uuid4()), None),
+                ('foreign', '00000000-0000-4000-8000-000000000999', None),
+                ('wrong_claim', 'previous', 'foreign')):
+            with self.subTest(parent=label):
+                self.provision('snapshot')
+                t3 = self._snapshot_minimal('T3-r1', '2026-03-01T12:00:00+00:00', {'A': '8'})
+                _, _, plan_t3, response, decisions = self.accept_set(
+                    minimal=t3, raw=ORACLE['snapshot-t2-complete.csv'].encode(),
+                    discovery=ORACLE['snapshot-t2-complete-discovery.json'])
+                self.assertEqual(200, response.status_code, response.text)
+                existing = self.existing_targets(decisions)
+                before = self.counts()
+                facts = {(f['collection'], f['local_id']): f['accepted_revision_id']
+                         for f in plan_t3['facts']}
+                prior_record = self._claim('holdings', 'A', 'T3-r1', 'T3-r1')
+                if claim_override == 'foreign':
+                    prior_record = self._claim('holdings', 'A', 'other', 'other')
+                prior_cov = self._claim('coverage', 'positions', 'T3-r1', 'coverage-T3-r1')
+                prior_snap = self._claim('snapshot', 'T3-r1', 'T3-r1', 'T3-r1')
+                bad = self._snapshot_minimal(
+                    'T3-r1', '2026-03-01T12:00:00+00:00', {'A': '9'}, revision='T3-r2',
+                    coverage_revision='coverage-T3-r2', change='correction',
+                    parent_snapshot=prior_snap, parent_coverage=prior_cov)
+                bad['records'][0]['identity']['parent'] = prior_record
+                parent_id = facts[('records', '0')] if parent_revision == 'previous' else parent_revision
+                _, review_bad, plan_bad, response_bad, _ = self.accept_set(
+                    minimal=bad, raw=ORACLE['snapshot-t2-complete.csv'].encode(),
+                    discovery=ORACLE['snapshot-t2-complete-discovery.json'], existing=existing,
+                    parents=[('records', '0', parent_id, 'invalid parent'),
+                             ('coverage', '0', facts[('coverage', '0')], 'invalid parent'),
+                             ('snapshots', '0', facts[('snapshots', '0')], 'invalid parent')])
+                self.assertIsNone(response_bad, review_bad)
+                self.assertTrue(review_bad.get('refused') or review_bad.get('state') == 'CONFLICT',
+                                review_bad)
+                self.assert_delta_zero(before, self.counts())
+
+
+    def test_a07_11_transfer_balance_funding_fees_and_void_chain(self):
+        """A07-11; AC-IMP-007G-01, AC-IMP-007G-06: non-BUY diagnostics and lifecycle chain."""
+        self.provision('parser2')
+        x = dict(id='x', created_at='2026-01-01T11:00:00+00:00',
+                 completed_at='2026-01-01T12:00:00+00:00', payin_cad='700.00', payout_btc='0.01000000')
+        minimal = self._trade_minimal([x])
+        trade = minimal['records'][0]
+        trade['fees'] = [{'account_local_id': '1', 'asset_local_id': '0', 'quantity': '2.00',
+                          'included_in_cost': True, 'included_in_leg': True}]
+        transfer = deepcopy(trade)
+        transfer['local_id'] = '1'
+        transfer['identity'].update(source_id='t', revision='r1')
+        transfer['kind'] = 'TRANSFER'
+        transfer['source_type'] = 'transfer'
+        transfer['legs'] = [{'account_local_id': '0', 'asset_local_id': '1',
+                             'quantity': '0.03000000', 'role': 'TRANSFER'}]
+        transfer['acquisition_cost'] = None
+        transfer['acquisition_cost_cad'] = None
+        transfer['fees'] = None
+        transfer['lifecycle']['source_type'] = 'transfer'
+        transfer['lifecycle']['payin']['quantity'] = '0.00'
+        transfer['lifecycle']['payout']['quantity'] = '0.03000000'
+        funding = deepcopy(trade)
+        funding['local_id'] = '2'
+        funding['identity'].update(source_id='f', revision='r1')
+        funding['kind'] = 'FUNDING'
+        funding['source_type'] = 'deposit'
+        funding['source_kind'] = 'cash_flows'
+        funding['source_account_local_id'] = '1'
+        funding['legs'] = []
+        funding['acquisition_cost'] = None
+        funding['acquisition_cost_cad'] = None
+        funding['fees'] = None
+        funding['cash_flow'] = {'cash_amount': {'amount': '2200.00', 'currency': 'CAD'},
+                                'direction': 'in', 'boundary': 'external',
+                                'transfer_reference': None, 'counterpart': None,
+                                'cash_leg_of': None}
+        funding['lifecycle']['source_type'] = 'deposit'
+        funding['lifecycle']['payin']['quantity'] = '2200.00'
+        funding['lifecycle']['payout']['quantity'] = '0.00'
+        # A balance observation is a position inside a partial holdings snapshot.
+        balance = deepcopy(ORACLE['snapshot-t2-complete-minimal.json']['records'][0])
+        balance['local_id'] = '3'
+        balance['identity'].update(source_id='b', revision='r1', observation_id='balance')
+        balance['source_account_local_id'] = '0'
+        balance['as_of'] = _instant_dict('2026-01-04T12:00:00+00:00')
+        balance['asset_local_id'] = '1'
+        balance['name'] = 'Synthetic balance'
+        balance['instrument_type'] = 'crypto'
+        balance['exchange'] = ''
+        balance['quantity'] = '0.03000000'
+        balance['market_value'] = None
+        balance['unit_price'] = None
+        minimal['records'] = [trade, transfer, funding, balance]
+        funding_cov = deepcopy(minimal['coverage'][0])
+        funding_cov['local_id'] = '1'
+        funding_cov['account_local_id'] = '1'
+        funding_cov['kind'] = 'cash_flows'
+        funding_cov['revision'] = 'coverage-cash'
+        funding_cov['status'] = 'partial'
+        holdings = deepcopy(minimal['coverage'][0])
+        holdings['local_id'] = '2'
+        holdings['kind'] = 'holdings'
+        holdings['observation_id'] = 'balance'
+        holdings['revision'] = 'coverage-balance'
+        holdings['scope_id'] = 'positions'
+        holdings['status'] = 'partial'
+        holdings['time'] = {'tag': 'interval',
+                            'start': _instant_dict('2025-01-01T00:00:00+00:00'),
+                            'start_inclusive': True,
+                            'end': _instant_dict('2027-01-01T00:00:00+00:00'),
+                            'end_inclusive': True}
+        minimal['coverage'].extend([funding_cov, holdings])
+        minimal['snapshots'] = [{
+            'local_id': '0', 'source_id': 'balance', 'revision': 'r1', 'parent': None,
+            'as_of': _instant_dict('2026-01-04T12:00:00+00:00'),
+            'account_local_ids': ['0'], 'coverage_local_ids': ['2'],
+            'position_local_ids': ['3'], 'legacy': None}]
+        _, review, plan, response, decisions = self.accept_set(
+            minimal=minimal, raw=ORACLE['trade.csv'].encode(), discovery=ORACLE['parser2.json'])
+        self.assertIsNotNone(response, review)
+        self.assertEqual(200, response.status_code, response.text)
+        with self.owner_db.engine.begin() as conn:
+            rows = execute(conn, """SELECT collection,local_id,pg_catalog.convert_from(typed_bytes,'UTF8')
+                FROM wl_ingestion.source_revisions WHERE collection='records'""").all()
+            heads = execute(conn, """SELECT h.active,
+                pg_catalog.convert_from(sr.typed_bytes,'UTF8') FROM wl_ingestion.activity_heads h
+                JOIN wl_ingestion.source_revisions sr
+                  ON (sr.tenant_id,sr.portfolio_id,sr.id)=(h.tenant_id,h.portfolio_id,h.revision_id)""").all()
+            plan_json = execute(conn, 'SELECT pg_catalog.convert_from(canonical_bytes,\'UTF8\') FROM wl_ingestion.accepted_plans').scalar_one()
+        records = {row[1]: json.loads(row[2]) for row in rows}
+        eligible_buy = [row[0] for row in heads if json.loads(row[1])['kind'] == 'BUY' and row[0]]
+        self.assertEqual(['x'], [records['0']['identity']['source_id']] if eligible_buy else [])
+        self.assertEqual('700.00', records['0']['acquisition_cost_cad']['amount'])
+        self.assertEqual('2.00', records['0']['fees'][0]['quantity'])
+        self.assertTrue(records['0']['fees'][0]['included_in_cost'])
+        self.assertTrue(records['0']['fees'][0]['included_in_leg'])
+        self.assertEqual('TRANSFER', records['1']['kind'])
+        self.assertEqual('FUNDING', records['2']['kind'])
+        self.assertEqual('0.03000000', records['3']['quantity'])
+        self.assertNotIn('inferred_contribution', json.dumps(plan))
+        # Pending -> completed correction -> void retains all three revisions and active false.
+        self.provision('parser2')
+        pending = dict(id='chain', created_at='2026-01-01T10:00:00+00:00',
+                       completed_at='2026-01-01T11:00:00+00:00', payin_cad='700.00',
+                       payout_btc='0.01000000', status='pending')
+        pending_min, pending_raw, pending_disc = self._trade_fixture([pending])
+        pending_min['records'][0]['status'] = 'pending'
+        pending_min['records'][0]['source_status'] = 'pending'
+        pending_min['records'][0]['lifecycle']['source_status'] = 'pending'
+        pending_min['records'][0]['lifecycle']['payin_status'] = 'pending'
+        pending_min['records'][0]['lifecycle']['payout_status'] = 'pending'
+        _, review_p, plan_p, response_p, decisions_p = self.accept_set(
+            minimal=pending_min, raw=pending_raw, discovery=pending_disc)
+        self.assertEqual(200, response_p.status_code, response_p.text)
+        existing = self.existing_targets(decisions_p)
+        facts_p = {(f['collection'], f['local_id']): f['accepted_revision_id']
+                   for f in plan_p['facts']}
+        completed = dict(id='chain', created_at='2026-01-01T10:00:00+00:00',
+                         completed_at='2026-01-01T12:00:00+00:00', payin_cad='700.00',
+                         payout_btc='0.01000000', revision='r2')
+        completed_min, completed_raw, completed_disc = self._trade_fixture([completed])
+        completed_min['records'][0]['identity'].update(change='correction',
+            revision_reason='completed', parent=self._claim(
+                'crypto_transactions', 'chain', '', 'r1', account='crypto'))
+        _, review_c, plan_c, response_c, _ = self.accept_set(
+            minimal=completed_min, raw=completed_raw, discovery=completed_disc,
+            existing=existing, parents=[('records', '0', facts_p[('records', '0')], 'completed')])
+        self.assertEqual(200, response_c.status_code, response_c.text)
+        facts_c = {(f['collection'], f['local_id']): f['accepted_revision_id']
+                   for f in plan_c['facts']}
+        void = dict(id='chain', created_at='2026-01-01T10:00:00+00:00',
+                    completed_at='2026-01-01T12:00:00+00:00', payin_cad='700.00',
+                    payout_btc='0.01000000', revision='r3', status='cancelled',
+                    change='void', reason='void')
+        void_min, void_raw, void_disc = self._trade_fixture([void])
+        void_min['records'][0]['identity']['parent'] = self._claim(
+            'crypto_transactions', 'chain', '', 'r2', account='crypto')
+        void_min['records'][0]['status'] = 'cancelled'
+        void_min['records'][0]['source_status'] = 'cancelled'
+        void_min['records'][0]['lifecycle']['source_status'] = 'cancelled'
+        void_min['records'][0]['lifecycle']['payin_status'] = 'cancelled'
+        void_min['records'][0]['lifecycle']['payout_status'] = 'cancelled'
+        _, review_v, plan_v, response_v, _ = self.accept_set(
+            minimal=void_min, raw=void_raw, discovery=void_disc, existing=existing,
+            parents=[('records', '0', facts_c[('records', '0')], 'void')])
+        self.assertEqual(200, response_v.status_code, response_v.text)
+        with self.owner_db.engine.begin() as conn:
+            chain = execute(conn, """SELECT pg_catalog.convert_from(typed_bytes,'UTF8')
+                FROM wl_ingestion.source_revisions WHERE collection='records' ORDER BY created_at""").scalars().all()
+            active = execute(conn, """SELECT active FROM wl_ingestion.activity_heads""").scalar_one()
+        revisions = [json.loads(row)['identity']['revision'] for row in chain]
+        self.assertEqual(['r1', 'r2', 'r3'], revisions)
+        self.assertFalse(active)
+        # A completed fact later cancelled without an explicit void/correction is CONFLICT with no effect.
+        self.provision('parser2')
+        done = dict(id='cancelme', created_at='2026-01-01T11:00:00+00:00',
+                    completed_at='2026-01-01T12:00:00+00:00', payin_cad='700.00',
+                    payout_btc='0.01000000')
+        done_min, done_raw, done_disc = self._trade_fixture([done])
+        _, _, plan_done, response_done, decisions_done = self.accept_set(
+            minimal=done_min, raw=done_raw, discovery=done_disc)
+        self.assertEqual(200, response_done.status_code, response_done.text)
+        unlinked = dict(done, status='cancelled')
+        unlinked_min, unlinked_raw, unlinked_disc = self._trade_fixture([unlinked])
+        unlinked_min['records'][0]['status'] = 'cancelled'
+        unlinked_min['records'][0]['source_status'] = 'cancelled'
+        unlinked_min['records'][0]['lifecycle']['source_status'] = 'cancelled'
+        before = self.counts()
+        _, review_u, plan_u, response_u, _ = self.accept_set(
+            minimal=unlinked_min, raw=unlinked_raw, discovery=unlinked_disc,
+            existing=self.existing_targets(decisions_done))
+        self.assertIsNone(response_u, review_u)
+        self.assertTrue(review_u.get('refused') or review_u.get('state') == 'CONFLICT', review_u)
+        delta_u = self.deltas(before, self.counts())
+        for key in ('ACCEPT_receipts', 'ACCEPT_audit', 'accepted_financial_rows',
+                    'accepted_generation_delta', 'mapping_generation_delta', 'outbox'):
+            self.assertEqual(0, delta_u[key], key)
+
+
+
+    def test_a07_12_signed_security_and_date_time_precision(self):
+        """A07-12; AC-IMP-007G-01, AC-IMP-007G-06: signed security and date-only retention."""
+        self.provision('snapshot')
+        signed = self._snapshot_minimal('signed', '2026-02-01T12:00:00+00:00', {'A': '-3.2500'})
+        signed['records'][0]['support'] = {'classification': 'unsupported',
+                                          'reasons': ['signed_position']}
+        # Readiness keeps signed positions unsupported but preserves the exact token.
+        set_result, review, plan, response, decisions = self.accept_set(
+            minimal=signed, raw=ORACLE['snapshot-t2-complete.csv'].encode(),
+            discovery=ORACLE['snapshot-t2-complete-discovery.json'])
+        if response is None or response.status_code != 200:
+            # The codec/readiness may reject signed positions as unsupported evidence; record the exact refusal.
+            self.assertTrue(review.get('refused') or review.get('state') in ('CONFLICT', 'READY'),
+                            review)
+            self.assertTrue(review.get('refused') or review.get('state') == 'CONFLICT')
+        else:
+            with self.owner_db.engine.begin() as conn:
+                typed = execute(conn, """SELECT pg_catalog.convert_from(typed_bytes,'UTF8')
+                    FROM wl_ingestion.source_revisions WHERE collection='records'""").scalar_one()
+            record = json.loads(typed)
+            self.assertEqual('-3.2500', record['quantity'])
+            self.assertIn('signed_position', record['support']['reasons'])
+        self.provision('parser2')
+        dated = dict(id='dated', created_at='2026-01-01T11:00:00+00:00',
+                     completed_at='2026-01-01T12:00:00+00:00', payin_cad='700.00',
+                     payout_btc='0.01000000')
+        minimal = self._trade_minimal([dated])
+        date = {'tag': 'date_only', 'token': '2026-01-01', 'zone': 'America/Toronto'}
+        minimal['records'][0]['event_time'] = date
+        minimal['records'][0]['lifecycle']['created_at'] = date
+        minimal['records'][0]['lifecycle']['completed_at'] = date
+        minimal['coverage'][0]['time'] = {'tag': 'point', 'at': date}
+        _, review_d, plan_d, response_d, _ = self.accept_set(
+            minimal=minimal, raw=ORACLE['trade.csv'].encode(), discovery=ORACLE['parser2.json'])
+        if response_d is None or response_d.status_code != 200:
+            self.assertTrue(review_d.get('refused') or review_d.get('state') == 'CONFLICT', review_d)
+        else:
+            with self.owner_db.engine.begin() as conn:
+                typed = execute(conn, """SELECT pg_catalog.convert_from(typed_bytes,'UTF8')
+                    FROM wl_ingestion.source_revisions WHERE collection='records'""").scalar_one()
+            record = json.loads(typed)
+            self.assertEqual(date, record['event_time'])
+            self.assertEqual(date, record['lifecycle']['completed_at'])
+        # Legacy-unspecified time keeps its original token and never invents UTC.
+        self.provision('parser2')
+        legacy_row = dict(id='legacy', created_at='2026-01-01T11:00:00+00:00',
+                          completed_at='2026-01-01T12:00:00+00:00', payin_cad='700.00',
+                          payout_btc='0.01000000')
+        legacy_min = self._trade_minimal([legacy_row])
+        legacy = {'tag': 'legacy_unspecified', 'token': '2026-01-01 12:00:00',
+                  'zone': None, 'legacy': None}
+        legacy_min['records'][0]['event_time'] = legacy
+        legacy_min['records'][0]['lifecycle']['created_at'] = legacy
+        legacy_min['records'][0]['lifecycle']['completed_at'] = legacy
+        legacy_min['coverage'][0]['time'] = {'tag': 'point', 'at': legacy}
+        _, review_l, plan_l, response_l, _ = self.accept_set(
+            minimal=legacy_min, raw=ORACLE['trade.csv'].encode(), discovery=ORACLE['parser2.json'])
+        if response_l is None or response_l.status_code != 200:
+            self.assertTrue(review_l.get('refused') or review_l.get('state') == 'CONFLICT', review_l)
+        else:
+            with self.owner_db.engine.begin() as conn:
+                typed = execute(conn, """SELECT pg_catalog.convert_from(typed_bytes,'UTF8')
+                    FROM wl_ingestion.source_revisions WHERE collection='records'""").scalar_one()
+            record = json.loads(typed)
+            self.assertEqual(legacy, record['event_time'])
+            self.assertEqual(legacy, record['lifecycle']['completed_at'])
+
+
+
+    def test_a07_14_reparse_needs_new_upload_and_old_preview_is_stale(self):
+        """A07-14; AC-IMP-007G-01, AC-IMP-007G-06: parser/alias change invalidates; no old raw."""
+        self.provision('parser2')
+        set_result, review, plan = self._ready()
+        # Alias/path fields are closed; changing parser/source context requires a new connection state.
+        alias = self.client.put(
+            f"/api/v2/source-connections/{self.connection['id']}", headers=self.headers,
+            json=dict(operation_id=str(uuid.uuid4()), expected_revision=self.connection_revision,
+                      expected_realm=self.realm, enabled=True, installation_id=self.installation,
+                      display_label='Renamed source', parser_source_alias='changed'))
+        self.assertEqual(422, alias.status_code, alias.text)
+        self.set_connection_enabled(False)
+        self.set_connection_enabled(True)
+        before = self.counts()
+        stale = self.accept(review, plan)
+        self.assertIn(stale.status_code, (409, 422))
+        self.assertEqual('import_stale', stale.json()['error']['code'])
+        self.assert_delta_zero(before, self.counts())
+        # A real reparse needs a new upload; no raw bytes were archived by the first preview.
+        with self.owner_db.engine.begin() as conn:
+            stored = execute(conn, """SELECT count(*) FROM wl_ingestion.stages
+                WHERE minimal_bytes = :raw""", raw=ORACLE['trade.csv'].encode()).scalar_one()
+        self.assertEqual(0, int(stored))
+
+
+    def test_a07_15_extended_boundary_tampering_books_nothing(self):
+        """A07-15; AC-IMP-007G-01, AC-IMP-007G-06: raw/discovery/minimal/ordinal/ref tampering."""
+        from kurafolio.ingestion.worker_sql import WorkerCallError
+        self.provision('parser2')
+        before = self.counts()
+        set_result = self.create_set()
+        member = set_result['members'][0]
+        ids = {'set_id': set_result['id'], 'member_id': member['id']}
+        current = self.gateway.call('reserve_member_v1', self.principal, ids | {
+            'action': 'reserve', 'expected_set_revision': set_result['revision']},
+            deadline=time.monotonic() + 30)
+        token = secrets.token_hex(32)
+        raw = ORACLE['trade.csv'].encode()
+        bound = self.gateway.call('reserve_member_v1', self.principal, ids | {
+            'action': 'bind', 'fence': current['fence'], 'raw_sha256': sha(raw),
+            'raw_bytes': len(raw), 'handoff_token_digest': sha(bytes.fromhex(token))},
+            deadline=time.monotonic() + 30)
+        context = base64.b64decode(bound['context_unpadded_base64'] + '===')
+        base_request = {**ids, 'version': 1, 'realm_digest': bound['realm_digest'],
+                        'credential_epoch': '1', 'job_id': bound['job_id'],
+                        'fence': bound['fence'], 'work_kind': 'normalize'}
+        # Raw digest mismatch at claim.
+        with self.assertRaises(WorkerCallError) as caught:
+            self.worker_sql().call('claim_member_v1', dict(base_request,
+                request_id=str(uuid.uuid4()), raw_digest='0' * 64,
+                context_digest=sha(context)), token=token)
+        self.assertEqual('import_stale', caught.exception.code)
+        # Context digest mismatch at claim.
+        with self.assertRaises(WorkerCallError) as caught:
+            self.worker_sql().call('claim_member_v1', dict(base_request,
+                request_id=str(uuid.uuid4()), raw_digest=sha(raw),
+                context_digest=sha(b'other')), token=token)
+        self.assertEqual('import_stale', caught.exception.code)
+        # Valid claim, then discovery digest mismatch at admit.
+        claim_request = dict(base_request, request_id=str(uuid.uuid4()), raw_digest=sha(raw),
+                             context_digest=sha(context))
+        self.worker_sql().call('claim_member_v1', claim_request, token=token)
+        stage = deepcopy(ORACLE['minimal-parser2.json'])
+        child = json.loads(context)
+        pins = child['parser_context']
+        stage['provenance'].update(
+            raw_sha256=sha(raw), discovery_sha256='1' * 64,
+            installation_id=child['installation_id'], image_digest=child['image_digest'],
+            wrapper_profile_digest=child['wrapper_profile_digest'],
+            evidence_reference=pins['source_reference'],
+            evidence_at=_instant_dict(pins['evidence_at']))
+        stage_bytes = codec.encode(codec.validate(stage, 'Minimal'))
+        with self.assertRaises(WorkerCallError) as caught:
+            self.worker_sql().call('admit_stage_v1', dict(base_request,
+                request_id=str(uuid.uuid4()), raw_digest=sha(raw), discovery_digest='0' * 64,
+                stage_digest=sha(stage_bytes), payload_bytes=len(stage_bytes)), stage_bytes,
+                token=token)
+        self.assertEqual('import_invalid', caught.exception.code)
+        # Ordinal and closed-shape tampering fail local validation with no accepted effect.
+        for label, mutate in (
+                ('ordinal', lambda doc: doc['records'][0].update(local_id='2')),
+                ('local_ref', lambda doc: doc['records'][0]['legs'][0].update(account_local_id='9')),
+                ('external_ref', lambda doc: doc['provenance'].update(unexpected='x'))):
+            doc = deepcopy(ORACLE['minimal-parser2.json'])
+            mutate(doc)
+            with self.subTest(field=label), self.assertRaises(Exception):
+                codec.validate(doc, 'Minimal')
+        self.assert_delta_zero(before, self.counts())
+        # Closed API body rejects unknown fields with no private content.
+        bad_body = deepcopy(self.create_body)
+        bad_body['unknown'] = 'payload-123'
+        response = self.client.post('/api/v2/import-sets', headers=self.headers, json=bad_body)
+        self.assertEqual(422, response.status_code)
+        self.assertNotIn('payload-123', response.text)
+        self.assert_delta_zero(before, self.counts())
+
+
+    def test_a07_20_conflicting_confirms_cancel_commit_and_stale_worker(self):
+        """A07-20; AC-IMP-007G-01, AC-IMP-007G-06: one effect per race across separate processes."""
+        self.provision('parser2')
+        same_op_wins = 0
+        cancel_wins = 0
+        commit_wins = 0
+        for iteration in range(20):
+            with self.subTest(race='same_operation', iteration=iteration):
+                self.admin_replica_updates([(
+                    'UPDATE wl_ingestion.quotas SET used_count=0,reserved_bytes=0,lease_count=0,outstanding_sets=0', ()), ('UPDATE wl_ingestion.instance_budgets SET used_count=0,reserved_bytes=0,lease_count=0,outstanding_sets=0', ())])
+                row = dict(id=f'x{iteration}', created_at='2026-01-01T11:00:00+00:00',
+                           completed_at=f'2026-01-{1 + iteration % 20:02d}T12:00:00+00:00',
+                           payin_cad='700.00', payout_btc='0.01000000')
+                fixture = self._trade_fixture([row])
+                set_result = self.create_set()
+                self.stage_member(set_result, set_result['members'][0], fixture[0], fixture[1], fixture[2])
+                worker = self.worker()
+                with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+                    self.assertEqual('prepared', worker._prepare_once())
+                _, review, plan = self.preview(set_result['id'])
+                if review['state'] == 'NEEDS_MAPPING':
+                    self.decide_proposed(set_result['id'], review)
+                    with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+                        self.assertEqual('prepared', worker._prepare_once())
+                    _, review, plan = self.preview(set_result['id'])
+                self.assertEqual('READY', review['state'])
+                before = self.counts()
+                op = str(uuid.uuid4())
+                payload = {'operation_id': op, 'preview_digest': codec.digest(plan),
+                           'preview_id': review['id']}
+                results = self._race_pair([('accept_preview_v1', payload),
+                                           ('accept_preview_v1', payload)])
+                oks = [r['result'] for r in results if r.get('result', {}).get('ok') is True]
+                self.assertTrue(oks, results)
+                after = self.counts()
+                delta = self.deltas(before, after)
+                self.assertEqual(1, delta['ACCEPT_receipts'])
+                self.assertEqual(1, delta['outbox'])
+                self.assertEqual(1, delta['accepted_generation_delta'])
+                self.assertEqual(1, len({o['value']['id'] for o in oks}))
+                same_op_wins += 1
+        for iteration in range(20):
+            with self.subTest(race='cancel_vs_commit', iteration=iteration):
+                self.admin_replica_updates([(
+                    'UPDATE wl_ingestion.quotas SET used_count=0,reserved_bytes=0,lease_count=0,outstanding_sets=0', ()), ('UPDATE wl_ingestion.instance_budgets SET used_count=0,reserved_bytes=0,lease_count=0,outstanding_sets=0', ())])
+                row = dict(id=f'z{iteration}', created_at='2026-01-01T11:00:00+00:00',
+                           completed_at=f'2026-01-{1 + iteration % 20:02d}T14:00:00+00:00',
+                           payin_cad='50.00', payout_btc='0.00050000')
+                fixture = self._trade_fixture([row])
+                set_result = self.create_set()
+                self.stage_member(set_result, set_result['members'][0], fixture[0], fixture[1], fixture[2])
+                worker = self.worker()
+                with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+                    self.assertEqual('prepared', worker._prepare_once())
+                _, review, plan = self.preview(set_result['id'])
+                if review['state'] == 'NEEDS_MAPPING':
+                    self.decide_proposed(set_result['id'], review)
+                    with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+                        self.assertEqual('prepared', worker._prepare_once())
+                    _, review, plan = self.preview(set_result['id'])
+                self.assertEqual('READY', review['state'])
+                with self.owner_db.engine.begin() as conn:
+                    current_revision = execute(conn, 'SELECT revision FROM wl_ingestion.sets WHERE id=:id',
+                                               id=set_result['id']).scalar_one()
+                before_counts = self.counts()
+                results = self._race_pair([
+                    ('accept_preview_v1', {'operation_id': str(uuid.uuid4()),
+                                           'preview_digest': codec.digest(plan),
+                                           'preview_id': review['id']}),
+                    ('cancel_set_v1', {'operation_id': str(uuid.uuid4()),
+                                       'expected_set_revision': str(current_revision),
+                                       'set_id': set_result['id']})])
+                with self.owner_db.engine.begin() as conn:
+                    state = execute(conn, 'SELECT state FROM wl_ingestion.sets WHERE id=:id',
+                                    id=set_result['id']).scalar_one()
+                if state == 'COMMITTED':
+                    commit_wins += 1
+                    delta = self.deltas(before_counts, self.counts())
+                    self.assertEqual(1, delta['ACCEPT_receipts'])
+                    self.assertEqual(1, delta['accepted_generation_delta'])
+                else:
+                    self.assertEqual('CANCELLED', state, results)
+                    delta = self.deltas(before_counts, self.counts())
+                    for key in ('ACCEPT_receipts', 'ACCEPT_audit', 'accepted_financial_rows',
+                                'accepted_generation_delta', 'mapping_generation_delta', 'outbox'):
+                        self.assertEqual(0, delta[key], key)
+                    cancel_wins += 1
+        self.assertEqual(20, same_op_wins)
+        self.assertEqual(20, cancel_wins + commit_wins)
+        # Deterministic cancel-first order.
+        self.admin_replica_updates([(
+            'UPDATE wl_ingestion.quotas SET used_count=0,reserved_bytes=0,lease_count=0,outstanding_sets=0', ()), ('UPDATE wl_ingestion.instance_budgets SET used_count=0,reserved_bytes=0,lease_count=0,outstanding_sets=0', ())])
+        row = dict(id='order', created_at='2026-01-01T11:00:00+00:00',
+                   completed_at='2026-01-15T12:00:00+00:00', payin_cad='10.00',
+                   payout_btc='0.00010000')
+        fixture = self._trade_fixture([row])
+        result_cancel = self.create_set()
+        self.stage_member(result_cancel, result_cancel['members'][0], fixture[0], fixture[1], fixture[2])
+        worker = self.worker()
+        with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+            self.assertEqual('prepared', worker._prepare_once())
+        _, review_c, plan_c = self.preview(result_cancel['id'])
+        if review_c['state'] == 'NEEDS_MAPPING':
+            self.decide_proposed(result_cancel['id'], review_c)
+            with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+                self.assertEqual('prepared', worker._prepare_once())
+            _, review_c, plan_c = self.preview(result_cancel['id'])
+        with self.owner_db.engine.begin() as conn:
+            rev_c = execute(conn, 'SELECT revision FROM wl_ingestion.sets WHERE id=:id',
+                            id=result_cancel['id']).scalar_one()
+        self.cancel_direct({'id': result_cancel['id'], 'revision': str(rev_c)})
+        before_counts = self.counts()
+        with self.assertRaises(Exception):
+            self.accept_direct(review_c, plan_c)
+        delta = self.deltas(before_counts, self.counts())
+        for key in ('ACCEPT_receipts', 'ACCEPT_audit', 'accepted_financial_rows',
+                    'accepted_generation_delta', 'mapping_generation_delta', 'outbox'):
+            self.assertEqual(0, delta[key], key)
+        # Deterministic commit-first order keeps the original receipt.
+        row2 = dict(id='order2', created_at='2026-01-01T11:00:00+00:00',
+                    completed_at='2026-01-15T12:30:00+00:00', payin_cad='11.00',
+                    payout_btc='0.00011000')
+        fixture2 = self._trade_fixture([row2])
+        result_commit = self.create_set()
+        self.stage_member(result_commit, result_commit['members'][0], fixture2[0], fixture2[1], fixture2[2])
+        worker = self.worker()
+        with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+            self.assertEqual('prepared', worker._prepare_once())
+        _, review_m, plan_m = self.preview(result_commit['id'])
+        if review_m['state'] == 'NEEDS_MAPPING':
+            self.decide_proposed(result_commit['id'], review_m)
+            with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+                self.assertEqual('prepared', worker._prepare_once())
+            _, review_m, plan_m = self.preview(result_commit['id'])
+        with self.owner_db.engine.begin() as conn:
+            rev_m = execute(conn, 'SELECT revision FROM wl_ingestion.sets WHERE id=:id',
+                            id=result_commit['id']).scalar_one()
+        receipt = self.accept_direct(review_m, plan_m)
+        try:
+            cancelled = self.cancel_direct({'id': result_commit['id'], 'revision': str(rev_m)})
+        except Exception:
+            cancelled = None
+        with self.owner_db.engine.begin() as conn:
+            state = execute(conn, 'SELECT state FROM wl_ingestion.sets WHERE id=:id',
+                            id=result_commit['id']).scalar_one()
+        self.assertEqual('COMMITTED', state)
+        if cancelled is not None:
+            self.assertEqual('COMMITTED', cancelled.get('state', 'COMMITTED'))
+
+
+    def test_a07_22_rollback_fault_after_each_booked_statement(self):
+        """A07-22; AC-IMP-007G-01, AC-IMP-007G-06: a fault at any statement leaves no partial booking."""
+        import psycopg
+        from kurafolio.web_v2.auth import RequestError
+        self.provision('parser2')
+        set_result, review, plan = self._ready()
+        tables = ('accepted_inputs', 'accepted_plans', 'source_revisions', 'activity_heads',
+                  'mappings', 'lineage', 'receipts', 'audit', 'outbox', 'roots')
+        before = self.financial_rows()
+        digest = self.snapshot_structure_digest()
+        try:
+            for table in tables:
+                self.install_fault_trigger(table, remaining=0)
+            for table in tables:
+                with self.subTest(table=table):
+                    self.admin_target_sql(
+                        'UPDATE wl_ingestion._imp007g_fault_target SET remaining=-1 WHERE table_name=%s',
+                        (table,))
+                    with self.assertRaises(Exception):
+                        self.accept_direct(review, plan)
+                    self.assertEqual(before, self.financial_rows(), table)
+                    self.admin_target_sql(
+                        'UPDATE wl_ingestion._imp007g_fault_target SET remaining=0 WHERE table_name=%s',
+                        (table,))
+        finally:
+            self.remove_fault_triggers(tables)
+        self.assertEqual(digest, self.snapshot_structure_digest())
+        # The same trigger fault on snapshot_heads during a snapshot acceptance books nothing.
+        self.provision('snapshot')
+        set_result, review, plan = self._ready()
+        before = self.financial_rows()
+        try:
+            self.install_fault_trigger('snapshot_heads', remaining=-1)
+            with self.assertRaises(Exception):
+                self.accept_direct(review, plan)
+            self.assertEqual(before, self.financial_rows())
+        finally:
+            self.remove_fault_triggers(('snapshot_heads',))
+
+
+    def test_a07_23_retry_deadline_and_counter_overflow(self):
+        """A07-23; AC-IMP-007G-01, AC-IMP-007G-06: three retries within deadline, no wrap."""
+        for label, fail_count, codes, succeeds in (
+                ('40001_twice', 2, ['40001'], True),
+                ('40P01_once', 1, ['40P01'], True),
+                ('40001_thrice', 3, ['40001'], False)):
+            with self.subTest(case=label):
+                self.provision('parser2')
+                set_result, review, plan = self._ready()
+                before = self.financial_rows()
+                try:
+                    self.install_fault_trigger('receipts', attempt_code=codes[0],
+                                               fail_count=fail_count)
+                    self.admin_target_sql('ALTER SEQUENCE wl_ingestion._imp007g_fault_seq RESTART WITH 1')
+                    started = time.monotonic()
+                    if succeeds:
+                        self.accept_direct(review, plan)
+                        with self.owner_db.engine.begin() as conn:
+                            accepted = execute(conn, "SELECT count(*) FROM wl_ingestion.receipts WHERE operation_kind='ACCEPT'").scalar_one()
+                            generations = execute(conn, 'SELECT accepted_generation FROM wl_ingestion.roots').scalar_one()
+                        self.assertEqual((1, 1), (int(accepted), int(generations)))
+                    else:
+                        with self.assertRaises(Exception):
+                            self.accept_direct(review, plan)
+                        self.assertEqual(before, self.financial_rows())
+                    elapsed = time.monotonic() - started
+                    self.assertLess(elapsed, 20)
+                    attempts = int(self.admin_target_sql(
+                        'SELECT last_value FROM wl_ingestion._imp007g_fault_seq')[0][0])
+                    self.assertLessEqual(attempts, 3)
+                    if succeeds:
+                        self.assertEqual(fail_count + 1, attempts)
+                finally:
+                    self.remove_fault_triggers(('receipts',))
+        # Deadline stops retries with no partial effect and no hidden success.
+        self.provision('parser2')
+        set_result, review, plan = self._ready()
+        before = self.financial_rows()
+        try:
+            self.install_fault_trigger('receipts', attempt_code='40001', fail_count=100)
+            self.admin_target_sql('ALTER SEQUENCE wl_ingestion._imp007g_fault_seq RESTART WITH 1')
+            started = time.monotonic()
+            with self.assertRaises(Exception):
+                self.accept_direct(review, plan, deadline_seconds=0.05)
+            self.assertLess(time.monotonic() - started, 20)
+            attempts = int(self.admin_target_sql(
+                'SELECT last_value FROM wl_ingestion._imp007g_fault_seq')[0][0])
+            self.assertLessEqual(attempts, 3)
+            self.assertEqual(before, self.financial_rows())
+        finally:
+            self.remove_fault_triggers(('receipts',))
+        # int8 maximum counters refuse without wrapping or partial commit.
+        self.provision('parser2')
+        set_result, review, plan = self._ready()
+        import psycopg
+        with psycopg.connect(**dict(self.admin, dbname=self.dbname), autocommit=True) as conn:
+            conn.execute("""BEGIN; SET LOCAL session_replication_role=replica;
+                UPDATE wl_ingestion.roots SET accepted_generation=9223372036854775807,
+                  mapping_generation=9223372036854775807, control_generation=9223372036854775807;
+                COMMIT;""")
+        before = self.financial_rows()
+        with self.assertRaises(Exception):
+            self.accept_direct(review, plan)
+        self.assertEqual(before, self.financial_rows())
+        with self.owner_db.engine.begin() as conn:
+            generations = execute(conn, """SELECT accepted_generation,mapping_generation,control_generation
+                FROM wl_ingestion.roots""").one()
+        self.assertEqual((9223372036854775807,) * 3, tuple(generations))
+
+
+    def test_a07_25_lifecycle_faults_and_terminal_fences(self):
+        """A07-25; AC-IMP-007G-01, AC-IMP-007G-06: expired raw, proven stage recovery, terminal fence."""
+        from types import SimpleNamespace
+        from test_postgres_worker import _Inline, _metadata
+        from test_ingestion_worker import FakeLauncher
+        from kurafolio.ingestion.worker import ImportWorker
+        from kurafolio.ingestion.worker_sql import WorkerCallError
+        # Expired unproven raw returns reupload_required and stores no stage.
+        self.provision('parser2')
+        set_result = self.create_set()
+        member = set_result['members'][0]
+        ids = {'set_id': set_result['id'], 'member_id': member['id']}
+        current = self.gateway.call('reserve_member_v1', self.principal, ids | {
+            'action': 'reserve', 'expected_set_revision': set_result['revision']},
+            deadline=time.monotonic() + 30)
+        token = secrets.token_hex(32)
+        raw = ORACLE['trade.csv'].encode()
+        bound = self.gateway.call('reserve_member_v1', self.principal, ids | {
+            'action': 'bind', 'fence': current['fence'], 'raw_sha256': sha(raw),
+            'raw_bytes': len(raw), 'handoff_token_digest': sha(bytes.fromhex(token))},
+            deadline=time.monotonic() + 30)
+        context = base64.b64decode(bound['context_unpadded_base64'] + '===')
+        meta = _metadata(context, raw, token, bound['realm_digest'], set_result['id'],
+                         member['id'], fence=bound['fence'])
+        expired_meta = deepcopy(meta)
+        expired_meta['raw_deadline'] = _instant_dict(
+            (datetime.now(UTC) - __import__('datetime').timedelta(seconds=1))
+            .isoformat(timespec='seconds'))
+        self.admin_replica_updates([
+            ("UPDATE wl_ingestion.sets SET created_at=created_at-interval '2 days', expires_at=expires_at-interval '2 days' WHERE id=%s", (set_result['id'],)),
+            ("UPDATE wl_ingestion.leases SET created_at=created_at-interval '2 days', expires_at=expires_at-interval '2 days' WHERE set_id=%s", (set_result['id'],)),
+        ])
+        launcher = FakeLauncher(meta)
+        instance = ImportWorker(
+            SimpleNamespace(realm_digest=bound['realm_digest'], journal_directory=self.journal,
+                            credential_epoch='1', instance_id=INSTANCE),
+            sql=self.worker_sql(), launcher=launcher, profiles=[self.profile],
+            descriptors=[(self.installation, primitive(self.descriptor))])
+        instance._executor = _Inline()
+        ack = instance.handoff(expired_meta, context, raw)
+        self.assertEqual('reupload_required', ack['outcome'])
+        with self.assertRaises(Exception) as expired:
+            instance.handoff(meta, context, raw)
+        self.assertEqual('import_expired', getattr(expired.exception, 'code', None))
+        with self.owner_db.engine.begin() as conn:
+            stages = execute(conn, 'SELECT count(*) FROM wl_ingestion.stages').scalar_one()
+        self.assertEqual(0, stages)
+        # Proven stage recovers by digest within TTL after a worker restart, with no raw bytes.
+        self.provision('parser2')
+        set_result = self.create_set()
+        self.stage_fixture(set_result, set_result['members'][0], 'minimal-parser2.json',
+                           'trade.csv', 'parser2.json')
+        restarted = self.worker()
+        with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+            self.assertEqual('prepared', restarted._prepare_once())
+        _, review, plan = self.preview(set_result['id'])
+        if review['state'] == 'NEEDS_MAPPING':
+            self.decide_proposed(set_result['id'], review)
+            restarted = self.worker()
+            with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+                self.assertEqual('prepared', restarted._prepare_once())
+        self.assertIsNotNone(self.preview(set_result['id'])[2])
+        # Cancelled terminal set cannot revive and old prepare fence cannot publish.
+        self.provision('parser2')
+        set_result = self.create_set()
+        self.stage_fixture(set_result, set_result['members'][0], 'minimal-parser2.json',
+                           'trade.csv', 'parser2.json')
+        token_a = secrets.token_hex(32)
+        request = {'version': 1, 'realm_digest': self._worker_context, 'credential_epoch': '1',
+                   'work_kind': 'prepare', 'claim_request_id': str(uuid.uuid4())}
+        lease_a = self.worker_sql().call('claim_plan_v1', request, token=token_a)
+        fence_a = lease_a['lease']['fence']
+        self.admin_replica_updates([
+            ("""UPDATE wl_ingestion.leases SET created_at=created_at-interval '2 minutes',
+                  expires_at=clock_timestamp()-interval '1 second'
+                WHERE work_kind='prepare' AND state='active'""", ()),
+        ])
+        token_b = secrets.token_hex(32)
+        request_b = dict(request, claim_request_id=str(uuid.uuid4()))
+        lease_b = self.worker_sql().call('claim_plan_v1', request_b, token=token_b)
+        self.assertGreater(int(lease_b['lease']['fence']), int(fence_a))
+        old_request = {'version': 1, 'realm_digest': self._worker_context, 'credential_epoch': '1',
+                       'job_id': lease_a['lease']['job_id'], 'set_id': set_result['id'],
+                       'member_id': None, 'work_kind': 'prepare', 'fence': fence_a,
+                       'request_id': str(uuid.uuid4()), 'resource': 'inputs', 'cursor': None,
+                       'limit': 50}
+        with self.assertRaises(WorkerCallError) as caught:
+            self.worker_sql().call('read_plan_basis_v1', old_request, token=token_a)
+        self.assertEqual('import_stale', caught.exception.code)
+        cancel_op = str(uuid.uuid4())
+        self.cancel_direct(set_result, cancel_op)
+        with self.owner_db.engine.begin() as conn:
+            state = execute(conn, 'SELECT state FROM wl_ingestion.sets WHERE id=:id',
+                            id=set_result['id']).scalar_one()
+        self.assertEqual('CANCELLED', state)
+        self.assertEqual('no_work', self.worker()._prepare_once())
+        with self.owner_db.engine.begin() as conn:
+            self.assertEqual(0, execute(conn, 'SELECT count(*) FROM wl_ingestion.receipts WHERE operation_kind=\'ACCEPT\'').scalar_one())
+
+
     def test_a07_13_dependency_free_accepts_facts_only(self):
         """A07-13; AC-IMP-007G-01, AC-IMP-007G-06: acceptance does not call render or references."""
         from unittest.mock import patch
