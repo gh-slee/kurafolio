@@ -62,6 +62,11 @@ The owner wants the values on the analysis pages to follow the market: the app f
 - `frontend/src/v2/analysis-page.tsx:87` (Crypto, Home, Total) also calls `toolbarState`.
 - `scripts/postgres.py test-environment` creates only the migration, runtime and identity roles; tests create the worker role (`tests/test_postgres_import_routes.py:50`).
 
+### Review findings at `81f286e` (plan amendment round 2)
+
+- Independent QA, PM and Architect reviews of the build at `81f286e` requested changes. Three majors: a failed round leaves `running_round` set forever under the same leader (F1, reproduced); every 2-second tick allocates a round and runs `needed_listings_v1`, whose plan decoding is quadratic, and a database error escapes `run()` (F2); rate-limited listings starve and the lease is renewed only once per round (F3). Minor findings m1 to m3, test gaps T1 and T2 and five nits are listed with their answers in Build plan "Plan amendment (round 2)".
+- The owner answered two product questions in this session (Decisions needed item 5): stored Bitcoin has an age cutoff, and the Stock/Bond toolbar times leave crypto out.
+
 ## Requirements
 
 ### Expected behaviour
@@ -140,6 +145,83 @@ Where this section and older text differ, this section wins.
 - Part G: `ToolbarInput.marketAsOf` and `marketChecked` are optional (`?: string | null`), so `analysis-page.tsx` (Crypto, Home, Total) is unchanged and keeps its refetch-only Refresh.
 - Docs: add "Explicit 0009 market prices" after "Explicit 0008 bounded validators" in `docs/web-v2-imports.md`; update the operator sequence in `docs/web-v2-import-worker.md` (`... migrate-bounded-validators`, `backup-ingestion`, `migrate-market`, then `activate-ingestion --market-role`) and the served revision in `docs/capability-status.md`.
 - Test pins (from e9b2605's list): `tests/test_ingestion_activation.py` (INVENTORIES, served revision), `tests/test_invite_status_schema.py`, `tests/test_preferences_schema.py`, `tests/test_web_v2_imports.py`, `tests/test_web_v2_api.py` (startup revision case) and `tests/test_account_closures_postgres.py` (served restore profile and verifier) move to `0009`. Fixture chains in `tests/test_ingestion_image_identity.py`, `tests/test_invite_status_postgres.py`, `tests/test_postgres_import_routes.py` and `tests/test_web_v2_analysis_postgres.py` extend through `migrate_market` with a market role created like the worker role. `tests/test_postgres_ingestion_activation.py`: `REVISIONS` gains `0009_market_prices`, `STRUCTURE` uses the 0009 digest, the unserved loop covers `0008_bounded_validators`, the unknown label becomes `'0010_unknown'`, and the mislabel case uses the new last revision. `tests/test_postgres_migration.py` and `tests/fixtures/ingestion/oracle.json` `sql-inventory.revisions` add `"0009_market_prices": market_schema.inventory()` without changing 0007 or 0008. `tests/test_validator_schema.py` and `tests/test_bounded_validators_postgres.py` test `0008` itself and stay unchanged unless an assertion names the served revision; list any such change in the PR. CI `--expect-skipped` counts move by the new gated methods.
+
+### Plan amendment (round 2): review repairs and owner decisions
+
+Where this section and older text (including round 1) differ, this section wins. It answers the review of `81f286e` and Decisions needed item 5. `0009_market_prices` is not released, so its rendered functions, constraints and the two market structure digests may change; re-freeze `EXPECTED_MARKET_STRUCTURE_SHA256` and its restored twin from a PG18 synthetic installation. The `0004` to `0008` digests, `EXPECTED_STRUCTURE_SHA256_0009` and the function count 71 must not move; stop and ask if one does.
+
+**O1. Stored Bitcoin age cutoff (owner, item 5).** Replaces design choice 6 and the Part E Bitcoin lines.
+
+- `acquire_lease_v1` `p_settings` becomes exactly `{"manual_min_seconds": <int 30..3600>, "btc_interval_seconds": <int 60..86400>}`; anything else is `invalid_config`. The runner publishes its `RefreshSettings.btc_interval_seconds`, also when `btc` is off.
+- `MarketReader.read` returns `StoredPrices.btc` together with its age limit: `btc_max_age = 2 × runner.settings.btc_interval_seconds`, or 2 × 300 s when `settings` is null. Compare with the database clock of the read transaction (`pg_catalog.now()`), never the Python clock. `StoredPrices` gains `btc_current: bool` (`now - as_of <= btc_max_age`).
+- In `AnalysisService._read`, after the transaction, with `live = snapshot.btc` from the reference snapshot:
+  1. `stored.btc` present and `btc_current`: use the stored price (`replace(snapshot, btc=stored.btc)`).
+  2. Otherwise, `live` present: keep the request-time price, as when no refresh process exists.
+  3. Otherwise, `stored.btc` present (older than the cutoff): use it. The Requirements keep the last valid price, never zero; `references.btc` shows its own `as_of`.
+  4. Otherwise: no Bitcoin price, as today.
+- With `btc` off the stored row ages past the cutoff, so rule 2 applies.
+- `/market/status` is unchanged; the Bitcoin listing keeps its stored price and check state.
+- Tests (`tests/test_web_v2_market_postgres.py`, with `FixedReferences` carrying an optional request-time BTC): stored BTC within the cutoff and request-time USD 59000 gives the stored price; stored BTC older than 2 × 300 s and request-time USD 59000 gives 59000 with the request-time source; stored BTC older than the cutoff and no request-time price gives the stored price with its `as_of`; a runner with `btc_interval_seconds: 600` moves the cutoff to 1200 s. Set ages with the operator connection (`as_of`, `fetched_at` and `recorded_at` moved back together). AC-03 keeps its expected values: it has no request-time price, so rules 1 and 3 both give the stored one.
+
+**O2. Stock/Bond toolbar times exclude crypto (owner, item 5).** Replaces the Part G `asOf`/`lastChecked` inputs for `investments.tsx` only.
+
+- `investments.tsx` passes `marketAsOf` = newest `as_of` and `marketChecked` = newest `checked_at` over the status `listings` with `kind === "security"` (non-null values only), or `null` when there is none, so the toolbar keeps its existing fallback (`newestSourceTime`, `valuationTime`).
+- The `MarketStatus` DTO, its top-level `as_of` and `last_checked_at` and the market contract file do not change. No new catalog string.
+- Test (`frontend/tests/v2-investments.test.ts`): a status whose BTC `as_of`/`checked_at` are newer than the security ones shows the security times; a status with only BTC falls back to the source time.
+
+**F1. A failed round never blocks later rounds.** Answer: `begin_round_v1` with a live lease and matching token treats a set `running_round` as the same leader's dead round. Only the current holder and token can reach that branch, because a takeover already clears `running_*` (`acquire_lease_v1`).
+
+- `begin_round_v1`: after the lease and token check, if `running_round` is set, clear `running_round` and `running_kind`, then continue as today: a pending `manual_round` runs as `manual` with the same round number; otherwise a new `next_round` is allocated (the dead scheduled number is not reused). The answer gains `"abandoned": <old round or null>`. `market_round_running` is no longer returned; the runner may keep its defensive branch.
+- `RefreshRunner.tick()`: everything after `begin` runs in `try`; any exception logs `market refresh abandoned round=<n> code=<fixed code>` and re-raises, without a database call. The next `begin` closes the round, also when the database was the failure.
+- A `RefreshRunner` is single-threaded per holder; two runners always use different holders (document in the class docstring).
+- Tests: PostgreSQL (`tests/test_market_postgres.py`): a store whose `needed()` raises `MarketError("schema_unsupported")` once after `begin`; the same runner's next `tick()` completes a round, and `running_round` is null afterwards. Same with a pending manual round: it completes under its original round number and `/market/status` `running` becomes false. A unit case in `tests/test_market_refresh.py` with a fake store.
+
+**F2. Bounded tick cost.** Replaces Part C `tick()` steps 1 to 4.
+
+1. `acquire(holder, settings)` (renews the lease). Not leader: return `{"leader": false}` and clear the in-memory caches below.
+2. `manual = store.manual_pending()`: one `SELECT manual_round IS NOT NULL FROM wl_market.runner WHERE id=1` (the market role already has SELECT).
+3. Needed set: `needed()` and `last_activity()` are cached in memory for `NEEDED_CACHE_SECONDS = 60` (a module constant, not a setting), measured with the database `now` from `acquire`. A manual round always reloads them first.
+4. Checks: `checks()` is cached in memory and reloaded after each own `finish` and after a token change.
+5. Without a manual round: if `now < backoff_until` (F3), or no needed listing is `due(...)`, return `{"leader": true, "round": null}` without calling `begin`. A round number is allocated only when a manual round is pending or at least one listing is due.
+6. Then `begin`, select, fetch and `finish` as in Part C steps 2 and 4 to 8, with F1 and F3 applied.
+
+- `run()`: catch every `Exception` from `tick()`, not only `MarketError`; log the fixed code (`error.code` when it is a `MarketError`, else `operation_failed`), clear the caches and wait `poll_seconds`. `KeyboardInterrupt` and `SystemExit` still end the loop and release the lease.
+- `needed()` runs with `SET LOCAL statement_timeout = '30s'` inside its own transaction; other store calls keep the engine's 5-second timeout.
+- `needed_listings_v1` becomes set-based. Each accepted plan is decoded once per call: one pass builds, per `(tenant_id, portfolio_id)`, the first non-`duplicate` fact for each `accepted_revision_id` (ordered by the plan's `created_at, id`) with that plan's `member_id`, and the plan's instrument and account mappings keyed by `(member_id, entity_kind, local_id)`. Positions are then joined to those results; no per-position loop over plans. The result is the same as before (the parity test stays the oracle).
+- Malformed data is skipped, never an error for the whole call (Part A text): cast to `uuid` only after `~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'`; decode each `typed_bytes`, `canonical_bytes` and `scope_bytes` value inside a `BEGIN ... EXCEPTION WHEN others THEN` block (or a helper function returning null) that skips that item.
+- Cost note, in the function comment and `docs/market-data.md`: one call is linear in accepted plans, holdings heads, positions and mappings; it runs at most once a minute, plus once per accepted manual round.
+- Tests: unit (`tests/test_market_refresh.py`, fake store): 30 ticks with nothing due make no `begin` and at most one `needed()` call; a manual request reloads `needed()`; `run()` survives a store raising `sqlalchemy.exc.OperationalError` and ticks again. PostgreSQL: the parity fixture gains a second import into one portfolio (two accepted plans, the second superseding a position) and one malformed `accepted_plans` row inserted with the operator connection; parity still holds and the call does not fail. A scale case: one portfolio with five accepted imports of 200 positions each; `needed()` returns within the 5-second engine timeout.
+
+**F3. Rate limits and lease renewal.**
+
+- `RefreshRunner(..., request_budget)`: `refresh-market` passes `MarketSettings.max_requests_per_minute`. Selected securities are ordered oldest first (never checked first, then by `last_checked_at`, then by key) and only the first `request_budget × provider.max_batch_size` are sent this round. The others get no result item and stay due.
+- The runner calls `QuoteService.latest` once per batch of `provider.max_batch_size` listings and renews the lease after each batch and after the Bitcoin fetch. If renewal fails or returns another token, the round stops: no `finish`, log `market_lease_lost`; the next leader's `acquire` or this holder's next `begin` closes it (F1).
+- A result with reason `rate_limited` produces no result item: nothing was sent, so `last_checked_at` does not move and the listing stays due (precedent: `QuoteService._refresh`, "nothing is cached, so the next request retries"). When a round skips listings over the budget or sees `rate_limited`, the runner sets `backoff_until = now + 60 s` for scheduled rounds (the limiter window). Manual rounds ignore the backoff but still respect the budget.
+- `QuoteService` and the provider contract do not change.
+- Tests (`tests/test_market_refresh.py`, fake store with a controllable `now`): `FakeQuoteProvider(max_batch_size=1)`, `QuoteService(max_requests=2, per_seconds=60)` and five never-checked listings. Round 1 sends the first two keys; the other three have no check row and no `rate_limited` reason. The next ticks within 60 s begin no round. After 61 s the next round sends the next two oldest. Over three windows every listing is checked once. The fake store records an `acquire` after every batch.
+
+**m1. Listings without a MIC or ticker, and whitespace parity.**
+
+- `held_listings` (and the copy of that walk in `MarketReader.status`) puts a position in `unlisted` when `mic` or `ticker` is `None` or not ASCII; only then does it call `Listing.of`. `Listing.of` is unchanged (`market/contract.py` is not touched).
+- `needed_listings_v1` trims with `pg_catalog.btrim(x, E' \t\n\r\x0b\x0c\x1c\x1d\x1e\x1f')`, the ASCII characters Python's `str.strip()` removes, so both sides agree; non-ASCII values fail the `[A-Z0-9]` patterns on both sides.
+- Tests: `held_listings` with `mic=None` lists `(None, "VEQT")` as unlisted and never `NONE:VEQT`; parity fixture adds a ticker with a leading tab.
+
+**m2. `refresh-market` checks its own login role.** `verify_market_runtime(conn)` also checks that `current_user` is not the owner of `wl_market` and has the attributes `_checked_roles` requires (`ingestion_migration.py`, `_checked_roles` on `origin/main`): LOGIN, not superuser, no BYPASSRLS, CREATEDB, CREATEROLE or REPLICATION, no role membership, owns no object. Otherwise `migration_role_required` (already in the permitted CLI codes). Tests: the operator conninfo and a role with BYPASSRLS are refused.
+
+**m3. One bad item never rejects the round.** Before `finish`, the runner validates every result item in Python with the same rules as `finish_round_v1` (key and listing patterns, price token and `> 0`, currency, source, delay class, evidence hash, timestamps and `as_of <= fetched_at + 2 minutes`). A quote item that fails becomes a `failure` item with reason `unexpected_shape` (the MKT-009A code); a flag item that fails is dropped. `finish_round_v1` keeps its whole-array validation as the last guard. Test: a provider quote with source `"bad/source"` gives one `unavailable`/`unexpected_shape` check while the other listing is stored.
+
+**T1.** The AC-08 "newer import" case imports a newer holdings snapshot into U's own portfolio (20 `XNYS:SPLT`, date-only `2026-11-07`, through the gateway and worker path), not a holding of another user. Expected values unchanged.
+
+**T2.** The backup and restore case also restores an `0008` manifest taken before `migrate_market` with the 0009 code: it validates with `PROFILE_0008` and restores and verifies as `0008_bounded_validators`.
+
+**Nits.**
+
+- `_structure_snapshot(..., market_role=None)`: with a market role, label it `MARKET` in the policies query; the default call and the four-namespace digests are unchanged. Only the market digests are re-frozen.
+- `wl_market.checks`: add `CHECK(kind IN ('security','crypto'))` and the same listing-key shape check as `quotes` (security `mic||':'||symbol`; crypto `mic IS NULL` and key `'CRYPTO:'||symbol||'-USD'`).
+- `market_migration.py`: `EXPECTED_STRUCTURE_SHA256_0009 = validator_migration.EXPECTED_STRUCTURE_SHA256_0008` and the restored twin likewise, as aliases (round 1 text), not literals.
+- `docs/market-data.md`: one sentence that `checked_at` in a `POST /api/v2/market/refresh` answer is the time the answering manual round was accepted (for `recent`, the last manual round), and the check times of each listing are in `/market/status`.
+
+Verify as in "Verify", plus `npm --prefix frontend test` for O2.
 
 ### Design choices made in this plan
 
@@ -711,6 +793,8 @@ More cases, each naming the AC it supports where one applies:
 - [x] Part E: analysis wiring; AC-03, 05 and 08 end to end.
 - [x] Part F: operator documentation, CI and the compose service if OPS-021 is merged; AC-10.
 - [x] Part G: toolbar wiring.
+- [x] Plan amendment (round 2): review repairs F1 to F3, m1 to m3, T1, T2 and nits; owner decisions O1 and O2 (Decisions needed item 5).
+- [ ] Review repairs of round 2 built and tested.
 - [ ] Independent review before the owner's review.
 
 ## Decisions needed
@@ -752,8 +836,21 @@ More cases, each naming the AC it supports where one applies:
 
    **Resolved 2026-12-21 (Plan amendment round 1).** Revision `0009_market_prices` after `0008_bounded_validators`, with the guard re-render, digests, inventory, migrate, restore, activation (`--market-role` on `activate-ingestion`), test pins and the optional Part G toolbar fields as in Build plan "Plan amendment (round 1)". Basis: precedent: origin/main tickets/IMP-115.md lines 483 and 490; validator_schema.py 5-6 and 17-27; validator_migration.py 6-7, 15-79 and 121-168; ingestion_activation.py 17, 46 and 53; __main__.py 43-44; ingestion_restore.py 47-72 and 742; ingestion_migration.py 183 and 370-371; analysis-page.tsx 87; tickets/MKT-009B.md lines 82 and 319; accepted by the orchestrator.
 
+5. **Review of `81f286e`: two owner questions and the review repairs (plan amendment round 2).** Independent QA, PM and Architect reviews found three majors (F1 round liveness, F2 tick cost, F3 rate-limit starvation and lease renewal), minors m1 to m3, test gaps T1 and T2 and five nits (Context, "Review findings at `81f286e`"). Two questions were product behaviour and went to the owner.
+
+   **Resolved 2026-12-21 (Plan amendment round 2).** Details in Build plan "Plan amendment (round 2)".
+   - O1, stored Bitcoin age. Owner: "Add a cutoff at 2× interval (Recommended)" (the owner's selection, given in Traditional Chinese, was the recommended option), with the shown description: stored BTC older than 2 × `btc_interval_seconds` (default 10 minutes) falls back to the request-time fetch, the same as when no refresh process exists; this also covers `btc` turned off. Basis: owner. When the request-time fetch has no price, the older stored price is still used with its own time, because the Requirements keep the last valid price and never use zero (Requirements, "Expected behaviour").
+   - O2, Stock/Bond toolbar times. Owner: "Exclude crypto (Recommended)", with the shown description: the Stock/Bond page's as-of and last-checked times use security listings only; no new wording. Basis: owner.
+   - F1: `begin_round_v1` closes the same leader's dead round. Basis: precedent: origin/main tickets/MKT-009B.md line 264 (`acquire_lease_v1` abandons a dead leader's round and keeps a pending manual round), extended to the same holder and token.
+   - F2: no round without a due listing or pending manual request; cached needed set; plans decoded once; `run()` survives database errors. Basis: precedent: origin/main tickets/MKT-009B.md line 291 (skip what fails to resolve, never fail the call) and line 442 (an empty needed set still completes a manual round); Requirements "fetches each needed listing once per interval".
+   - F3: oldest first within the limiter budget, `rate_limited` is not a check, lease renewed per batch. Basis: precedent: origin/main src/kurafolio/market/service.py line 172 ("nothing is cached, so the next request retries") and tickets/MKT-009B.md line 437 (renew between provider batches).
+   - m1: precedent: origin/main tickets/MKT-009B.md line 291 (emit only values matching the `Listing` patterns) and the parity oracle. m2: precedent: origin/main src/kurafolio/persistence/ingestion_migration.py line 68 (`_checked_roles`) and Implementation notes "writable only by the refresh process role". m3: precedent: origin/main src/kurafolio/market/contract.py line 202 (`unexpected_shape`) and tickets/MKT-009B.md line 291.
+   - T1 and T2: precedent: origin/main tickets/MKT-009B.md lines 634 and 646 (the planned cases). Nits: precedent: round 1 text (digest aliases, `validator_migration.py` lines 6-7 on origin/main), the `quotes` CHECK style (Part A) and the `MarketRefresh.checked_at` meaning on origin/main tickets/MKT-009B.md line 469.
+   - Gated sections unchanged; no answer adds an error code or changes the analysis or market contract files.
+
 ## Handoff
 
+- Round 2 (2026-12-21): the review of `81f286e` requested changes. Plan amendment (round 2) in the Build plan lists the repairs (F1 to F3, m1 to m3, T1, T2, nits) and the owner's decisions O1 and O2 (Decisions needed item 5). Next step for the builder: re-read the ticket, build those repairs with their tests, re-freeze only the two market structure digests, rerun Verify and return to the orchestrator for re-review. The state line below describes `81f286e`.
 - State: Ready to push (not pushed, no PR created). Parts A to G are implemented and locally verified in `work/worktrees/mkt-009b` on branch `ticket/mkt-009b-store-market-prices-in-postgresql-and-re` (claim `wl-mkt-009b-998b`, port base `56500`). Plan amendment (round 1) `0009_market_prices` after `0008_bounded_validators` is applied. OPS-021's V2 compose file is absent on `main`, so no compose file was changed; OPS-021 or a follow-up adds the `refresh-market` service.
 - Next step: Orchestrator pushes the branch, opens the PR with `work/pr-body-mkt-009b.md` (validated with `check_pr_description.py`) and starts independent reviewer/Architect review. After PR creation the last commit before owner review sets `status: done`, `pr:` to the PR URL and the outcome line; the builder child did not push or write to GitHub.
 - Verify: `PYTHONPATH=src .venv/bin/python -m unittest tests.test_market_refresh tests.test_market_docs tests.test_web_v2_market tests.test_projection_positions tests.test_web_v2_analysis -v`; `KURAFOLIO_INGESTION_TEST=1 ... test_market_postgres test_web_v2_market_postgres`; frontend test/check:source/format:check/build/e2e; language, publication, spec and pre-PR image guards.
@@ -772,3 +869,4 @@ More cases, each naming the AC it supports where one applies:
 - 2026-12-21 opencode/opus-5.5: Plan amendment (round 1). Question: Decisions needed item 4 (revision `0008` taken by `0008_bounded_validators`; activation and restore wiring). Answer: renumber to `0009_market_prices` after `0008_bounded_validators`, with the details in Build plan "Plan amendment (round 1)" and the Context planning check of 2026-12-21. Basis: precedent: origin/main tickets/IMP-115.md lines 483 and 490; validator_schema.py 5-6 and 17-27; validator_migration.py 6-7, 15-79 and 121-168; ingestion_activation.py 17, 46 and 53; __main__.py 43-44; ingestion_restore.py 47-72 and 742; ingestion_migration.py 183 and 370-371; analysis-page.tsx 87; tickets/MKT-009B.md lines 82 and 319; accepted by the orchestrator. Gated sections unchanged; `spec` MATCHES sha256:53960af1621f336883b66c3411adc1efaa2d1e16fec49360ccce80d7afa78ea9; status `in_progress`.
 - 2026-12-21 opencode/deepseek-flash: implemented Parts A to G (revision `0009_market_prices`, `wl_market` schema and market role, held listings, refresh runner and `refresh-market` command, market routes and DTOs, analysis wiring, docs/CI and toolbar wiring) and added the planned tests. Local focused Python and PostgreSQL tests pass (17 market PG tests plus offline modules); frontend unit tests, source check, format check and build pass. E2E, full suite, image/guards and PR body remain before `ready-to-push`.
 - 2026-12-21 opencode/deepseek-flash: completed Parts A to G and verification: offline focused suites, 17 new PostgreSQL market tests, import-route/activation/analysis PostgreSQL regressions, frontend unit/source/format/build and 123 browser tests pass; guards pass. Fixed the market-role fixture in the upload settings test after the full-suite pass found it. No push or PR was created from this child; branch is ready to push with `work/pr-body-mkt-009b.md`.
+- 2026-12-21 opencode/opus-5.5: Plan amendment (round 2). Question: the independent QA, PM and Architect review of `81f286e` (F1 round liveness, F2 tick cost, F3 rate-limit starvation and lease renewal, m1 to m3, T1, T2, nits) and two product questions, recorded as Decisions needed item 5. Answers in Build plan "Plan amendment (round 2)". Basis: O1 owner: "Add a cutoff at 2× interval (Recommended)"; O2 owner: "Exclude crypto (Recommended)"; F1 to F3, m1 to m3, T1, T2 and nits precedent: origin/main tickets/MKT-009B.md lines 264, 291, 437, 442, 469, 634 and 646; src/kurafolio/market/service.py line 172; src/kurafolio/market/contract.py line 202; src/kurafolio/persistence/ingestion_migration.py line 68; src/kurafolio/persistence/validator_migration.py lines 6-7; accepted by the orchestrator. Gated sections unchanged; `spec` MATCHES sha256:53960af1621f336883b66c3411adc1efaa2d1e16fec49360ccce80d7afa78ea9; status `in_progress`.
