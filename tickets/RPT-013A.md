@@ -2,7 +2,7 @@
 id: RPT-013A
 title: Render exports on demand from a pinned calculation
 priority: P0
-status: ready
+status: in_progress
 type: feature
 parent: RPT-013
 depends_on: [ANL-012A]
@@ -13,11 +13,11 @@ agent_tier: frontier
 gate: owner
 gate_approval: "owner 2026-11-12, scope as written, with the go-live formats PDF, Excel (.xlsx), ODS and Markdown; CSV, JSON, PNG and ZIP move to RPT-101"
 review: independent
-branch:
+branch: ticket/rpt-013a-render-exports-on-demand-from-a-pinned-c
 pr:
 spec:
 spec_approved: sha256:97e3e0e50ece6a0568b4b743ef67e5ba9b710522928dc9dfa51ba057b5c49aac
-updated: 2026-12-20
+updated: 2026-12-21
 ---
 
 # RPT-013A: Render exports on demand from a pinned calculation
@@ -511,8 +511,8 @@ Owner's answers, 2026-12-20: (1) the in-memory job list in the API process, one 
 
 ## Handoff
 
-- State: Not started. Gate A recorded 2026-11-12. ANL-012A is merged. The Build plan was written on 2026-12-20 from `main` at `cd785aa`. The owner decided Decisions needed items 1 to 7 on 2026-12-20 (option (a) of each). The build can start once the plan pull request merges.
-- Next step: After the plan merges, build Part A: record a `Pin` in `AnalysisService._read` (`src/kurafolio/web_v2/analysis.py:354`).
+- State: Claimed and starting. Plan PR #219 merged to `main` as `1d1b7fa`. Spec matches approved hash; gated sections unchanged. No code yet.
+- Next step: Build Part A (pins in `AnalysisService`), then Parts B to E.
 - Verify: the commands under Build plan, "Verify".
 - Gotchas: Report changes need formula/cache, ODS/PDF presentation and locale checks (AGENTS.md). Never regenerate reports on a real portfolio. `workbook.write_package` cannot be reused, because its verifier requires the V1 sheets.
 - Open questions: None.
@@ -526,3 +526,4 @@ Owner's answers, 2026-12-20: (1) the in-memory job list in the API process, one 
 - 2026-12-20 opencode/opus-5.5: wrote the Build plan from `main` at `cd785aa`, after ANL-012A merged (PR #127). Gated sections and `spec_approved` are unchanged. Decisions needed items 1 to 7 wait for the owner; the plan implements option (a) of each. Plan pull request: branch `plan/rpt-013a`, number recorded when the pull request opens.
 - 2026-12-20 opencode/opus-5.5: recorded the owner's answers to Decisions needed items 1 to 7, given on 2026-12-20 in the orchestrator conversation: option (a) of each, the recommended option. The owner chose "in-memory job list in the API process, one render thread, no migration, accepting the departure from the PostgreSQL job/lease pointer"; "analysis service remembers in memory the prices behind each served calculation_id, 409 export_calculation_expired after a new import or restart"; "one file with Overview, Securities, Crypto, chart data and Notes, all API figures plus weights, UTC, no browser-only monthly/cumulative BTC tables"; "two PNG charts in ODS and PDF, tables in Excel/Markdown, builder files follow-up for native Excel charts"; "exact decimal strings, rounding only via number formats, builder stops on any repair prompt"; "2 pending per user, 8 per instance, 429 export_busy, 15-minute retention, max 4 per user, 256 MiB total"; and "replace non-XML characters with U+FFFD in the exported file only". The Build plan states them as decided. Gated sections and `spec_approved` are unchanged.
 - 2026-12-21 opencode/opus-5.5: the plan pull request is #219 (https://github.com/gh-slee/kurafolio/pull/219), from branch `plan/rpt-013a`.
+- 2026-12-21 opencode/deepseek-flash: claimed ticket; building Parts A to E per the merged Build plan.
