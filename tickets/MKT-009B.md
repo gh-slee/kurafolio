@@ -2,7 +2,7 @@
 id: MKT-009B
 title: Store market prices in PostgreSQL and refresh them on a schedule and on demand
 priority: P0
-status: ready
+status: blocked
 type: feature
 parent: MKT-009
 depends_on: [MKT-009A, ANL-012A, IMP-007T, ANL-012B]
@@ -13,11 +13,11 @@ agent_tier: frontier
 gate: owner
 gate_approval: "owner 2026-11-11, post-MVP scope as written in this ticket"
 review: independent
-branch:
+branch: ticket/mkt-009b-store-market-prices-in-postgresql-and-re
 pr:
 spec:
 spec_approved: sha256:53960af1621f336883b66c3411adc1efaa2d1e16fec49360ccce80d7afa78ea9
-updated: 2026-12-04
+updated: 2026-12-21
 ---
 
 # MKT-009B: Store market prices in PostgreSQL and refresh them on a schedule and on demand
@@ -710,13 +710,31 @@ More cases, each naming the AC it supports where one applies:
    - Recommendation: (a). It does what the owner chose for ANL-012B, and ANL-012B, a `standard` ticket with no migration, is likely to merge first anyway. The plan is written for it; under (b) Part G moves to the new ticket.
    - **Resolved 2026-12-04: (a).** Relayed by the coordinating session, the owner was asked "MKT-009B: who connects the Stock/Bond toolbar to the new refresh and status routes?" and answered "(a) This ticket (Recommended)", with the shown description "Add ANL-012B to depends_on and frontend-analysis to resources. This ticket wires up the toolbar (Part G)."
 
+4. **Revision `0008` is taken by the merged `0008_bounded_validators` (plan amendment needed before build).** The Build plan was written from `main` at `b2482eb`, where `0007_account_closures` was the head. `origin/main` now includes `e9b2605` (IMP-115, PR #207, merged 2026-12-20), which adds revision `0008_bounded_validators` after `0007_account_closures` (`validator_schema.py`, `validator_migration.py`, `migrations/versions/0008_bounded_validators.py`). It re-renders the 31 inherited guards to the literal `'0008_bounded_validators'` and replaces `_validate_minimal_v1` and `_validate_plan_v1` with bounded bodies. It also pins the served revision in `context.py`, `projection/accepted.py` `SUPPORTED_REVISIONS`, `ingestion_restore.py` `PROFILE_0008`, `ingestion_activation.py` `INVENTORIES`, `web_v2/auth.py`, `web_v2/operator.py`, `web_v2/__main__.py` and the revision tests. IMP-115 Decisions needed item 8 (a) recorded the rule for this collision: the ticket claimed first takes `0008`, the other becomes `0009` with the first as its predecessor, and its "Stop and ask" sends it back to its planner to renumber before it starts.
+
+   The Build plan names `0008_market_prices` and `0007_account_closures` throughout: `market_schema.REVISION`/`PREDECESSOR`, `migrations/versions/0008_market_prices.py`, `EXPECTED_*_0008`, `PROFILE_0008`, the context/`SUPPORTED_REVISIONS` revision, the guard re-render base, `auth.py`, the operator/restore paths, docs and the test expected values. Alembic has one head, so the market revision cannot be `0008` after `0007`.
+
+   The merged code also adds two wiring points the plan does not name, because IMP-007S merged after `b2482eb`:
+   - `ingestion_activation.py` has `INVENTORIES = {validator_schema.REVISION: validator_migration.verify_inventory}` and `activate-ingestion` takes only `--worker-role`; the served revision is now pinned there and `activate_ingestion` calls the inventory with `(runtime_role, gateway_role, worker_role)`. The new revision must be accepted there too, and `market_migration.verify_inventory` needs the market role; the plan's `--market-role` list (`migrate-market`, `backup-ingestion`, `restore-ingestion`, `serve`) does not include `activate-ingestion`.
+   - `ingestion_restore.py` now has `PROFILE_0008` for bounded validators and `relations()` adds `wl_ingestion.account_closures` for `0007` and `0008`; the plan's `PROFILE_0008` name and `_inventory`/`relations` text would collide.
+
+   Proposed amendment (precedent: IMP-115 Decisions needed item 8 (a) and IMP-117 item 3 (a), "the next one after whatever has merged"):
+   - Use revision `0009_market_prices` with `PREDECESSOR = validator_schema.REVISION` (`0008_bounded_validators`) and `migrations/versions/0009_market_prices.py` with `down_revision = "0008_bounded_validators"`.
+   - Build the inherited guard text from `validator_schema.guard_replacements()` followed by `validator_schema.function_ddl()` (turning `CREATE FUNCTION` into `CREATE OR REPLACE FUNCTION`, last definition per name, 31 distinct definitions), then replace `'0008_bounded_validators'` with `'0009_market_prices'` with the count checks; keep the 38 guarded total including the seven market functions.
+   - Rename the market constants, digests and restore profile to `0009` (`EXPECTED_STRUCTURE_SHA256_0009`, `PROFILE_0009`, `PROFILES` keeps `PROFILE_0008`), and include bounded validators' replaced functions, `preferences._EXTRA_GATEWAY` and the `wl_ingestion.account_closures` read in the 0009 `_verify_installed` checks.
+   - `relations("0009_market_prices")` keeps `wl_ingestion.account_closures` and adds the four `wl_market` tables; context and `SUPPORTED_REVISIONS` name `0009_market_prices`; `web_v2/auth.py` uses `market_migration.verify_runtime_inventory`; revision tests, `tests/fixtures/ingestion/oracle.json` `sql-inventory.revisions` and CI pins/counts move to the 0009 revision.
+   - Update `ingestion_activation.py` for 0009 and specify how `activate-ingestion` obtains and verifies the market role (`--market-role` added to `activate-ingestion`, or the inventory called with the market role another documented way), keeping `0008` activation behaviour unchanged.
+   - Update Parts A to G, Interfaces summary, Tests and expected values, docs and Verify where they name `0008_market_prices`/`0007` as the market revision or predecessor.
+
+   Please amend the Build plan (round 1) for `0009_market_prices` after `0008_bounded_validators` and the `activate-ingestion`/restore-profile details; the gated sections are unchanged and `spec` still reports `MATCHES` sha256:53960af1621f336883b66c3411adc1efaa2d1e16fec49360ccce80d7afa78ea9.
+
 ## Handoff
 
-- State: Not started. Owner approved Gate A on 2026-11-11. Waits on MKT-009A and ANL-012A.
-- Next step: Read MKT-009A's merged adapter interface, `src/kurafolio/persistence/` migrations and the ANL-012A analysis service, then write the migration and store with their tests.
+- State: Blocked on Decisions needed item 4 (revision `0008` taken by the merged `0008_bounded_validators`; plan names `0008_market_prices` after `0007_account_closures`). Claimed by `opencode/deepseek-flash` on 2026-12-21; worktree `work/worktrees/mkt-009b`, branch `ticket/mkt-009b-store-market-prices-in-postgresql-and-re`. No code written yet.
+- Next step: Planner amends the Build plan for `0009_market_prices` after `0008_bounded_validators` (guard re-render from `validator_schema`, `PROFILE_0009`, `ingestion_activation.py` and `activate-ingestion --market-role`). Then re-read this ticket and build Parts A to G.
 - Verify: the opt-in PostgreSQL test command recorded in [postgres-foundation.md](../docs/postgres-foundation.md), plus the new test modules.
-- Gotchas: Tests stay offline. Do not put user identifiers in the market store. Do not start the refresh process against a real instance.
-- Open questions: None.
+- Gotchas: Tests stay offline. Do not put user identifiers in the market store. Do not start the refresh process against a real instance. `origin/main` moved from `b2482eb` to `cd785aa`; IMP-007S (`ingestion_activation.py`), IMP-115 (`0008_bounded_validators`) and ANL-012B are merged. OPS-021 compose file is not on `main`.
+- Open questions: Decisions needed item 4 (revision renumber and activation wiring).
 
 ## Log
 
@@ -726,3 +744,4 @@ More cases, each naming the AC it supports where one applies:
 - 2026-11-18 claude-code/opus-5.5: the owner confirmed the migrated text of this ticket in conversation with "Confirm all 29", the batch listed in ENG-113 decision 3; `spec_approved` records sha256:53960af1621f336883b66c3411adc1efaa2d1e16fec49360ccce80d7afa78ea9.
 - 2026-12-03 claude-code/opus-5.5: wrote the Build plan from `main` at `b2482eb` in plan pull request #145 (https://github.com/gh-slee/kurafolio/pull/145), at the owner's request to plan MKT-009B. Added the Context planning check, the Build plan (revision `0008_market_prices`, `wl_market` and a market login role, the `refresh-market` process run as its own process, the two routes, the analysis wiring with the split rule, the toolbar wiring), new Plan steps and Decisions needed items 1 to 3: `depends_on` and `resources` after IMP-007T's `0007`, including `identity-api` and `projection-policy` (needs the owner's confirmation), how the refresh process learns held listings, and the toolbar wiring with ANL-012B (needs the owner's confirmation). The plan is written for the recommended option of each. Gated sections and front matter are unchanged; `spec` still MATCHES sha256:53960af1621f336883b66c3411adc1efaa2d1e16fec49360ccce80d7afa78ea9. A build waits for the owner's answers.
 - 2026-12-04 claude-code/opus-5.5: recorded the owner's answers to Decisions needed items 1 to 3 in plan pull request #145, relayed by the coordinating session of this planning conversation. Item 1: asked "MKT-009B: IMP-007T already reserves migration 0007, and both tickets change the same guarded SQL functions. How should the two be ordered?", the owner answered "(a) After IMP-007T (Recommended)". Item 2: asked "MKT-009B: how should the refresh process find out which listings users hold?", the owner answered "(a) SQL function (Recommended)". Item 3: asked "MKT-009B: who connects the Stock/Bond toolbar to the new refresh and status routes?", the owner answered "(a) This ticket (Recommended)". With the item 1 and item 3 answers the owner confirmed the front-matter change: `depends_on` was `[MKT-009A, ANL-012A]` and is now `[MKT-009A, ANL-012A, IMP-007T, ANL-012B]`; `resources` was `[market-contract, postgres-schema]` and is now `[market-contract, postgres-schema, migration-order, ingestion-schema-sql, calculation-contract, projection-policy, identity-api, frontend-analysis]`. Build plan Status and Plan steps updated. Gated sections, `gate_approval` and `spec_approved` are unchanged; `spec` still MATCHES sha256:53960af1621f336883b66c3411adc1efaa2d1e16fec49360ccce80d7afa78ea9.
+- 2026-12-21 opencode/deepseek-flash: claimed MKT-009B on branch `ticket/mkt-009b-store-market-prices-in-postgresql-and-re`. Spec `MATCHES` sha256:53960af1621f336883b66c3411adc1efaa2d1e16fec49360ccce80d7afa78ea9. Blocked before any code: `origin/main` at `cd785aa` includes `0008_bounded_validators` (IMP-115 PR #207), while the Build plan names `0008_market_prices` after `0007_account_closures`; recorded Decisions needed item 4 with the renumber request and the `ingestion_activation.py`/`activate-ingestion` wiring gap. No gated sections or Build plan changed.
