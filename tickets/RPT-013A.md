@@ -2,7 +2,7 @@
 id: RPT-013A
 title: Render exports on demand from a pinned calculation
 priority: P0
-status: in_progress
+status: blocked
 type: feature
 parent: RPT-013
 depends_on: [ANL-012A]
@@ -509,13 +509,42 @@ Planning on 2026-12-20 found these choices, which neither the ticket nor the mer
 
 Owner's answers, 2026-12-20: (1) the in-memory job list in the API process, one render thread, no migration, accepting the departure from the PostgreSQL job and lease pointer; (2) the analysis service remembers in memory the prices behind each served `calculation_id`, with 409 `export_calculation_expired` after a new import or a restart; (3) one file with Overview, Securities, Crypto, chart data and Notes, all API figures plus weights, in UTC, without the browser-only monthly and cumulative Bitcoin tables; (4) two PNG charts in ODS and PDF, tables in Excel and Markdown, and the builder files the follow-up for native Excel charts; (5) exact decimal strings, rounding only through number formats, and the builder stops on any repair prompt; (6) two pending jobs per user and eight per instance, 429 `export_busy`, 15-minute retention, at most four files per user and 256 MiB in total; (7) characters XML cannot hold become U+FFFD in the exported file only.
 
-## Handoff
-- State: Parts A to E committed on the ticket branch, with `origin/main` (`c95e544`, OPS-021) merged and the `check_publication.py` allowlist conflict resolved by keeping both additions; ready-to-push, not pushed and no PR. Focused Python suites, the full unittest suite (1953 tests OK, 416 skipped), opt-in PostgreSQL export/analysis tests (4 tests OK), frontend format/build/test, language, publication and ticket checks pass. Manual GUI AC-04 open in Microsoft Excel/LibreOffice Calc was not run; LibreOffice 26.8.0.3 headless import of the three locale xlsx files succeeded (not a manual open). Independent review is NOT RUN (the orchestrator starts the reviewer after the PR is opened).
-- Next step: Orchestrator owner-approved push and PR creation using the prepared canonical body under ignored `work/pr-body.md`, then start independent review. After a PR URL exists, the handoff commit sets `status: done` and `pr:`.
-- Verify: `PYTHONPATH=src:tests .venv/bin/python -m unittest tests.test_workbook tests.test_source_report tests.test_web_v2_exports tests.test_web_v2_analysis tests.test_web_v2_imports tests.test_web_v2_api -v` (use the primary checkout `.venv/bin/python`); `KURAFOLIO_INGESTION_TEST=1 KURAFOLIO_TEST_ISOLATION=wl-rpt-013a-8be9 PYTHONPATH=src:tests .venv/bin/python -m unittest tests.test_web_v2_exports_postgres tests.test_web_v2_analysis_postgres -v`; `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v`; `npm --prefix frontend run format:check && npm --prefix frontend run build && npm --prefix frontend test`; `python scripts/check_language.py`; `python scripts/check_publication.py --worktree`; `python scripts/check_publication.py --staged`; `python scripts/check_pr_image.py`.
-- Gotchas: Use the primary checkout `.venv/bin/python` from the worktree (the worktree has no `.venv`). `ErrorDetail` keeps the frozen ANL-012A error-code enum so the analysis fixture stays byte-identical; the three new export codes are runtime `ERROR_CODES` values. Running both PostgreSQL classes together with a fixed `KURAFOLIO_TEST_PORT` hits a TIME_WAIT bind on the second class; run with the claim's port for one class at a time or let the harness pick its OS port. Manual Excel/LibreOffice open remains a gap for the PR and reviewer.
-- Open questions: None.
+### Build questions (repair round 1)
 
+These questions remain unanswered after independent review at `0270388`; the
+builder does not decide them. The current `CONTRACT_ERROR_CODES` / runtime
+`ERROR_CODES` split for Q1 stays untouched until answered.
+
+Q1. The Build plan appends `export_busy`, `export_calculation_expired` and
+`export_not_ready` to `ERROR_CODES` (which feeds `ErrorDetail`) and also requires
+`tests/fixtures/web_v2/analysis-openapi.json` to stay byte-identical. The current
+split (`CONTRACT_ERROR_CODES` vs runtime `ERROR_CODES`) leaves the three export
+codes out of `exports-openapi.json` and `frontend/src/v2/exports-schema.d.ts`.
+Which should be used: (a) extend the shared `ErrorDetail` to all codes and
+regenerate both fixtures and types, or (b) add a separate export error component
+(`ExportErrorDetail` / `ExportError`) used only by export routes, keeping the
+analysis fixture unchanged?
+
+Q2. Reference FX rates (and BTC reference rates) display with 2 decimals in
+PDF/Markdown through `formatting.money`, while spreadsheets show 4. The Build
+plan fixes only the purchase rate at 2 places. What precision should reference
+rates use in PDF/Markdown?
+
+Q3. The `v2_export.pinned` wording is currently "Rendered from pinned calculation
+{calculation_id}." The reviewer suggests "These figures match the analysis shown
+for calculation {calculation_id}." in all three locales. Keep the current wording
+or change it?
+
+
+## Handoff
+- State: Repair round 1 Part A fixes committed at `0a8ad31` on the ticket branch. Ticket is `blocked` on the Q1-Q3 questions below; the claim is kept; nothing is pushed. Focused suites, schema fixture comparisons, language, publication and ticket checks pass for the A commit. Do not change the Q1 error-code split until answered.
+- Next step: Await answers to Q1-Q3 under Decisions needed, then continue the same claim without a merge to `main`.
+- Verify: `PYTHONPATH=src:tests .venv/bin/python -m unittest tests.test_workbook tests.test_source_report tests.test_web_v2_exports tests.test_web_v2_analysis tests.test_web_v2_imports tests.test_web_v2_api -v` (use the primary checkout `.venv/bin/python`); `python scripts/check_language.py`; `python scripts/check_publication.py --worktree`; `python3 scripts/tickets.py check`.
+- Gotchas: Use the primary checkout `.venv/bin/python` from the worktree (the worktree has no `.venv`). `ErrorDetail` keeps the frozen ANL-012A error-code enum under the current split; Q1 asks whether to keep this or change it. Raw chart labels intentionally avoid the `cell_text` apostrophe/U+FFFD in PNGs, so the synthetic control-character label still triggers Matplotlib's missing-glyph warning. Manual GUI AC-04 open remains NOT RUN.
+- Open questions:
+  - Q1. Build plan conflicts: appending `export_busy`, `export_calculation_expired` and `export_not_ready` to `ERROR_CODES` (which feeds `ErrorDetail`) versus keeping `tests/fixtures/web_v2/analysis-openapi.json` byte-identical. Current split (`CONTRACT_ERROR_CODES` vs runtime `ERROR_CODES`) leaves the three codes out of `exports-openapi.json` and `frontend/src/v2/exports-schema.d.ts`. Choose (a) extend shared `ErrorDetail` to all codes and regenerate both fixtures and types, or (b) a separate export error component (`ExportErrorDetail` / `ExportError`) used only by export routes with the analysis fixture unchanged.
+  - Q2. Reference FX rates (and BTC reference rates) display with 2 decimals in PDF/Markdown via `formatting.money`, while spreadsheets show 4; the Build plan fixes only the purchase rate at 2 places. What precision should reference rates use in PDF/Markdown?
+  - Q3. `v2_export.pinned` wording is currently "Rendered from pinned calculation {calculation_id}." The reviewer suggests "These figures match the analysis shown for calculation {calculation_id}." in all three locales. Keep or change?
 
 ## Log
 
@@ -530,3 +559,4 @@ Owner's answers, 2026-12-20: (1) the in-memory job list in the API process, one 
 - 2026-12-21 opencode/deepseek-flash: checkpoint; Parts A to E, tests, docs, fixture, generated types and RPT-104 written; focused suites and checks pass; full suite, PostgreSQL opt-in, frontend checks, image gate and manual AC-04 open pending.
 - 2026-12-21 opencode/deepseek-flash: final implementation commit ready-to-push; focused/full Python, PostgreSQL opt-in, frontend, language, publication and ticket checks pass; manual GUI AC-04 open NOT RUN (LibreOffice headless import of xlsx succeeded); independent review NOT RUN.
 - 2026-12-21 opencode/deepseek-flash: merged origin/main c95e544 into the ticket branch; resolved the scripts/check_publication.py allowlist conflict by keeping both web-v2-exports.md and web-v2-deploy.md; focused tests, OPS-021-related tests, language and publication checks pass.
+- 2026-12-21 opencode/deepseek-flash: repair round 1 Part A applied in `0a8ad31` (ODS width conversion, localized Markdown labels, negative chart limits, raw chart labels, requeue/closed checks, explicit XLSX namespaces, test retagging, account-label chart doc); ticket set blocked on Q1-Q3 recorded in Handoff and Decisions needed; claim kept; not pushed.
