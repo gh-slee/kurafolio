@@ -16,9 +16,11 @@ from kurafolio.persistence.identity import IdentityError
 from .auth import RequestError
 from .config import HandoffSettings
 
-CONNECT_SECONDS = 5.0
-TOTAL_SECONDS = 20.0
+CONNECT_SECONDS = 5.0   # TCP connect and TLS handshake, each
+IDLE_SECONDS = 5.0      # one send chunk with no progress
+TOTAL_SECONDS = 20.0    # whole hand-off, from the start of the connection
 MAX_RESPONSE = 16384
+CHUNK_BYTES = 65536     # same chunk size the worker reads (handoff_server.py:151)
 PASS_THROUGH = frozenset({'import_reupload_required', 'import_expired', 'import_stale',
                           'session_changed', 'credentials_changed'})
 
@@ -28,11 +30,23 @@ _JSON_STRING = rb'"(?:[^"\\\x00-\x1f]|\\.)*"'
 _REFUSAL = re.compile(rb'\s*\{\s*' + _JSON_STRING + rb'\s*:\s*' + _JSON_STRING + rb'\s*\}\s*')
 
 
-def _timeout(deadline):
+def _remaining(deadline):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise TimeoutError()
-    return min(CONNECT_SECONDS, remaining)
+    return remaining
+
+
+def _timeout(deadline, cap):
+    return min(cap, _remaining(deadline))
+
+
+def _send(sock, data, deadline):
+    view = memoryview(data)
+    for offset in range(0, len(view), CHUNK_BYTES):
+        sock.settimeout(_timeout(deadline, IDLE_SECONDS))
+        sock.sendall(view[offset:offset + CHUNK_BYTES])
+    _remaining(deadline)
 
 
 class _DeadlineReader(io.RawIOBase):
@@ -44,12 +58,12 @@ class _DeadlineReader(io.RawIOBase):
         return True
 
     def readinto(self, buffer):
-        self.sock.settimeout(_timeout(self.deadline))
+        self.sock.settimeout(_remaining(self.deadline))
         return self.sock.recv_into(buffer)
 
     def makefile(self, mode):
-        # HTTPResponse uses this adapter to enforce the deadline on every read,
-        # including reads inside its buffered header parser.
+        # HTTPResponse bounds each read, including buffered header reads,
+        # by the remaining handoff budget only.
         return io.BufferedReader(self)
 
 
@@ -62,10 +76,11 @@ def post_handoff(settings: HandoffSettings, metadata: dict, frame: bytes) -> dic
     try:
         tls = settings.peer_tls()
         context = tls.context()
-        sock = socket.create_connection((settings.host, settings.port), timeout=_timeout(deadline))
+        sock = socket.create_connection((settings.host, settings.port),
+                                        timeout=_timeout(deadline, CONNECT_SECONDS))
         wrapped = context.wrap_socket(sock, server_hostname=settings.peer_dns,
                                       do_handshake_on_connect=False)
-        wrapped.settimeout(_timeout(deadline))
+        wrapped.settimeout(_timeout(deadline, CONNECT_SECONDS))
         wrapped.do_handshake()
         tls.verify_peer(wrapped)
 
@@ -73,10 +88,8 @@ def post_handoff(settings: HandoffSettings, metadata: dict, frame: bytes) -> dic
                 f'Host: {settings.peer_dns}\r\n'
                 'Content-Type: application/octet-stream\r\n'
                 f'Content-Length: {len(frame)}\r\n\r\n').encode('ascii')
-        wrapped.settimeout(_timeout(deadline))
-        wrapped.sendall(head)
-        wrapped.settimeout(_timeout(deadline))
-        wrapped.sendall(frame)
+        _send(wrapped, head, deadline)
+        _send(wrapped, frame, deadline)
 
         with http.client.HTTPResponse(_DeadlineReader(wrapped, deadline)) as response:
             response.begin()
@@ -92,7 +105,7 @@ def post_handoff(settings: HandoffSettings, metadata: dict, frame: bytes) -> dic
             body = response.fp.read(length + 1)
             if len(body) != length:
                 raise ValueError()
-            _timeout(deadline)
+            _remaining(deadline)
             status = response.status
         if status == 202:
             ack = codec.decode(body, 'HandoffAck', limit=MAX_RESPONSE)
