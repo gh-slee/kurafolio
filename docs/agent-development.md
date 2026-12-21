@@ -245,8 +245,9 @@ back over the tracked files.
   session that the plan pull request is merged (or say `pick up <ID>` in a new
   session); the orchestrator runs the `git show origin/main:tickets/<ID>.md` and
   `python3 scripts/tickets.py spec <ID> --base origin/main` checks and starts the
-  builder only when they pass. The orchestrator picks `kurafolio/flash-builder` or `kurafolio/sol-builder` from the
-  ticket's tier, risk and Build plan, the builder claims and builds in its worktree,
+  builder only when they pass. The orchestrator sends the build to
+  `kurafolio/flash-builder` whatever the ticket's `agent_tier`, risk or Build plan;
+  the builder claims and builds in its worktree,
   the orchestrator checks the evidence, asks you before each push, runs `kurafolio/reviewer`
   for an independent ticket and sends findings back to the builder.
 - **Plan gap during a build.** The builder blocks, commits its work and returns. A
@@ -264,9 +265,18 @@ back over the tracked files.
   child from the session list, or export it with `opencode session export <session-id>`;
   the stored model and variant in the export are the evidence of what ran, not the
   child's own model line.
-- **Override the model.** Name it in the request, for example
-  "build ENG-123 with gpt-6.2-sol high". The orchestrator starts the same child on
-  that model for that request only, as [Owner model override](../AGENTS.md#owner-model-override) says.
+- **Override the model.** Name it in the request, for example "pick up IMP-112 with
+  sol" or "build ENG-123 with gpt-6.2-sol high". Naming Sol starts
+  `kurafolio/sol-builder`; Sol runs only when the owner names Sol in that request
+  and never carries to a later request, takeover, resume or repair round unless
+  the owner names Sol again. Without an effort it uses the sol-builder's
+  configured effort. A Sol request lasts until the orchestrator hands the pull
+  request to the owner; a repair you ask for after your review, `resume <ID>`, a
+  takeover or a new session goes to `kurafolio/flash-builder` unless you name Sol
+  again. For any other owner override, a build runs on `kurafolio/flash-builder`
+  with the requested model, and a planner or reviewer request on that role's
+  child, for that request only, as [Owner model override](../AGENTS.md#owner-model-override)
+  says.
 - **Quota or provider failure.** The orchestrator never retries on another provider
   or a paid API by itself. It checks that the ticket branch and Handoff hold the
   state, reports the error and offers to wait, an override you name, or a fallback.

@@ -118,7 +118,10 @@ The owner chose these on 2026-11-17 (ENG-115), set the pinned efforts to medium
 on 2026-11-22, set OpenCode to high the same day and moved the Codex builder to
 GPT-6.2 Sol on 2026-11-24. On 2026-12-03 (ENG-124) the owner made OpenCode the
 primary interface: one OpenCode routing session runs every role in child sessions,
-and the Claude Code and Codex files remain as fallbacks. One model plans and reviews
+and the Claude Code and Codex files remain as fallbacks. On 2026-12-20 (ENG-130)
+the owner sent every OpenCode build to `kurafolio/flash-builder` (DeepSeek Flash)
+and kept `kurafolio/sol-builder` (GPT-6.2 Sol) for requests that name Sol. One
+model plans and reviews
 every ticket; the builder models write all the code, for tickets of every tier.
 These are the defaults; the owner can name another model for one request, as
 [Owner model override](#owner-model-override) says.
@@ -205,9 +208,13 @@ Routing in each tool:
   `python3 scripts/setup_opencode.py --check` and stops routing if it fails.
   It routes as the Claude Code session does and
   does none of a role's work: `kurafolio/planner` and `kurafolio/reviewer` run as child sessions on
-  Claude Opus 5.5, and a build goes to one `kurafolio/sol-builder` (GPT-6.2 Sol) or
-  `kurafolio/flash-builder` (DeepSeek Flash) child session, chosen by tier, risk and how
-  concrete the Build plan is. Each child is a separate session with a fresh context,
+  Claude Opus 5.5, and a build goes in one
+  child session to `kurafolio/flash-builder` whatever the ticket's `agent_tier`,
+  risk or Build plan. It goes to `kurafolio/sol-builder` only when the owner names
+  Sol in that request; that choice never carries to a later request, takeover,
+  resume or repair round unless the owner names Sol again. A Sol request lasts
+  until the orchestrator hands the pull request to the owner, so its plan-gap and
+  pre-review repair rounds stay on Sol. Each child is a separate session with a fresh context,
   so a `kurafolio/reviewer` child meets the Reviews rule when the orchestrator gives it only the
   ticket, the diff and the rules. One orchestrator session may carry a ticket from
   plan to finished build, and a ticket's first Build plan merges to `main` before a
@@ -228,8 +235,9 @@ Routing in each tool:
   child without waiting for a merge to `main`. After three rounds on one ticket in
   one session it starts no further planner child and reports to the owner; [plan
   gaps during a build](docs/spec-development.md#plan-gaps-during-a-build) holds the
-  full rule. For an owner
-  override, the orchestrator starts the same child on the requested model. The
+  full rule. For any other owner override, a build runs on
+  `kurafolio/flash-builder` with the requested model, and a planner or reviewer
+  request runs that role's child on the requested model. The
   workflow files are tracked without model bindings; each user binds models in
   their global configuration as described in
   [agent development](docs/agent-development.md#opencode-orchestration).

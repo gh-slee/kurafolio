@@ -47,11 +47,20 @@ a builder never plans. A build branch never changes a gated section.
 | `resume <ID>` | Use `tickets.py resume`, inspect Handoff and continue the same role. Use `takeover` for a stale claim, never take a live one without owner consent. |
 | `review <ID>` | Send only the ticket, diff against `origin/main` and repository rules to a fresh `kurafolio/reviewer`. |
 
-Choose `kurafolio/flash-builder` for routine, well-specified builds and
-`kurafolio/sol-builder` for frontier, high-risk or difficult builds, using tier,
-risk and how concrete the Build plan is. If the chosen role or model is missing,
-stop and report. For an explicit owner override use the same child role and
-requested effort for this request only: look the reference up with
+Send every build to `kurafolio/flash-builder` whatever the ticket's
+`agent_tier`, risk or Build plan (owner decision of 2026-12-20, ENG-130). Start
+`kurafolio/sol-builder` only when the owner names Sol in that request, for example
+"pick up IMP-112 with sol" or "build ENG-123 with gpt-6.2-sol". A Sol choice is an
+owner override and never carries to a later request, takeover, resume or repair
+round unless the owner names Sol again. A Sol request lasts until the
+orchestrator hands the pull request to the owner: its plan-gap rounds and the
+review-repair rounds before that stay in the same Sol child. After that, a repair
+the owner asks for, `resume <ID>`, a takeover or a new session is a later request
+and goes to `kurafolio/flash-builder` unless the owner names Sol again. When the
+owner names Sol without an effort, use the sol-builder's configured effort.
+If the chosen role or model is missing, stop and report. For any other explicit
+owner override use `kurafolio/flash-builder` with the requested model and effort
+for this request only: look the reference up with
 `opencode models`, never guess. Quote the owner's exact request in the packet
 and check the stored model and variant. Stop if the requested override is not
 available. Do not carry an override to another role or a later request.
