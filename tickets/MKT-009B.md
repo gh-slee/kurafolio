@@ -704,13 +704,13 @@ More cases, each naming the AC it supports where one applies:
 - [x] Owner answers Decisions needed items 1 to 3 (2026-12-04, option (a) of each).
 - [ ] This Build plan merges.
 - [x] Plan amendment (round 1): revision `0009_market_prices` after `0008_bounded_validators`; activation and restore wiring.
-- [ ] Part A: revision `0009_market_prices`, `wl_market`, the market role, `migrate-market`, restore profile; migration, grant and RLS tests.
-- [ ] Part B: `held_listings`, `observed_before`, split detection and the calculator rule; AC-08 unit cases.
-- [ ] Part C: settings, exchange sessions, `MarketStore`, `RefreshRunner` and `refresh-market`; AC-01, 02, 04 and 07.
-- [ ] Part D: the two routes, DTOs and market contract file; AC-06 and 09.
-- [ ] Part E: analysis wiring; AC-03, 05 and 08 end to end.
-- [ ] Part F: operator documentation, CI and the compose service if OPS-021 is merged; AC-10.
-- [ ] Part G: toolbar wiring.
+- [x] Part A: revision `0009_market_prices`, `wl_market`, the market role, `migrate-market`, restore profile; migration, grant and RLS tests.
+- [x] Part B: `held_listings`, `observed_before`, split detection and the calculator rule; AC-08 unit cases.
+- [x] Part C: settings, exchange sessions, `MarketStore`, `RefreshRunner` and `refresh-market`; AC-01, 02, 04 and 07.
+- [x] Part D: the two routes, DTOs and market contract file; AC-06 and 09.
+- [x] Part E: analysis wiring; AC-03, 05 and 08 end to end.
+- [x] Part F: operator documentation, CI and the compose service if OPS-021 is merged; AC-10.
+- [x] Part G: toolbar wiring.
 - [ ] Independent review before the owner's review.
 
 ## Decisions needed
@@ -754,10 +754,10 @@ More cases, each naming the AC it supports where one applies:
 
 ## Handoff
 
-- State: Building MKT-009B in `work/worktrees/mkt-009b` on branch `ticket/mkt-009b-store-market-prices-in-postgresql-and-re` (claim `wl-mkt-009b-998b`, port base `56500`). Parts A to G are implemented and local focused tests pass; frontend e2e/full-suite and final guards remain. Plan amendment (round 1) `0009_market_prices` after `0008_bounded_validators` is applied.
-- Next step: Run `npm --prefix frontend run test:e2e` with `KURAFOLIO_E2E_PORT=56500`, the full Python suite, guards, PR description validation and image check; then mark `status: done`, `pr:` and the outcome line before returning `ready-to-push`.
-- Verify: `PYTHONPATH=src .venv/bin/python -m unittest tests.test_market_refresh tests.test_market_docs tests.test_web_v2_market tests.test_projection_positions tests.test_web_v2_analysis -v`; `KURAFOLIO_INGESTION_TEST=1 ... test_market_postgres test_web_v2_market_postgres`; frontend test/check:source/build/e2e; guards.
-- Gotchas: Tests stay offline. Do not put user identifiers in the market store. Do not start the refresh process against a real instance. `tests/test_market_postgres.py` holds the shared `MarketPostgresMixin` used by `test_web_v2_market_postgres.py`; `recent_quotes` takes the last 10 days relative to each key's newest stored quote so synthetic old oracle dates still detect splits. `MarketPostgresTests` includes migration/fault/grant/RLS/parity/last-activity/backup-restore coverage.
+- State: Ready to push (not pushed, no PR created). Parts A to G are implemented and locally verified in `work/worktrees/mkt-009b` on branch `ticket/mkt-009b-store-market-prices-in-postgresql-and-re` (claim `wl-mkt-009b-998b`, port base `56500`). Plan amendment (round 1) `0009_market_prices` after `0008_bounded_validators` is applied. OPS-021's V2 compose file is absent on `main`, so no compose file was changed; OPS-021 or a follow-up adds the `refresh-market` service.
+- Next step: Orchestrator pushes the branch, opens the PR with `work/pr-body-mkt-009b.md` (validated with `check_pr_description.py`) and starts independent reviewer/Architect review. After PR creation the last commit before owner review sets `status: done`, `pr:` to the PR URL and the outcome line; the builder child did not push or write to GitHub.
+- Verify: `PYTHONPATH=src .venv/bin/python -m unittest tests.test_market_refresh tests.test_market_docs tests.test_web_v2_market tests.test_projection_positions tests.test_web_v2_analysis -v`; `KURAFOLIO_INGESTION_TEST=1 ... test_market_postgres test_web_v2_market_postgres`; frontend test/check:source/format:check/build/e2e; language, publication, spec and pre-PR image guards.
+- Gotchas: Tests stay offline. Do not put user identifiers in the market store. Do not start the refresh process against a real instance. `tests/test_market_postgres.py` holds the shared `MarketPostgresMixin` used by `test_web_v2_market_postgres.py`; `recent_quotes` takes the last 10 days relative to each key's newest stored quote so synthetic old oracle dates still detect splits. `MarketPostgresTests` includes migration/fault/grant/RLS/parity/last-activity/backup-restore coverage. The final full-suite rerun and pre-PR image evidence are reported in the return handoff.
 - Open questions: None.
 
 ## Log
@@ -771,3 +771,4 @@ More cases, each naming the AC it supports where one applies:
 - 2026-12-21 opencode/deepseek-flash: claimed MKT-009B on branch `ticket/mkt-009b-store-market-prices-in-postgresql-and-re`. Spec `MATCHES` sha256:53960af1621f336883b66c3411adc1efaa2d1e16fec49360ccce80d7afa78ea9. Blocked before any code: `origin/main` at `cd785aa` includes `0008_bounded_validators` (IMP-115 PR #207), while the Build plan names `0008_market_prices` after `0007_account_closures`; recorded Decisions needed item 4 with the renumber request and the `ingestion_activation.py`/`activate-ingestion` wiring gap. No gated sections or Build plan changed.
 - 2026-12-21 opencode/opus-5.5: Plan amendment (round 1). Question: Decisions needed item 4 (revision `0008` taken by `0008_bounded_validators`; activation and restore wiring). Answer: renumber to `0009_market_prices` after `0008_bounded_validators`, with the details in Build plan "Plan amendment (round 1)" and the Context planning check of 2026-12-21. Basis: precedent: origin/main tickets/IMP-115.md lines 483 and 490; validator_schema.py 5-6 and 17-27; validator_migration.py 6-7, 15-79 and 121-168; ingestion_activation.py 17, 46 and 53; __main__.py 43-44; ingestion_restore.py 47-72 and 742; ingestion_migration.py 183 and 370-371; analysis-page.tsx 87; tickets/MKT-009B.md lines 82 and 319; accepted by the orchestrator. Gated sections unchanged; `spec` MATCHES sha256:53960af1621f336883b66c3411adc1efaa2d1e16fec49360ccce80d7afa78ea9; status `in_progress`.
 - 2026-12-21 opencode/deepseek-flash: implemented Parts A to G (revision `0009_market_prices`, `wl_market` schema and market role, held listings, refresh runner and `refresh-market` command, market routes and DTOs, analysis wiring, docs/CI and toolbar wiring) and added the planned tests. Local focused Python and PostgreSQL tests pass (17 market PG tests plus offline modules); frontend unit tests, source check, format check and build pass. E2E, full suite, image/guards and PR body remain before `ready-to-push`.
+- 2026-12-21 opencode/deepseek-flash: completed Parts A to G and verification: offline focused suites, 17 new PostgreSQL market tests, import-route/activation/analysis PostgreSQL regressions, frontend unit/source/format/build and 123 browser tests pass; guards pass. Fixed the market-role fixture in the upload settings test after the full-suite pass found it. No push or PR was created from this child; branch is ready to push with `work/pr-body-mkt-009b.md`.
