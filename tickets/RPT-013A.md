@@ -97,7 +97,7 @@ V2 produces PDF, Excel, ODS and Markdown only when the user asks, from exactly t
 ## Build plan
 
 - Based on: `main` at `cd785aa`. ANL-012A is merged (PR #127) and `done`; ANL-012B to 012D are `done`. The latest migration is `0008_bounded_validators`; this plan adds none.
-- Status: this plan implements the recommended option (a) of every item under Decisions needed. The build must not start until the owner has answered those items. If the owner picks another option, the planner amends this plan first.
+- Status: on 2026-12-20 the owner chose option (a) of every item under Decisions needed, in the orchestrator conversation. This plan implements those choices as decided rules: in-memory jobs and pins with no migration (items 1 and 2), one file per calculation (item 3), PNG charts in ODS and PDF only (item 4), exact decimal cell values (item 5), the limits of item 6 and U+FFFD replacement (item 7). A question the plan does not answer returns the ticket to the planner.
 - Shape:
   - Pinning: the analysis service remembers, in memory, the reference snapshot behind every `calculation_id` it served. An export request names that identifier. The service re-reads the accepted facts, requires the same generations, incarnation and restore epoch, recalculates with the remembered snapshot and checks that the identifier is identical. Newer prices cannot reach the file, because the live snapshot is never consulted (AC-02).
   - Jobs: an in-process registry and one render thread in the API process. No table, migration, grant or worker process is added. A restart drops every job and pin; the client asks again.
@@ -464,7 +464,7 @@ python3 scripts/tickets.py spec RPT-013A --base origin/main
 ## Plan
 
 - [x] Owner Gate A.
-- [ ] Owner answers Decisions needed items 1 to 7.
+- [x] Owner answers Decisions needed items 1 to 7 (2026-12-20, option (a) of each).
 - [ ] Part A: pins in the analysis service.
 - [ ] Part B: the book, escaping and catalog keys.
 - [ ] Part C: ODS, Excel, Markdown and PDF writers and charts.
@@ -475,44 +475,47 @@ python3 scripts/tickets.py spec RPT-013A --base origin/main
 
 ## Decisions needed
 
-Planning on 2026-12-20 found these choices, which neither the ticket nor the merged documents settle. The Build plan implements option (a) of each.
+Planning on 2026-12-20 found these choices, which neither the ticket nor the merged documents settle. All seven are decided: on 2026-12-20, in the orchestrator conversation, the owner chose option (a) of each, the recommended option. The Build plan implements them as decided rules.
 
-1. **Where export jobs run and live.** The Requirements point to the job and lease patterns of `docs/postgres-foundation.md`, but no export job kind, table or worker exists.
+1. **Decided (owner, 2026-12-20): (a).** **Where export jobs run and live.** The Requirements point to the job and lease patterns of `docs/postgres-foundation.md`, but no export job kind, table or worker exists.
    - (a) In memory in the API process: a bounded registry and one render thread, with request-key replay borrowed from the foundation pattern. No migration or new process. A restart drops queued jobs and finished files, and the user asks again. This works because V2 runs one API process.
    - (b) An export kind on the PostgreSQL queue with leases and fencing, a render worker process and file storage on a private volume. Jobs survive a restart, but it needs a migration after `0008`, grants, a worker in `compose.ingestion.yaml` (OPS-021) and backup and retention rules for the files. It roughly doubles the ticket and would split it.
    - Recommendation: (a) for go-live. Exports are short and repeatable, and the pin they need is in memory anyway (item 2).
-2. **How an export finds its pinned calculation.** The live references change every minute and nothing stores them.
+   - Owner decision: (a), accepting the departure from the PostgreSQL job and lease pointer in the Requirements' implementation notes.
+2. **Decided (owner, 2026-12-20): (a).** **How an export finds its pinned calculation.** The live references change every minute and nothing stores them.
    - (a) The analysis service remembers the reference snapshot of each identifier it served, in memory, per user. An export re-reads the facts, requires the same generations, incarnation and restore epoch, and checks that the recalculated identifier matches. After a new import or a restart it answers 409 `export_calculation_expired`, and the page reloads.
    - (b) Store each served snapshot in PostgreSQL: pins survive a restart, but every analysis read writes, and it needs a migration.
    - (c) Also keep the accepted facts in memory, so an export still works after a new import. It holds more financial data in memory for longer.
    - Recommendation: (a). An export never shows figures other than the ones on screen, and it fails openly rather than show newer ones.
-3. **What one file contains.** The request has no scope field (gated text), and the pages derive some views in the browser's time zone.
+3. **Decided (owner, 2026-12-20): (a).** **What one file contains.** The request has no scope field (gated text), and the pages derive some views in the browser's time zone.
    - (a) One file per calculation, covering Overview (Total), Securities, Crypto, chart data and Notes (references, assumptions, gaps, observations). It carries every contract figure plus weights computed with the page's rule. Times are in UTC. The browser-derived monthly and cumulative Bitcoin tables and the allocation-by-currency view are left out of go-live.
    - (b) Add those views too. It needs a time-zone input that the approved request does not have, so a new Gate A.
    - Recommendation: (a), with a P2 follow-up if the owner wants the monthly table in files.
-4. **Charts.** Native Excel charts are optional for go-live (Requirements).
+4. **Decided (owner, 2026-12-20): (a).** **Charts.** Native Excel charts are optional for go-live (Requirements).
    - (a) Two PNG charts (value by asset class, value by account) in ODS and PDF. Excel and Markdown carry the same data as tables on the `charts` sheet. A follow-up ticket for native Excel charts is filed.
    - (b) Also embed the PNGs in Excel through drawing parts. That adds three more part types to the hand-written package, with more repair risk.
    - Recommendation: (a).
-5. **Precision of spreadsheet numbers.** The API never rounds; a converted amount can have up to about 120 digits.
+5. **Decided (owner, 2026-12-20): (a).** **Precision of spreadsheet numbers.** The API never rounds; a converted amount can have up to about 120 digits.
    - (a) Write the exact decimal string as the cell value in ODS and Excel, and round only through number formats. Both applications read the value as a double on open, but the file keeps the exact string. This is how the V1 workbook writes values.
    - (b) Round cell values to 15 significant digits so that the file equals what the application holds.
    - Recommendation: (a). If the manual open shows a repair prompt, the builder stops and asks.
-6. **Limits and retention for the in-memory jobs** (only with item 1 (a)): two pending jobs per user and eight per instance (429 `export_busy`), finished files kept for 15 minutes, at most four per user and 256 MiB in total, then the oldest go first. An ODS file is 7 to 11 MB because it embeds the font.
+6. **Decided (owner, 2026-12-20): (a).** **Limits and retention for the in-memory jobs** (only with item 1 (a)): two pending jobs per user and eight per instance (429 `export_busy`), finished files kept for 15 minutes, at most four per user and 256 MiB in total, then the oldest go first. An ODS file is 7 to 11 MB because it embeds the font.
    - (a) These values. (b) Other values chosen by the owner.
    - Recommendation: (a).
-7. **Characters that XML cannot hold.** A label or ticker can contain control characters that would make a spreadsheet file malformed.
+7. **Decided (owner, 2026-12-20): (a).** **Characters that XML cannot hold.** A label or ticker can contain control characters that would make a spreadsheet file malformed.
    - (a) Replace them with U+FFFD (�) in the export only. The stored facts and the API keep the original text.
    - (b) Refuse the export with an error.
    - Recommendation: (a). The file stays readable, and the original stays in the ledger.
 
+Owner's answers, 2026-12-20: (1) the in-memory job list in the API process, one render thread, no migration, accepting the departure from the PostgreSQL job and lease pointer; (2) the analysis service remembers in memory the prices behind each served `calculation_id`, with 409 `export_calculation_expired` after a new import or a restart; (3) one file with Overview, Securities, Crypto, chart data and Notes, all API figures plus weights, in UTC, without the browser-only monthly and cumulative Bitcoin tables; (4) two PNG charts in ODS and PDF, tables in Excel and Markdown, and the builder files the follow-up for native Excel charts; (5) exact decimal strings, rounding only through number formats, and the builder stops on any repair prompt; (6) two pending jobs per user and eight per instance, 429 `export_busy`, 15-minute retention, at most four files per user and 256 MiB in total; (7) characters XML cannot hold become U+FFFD in the exported file only.
+
 ## Handoff
 
-- State: Not started. Gate A recorded 2026-11-12. ANL-012A is merged. The Build plan was written on 2026-12-20 from `main` at `cd785aa` and waits for the owner's answers to Decisions needed items 1 to 7.
-- Next step: After the plan merges with the owner's answers, build Part A: record a `Pin` in `AnalysisService._read` (`src/kurafolio/web_v2/analysis.py:354`).
+- State: Not started. Gate A recorded 2026-11-12. ANL-012A is merged. The Build plan was written on 2026-12-20 from `main` at `cd785aa`. The owner decided Decisions needed items 1 to 7 on 2026-12-20 (option (a) of each). The build can start once the plan pull request merges.
+- Next step: After the plan merges, build Part A: record a `Pin` in `AnalysisService._read` (`src/kurafolio/web_v2/analysis.py:354`).
 - Verify: the commands under Build plan, "Verify".
 - Gotchas: Report changes need formula/cache, ODS/PDF presentation and locale checks (AGENTS.md). Never regenerate reports on a real portfolio. `workbook.write_package` cannot be reused, because its verifier requires the V1 sheets.
-- Open questions: Decisions needed items 1 to 7.
+- Open questions: None.
 
 ## Log
 
@@ -521,3 +524,4 @@ Planning on 2026-12-20 found these choices, which neither the ticket nor the mer
 - 2026-11-18 claude-code/opus-5.5: ENG-113 migrated this ticket to the spec format without changing any wording: moved "Expected behaviour", "Scope" and "Implementation notes" from Context into Requirements and numbered the acceptance criteria AC-RPT-013A-01 to 08. Spec hash sha256:97e3e0e50ece6a0568b4b743ef67e5ba9b710522928dc9dfa51ba057b5c49aac, awaiting the owner's confirmation.
 - 2026-11-18 claude-code/opus-5.5: the owner confirmed the migrated text of this ticket in conversation with "Confirm all 29", the batch listed in ENG-113 decision 3; `spec_approved` records sha256:97e3e0e50ece6a0568b4b743ef67e5ba9b710522928dc9dfa51ba057b5c49aac.
 - 2026-12-20 opencode/opus-5.5: wrote the Build plan from `main` at `cd785aa`, after ANL-012A merged (PR #127). Gated sections and `spec_approved` are unchanged. Decisions needed items 1 to 7 wait for the owner; the plan implements option (a) of each. Plan pull request: branch `plan/rpt-013a`, number recorded when the pull request opens.
+- 2026-12-20 opencode/opus-5.5: recorded the owner's answers to Decisions needed items 1 to 7, given on 2026-12-20 in the orchestrator conversation: option (a) of each, the recommended option. The owner chose "in-memory job list in the API process, one render thread, no migration, accepting the departure from the PostgreSQL job/lease pointer"; "analysis service remembers in memory the prices behind each served calculation_id, 409 export_calculation_expired after a new import or restart"; "one file with Overview, Securities, Crypto, chart data and Notes, all API figures plus weights, UTC, no browser-only monthly/cumulative BTC tables"; "two PNG charts in ODS and PDF, tables in Excel/Markdown, builder files follow-up for native Excel charts"; "exact decimal strings, rounding only via number formats, builder stops on any repair prompt"; "2 pending per user, 8 per instance, 429 export_busy, 15-minute retention, max 4 per user, 256 MiB total"; and "replace non-XML characters with U+FFFD in the exported file only". The Build plan states them as decided. Gated sections and `spec_approved` are unchanged.
