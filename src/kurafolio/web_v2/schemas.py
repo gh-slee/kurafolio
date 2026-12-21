@@ -172,7 +172,7 @@ class Job(Closed):
     error_code: Literal[tuple(sorted(CODES | {'internal_error'}))] | None
 
 
-ERROR_CODES = ('invalid_headers','invalid_host','invalid_length','not_found','method_not_allowed',
+CONTRACT_ERROR_CODES = ('invalid_headers','invalid_host','invalid_length','not_found','method_not_allowed',
  'origin_rejected','authentication_required','invalid_credentials','csrf_rejected','anonymous_session_required',
  'unsupported_media_type','body_too_large','request_timeout','invalid_input','rate_limited','authentication_busy',
  'credentials_changed','session_changed','registration_rejected','instance_not_ready','internal_error',
@@ -181,10 +181,13 @@ ERROR_CODES = ('invalid_headers','invalid_host','invalid_length','not_found','me
  'source_connection_conflict','source_revision_conflict','source_idempotency_conflict','source_repreview_required',
  'source_capacity_reached','source_counter_exhausted','source_commit_uncertain',
  'revision_conflict','import_busy','import_cleanup_pending','import_commit_uncertain','import_conflict','import_evidence_unsupported','import_expired','import_invalid','import_limit','import_mapping_required','import_operation_conflict','import_reupload_required','import_runner_unavailable','import_stale','length_required','analysis_unavailable')
+ERROR_CODES = CONTRACT_ERROR_CODES + ('export_busy', 'export_calculation_expired', 'export_not_ready')
 
 
 class ErrorDetail(Closed):
-    code: Literal[ERROR_CODES]
+    # The frozen ANL-012A OpenAPI fixture documents the pre-export enum; the
+    # runtime code set above also accepts the three export codes.
+    code: Literal[CONTRACT_ERROR_CODES]
     message: str
     request_id: Annotated[str,Field(pattern=r'^[0-9a-f]{32}$')]
 
@@ -597,3 +600,40 @@ class TotalAnalysis(AnalysisBase):
 class CryptoAnalysis(AnalysisBase):
     scope: Literal['crypto']
     crypto: CryptoDetail
+
+
+ExportFormat = Literal['pdf', 'xlsx', 'ods', 'markdown']
+ExportLocale = Literal['en-CA', 'zh-TW', 'zh-CN']
+
+
+class ExportRequest(Closed):
+    calculation_id: Hex
+    format: ExportFormat
+    currency: ReportCurrency
+    locale: ExportLocale
+
+
+class ExportFile(Closed):
+    name: Annotated[str, Field(pattern=r'^kurafolio-analysis-\d{8}T\d{6}Z-(CAD|USD|TWD)-(en-CA|zh-TW|zh-CN)\.(pdf|xlsx|ods|md)$')]
+    media_type: Literal['application/pdf',
+                        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                        'application/vnd.oasis.opendocument.spreadsheet',
+                        'text/markdown; charset=utf-8']
+    bytes: Annotated[int, Field(ge=1)]
+    sha256: Hex
+
+
+class ExportJob(Closed):
+    id: UUID
+    status: Literal['queued', 'running', 'succeeded', 'failed']
+    calculation_id: Hex
+    format: ExportFormat
+    currency: ReportCurrency
+    locale: ExportLocale
+    valuation_time: Timestamp
+    created_at: Timestamp
+    finished_at: Timestamp | None
+    expires_at: Timestamp | None
+    attempt: Annotated[int, Field(ge=1, le=3)]
+    error_code: Literal['export_render_failed'] | None
+    file: ExportFile | None

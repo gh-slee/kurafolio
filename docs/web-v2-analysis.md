@@ -92,3 +92,7 @@ reference cache bound work.
 
 See the [generated OpenAPI contract](../tests/fixtures/web_v2/analysis-openapi.json)
 for the full schemas and wire enums.
+
+The ingestion profile also offers on-demand exports from a pinned `calculation_id`
+in PDF, Excel, ODS and Markdown. See [web-v2-exports.md](web-v2-exports.md) for the
+routes, pinning rule, job limits and format contents.
