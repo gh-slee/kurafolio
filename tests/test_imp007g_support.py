@@ -212,16 +212,23 @@ def _public_example(branch):
             'ACCEPT_receipts': 1, 'outbox': 1,
         }
     rows = [row for row in _public_rows(1) if row['ORDER_STATUS'] == 'Completed']
-    kinds = {row['ORDER_TYPE'] for row in rows}
     instruments = {row[key] for row in rows for key in ('PAYIN_CURRENCY', 'PAYOUT_CURRENCY')}
+    # Derive account roles from the observed order flow: a CAD funding account for
+    # incoming fiat/funding rows and a crypto delivery account for crypto payouts.
+    accounts = set()
+    for row in rows:
+        if row['ORDER_TYPE'] == 'Funding' or row['PAYIN_METHOD'] != 'CAD Balance':
+            accounts.add(('funding', row['PAYIN_CURRENCY']))
+        if row['ORDER_TYPE'] == 'Buy Bitcoin' or row['PAYOUT_CURRENCY'] != 'CAD':
+            accounts.add(('crypto', 'bullbitcoin'))
     # The example has one funding and one crypto account, with separate scope
     # evidence for those two activity collections and one membership declaration.
     return {
-        'accounts': len(kinds), 'instruments': len(instruments),
-        'new_mapping_rows': len(kinds) + len(instruments),
+        'accounts': len(accounts), 'instruments': len(instruments),
+        'new_mapping_rows': len(accounts) + len(instruments),
         'activity_heads': len({row['ORDER_ID'] for row in rows}),
         'eligible_BUYs': sum(row['ORDER_TYPE'] == 'Buy Bitcoin' for row in rows),
-        'source_revisions': len(rows) + len(kinds) + 1,
+        'source_revisions': len(rows) + len(accounts) + 1,
         'ACCEPT_receipts': 1, 'outbox': 1,
     }
 
