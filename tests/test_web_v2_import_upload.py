@@ -129,6 +129,17 @@ class UploadDocsTests(unittest.TestCase):
             for code in codes:
                 self.assertIn(f'`{code}`', '\n'.join(rows))
 
+    def test_ac_imp_112_06_handoff_budget_docs(self):
+        """AC-IMP-112-06: document handoff timing and recovery after an uncertain result."""
+        doc = (ROOT / 'docs/web-v2-imports.md').read_text().split('## Upload a member file\n', 1)[1]
+        doc = doc.split('\n## ', 1)[0]
+        for text in ('20-second handoff budget', '5 seconds', '4.2 Mbit/s',
+                     'GET /api/v2/import-sets/{set}', 'normalizing',
+                     'cancel the set', 'wait for it to expire'):
+            self.assertIn(text, doc)
+        for text in ('17 Mbit/s', 'each blocking socket step'):
+            self.assertNotIn(text, doc)
+
 
 ROOT = Path(__file__).resolve().parents[1]
 RAW = '/api/v2/import-sets/{set}/members/{member}/raw'
@@ -596,3 +607,196 @@ class UploadHttpTests(unittest.TestCase):
             self.refusal(self.request(self.app(settings), chunks=[chunk(MARKER)]),
                          503, 'import_runner_unavailable', reads=1)
             self.assertEqual(len(seen), 1)
+
+    @contextlib.contextmanager
+    def paced_worker(self, pace, respond):
+        from kurafolio.ingestion import codec
+        from kurafolio.web_v2 import handoff
+
+        ca, cert, key, _ = self.peers['worker']
+        tls = PeerTLS(ca, cert, key, self.peers['api'][3], INSTANCE, 'api')
+        context = tls.context(server=True)
+        seen = {}
+        errors = []
+        create_connection = handoff.socket.create_connection
+
+        def small_send_buffer(*args, **kwargs):
+            sock = create_connection(*args, **kwargs)
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 8192)
+            except OSError:
+                sock.close()
+                raise
+            return sock
+
+        with socket.socket() as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8192)
+            listener.bind(('127.0.0.1', 0))
+            listener.listen(1)
+            listener.settimeout(5)
+
+            def serve():
+                try:
+                    sock, _ = listener.accept()
+                    with sock:
+                        sock.settimeout(5)
+                        with context.wrap_socket(sock, server_side=True) as conn:
+                            tls.verify_peer(conn)
+                            with conn.makefile('rb', buffering=0) as request:
+                                line = request.readline()
+                                fields = {}
+                                while (header := request.readline()) not in {b'\r\n', b''}:
+                                    key, value = header.split(b':', 1)
+                                    fields[key.lower()] = value.strip()
+                            self.assertEqual(line, b'POST /internal/v1/handoffs HTTP/1.1\r\n')
+                            self.assertEqual(set(fields), {b'host', b'content-type', b'content-length'})
+                            self.assertEqual(fields[b'host'], self.peers['worker'][3].encode())
+                            self.assertEqual(fields[b'content-type'], b'application/octet-stream')
+                            length = int(fields[b'content-length'])
+                            seen['declared'] = length
+                            frame = pace(conn, length, seen)
+                            if len(frame) == length:
+                                meta, _, _ = unpack_input(frame, schema='Handoff')
+                                self.secrets.add(meta['handoff_token'].encode())
+                                if respond is not None:
+                                    body = codec.encode(respond(meta))
+                                    head = f'HTTP/1.1 202 Accepted\r\nContent-Length: {len(body)}\r\n\r\n'
+                                    conn.sendall(head.encode('ascii') + body)
+                except Exception as error:
+                    errors.append(error)
+
+            thread = threading.Thread(target=serve, daemon=True)
+            thread.start()
+            try:
+                with patch.object(handoff.socket, 'create_connection', small_send_buffer):
+                    yield self.settings(listener.getsockname()[1]), seen
+            finally:
+                thread.join(8)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(errors, [])
+
+    def test_ac_imp_112_01_slow_reader_gets_whole_frame(self):
+        """AC-IMP-112-01: a progressing send can outlast the idle limit."""
+        from kurafolio.web_v2 import handoff
+
+        def pace(conn, length, seen):
+            start = time.monotonic()
+            frame = bytearray()
+            try:
+                while len(frame) < length:
+                    # TLS may return fewer bytes than requested. Pace by bytes read.
+                    count = min(32768 - len(frame) % 32768, length - len(frame))
+                    if not (part := conn.recv(count)):
+                        break
+                    frame.extend(part)
+                    if len(frame) % 32768 == 0 and len(frame) < length:
+                        time.sleep(0.05)
+            except (ConnectionError, ssl.SSLError):
+                pass
+            seen.update(received=len(frame), read_seconds=time.monotonic() - start)
+            return bytes(frame)
+
+        body = MARKER * 128
+        with (self.paced_worker(pace, upload_ack) as (settings, seen),
+              patch.multiple(handoff, IDLE_SECONDS=0.2, TOTAL_SECONDS=2.0)):
+            app = self.app(settings)
+            start = time.monotonic()
+            status, _, value, reads = self.request(app, headers=self.headers(len(body)), chunks=[chunk(body)])
+            elapsed = time.monotonic() - start
+        self.assertEqual((status, value, reads), (202, SET, 1), f'Route took {elapsed:.3f} s')
+        self.assertEqual(seen['received'], seen['declared'])
+        self.assertGreater(seen['read_seconds'], 0.2)
+        self.assertLess(seen['read_seconds'], 2.0)
+
+    def test_ac_imp_112_02_stalled_reader_closes_with_short_frame(self):
+        """AC-IMP-112-02: a stalled send fails before the total budget and closes."""
+        from kurafolio.web_v2 import handoff
+
+        def pace(conn, length, seen):
+            start = time.monotonic()
+            frame = bytearray()
+            try:
+                while len(frame) < length:
+                    stop = 65536 if len(frame) < 65536 else length
+                    if not (part := conn.recv(min(65536, stop - len(frame)))):
+                        break
+                    frame.extend(part)
+                    if len(frame) == 65536:
+                        time.sleep(0.6)
+            except (ConnectionError, ssl.SSLError):
+                pass
+            seen.update(received=len(frame), read_seconds=time.monotonic() - start)
+            return bytes(frame)
+
+        body = MARKER * 128
+        with (self.paced_worker(pace, None) as (settings, seen),
+              patch.multiple(handoff, IDLE_SECONDS=0.2, TOTAL_SECONDS=2.0)):
+            app = self.app(settings)
+            start = time.monotonic()
+            result = self.request(app, headers=self.headers(len(body)), chunks=[chunk(body)])
+            elapsed = time.monotonic() - start
+        self.refusal(result, 503, 'import_runner_unavailable', reads=1)
+        self.assertLess(seen['received'], seen['declared'])
+        self.assertLess(elapsed, 1.5)
+
+    def test_ac_imp_112_03_slow_reader_past_budget(self):
+        """AC-IMP-112-03: a progressing send still stops at the total budget."""
+        from kurafolio.web_v2 import handoff
+
+        def pace(conn, length, seen):
+            start = time.monotonic()
+            frame = bytearray()
+            try:
+                while len(frame) < length:
+                    count = min(32768 - len(frame) % 32768, length - len(frame))
+                    if not (part := conn.recv(count)):
+                        break
+                    frame.extend(part)
+                    if len(frame) % 32768 == 0 and len(frame) < length:
+                        time.sleep(0.05)
+            except (ConnectionError, ssl.SSLError):
+                pass
+            seen.update(received=len(frame), read_seconds=time.monotonic() - start)
+            return bytes(frame)
+
+        body = MARKER * 512
+        with (self.paced_worker(pace, upload_ack) as (settings, seen),
+              patch.multiple(handoff, IDLE_SECONDS=0.2, TOTAL_SECONDS=2.0)):
+            app = self.app(settings)
+            start = time.monotonic()
+            result = self.request(app, headers=self.headers(len(body)), chunks=[chunk(body)])
+            elapsed = time.monotonic() - start
+        self.refusal(result, 503, 'import_runner_unavailable', reads=1)
+        self.assertLess(seen['received'], seen['declared'])
+        self.assertGreaterEqual(elapsed, 1.9)
+        self.assertLess(elapsed, 3.0)
+
+    def test_ac_imp_112_04_slow_answer_within_and_past_budget(self):
+        """AC-IMP-112-04: the worker's answer uses the remaining total budget."""
+        from kurafolio.web_v2 import handoff
+
+        for delay in (0.5, 2.5):
+            with self.subTest(delay=delay):
+                def slow(meta):
+                    time.sleep(delay)
+                    return upload_ack(meta)
+
+                with (self.worker(slow) as (settings, seen),
+                      patch.multiple(handoff, IDLE_SECONDS=0.2, TOTAL_SECONDS=2.0)):
+                    app = self.app(settings)
+                    start = time.monotonic()
+                    result = self.request(app, chunks=[chunk(MARKER)])
+                    elapsed = time.monotonic() - start
+                    self.assertEqual(len(seen), 1)
+                    if delay == 0.5:
+                        self.assertEqual((result[0], result[2], result[3]), (202, SET, 1))
+                    else:
+                        self.refusal(result, 503, 'import_runner_unavailable', reads=1)
+                        self.assertLess(elapsed, 2.4)
+
+    def test_ac_imp_112_05_handoff_limits(self):
+        """AC-IMP-112-05: pin the handoff time, response and send chunk limits."""
+        from kurafolio.web_v2 import handoff
+
+        self.assertEqual((handoff.CONNECT_SECONDS, handoff.IDLE_SECONDS, handoff.TOTAL_SECONDS,
+                          handoff.MAX_RESPONSE, handoff.CHUNK_BYTES), (5.0, 5.0, 20.0, 16384, 65536))
