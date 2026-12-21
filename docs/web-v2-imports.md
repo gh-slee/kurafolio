@@ -854,21 +854,22 @@ and releases the unbound slot.
 After bind, the 20-second handoff budget starts when the API begins connecting
 to the worker. The connection and TLS handshake can each take at most 5 seconds
 of that budget. The API sends the frame in chunks of at most 64 KiB. It gives up
-if a chunk makes no progress for 5 seconds or the budget runs out. After sending
-the frame, the API waits for the worker's answer for the rest of the budget. The
-worker answers only after claiming the member, so claim time counts against the
-same budget. Sending a 10 MiB file (10,485,760 bytes) takes at least about
-4.2 Mbit/s between the API and worker, or about 4.6 Mbit/s with the largest
-member context and metadata. Both figures exclude TCP and TLS overhead and the
-time needed for the worker to claim the member.
+if a chunk does not finish within 5 seconds or the budget runs out. After
+sending the frame, the API waits for the worker's answer for the rest of the
+budget. The worker answers only after claiming the member, so claim time counts
+against the same budget. A 10 MiB file (10,485,760 bytes) needs a link of at least
+about 4.2 Mbit/s between the API and worker, or about 4.6 Mbit/s with the
+largest member context and metadata. Both figures exclude TCP and TLS overhead
+and the time needed for the worker to claim the member.
 
-If the API returns `503 import_runner_unavailable` after the whole file was sent,
-the worker may already own it. Before uploading again, poll
-`GET /api/v2/import-sets/{set}`. If the member moves to `normalizing`, the worker
-took it; keep polling. If the member stays `receiving`, the worker has not taken
-it. The worker's sweep marks it `reupload_required` after the 120-second raw
-deadline, but the raw slot stays held. To free it, cancel the set or wait for it to expire
-and for cleanup to finish, then start a new set (see "Raw slot held" above).
+If the API returns `503 import_runner_unavailable` after the upload completed,
+the worker may already own the file. Before uploading again, poll
+`GET /api/v2/import-sets/{set}`. If the member moves to `normalizing`, the
+worker took it; keep polling. If the member stays `receiving`, the worker has
+not taken it. The worker's sweep marks it `reupload_required` after the
+120-second raw deadline, but the raw slot stays held. To free it,
+cancel the set or wait for it to expire and for cleanup to finish, then start
+a new set (see "Raw slot held" above).
 
 To enable handoff, give `serve` all six flags on `--schema-profile ingestion`:
 
