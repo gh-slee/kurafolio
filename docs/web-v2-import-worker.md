@@ -198,8 +198,9 @@ bytes, context, results, stderr, a plaintext nonce or a plaintext handle.
 Run `operator migrate-identity` and `operator migrate-sources`, close identity
 setup with an administrator, and apply the source catalog before installing
 ingestion. Then run `operator migrate-ingestion`, `operator migrate-invite-status`
-`operator migrate-preferences` and `operator migrate-account-closures`. The `ingestion`
-profile currently serves only `0007_account_closures`. Configure both the worker and launcher and obtain
+`operator migrate-preferences`, `operator migrate-account-closures`, and
+`operator migrate-bounded-validators`. The `ingestion` profile serves only
+`0008_bounded_validators`. Configure both the worker and launcher and obtain
 a passing receipt from [the readiness probe](#readiness-probe) before activation.
 
 ```bash

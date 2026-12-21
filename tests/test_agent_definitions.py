@@ -584,6 +584,50 @@ class AgentDefinitionTests(unittest.TestCase):
                        'same orchestrator session', 'three rounds', 'not enforcement'):
             self.assertIn(phrase, section)
 
+    def test_ac_eng_130_flash_builder_is_the_default(self):
+        """AC-ENG-130-01, AC-ENG-130-02, AC-ENG-130-03, AC-ENG-130-04 and AC-ENG-130-05: flash-builder unless the owner names Sol."""
+        f1 = "to `kurafolio/flash-builder` whatever the ticket's `agent_tier`, risk or Build plan"
+        f2 = 'only when the owner names Sol in that request'
+        f3 = ('never carries to a later request, takeover, resume or repair round '
+              'unless the owner names Sol again')
+        f4 = 'On 2026-12-20 (ENG-130)'
+        f5 = 'until the orchestrator hands the pull request to the owner'
+        f6 = "the sol-builder's configured effort"
+        f7 = '`kurafolio/flash-builder` with the requested model'
+        f8 = "a planner or reviewer request runs that role's child"
+        removed = (
+            'chosen by tier, ' + 'risk and how concrete the Build plan is',
+            'for routine, ' + 'well-specified builds',
+            'for frontier, high-' + 'risk or difficult builds',
+            "from the ticket's tier, " + 'risk and Build plan',
+            'routine, ' + 'well-specified Kurafolio ticket',
+            'frontier, high-' + 'risk or difficult Kurafolio ticket',
+        )
+        _, body = opencode_markdown(OPENCODE_PREFIX + 'orchestrator.md')
+        orchestrator = self.flat(body)
+        for phrase in (f1, f2, f3, f5, f6, f7, f8):
+            self.assertIn(phrase, orchestrator)
+        for phrase in removed:
+            self.assertNotIn(phrase, orchestrator)
+        agents = self.flat(self.section((ROOT / 'AGENTS.md').read_text(encoding='utf-8'),
+                                        '## Models and roles'))
+        for phrase in (f1, f2, f3, f4, f5, f7, f8):
+            self.assertIn(phrase, agents)
+        self.assertNotIn('chosen by tier, ' + 'risk and how concrete the Build plan is', agents)
+        guide = self.flat(self.section((ROOT / 'docs/agent-development.md').read_text(encoding='utf-8'),
+                                       '## OpenCode orchestration'))
+        for phrase in (f1, f2, f3, f5, f6, f7, f8, 'with sol'):
+            self.assertIn(phrase, guide)
+        for phrase in removed:
+            self.assertNotIn(phrase, guide)
+        config = jsonc((ROOT / OPENCODE_CONFIG).read_text(encoding='utf-8'))
+        sol = config['agents']['kurafolio/sol-builder']['description']
+        flash = config['agents']['kurafolio/flash-builder']['description']
+        self.assertIn('names Sol', sol)
+        for description in (sol, flash):
+            for word in ('frontier', 'high-risk', 'difficult', 'routine'):
+                self.assertNotIn(word, description)
+
     def test_claude_code_routing_matches_the_plan_gap_loop(self):
         """AC-ENG-127-06: the Claude Code bullet routes the loop; Codex is unchanged."""
         text = (ROOT / 'AGENTS.md').read_text(encoding='utf-8')

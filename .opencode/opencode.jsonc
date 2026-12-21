@@ -30,7 +30,7 @@
   ],
   "agents": {
     "kurafolio/sol-builder": {
-      "description": "Builds one planned frontier, high-risk or difficult Kurafolio ticket. Never plans.",
+      "description": "Builds one planned Kurafolio ticket when the owner names Sol for that request. Never plans.",
       "mode": "subagent",
       "hidden": false,
       "system": "Configured model: gpt-6.2-sol, effort medium. Board name: opencode/gpt-6.2-sol.\n\n{file:./prompts/builder.md}",
@@ -44,7 +44,7 @@
       ]
     },
     "kurafolio/flash-builder": {
-      "description": "Builds one routine, well-specified Kurafolio ticket with a merged Build plan. Never plans.",
+      "description": "Default OpenCode builder: builds one Kurafolio ticket of any tier with a merged Build plan. Never plans.",
       "mode": "subagent",
       "hidden": false,
       "system": "Configured model: deepseek-flash, effort high. Board name: opencode/deepseek-flash.\n\n{file:./prompts/builder.md}",
