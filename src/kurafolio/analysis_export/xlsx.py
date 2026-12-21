@@ -6,6 +6,7 @@ import posixpath
 import re
 import zipfile
 import xml.etree.ElementTree as ET
+from xml.sax.saxutils import escape, quoteattr
 
 from kurafolio.workbook import column
 from .book import column_widths
@@ -49,11 +50,54 @@ def _node(parent, namespace, name, attributes=None, text=None):
 
 
 def _xml(root, default=None, prefixes=()):
+    """Serialize one part with explicit namespace declarations, without global ET state."""
+    by_uri = {}
     if default is not None:
-        ET.register_namespace('', default)
+        by_uri[default] = ''
     for prefix, uri in prefixes:
-        ET.register_namespace(prefix, uri)
-    return ET.tostring(root, encoding='UTF-8', xml_declaration=True)
+        by_uri[uri] = prefix
+
+    def qname(value):
+        if value == XML_SPACE:
+            return 'xml:space'
+        if value.startswith('{'):
+            uri, local = value[1:].split('}', 1)
+            if uri not in by_uri:
+                raise ValueError('Undeclared XML namespace: ' + uri)
+            prefix = by_uri[uri]
+            return f'{prefix}:{local}' if prefix else local
+        return value
+
+    output = ['<?xml version="1.0" encoding="UTF-8"?>\n']
+
+    def emit(node, is_root=False):
+        attributes = []
+        if is_root:
+            if default is not None:
+                attributes.append(f'xmlns="{default}"')
+            for prefix, uri in prefixes:
+                attributes.append(f'xmlns:{prefix}="{uri}"')
+        for key, value in node.attrib.items():
+            attributes.append(f'{qname(key)}={quoteattr(str(value))}')
+        attr_text = (' ' + ' '.join(attributes)) if attributes else ''
+        tag = qname(node.tag)
+        children = list(node)
+        if not children and not node.text:
+            output.append(f'<{tag}{attr_text}/>')
+        elif not children:
+            output.append(f'<{tag}{attr_text}>{escape(node.text)}</{tag}>')
+        else:
+            output.append(f'<{tag}{attr_text}>')
+            if node.text:
+                output.append(escape(node.text))
+            for child in children:
+                emit(child)
+                if child.tail:
+                    output.append(escape(child.tail))
+            output.append(f'</{tag}>')
+
+    emit(root, True)
+    return ''.join(output).encode('utf-8')
 
 
 def _column_index(letters):

@@ -85,6 +85,9 @@ so the four writers cannot drift.
 | Charts | Value by asset class and value by account as tables. ODS and PDF also embed the two PNG charts. |
 | Notes | BTC and FX references, assumptions, gaps and observations. |
 
+The `value_by_account` chart and table group the total document's known
+`value_converted` rows by account label.
+
 Values and times:
 
 - Spreadsheet cells hold the exact decimal string from the API, unrounded.

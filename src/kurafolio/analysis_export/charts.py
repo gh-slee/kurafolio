@@ -9,6 +9,19 @@ FIGURE_SIZE = (10.5, 3.4)
 FIGURE_DPI = 160
 
 
+def axis_limits(values) -> tuple[float, float]:
+    """Horizontal limits include negative bars and keep a small margin."""
+    numbers = [float(value) for value in values]
+    low = min([*numbers, 0.0]) if numbers else 0.0
+    high = max([*numbers, 0.0]) if numbers else 0.0
+    margin = max(high - low, 1.0) * 0.05
+    left = low - margin if low < 0 else 0.0
+    right = high + margin if high > 0 else 0.0
+    if left == right:
+        right = left + 1.0
+    return left, right
+
+
 @_with_render_cache
 def render_charts(book, directory: Path, font_path: Path) -> dict[str, Path]:
     import matplotlib
@@ -41,8 +54,8 @@ def render_charts(book, directory: Path, font_path: Path) -> dict[str, Path]:
         axis.grid(axis='x', color='#E7EEF0', linewidth=0.8)
         axis.xaxis.set_major_formatter(formatter)
         axis.invert_yaxis()
-        highest = max(values, default=1.0)
-        axis.set_xlim(0, max(highest, 1.0) * 1.05)
+        left, right = axis_limits(values)
+        axis.set_xlim(left, right)
         path = directory / f'{chart.key}.png'
         figure.savefig(path, dpi=FIGURE_DPI, bbox_inches='tight', pad_inches=0.2)
         plt.close(figure)

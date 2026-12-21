@@ -29,6 +29,18 @@ def _formula(sum_formula) -> str:
     return f'of:=SUM([.{letter}{sum_formula.first_row}:.{letter}{sum_formula.last_row}])'
 
 
+def _sheet_widths_cm(sheet, end_col: int) -> dict[int, str]:
+    """Convert the shared character-width rule to ODS centimetres."""
+    from .book import column_widths
+    shared = column_widths(sheet)
+    widths = {}
+    for col in range(1, end_col + 1):
+        chars = shared.get(col, 0.5 if col == 1 else 4.0)
+        cm = (Decimal(str(chars)) * Decimal('0.2')).quantize(Decimal('0.01'))
+        widths[col] = f'{cm:.2f}'
+    return widths
+
+
 def _frames_for(book, sheet, charts: dict[str, Path]):
     if sheet.key != 'charts' or not book.charts:
         return {}, 0
@@ -119,13 +131,9 @@ def write_ods(book, charts: dict[str, Path], path: Path) -> None:
             if placements[sheet.key]:
                 end_col = max(end_col, 12)
             extents[sheet.key] = (end_row, end_col)
-            widths = {col: 0.5 if col == 1 else 4.0 for col in range(1, end_col + 1)}
-            # Imported lazily to keep the writer independent of test helpers.
-            from .book import column_widths
-            widths.update({col: width for col, width in column_widths(sheet).items()
-                           if col <= end_col})
+            widths = _sheet_widths_cm(sheet, end_col)
             for col in range(1, end_col + 1):
-                width = widths.get(col, 4.0)
+                width = widths[col]
                 if width not in column_styles:
                     name = f'col{len(column_styles) + 1}'
                     column_styles[width] = name
@@ -141,10 +149,7 @@ def write_ods(book, charts: dict[str, Path], path: Path) -> None:
                             {'table:name': sheet.title, 'table:style-name': 'table'})
             cells = sheet_cells[sheet.key]
             end_row, end_col = extents[sheet.key]
-            widths = {col: 0.5 if col == 1 else 4.0 for col in range(1, end_col + 1)}
-            from .book import column_widths
-            widths.update({col: width for col, width in column_widths(sheet).items()
-                           if col <= end_col})
+            widths = _sheet_widths_cm(sheet, end_col)
             for col in range(1, end_col + 1):
                 element(table, 'table:table-column',
                         {'table:style-name': column_styles[widths[col]]})

@@ -345,8 +345,8 @@ class ExportServiceTests(unittest.TestCase):
             self.assertEqual(restarted._jobs, {})
             self.assertIsNone(restarted._executor)
 
-    def test_ac_01_limits_and_dedupe_replay(self):
-        """AC-RPT-013A-01: pending limits give export_busy and same-key replay returns one job."""
+    def test_limits_and_dedupe_replay(self):
+        """Default-suite coverage: pending limits give export_busy and same-key replay returns one job."""
         release = threading.Event()
         self.addCleanup(release.set)
 
@@ -386,8 +386,8 @@ class ExportServiceTests(unittest.TestCase):
             other_service.submit(extra, self.body(extra_id))
         self.assertEqual((caught.exception.code, caught.exception.status), ('export_busy', 429))
 
-    def test_ac_01_failed_render_retries_same_job_three_times_without_data_in_logs(self):
-        """AC-RPT-013A-01: a failed render is fixed-code, replay-safe and logs no amounts."""
+    def test_failed_render_retries_same_job_three_times_without_data_in_logs(self):
+        """Default-suite coverage: a failed render is fixed-code, replay-safe and logs no amounts."""
         calls = []
         failure_message = 'Synthetic broker amount 5140'
 
@@ -421,8 +421,45 @@ class ExportServiceTests(unittest.TestCase):
         self.assertNotIn('5140', logs)
         self.assertNotIn('Synthetic broker', logs)
 
-    def test_ac_01_retention_eviction_and_limits_by_clock(self):
-        """AC-RPT-013A-01: finished jobs expire, evict per owner and by total bytes."""
+    def test_closed_service_refuses_submit_and_requeue_checks_pending_limits(self):
+        """Default-suite coverage: closed services return 503 and failed retries obey pending limits."""
+        release = threading.Event()
+        self.addCleanup(release.set)
+        calls = []
+
+        def flaky(documents, fmt, locale, directory):
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError('first render fails')
+            release.wait(timeout=5)
+            return dummy_rendered()
+
+        first_id, second_id, third_id = calc_id(40), calc_id(41), calc_id(42)
+        for identifier in (first_id, second_id, third_id):
+            self.stub.add(self.principal, identifier)
+        service = ExportService(lambda: self.stub, renderer=flaky,
+                                max_pending_per_owner=1, max_pending=2)
+        self.addCleanup(service.close)
+        job1 = service.submit(self.principal, self.body(first_id))
+        failed = wait_service(service, self.principal, job1['id'], statuses=('failed',))
+        self.assertEqual(failed['attempt'], 1)
+        service.submit(self.principal, self.body(second_id))
+        with self.assertRaises(RequestError) as caught:
+            service.submit(self.principal, self.body(first_id))
+        self.assertEqual((caught.exception.code, caught.exception.status), ('export_busy', 429))
+        still = service.status(self.principal, job1['id'])
+        self.assertEqual((still['status'], still['attempt']), ('failed', 1))
+        service.close()
+        with self.assertRaises(RequestError) as caught:
+            service.submit(self.principal, self.body(third_id))
+        self.assertEqual((caught.exception.code, caught.exception.status),
+                         ('instance_not_ready', 503))
+        self.assertIsNone(service._executor)
+        self.assertEqual(len(service._jobs), 2)
+        release.set()
+
+    def test_retention_eviction_and_limits_by_clock(self):
+        """Default-suite coverage: finished jobs expire, evict per owner and by total bytes."""
         clock = Clock(projection.NOW)
         sizes = iter([10] * 20)
 
@@ -715,8 +752,8 @@ class ExportHttpTests(unittest.TestCase):
                 if path.startswith('/api/v2/exports'):
                     self.assertNotIn(path, openapi['paths'])
 
-    def test_ac_05_openapi_exports_fixture_and_unchanged_analysis_fixture(self):
-        """AC-RPT-013A-05: live ingestion OpenAPI matches the exports fixture."""
+    def test_openapi_exports_fixture_and_unchanged_analysis_fixture(self):
+        """Default-suite coverage: live ingestion OpenAPI matches the exports fixture."""
         client, _ = self.make_client()
         live = client.get('/api/v2/openapi.json').json()
         frozen = json.loads(EXPORTS_FIXTURE.read_text(encoding='utf-8'))

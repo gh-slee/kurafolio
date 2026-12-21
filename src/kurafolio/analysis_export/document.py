@@ -44,10 +44,10 @@ def write_markdown(book, path: Path) -> None:
     with presentation_context(book.locale):
         lines = [
             f'# {book.title}', '',
-            f'Calculation ID: {book.calculation_id}',
-            f'Valuation time: {format_valuation_time(book.valuation_time)}',
-            f'Currency: {book.currency}',
-            f'Language: {book.locale}', '',
+            f"{tr('v2_export.meta.calculation_id')}: {book.calculation_id}",
+            f"{tr('v2_export.meta.valuation_time')}: {format_valuation_time(book.valuation_time)}",
+            f"{tr('v2_export.meta.report_currency')}: {book.currency}",
+            f"{tr('v2_export.meta.language')}: {book.locale}", '',
         ]
         clean = lambda text: str(text).replace('|', '\\|').replace('\n', '<br>')
         for sheet in book.sheets:

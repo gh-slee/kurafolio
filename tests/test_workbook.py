@@ -335,6 +335,22 @@ class PinnedExportWorkbookTests(unittest.TestCase):
         self.assertEqual(values, [Decimal("1400"), Decimal("800")])
         self.assertEqual(Decimal(xlsx_grid["Securities"][subtotal_position][1]), Decimal("2200"))
         self.assertEqual(xlsx_formulas["Securities"][subtotal_position], formula)
+        from kurafolio.analysis_export.book import column_widths
+        book = self.book(documents)
+        with zipfile.ZipFile(self.project / "cad-check" / "ods" / ods.name) as package:
+            content = ET.fromstring(package.read("content.xml"))
+        column_styles = {}
+        for node in content.findall(".//style:style", NS):
+            if node.get(tag("style:family")) == "table-column":
+                props = node.find("style:table-column-properties", NS)
+                if props is not None:
+                    column_styles[node.get(tag("style:name"))] = props.get(tag("style:column-width"))
+        first_table = content.findall(".//table:table", NS)[0]
+        first_column = first_table.findall("table:table-column", NS)[0]
+        ods_width = column_styles[first_column.get(tag("table:style-name"))]
+        chars = column_widths(book.sheets[0])[1]
+        expected_width = f"{(Decimal(str(chars)) * Decimal('0.2')).quantize(Decimal('0.01')):.2f}cm"
+        self.assertEqual(ods_width, expected_width)
 
     def test_ac_07_formula_prefixes_and_control_characters_are_escaped(self):
         """AC-RPT-013A-07: spreadsheet text is neutralized while numbers stay numbers."""
@@ -399,6 +415,13 @@ class PinnedExportWorkbookTests(unittest.TestCase):
         expected_formulas = {}
         with presentation_context("en-CA"):
             book = build_book(documents)
+        chart_labels = {label for chart in book.charts for label in chart.labels}
+        self.assertIn('=HYPERLINK("http://example.invalid")', chart_labels)
+        self.assertIn("-1+2", chart_labels)
+        self.assertIn(" @SUM(1)", chart_labels)
+        self.assertIn("ctrl\x01label", chart_labels)
+        self.assertNotIn("'=HYPERLINK(\"http://example.invalid\")", chart_labels)
+        self.assertNotIn("ctrl\ufffdlabel", chart_labels)
         for sheet in book.sheets:
             formulas = {}
             for (row, column), cell in sheet.cells().items():
@@ -423,9 +446,17 @@ class PinnedExportWorkbookTests(unittest.TestCase):
         from kurafolio.analysis_export.render import render_export
         from kurafolio.analysis_export.xlsx import verify_xlsx
         documents = self.documents("CAD")
+        before_namespaces = dict(ET._namespace_map)
         xlsx = render_export(documents, "xlsx", "en-CA", self.project / "xlsx-good")
+        self.assertEqual(dict(ET._namespace_map), before_namespaces)
         good = self.project / "xlsx-good" / xlsx.name
         self.assertGreater(verify_xlsx(good)["sheets"], 0)
+        with zipfile.ZipFile(good) as package:
+            workbook_bytes = package.read("xl/workbook.xml")
+        self.assertIn(b'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"',
+                      workbook_bytes)
+        self.assertIn(b'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"',
+                      workbook_bytes)
         with zipfile.ZipFile(good) as package:
             original = {name: package.read(name) for name in package.namelist()}
 
@@ -522,6 +553,13 @@ class PinnedExportWorkbookTests(unittest.TestCase):
         first = reader.pages[0].extract_text() or ""
         self.assertIn(book.sheets[0].title, first)
         self.assertIn(documents["total"]["calculation_id"], first)
+        from kurafolio.analysis_export.charts import axis_limits
+        left, right = axis_limits([-10, 20])
+        self.assertLess(left, -10)
+        self.assertGreater(right, 20)
+        left, right = axis_limits([-10, -5])
+        self.assertLess(left, -10)
+        self.assertGreaterEqual(right, 0)
 
     def test_ac_08_every_locale_and_format_renders_and_keeps_cjk_bytes(self):
         """AC-RPT-013A-08: three locales verify, embed fonts and keep CJK sheet titles."""
@@ -546,6 +584,11 @@ class PinnedExportWorkbookTests(unittest.TestCase):
                     books[fmt] = (rendered, path)
                 markdown = books["markdown"][0].data.decode("utf-8")
                 self.assertIn(book.sheets[0].title, markdown)
+                catalog = i18n.catalog(locale)
+                for key in ("calculation_id", "valuation_time", "report_currency", "language"):
+                    self.assertIn(catalog[f"v2_export.meta.{key}"] + ":", markdown)
+                if locale != "en-CA":
+                    self.assertNotIn("Calculation ID:", markdown)
                 verify_xlsx(books["xlsx"][1])
                 with zipfile.ZipFile(books["xlsx"][1]) as package:
                     shared = package.read("xl/sharedStrings.xml")

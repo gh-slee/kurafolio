@@ -425,7 +425,7 @@ def _chart_tables(total: dict):
         known = line['value']['known_subtotal']
         if known is None:
             continue
-        label = cell_text(tr(f"v2_export.asset_class.{line['asset_class']}"))
+        label = tr(f"v2_export.asset_class.{line['asset_class']}")
         class_rows.append((_text(label), _number(known, 'money')))
         class_labels.append(label)
         class_values.append(known)
@@ -447,9 +447,8 @@ def _chart_tables(total: dict):
         if amount is None:
             continue
         exact = format(amount, 'f')
-        chart_label = cell_text(label)
-        account_rows.append((_text(chart_label), _number(exact, 'money')))
-        account_labels.append(chart_label)
+        account_rows.append((_text(label), _number(exact, 'money')))
+        account_labels.append(label)
         account_values.append(exact)
     if not account_rows:
         account_rows.append((_text(tr('v2_export.no_chart_data'), 'warning'), None))

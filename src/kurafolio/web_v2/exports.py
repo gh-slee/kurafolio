@@ -57,6 +57,7 @@ class ExportService:
         self._lock = Lock()
         self._jobs: dict[str, _Job] = {}
         self._executor: ThreadPoolExecutor | None = None
+        self._closed = False
 
     @staticmethod
     def _owner_key(principal):
@@ -154,6 +155,8 @@ class ExportService:
         owner = self._owner_key(principal)
         key = (calculation_id, fmt, currency, locale)
         with self._lock:
+            if self._closed:
+                raise RequestError('instance_not_ready', 503)
             self._drop_expired_locked()
             existing = self._find_job_locked(owner, key)
             if existing is not None:
@@ -165,6 +168,8 @@ class ExportService:
                 self._check_limits_locked(owner)
         documents = self._analysis_of().pinned_documents(principal, pin)
         with self._lock:
+            if self._closed:
+                raise RequestError('instance_not_ready', 503)
             self._drop_expired_locked()
             existing = self._find_job_locked(owner, key)
             if existing is not None:
@@ -172,6 +177,7 @@ class ExportService:
                     return self._job_dict_locked(existing)
                 if existing.status == 'failed' and existing.attempt >= 3:
                     return self._job_dict_locked(existing)
+                self._check_limits_locked(owner)
                 existing.status = 'queued'
                 existing.attempt += 1
                 existing.finished_at = None
@@ -253,6 +259,7 @@ class ExportService:
 
     def close(self) -> None:
         with self._lock:
+            self._closed = True
             executor = self._executor
             self._executor = None
         if executor is not None:
