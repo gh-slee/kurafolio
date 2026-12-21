@@ -883,10 +883,11 @@ instance. Native discovery in the contained parser child (IMP-007Z) remains
 unfinished. End-to-end acceptance must exercise atomic
 effects, replay, shared capacity, races, cleanup, effective Linux containment
 and receipt history after authorized activation. The [IMP-007G results](#independent-acceptance-results-imp-007g)
-record PASS, FAIL and NOT RUN branches: booking, two-connection authority and
-restore-finalization branches include FAILs, the contained launcher passed on
-Docker Desktop Apple Silicon while native Linux and Windows rows remain NOT RUN,
-and the booking FAILs (A07-01, A07-06, A07-07, A07-09) and races-and-faults FAILs
+record 21 PASS, 10 FAIL and 5 NOT RUN branches: booking, two-connection authority and
+restore-finalization branches include FAILs, A07-08 is NOT RUN for its
+unproducible genuine-SHA-256-collision input under the owner-approved exception,
+the contained launcher passed on Docker Desktop Apple Silicon while native Linux
+and Windows rows remain NOT RUN, and the booking FAILs (A07-01, A07-06, A07-07, A07-09) and races-and-faults FAILs
 (A07-20 distinct-operation race, A07-21 and A07-35) block OPS-015; there is no
 isolation-group FAIL, but the A07-26 containment row is NOT RUN pending native Linux
 amd64 evidence, so isolation is not fully proven for OPS-015 under the r7
@@ -1085,14 +1086,15 @@ account labels.
 - PostgreSQL (`KURAFOLIO_INGESTION_TEST=1 KURAFOLIO_TEST_ISOLATION=wl-imp-007g-c919 KURAFOLIO_TEST_PORT=26900 KURAFOLIO_PORT_BASE=26900 PYTHONPATH=src .venv/bin/python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_imp007g_pg.py'`): 66 run, 0 skipped, 0 failed, 0 errors, 12 expected failures (OK; 1327.676 s).
 - HTTP (`... -p 'test_imp007g_http.py'`): 14 run, 0 skipped, 0 failed, 0 errors, 3 expected failures (OK; 389.010 s).
 - Containment on Docker Desktop Apple Silicon (`KURAFOLIO_LAUNCHER_TEST=1 KURAFOLIO_LAUNCHER_CHILD_IMAGE=sha256:ef4965a1ebd819d0c5d4d354ec64b3a5caae6134bff3e78a720313a773aebd94 KURAFOLIO_TEST_ISOLATION=wl-imp-007g-c919 PYTHONPATH=src .venv/bin/python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_imp007g_containment.py'`): 4 run, 0 skipped, 0 failed, 0 errors (OK; 37.522 s).
-- Checks: `check_language.py`, `check_publication.py --staged`, `tickets.py check` and `check_pr_image.py`: check_language.py passed (violations empty), check_publication.py --staged passed, tickets.py check 182 tickets 0 errors, spec MATCHES approved with gated sections unchanged; check_pr_image.py passed on the final clean commit (image ID, context and receipt recorded in the PR description).
+- Checks: `check_language.py`, `check_publication.py --worktree`, `tickets.py check` and `check_pr_image.py`: check_language.py passed (violations empty), check_publication.py --worktree passed, tickets.py check 182 tickets 0 errors, spec MATCHES approved with gated sections unchanged; check_pr_image.py passed on the final clean commit (image ID, context and receipt recorded in the PR description).
 
 ### Product results
 
 Verdicts follow Decisions needed item 1 (a): a product response other than the
 approved expected value, including a known missing feature, is `FAIL`; `NOT RUN` is
 used only where the environment is missing. A case with several branches takes the
-worst branch verdict (`FAIL` over `NOT RUN` over `PASS`).
+worst branch verdict (`FAIL` over `NOT RUN` over `PASS`). Table summary:
+21 PASS, 10 FAIL, 5 NOT RUN.
 
 | Case | Result | Test / observed |
 |---|---|---|
@@ -1103,7 +1105,7 @@ worst branch verdict (`FAIL` over `NOT RUN` over `PASS`).
 | A07-05 | PASS | `test_a07_05_missing_id_twins_conflict_with_zero_effect`; literal deltas and Δ0 checked. |
 | A07-06 | FAIL | Main T1 complete/T2 complete and fresh empty-complete branches PASS with observed latest/base `s2`, items `{A: 7}` and `{}`, and zero stored exact-zero rows under `collection='records'` (regex on quantity token); C1-C4 SQL-level branches PASS with observed latest/base and items and T1 `all` head retained (`test_a07_06_complete_scope_t1_then_t2_and_empty`, `test_a07_06_category_and_explicit_complete_scopes_c1_to_c4`). C1-C4 upload branches FAIL (IMP-125, IMP-007Z; HTTP 202 then `rejected`/`import_evidence_unsupported`, plain defect test); their expectedFailure test continues after admission through prepare and confirm with a T1 baseline and asserts the same expected('A07-06', branch) latest/base/items/T1-all/zero-row literals as the SQL branch. C1-C4 are planner-authored inputs (Amendment 3), not r7-frozen vectors. |
 | A07-07 | FAIL | Main partial/empty partial branches PASS with observed latest `s2`, base `s1`, B current null, B last seen `5`, no zero rows; V1/V2 SQL branches PASS with all-domain complete base `s1` retained head `('s1','s1')`, both scoped partial heads present with null base (`heads[partial] is None`), receipts `(1,1)`, B current observed null, B last seen `5` read from the all-domain base records in the database, and zero stored exact-zero rows; V3-V5 SQL overlap FAIL (IMP-131, IMP-007X; observed HTTP 200 and READY/COMMITTED instead of CONFLICT); V1-V5 upload branches FAIL (IMP-125, IMP-007Z), and their expectedFailure test continues after admission through prepare and confirm for both members asserting the same expected('A07-07', variant) book/conflict literals as the SQL branch. V1-V5 are planner-authored inputs (Amendments 1-2). Spec-level tension noted per owner F10 decision (translated from Traditional Chinese: "(a) Note the contradiction in the results table and open a planning ticket (Recommended)"): Amendment 1 expects V1 category `SECURITY` partial on the same connection as T1 `all` to coexist, while V5 `{A}` then `{A,B}` on the same connection expects CONFLICT under `reconciliation.md:51` (see `:37` and `:50`); planning ticket IMP-134 asks the planner to resolve the all/category/explicit overlap rule. Verdicts are unchanged. |
-| A07-08 | PASS | `test_a07_08_ordering_older_equal_time_and_correction`: older history, equal UTC offset instant conflict, same-time unlinked conflict, explicit parent correction with prior retained; fork (second child of one parent) through import decisions refuses `CONFLICT` with plan None and Δ0. `test_a07_08_invalid_parents_reject_with_zero_effect`: missing parent gives `RECONCILING` + `code=import_invalid`; foreign parent (a real revision from a second tenant/portfolio) gives `RECONCILING` + `code=import_invalid`; remove and wrong-claim parents give `CONFLICT`, plan None, Δ0. `test_a07_08_same_hash_unequal_preimage_conflicts`: with a disclosed test-only accepted source_revisions/lineage pre-state whose stored `source_key` hash equals the incoming selector hash while its old selector/typed bytes differ, public confirm refuses HTTP 409 `import_conflict` with Δ0 (docs/specs/imp-007-r7/sql-appendix.md:17 key-hash collision with unequal selector bytes conflicts). Source-claim cycles run through public import: two activity corrections with mutual `identity.parent` claims and a self-claiming correction give review `CONFLICT`/plan None/Δ0 with specific reason `required_decision=parent` on both record facts; two snapshot coverage revisions with mutual `coverage[].parent` claims give prepare refusal `code=import_conflict`/Δ0; non-cyclic coverage parent claims (holding and cash-flow chains seeded as c1, then c2 corrections with explicit parent decisions) are accepted. `coverage-parent-cases.json` literals exercised: two distinct `source_key` chains (`record_kind` included) observed and `expected_distinct_chains` 2; missing `record_kind` parent rejects at Minimal boundary `import_invalid`; wrong `record_kind` parent against accepted basis refuses `CONFLICT`/plan None/Δ0. `snapshot-seed-t2-plan.json` and `snapshot-historical-t1-plan.json` literals exercised through the snapshot-history-effects sequence: seed fact action sequence and complete snapshot head, then four historical actions with empty heads and exact first/second inserted-row deltas (product allocates random IDs, so frozen fixed-ID head key digest is not compared). No trigger disable or private `_verify_history` stand-in is used. |
+| A07-08 | NOT RUN | `test_a07_08_ordering_older_equal_time_and_correction`: older history, equal UTC offset instant conflict, same-time unlinked conflict, explicit parent correction with prior retained; fork (second child of one parent) through import decisions refuses `CONFLICT` with plan None and Δ0. `test_a07_08_invalid_parents_reject_with_zero_effect`: missing parent gives `RECONCILING` + `code=import_invalid`; foreign parent (a real revision from a second tenant/portfolio) gives `RECONCILING` + `code=import_invalid`; remove and wrong-claim parents give `CONFLICT`, plan None, Δ0. Source-claim cycles run through public import: two activity corrections with mutual `identity.parent` claims and a self-claiming correction give review `CONFLICT`/plan None/Δ0 with specific reason `required_decision=parent` on both record facts; two snapshot coverage revisions with mutual `coverage[].parent` claims give prepare refusal `code=import_conflict`/Δ0; non-cyclic coverage parent claims (holding and cash-flow chains seeded as c1, then c2 corrections with explicit parent decisions) are accepted. `coverage-parent-cases.json` literals exercised: two distinct `source_key` chains (`record_kind` included) observed and `expected_distinct_chains` 2; missing `record_kind` parent rejects at Minimal boundary `import_invalid`; wrong `record_kind` parent against accepted basis refuses `CONFLICT`/plan None/Δ0. `snapshot-seed-t2-plan.json` and `snapshot-historical-t1-plan.json` literals exercised through the snapshot-history-effects sequence: seed fact action sequence and complete snapshot head, then four historical actions with empty heads and exact first/second inserted-row deltas (product allocates random IDs, so frozen fixed-ID head key digest is not compared). The `same_hash_unequal_preimage` branch is NOT RUN: it requires a genuine SHA-256 collision that cannot be produced; owner decision (2026-12-21, orchestrator session, translated from Traditional Chinese): "(a) Record it as NOT RUN (the input cannot be produced) (Recommended)" — the single owner-approved exception to Decisions needed item 1(a). Under the worst-branch rule the row verdict is NOT RUN (all executable branches PASS; no FAIL branch). `test_a07_08_corrupt_source_key_refused_and_unique_revision_guard` keeps a disclosed test-only corrupt accepted row and duplicate insert to pin what it actually observes: a stored `source_key` disagreeing with its retained selector is refused by basis re-derivation, and `source_revision_uq` refuses a same-hash same-revision insert; it is not evidence for `sql-appendix.md:17` collision semantics. No trigger disable or private `_verify_history` stand-in is used. |
 | A07-09 | FAIL | Independent branch PASS (`test_a07_09_independent_two_connections`); mirror FAIL (IMP-128, IMP-007Y; plain defect test pins observed review state `CONFLICT` with fact action `conflict`/`required_decision: unsupported`, no confirm response); unresolved FAIL (IMP-129, IMP-007X; plain defect test pins observed set state `RECONCILING` and prepare refusal `import_conflict` instead of a CONFLICT review choice). |
 | A07-10 | PASS | `test_a07_10_distinct_instruments_by_market_currency_and_network`. |
 | A07-11 | PASS | `test_a07_11_transfer_balance_funding_fees_and_void_chain` covers BUY x/y, transfer, funding, balance position, fee flags, pending->completed->void chain and unlinked cancel CONFLICT. |
@@ -1239,14 +1241,20 @@ separately and never relabeled as native Linux.
   trigger disabling or private verifier calls: two incoming activity corrections
   with mutual `identity.parent` claims and a self-claiming correction give
   `CONFLICT`, and two snapshot coverage revisions with mutual `coverage[].parent`
-  claims give `RECONCILING` with `import_conflict`; all keep Δ0. The
-  `same_hash_unequal_preimage` branch uses disclosed test-only pre-state rows in the
-  disposable DB (same class of setup as A07-23 replica writes and A07-34 crafted
-  archives): after a real accepted import, the test inserts an accepted_plans copy,
-  an accepted source_revisions row and a lineage row whose stored `source_key` hash
-  equals the incoming selector hash while its accepted basis selector/typed bytes
-  differ; public confirm then refuses `import_conflict` with Δ0. No trigger disable
-  or private verifier call is used.
+  claims give `RECONCILING` with `import_conflict`; all keep Δ0.
+  `same_hash_unequal_preimage` is NOT RUN because a genuine SHA-256 collision cannot
+  be produced; owner decision (2026-12-21, orchestrator session, translated from
+  Traditional Chinese): "(a) Record it as NOT RUN (the input cannot be produced)
+  (Recommended)" is the single owner-approved exception to Decisions needed item
+  1(a). `test_a07_08_corrupt_source_key_refused_and_unique_revision_guard` uses
+  disclosed test-only pre-state rows in the disposable DB after the preview is
+  READY (an accepted_plans copy, a source_revisions row whose stored `source_key`
+  disagrees with its retained selector, and a lineage row) and a duplicate insert to
+  pin only what it observes: basis re-derivation refuses the corrupt stored
+  `source_key` and `source_revision_uq` refuses a same-hash same-revision insert. It
+  is not evidence for `sql-appendix.md:17` collision semantics and the r7
+  review-outcome `CONFLICT` literal is not observed. No trigger disable or private
+  verifier call is used.
 - A07-36's two-process quota race runs 20 rounds against the same two API processes
   (10-thread barrier race per round), resetting quotas after each round through the
   product gateway `cancel_set_v1` plus the real cleanup worker. To stay within the
@@ -1308,11 +1316,17 @@ Booking cases A07-01 to A07-14 include FAILs at A07-01, A07-06, A07-07 and A07-0
 tampering/staleness cases A07-15 to A07-18 include FAILs at A07-16 and A07-18;
 races-and-faults cases A07-20 to A07-25 and A07-35 include FAILs at A07-20
 (distinct-operation race), A07-21 and A07-35; compatibility and restore cases
-A07-32/A07-34 include FAIL at A07-34. The booking FAILs (A07-01, A07-06, A07-07,
-A07-09) and the races-and-faults FAILs (A07-21 and A07-35, plus A07-20) block
-OPS-015. There is no isolation-group FAIL (A07-19, 27 and 33 PASS), but the
-A07-26 containment row is NOT RUN pending native Linux amd64 evidence, so isolation
-is not fully proven for OPS-015 under the r7 `acceptance.md` mandatory-groups rule.
+A07-32/A07-34 include FAIL at A07-34. A07-08 is NOT RUN solely because its
+`same_hash_unequal_preimage` branch requires a genuine SHA-256 collision; owner
+decision (2026-12-21, orchestrator session, translated from Traditional Chinese):
+"(a) Record it as NOT RUN (the input cannot be produced) (Recommended)" is the
+single owner-approved exception to Decisions needed item 1(a), and OPS-015's
+blocking status is unchanged in substance because booking already has FAILs. The
+booking FAILs (A07-01, A07-06, A07-07, A07-09) and the races-and-faults FAILs
+(A07-21 and A07-35, plus A07-20) block OPS-015. There is no isolation-group FAIL
+(A07-19, 27 and 33 PASS), but the A07-26 containment row is NOT RUN pending native
+Linux amd64 evidence, so isolation is not fully proven for OPS-015 under the r7
+`acceptance.md` mandatory-groups rule.
 Findings are filed as IMP-133 (r7 combined catalog/plugin identity specification
 conflict, owner decision pending), IMP-131 (overlap scopes, IMP-007X; spec-level
 overlap tension recorded for planning ticket IMP-134), IMP-125 (native upload,

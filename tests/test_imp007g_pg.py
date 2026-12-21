@@ -2171,8 +2171,15 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.assertEqual(history['sequence'][1]['inserted_rows'],
                          inserted_delta(before_hist, self.counts()))
 
-    def test_a07_08_same_hash_unequal_preimage_conflicts(self):
-        """A07-08; AC-IMP-007G-01, AC-IMP-007G-06: key-hash collision with unequal selector conflicts."""
+    def test_a07_08_corrupt_source_key_refused_and_unique_revision_guard(self):
+        """A07-08; AC-IMP-007G-01, AC-IMP-007G-06: corrupt stored source_key and unique revision guard.
+
+        Observed: a stored source_key that disagrees with its retained selector is
+        refused by basis re-derivation, and source_revision_uq refuses a same-hash
+        same-revision insert. This is not evidence for sql-appendix.md:17 collision
+        semantics.
+        """
+        from sqlalchemy.exc import IntegrityError
         self.provision('parser2')
         first_row = dict(id='old-x', created_at='2026-01-01T11:00:00+00:00',
                          completed_at='2026-01-01T12:00:00+00:00',
@@ -2182,7 +2189,8 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             minimal=first_min, raw=first_raw, discovery=first_discovery)
         self.assertEqual('READY', first_review['state'], first_review)
         self.assertEqual(200, first_response.status_code, first_response.text)
-        second_row = dict(id='new-y', created_at='2026-01-02T11:00:00+00:00',
+        second_row = dict(id='new-y', revision='r2',
+                          created_at='2026-01-02T11:00:00+00:00',
                           completed_at='2026-01-02T12:00:00+00:00',
                           payin_cad='700.00', payout_btc='0.01000000')
         second_min, second_raw, second_discovery = self._trade_fixture([second_row])
@@ -2250,6 +2258,18 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             claim_source = json.loads(bytes(claim))['source']
         self.assertEqual(incoming_hash, stored_key)
         self.assertNotEqual(incoming_selector, claim_source)
+        self.assertNotEqual(stored_key, sha(cjson(claim_source)))
+        duplicate_id = str(uuid.uuid4())
+        with self.assertRaises(IntegrityError) as duplicate:
+            with self.owner_db.engine.begin() as conn:
+                execute(conn, """INSERT INTO wl_ingestion.source_revisions(tenant_id,portfolio_id,id,
+                    source_key,source_revision,financial_digest,source_change,accepted_change,parent_id,
+                    input_id,collection,local_id,typed_bytes,typed_digest,created_at)
+                    SELECT tenant_id,portfolio_id,:id,source_key,source_revision,financial_digest,
+                    source_change,accepted_change,parent_id,input_id,collection,local_id,typed_bytes,
+                    typed_digest,created_at FROM wl_ingestion.source_revisions WHERE id=:source""",
+                    id=duplicate_id, source=new_revision)
+        self.assertIn('source_revision_uq', str(duplicate.exception.orig))
         before = self.counts()
         response = self.accept(second_review, second_plan)
         self.assertEqual(409, response.status_code, response.text)
@@ -4342,15 +4362,16 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 request_id=str(uuid.uuid4()), raw_digest=sha(raw),
                 context_digest=sha(b'other')), token=token)
         self.assertEqual('import_stale', caught.exception.code)
-        # Valid claim, then discovery digest mismatch at admit.
+        # Valid claim, then only the request discovery digest mismatches the pinned stage.
         claim_request = dict(base_request, request_id=str(uuid.uuid4()), raw_digest=sha(raw),
                              context_digest=sha(context))
         self.worker_sql().call('claim_member_v1', claim_request, token=token)
         stage = deepcopy(ORACLE['minimal-parser2.json'])
         child = json.loads(context)
         pins = child['parser_context']
+        discovery_bytes = cjson(ORACLE['parser2.json'])
         stage['provenance'].update(
-            raw_sha256=sha(raw), discovery_sha256='1' * 64,
+            raw_sha256=sha(raw), discovery_sha256=sha(discovery_bytes),
             installation_id=child['installation_id'], image_digest=child['image_digest'],
             wrapper_profile_digest=child['wrapper_profile_digest'],
             evidence_reference=pins['source_reference'],
@@ -4362,6 +4383,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 stage_digest=sha(stage_bytes), payload_bytes=len(stage_bytes)), stage_bytes,
                 token=token)
         self.assertEqual('import_invalid', caught.exception.code)
+        self.assert_delta_zero(before, self.counts())
         # Ordinal, local-reference and external-reference tampering are refused by
         # product admit_stage_v1 with import_invalid, no stage row and zero effect.
         for label, mutate in (
@@ -4383,14 +4405,14 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 self.assert_delta_zero(before_mutation, self.counts())
                 with self.owner_db.engine.begin() as conn:
                     self.assertEqual(0, int(execute(conn, 'SELECT count(*) FROM wl_ingestion.stages').scalar_one()))
-        self.assert_delta_zero(before, self.counts())
         # Closed API body rejects unknown fields with no private content.
+        before_closed = self.counts()
         bad_body = deepcopy(self.create_body)
         bad_body['unknown'] = 'payload-123'
         response = self.client.post('/api/v2/import-sets', headers=self.headers, json=bad_body)
         self.assertEqual(422, response.status_code)
         self.assertNotIn('payload-123', response.text)
-        self.assert_delta_zero(before, self.counts())
+        self.assert_delta_zero(before_closed, self.counts())
 
 
     def _race_worker_script(self):
