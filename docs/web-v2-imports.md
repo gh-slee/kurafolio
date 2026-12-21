@@ -1075,17 +1075,17 @@ account labels.
 ### Environment and commands
 
 - `origin/main` base: `561b2708602856c4172b01af3a139f69fc439061`.
-- Branch HEAD before this record: `7e4595e`; final branch head is the commit containing this record.
+- Branch HEAD before this record: `d4b8584`; final branch head is the commit containing this record.
 - Local evidence host: macOS `arm64` (Darwin), Python `3.12.2`, Docker engine `29.6.1` (`linux/arm64`, Docker Desktop Apple Silicon).
 - PostgreSQL image: `postgres@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6`.
 - Container child candidate image (Docker Desktop row): `sha256:ef4965a1ebd819d0c5d4d354ec64b3a5caae6134bff3e78a720313a773aebd94`; it was built from source context digest `6644bfa578d3acf3bd41a7a5eba11facdcebfdd2050c186d1f1f0208b38f9534`, the same context digest as the final `check_pr_image.py` candidate because no `src/` file changed, so the two images are source-equivalent.
 - r7 index SHA-256: `75a859f65d7ee4564a20220b756b88ff44cf4449644167e2df2a87fd081e7fe7`.
 - `tests/fixtures/ingestion/oracle.json` SHA-256: `fc17e154d628cb9edd1110b5811c93b0828287e1c86fb4fe40d340a3b2a8f9a5`.
-- Core suite (`PYTHONPATH=src .venv/bin/python -m unittest discover -s tests`): 2002 tests, 493 skipped, 0 failed, 0 errors (OK; 1303.464 s).
-- IMP-007G core subset (`--pattern 'test_imp007g_*.py'`): 93 tests, 84 skipped (gated files), 9 passed, 0 failed (OK; 0.630 s).
-- PostgreSQL (`KURAFOLIO_INGESTION_TEST=1 KURAFOLIO_TEST_ISOLATION=wl-imp-007g-c919 KURAFOLIO_TEST_PORT=26900 KURAFOLIO_PORT_BASE=26900 PYTHONPATH=src .venv/bin/python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_imp007g_pg.py'`): 66 run, 0 skipped, 0 failed, 0 errors, 12 expected failures (OK; 1327.676 s).
-- HTTP (`... -p 'test_imp007g_http.py'`): 14 run, 0 skipped, 0 failed, 0 errors, 3 expected failures (OK; 389.010 s).
-- Containment on Docker Desktop Apple Silicon (`KURAFOLIO_LAUNCHER_TEST=1 KURAFOLIO_LAUNCHER_CHILD_IMAGE=sha256:ef4965a1ebd819d0c5d4d354ec64b3a5caae6134bff3e78a720313a773aebd94 KURAFOLIO_TEST_ISOLATION=wl-imp-007g-c919 PYTHONPATH=src .venv/bin/python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_imp007g_containment.py'`): 4 run, 0 skipped, 0 failed, 0 errors (OK; 37.522 s).
+- Core suite (`PYTHONPATH=src .venv/bin/python -m unittest discover -s tests`): 2002 tests, 493 skipped, 0 failed, 0 errors (OK; 1290.692 s).
+- IMP-007G core subset (`--pattern 'test_imp007g_*.py'`): 93 tests, 84 skipped (gated files), 9 passed, 0 failed (OK; 0.359 s).
+- PostgreSQL (`KURAFOLIO_INGESTION_TEST=1 KURAFOLIO_TEST_ISOLATION=wl-imp-007g-c919 KURAFOLIO_TEST_PORT=26900 KURAFOLIO_PORT_BASE=26900 PYTHONPATH=src .venv/bin/python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_imp007g_pg.py'`): 66 run, 0 skipped, 0 failed, 0 errors, 12 expected failures (OK; 1307.321 s).
+- HTTP (`... -p 'test_imp007g_http.py'`): 14 run, 0 skipped, 0 failed, 0 errors, 3 expected failures (OK; 332.186 s).
+- Containment on Docker Desktop Apple Silicon (`KURAFOLIO_LAUNCHER_TEST=1 KURAFOLIO_LAUNCHER_CHILD_IMAGE=sha256:ef4965a1ebd819d0c5d4d354ec64b3a5caae6134bff3e78a720313a773aebd94 KURAFOLIO_TEST_ISOLATION=wl-imp-007g-c919 PYTHONPATH=src .venv/bin/python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_imp007g_containment.py'`): 4 run, 0 skipped, 0 failed, 0 errors (OK; 36.701 s).
 - Checks: `check_language.py`, `check_publication.py --worktree`, `tickets.py check` and `check_pr_image.py`: check_language.py passed (violations empty), check_publication.py --worktree passed, tickets.py check 182 tickets 0 errors, spec MATCHES approved with gated sections unchanged; check_pr_image.py passed on the final clean commit (image ID, context and receipt recorded in the PR description).
 
 ### Product results
