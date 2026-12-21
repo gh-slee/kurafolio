@@ -165,6 +165,7 @@ class RefreshRunner:
         self._needed_at = None
         self._checks = None
         self._backoff_until = None
+        self._abandoned_round = None
 
     def _settings_payload(self):
         return {"manual_min_seconds": self._settings.manual_min_seconds,
@@ -218,6 +219,7 @@ class RefreshRunner:
     def _lease_lost(self, round_value):
         self._logger.warning("market refresh dropped round=%s code=market_lease_lost",
                              round_value)
+        self._abandoned_round = round_value
         self._clear_caches()
         return {"leader": True, "round": round_value, "lease_lost": True}
 
@@ -257,20 +259,23 @@ class RefreshRunner:
                                        seconds=self._settings.lease_seconds)
         if not acquired.get("leader"):
             self._clear_caches()
+            self._abandoned_round = None
             self._token = None
             return {"leader": False}
         old_token = self._token
         self._token = acquired["token"]
         if old_token is not None and old_token != self._token:
             self._clear_caches()
+            self._abandoned_round = None
         now = _parse(acquired["now"])
         manual = self._store.manual_pending()
+        abandoned_pending = self._abandoned_round is not None
         needed = activity = None
         if not manual:
             needed, activity = self._load_needed(now, manual=False)
             idle = (activity is None
                     or now - activity > timedelta(seconds=self._settings.idle_after_seconds))
-            if self._backoff_until is not None and now < self._backoff_until:
+            if not abandoned_pending and self._backoff_until is not None and now < self._backoff_until:
                 return {"leader": True, "round": None}
             checks = self._load_checks()
             due_any = False
@@ -284,7 +289,7 @@ class RefreshRunner:
                 if due(target, last_checked, now, self._settings, idle):
                     due_any = True
                     break
-            if not due_any:
+            if not due_any and not abandoned_pending:
                 return {"leader": True, "round": None}
         try:
             started = self._store.begin(self._holder, self._token)
@@ -293,16 +298,20 @@ class RefreshRunner:
                 return {"leader": True, "round": None, "kind": None}
             if error.code == "market_lease_lost":
                 self._clear_caches()
+                self._abandoned_round = None
                 self._token = None
                 return {"leader": False}
             raise
+        self._abandoned_round = None
         round_value = None
         try:
             round_value = started["round"]
             kind = started["kind"]
             started_now = _parse(started["now"])
-            if manual:
+            if kind == "manual":
                 needed, activity = self._load_needed(started_now, manual=True)
+            elif needed is None:
+                needed, activity = self._load_needed(started_now, manual=False)
             idle = (activity is None
                     or started_now - activity > timedelta(seconds=self._settings.idle_after_seconds))
             results = []
@@ -408,8 +417,11 @@ class RefreshRunner:
                     return self._lease_lost(round_value)
                 raise
             self._clear_caches(checks_only=True)
+            self._abandoned_round = None
             return {"leader": True, "round": round_value, "kind": kind, **counts}
         except Exception as error:
+            if round_value is not None:
+                self._abandoned_round = round_value
             code = error.code if isinstance(error, MarketError) else "operation_failed"
             self._logger.warning("market refresh abandoned round=%s code=%s", round_value, code)
             raise

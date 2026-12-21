@@ -21,7 +21,13 @@ _FUNCTION = re.compile(
     re.S,
 )
 _TYPES = {"pg_catalog.uuid": "uuid", "pg_catalog.int4": "integer",
-          "pg_catalog.int8": "bigint", "pg_catalog.jsonb": "jsonb"}
+          "pg_catalog.int8": "bigint", "pg_catalog.jsonb": "jsonb",
+          "pg_catalog.bytea": "bytea"}
+_HELPER = re.compile(
+    r"CREATE FUNCTION wl_market\.([a-z_0-9]+)\(([^)]*)\)\s+RETURNS ([a-z_0-9. ]+?) "
+    r"LANGUAGE plpgsql IMMUTABLE SET search_path=pg_catalog,pg_temp AS (\$[a-z_]*\$)(.*?)\4;",
+    re.S,
+)
 
 
 def market_structure_digest(conn, runtime_role, *, market_role=None, restored=False):
@@ -76,7 +82,8 @@ def _expected_replaced():
 
 
 def _expected_market_functions():
-    rendered = _FUNCTION.findall(schema.function_ddl())
+    declarations = schema.function_ddl()
+    rendered = _FUNCTION.findall(declarations)
     if tuple(item[0] for item in rendered) != schema.MARKET_FUNCTIONS:
         raise ValueError("Market function provider changed")
     result = {}
@@ -98,7 +105,20 @@ def _expected_market_functions():
             raise ValueError("Market function provider changed")
         result[name] = (tuple(names), ", ".join(arguments), schema.RETURNS[name], body, True,
                         ("search_path=pg_catalog,pg_temp",), "plpgsql", False, "v", "u")
-    if set(result) != set(schema.MARKET_FUNCTIONS):
+    helpers = _HELPER.findall(declarations)
+    if tuple(item[0] for item in helpers) != schema.HELPER_FUNCTIONS:
+        raise ValueError("Market function provider changed")
+    for name, parameters, returns, _, body in helpers:
+        parameter, kind = parameters.strip().split()
+        if kind not in _TYPES:
+            raise ValueError("Market function provider changed")
+        declared = returns.strip().removeprefix("pg_catalog.")
+        if declared != schema.HELPER_RETURNS[name]:
+            raise ValueError("Market function provider changed")
+        result[name] = ((parameter,), _TYPES[kind], declared, body, False,
+                        ("search_path=pg_catalog,pg_temp",), "plpgsql", False, "i", "u")
+    expected_names = set(schema.MARKET_FUNCTIONS) | set(schema.HELPER_FUNCTIONS)
+    if set(result) != expected_names:
         raise ValueError("Market function provider changed")
     return result
 
@@ -265,6 +285,7 @@ def verify_market_runtime(conn):
         """).scalar_one_or_none()
         if not safe:
             raise PersistenceError("migration_role_required")
+        execute(conn, "SET LOCAL statement_timeout = '30s'")
         value = execute(conn, "SELECT wl_market.needed_listings_v1()").scalar_one()
         if isinstance(value, dict) and value.get("ok") is False:
             raise PersistenceError(value.get("code", "migration_target_invalid"))

@@ -428,6 +428,76 @@ class RunnerTests(OfflineTestCase):
         self.assertEqual(store.manual_round, None)
         self.assertEqual(store.completed_round, 1)
 
+    def test_r3_abandoned_round_closes_when_nothing_is_due(self):
+        listing = {"kind": "security", "mic": "XOFF", "symbol": "A"}
+        class FailRecentStore(FakeStore):
+            def __init__(self):
+                super().__init__(NOW, [listing])
+                self.failed = False
+                self.fail_recent = False
+
+            def begin(self, holder, token):
+                result = super().begin(holder, token)
+                if not self.failed:
+                    self.fail_recent = True
+                return result
+
+            def recent_quotes(self, keys):
+                if self.fail_recent:
+                    self.fail_recent = False
+                    self.failed = True
+                    self.needed_items = []
+                    raise MarketError("schema_unsupported")
+                return super().recent_quotes(keys)
+
+        store = FailRecentStore()
+        provider = self.make_provider([Listing("XOFF", "A")])
+        runner = self.make_runner(store, provider, settings=RefreshSettings(poll_seconds=1))
+
+        class StopAfterTwoWaits:
+            def __init__(self):
+                self.waits = 0
+                self.stopped = False
+
+            def is_set(self):
+                return self.stopped
+
+            def wait(self, seconds):
+                self.waits += 1
+                if self.waits >= 2:
+                    self.stopped = True
+                return self.stopped
+
+        with self.assertLogs("kurafolio.market", level="WARNING"):
+            runner.run(StopAfterTwoWaits())
+        self.assertEqual(len(store.begin_results), 2)
+        self.assertEqual(store.begin_results[-1]["abandoned"], 1)
+        self.assertEqual(store.finish_results[-1][1], [])
+        self.assertEqual(store.running_round, None)
+        self.assertEqual(store.completed_round, 2)
+
+    def test_r4_manual_reload_follows_begin_kind_not_manual_pending_flag(self):
+        listing = {"kind": "security", "mic": "XOFF", "symbol": "A"}
+        class ManualRaceStore(FakeStore):
+            def manual_pending(self):
+                self.calls.append(("manual_pending",))
+                return False
+
+            def begin(self, holder, token):
+                result = super().begin(holder, token)
+                result["kind"] = "manual"
+                self.running_kind = "manual"
+                return result
+
+        store = ManualRaceStore(NOW, [listing])
+        provider = self.make_provider([Listing("XOFF", "A")])
+        runner = self.make_runner(store, provider)
+        result = runner.tick()
+        self.assertEqual(result["kind"], "manual")
+        self.assertEqual(store.needed_calls, 2)
+        self.assertEqual(store.last_activity_calls, 2)
+        self.assertEqual(store.running_round, None)
+
     def test_rate_limit_budget_windows_oldest_first_and_renews_after_batches(self):
         symbols = ["A", "B", "C", "D", "E"]
         listings = [Listing("XOFF", symbol) for symbol in symbols]

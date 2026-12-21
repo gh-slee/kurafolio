@@ -599,8 +599,9 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
                         conn, self.contexts[name], holdings, scopes[name],
                         pure.purchases() if name == 'W' else ())
         with self.owner.engine.begin() as conn:
+            member = self._first_plan_member(conn, self.contexts['V'])
             self._seed_superseding_plan(conn, self.contexts['V'], self.entities['V'],
-                                        'broker', 'veqt')
+                                        'broker2', 'vti', member_id=member)
             self._insert_malformed_plan(conn)
         expected = set()
         btc = False
@@ -987,7 +988,115 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
                     "NULL,'BTC','unavailable','no_data',clock_timestamp(),NULL,1)")
         self.assertEqual(error.exception.orig.sqlstate, '23514')
 
-    def _seed_superseding_plan(self, conn, context, entity_ids, account_key, instrument_key):
+    def test_r1_needed_listings_without_database_temp_privilege(self):
+        """R1: needed() works when a different admin owns the database and TEMP is gone."""
+        from psycopg import connect, sql
+        veqt, _ = self.instruments()
+        self.seed_user('U', (pure.head((self.position('veqt', veqt, '100', '4100', '3000'),),),))
+        with connect(**self.admin, autocommit=True) as conn:
+            conn.execute(sql.SQL('ALTER DATABASE {} OWNER TO postgres').format(
+                sql.Identifier(self.dbname)))
+            conn.execute(sql.SQL('REVOKE TEMPORARY ON DATABASE {} FROM PUBLIC, {}').format(
+                sql.Identifier(self.dbname), sql.Identifier(self.fixture['migration_role'])))
+        self.assertEqual(self.new_store().needed(),
+                         [{'kind': 'security', 'mic': 'XTSE', 'symbol': 'VEQT'}])
+
+    def test_r2_verify_market_runtime_raises_statement_timeout(self):
+        """R2: verify_market_runtime sets a 30s local timeout for needed_listings_v1."""
+        from kurafolio.persistence.market_migration import verify_market_runtime
+        with self.owner.engine.begin() as conn:
+            execute(conn, """
+                CREATE OR REPLACE FUNCTION wl_market.needed_listings_v1()
+                RETURNS pg_catalog.jsonb LANGUAGE plpgsql SECURITY DEFINER
+                SET search_path=pg_catalog,pg_temp AS $r2$
+                BEGIN
+                 PERFORM pg_catalog.pg_sleep(0.2);
+                 RETURN '[]'::pg_catalog.jsonb;
+                END
+                $r2$;
+            """)
+            execute(conn, 'GRANT EXECUTE ON FUNCTION wl_market.needed_listings_v1() TO "'
+                    + self.market_role + '"')
+        market = self.role_engine('market')
+        with market.begin() as conn:
+            conn.execute(text("SET statement_timeout = '100ms'"))
+            self.assertEqual(verify_market_runtime(conn),
+                             {'schema_revision': '0009_market_prices', 'ready': True})
+
+    def test_r3_abandoned_round_closed_when_nothing_is_due(self):
+        """R3: a follower tick closes an abandoned round even when no listing is due."""
+        _, vti = self.instruments()
+        self.seed_user('U', (pure.head((self.position('vti', vti, '10', '2800', '2000'),),),))
+
+        class FailingThenEmpty:
+            def __init__(self, inner):
+                self.inner = inner
+                self.failed = False
+                self.fail_recent = False
+                self.empty = False
+
+            def __getattr__(self, name):
+                return getattr(self.inner, name)
+
+            def needed(self):
+                return [] if self.empty else self.inner.needed()
+
+            def begin(self, holder, token):
+                result = self.inner.begin(holder, token)
+                if not self.failed:
+                    self.fail_recent = True
+                return result
+
+            def recent_quotes(self, keys):
+                if self.fail_recent:
+                    self.fail_recent = False
+                    self.failed = True
+                    self.empty = True
+                    raise MarketError("schema_unsupported")
+                return self.inner.recent_quotes(keys)
+
+        store = FailingThenEmpty(self.new_store())
+        provider = FakeQuoteProvider()
+        runner, _ = self.runner(provider=provider, store=store,
+                                settings=RefreshSettings(poll_seconds=1))
+
+        class StopAfterTwoWaits:
+            def __init__(self):
+                self.waits = 0
+                self.stopped = False
+
+            def is_set(self):
+                return self.stopped
+
+            def wait(self, seconds):
+                self.waits += 1
+                if self.waits >= 2:
+                    self.stopped = True
+                return self.stopped
+
+        with self.assertLogs('kurafolio.market', level='WARNING'):
+            runner.run(StopAfterTwoWaits())
+        with self.owner.engine.begin() as conn:
+            row = execute(conn, "SELECT running_round,manual_round,completed_round"
+                           " FROM wl_market.runner WHERE id=1").mappings().one()
+            quotes = execute(conn, "SELECT count(*) FROM wl_market.quotes").scalar_one()
+        self.assertEqual((row['running_round'], row['manual_round'],
+                          row['completed_round'], quotes), (None, None, 2, 0))
+        self.assertFalse(self.client('U').get('/api/v2/market/status').json()['running'])
+
+    def _first_plan_member(self, conn, context):
+        import json
+        raw = execute(conn,
+            'SELECT canonical_bytes FROM wl_ingestion.accepted_plans'
+            ' WHERE tenant_id=:tenant_id AND portfolio_id=:portfolio_id'
+            ' ORDER BY created_at,id LIMIT 1',
+            tenant_id=context.tenant_id, portfolio_id=context.portfolio_id).scalar_one()
+        plan = json.loads(bytes(raw))
+        return next(fact['member_id'] for fact in plan['facts']
+                    if fact.get('action') != 'duplicate')
+
+    def _seed_superseding_plan(self, conn, context, entity_ids, account_key, instrument_key,
+                               *, member_id=None):
         from copy import deepcopy
         from kurafolio.ingestion.codec import digest, encode
         from tests import test_projection_accepted_postgres as accepted_fixture
@@ -1007,7 +1116,8 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
             'SELECT version FROM wl_pg.instruments WHERE tenant_id=:tenant_id'
             ' AND portfolio_id=:portfolio_id AND id=:id', id=instrument_id, **scope).scalar_one()
         later = pure.NOW + timedelta(minutes=1)
-        member, input_id, plan_id, receipt_id, preview_id = (identity() for _ in range(5))
+        member = identity() if member_id is None else member_id
+        input_id, plan_id, receipt_id, preview_id = (identity() for _ in range(4))
         templates = ORACLE['snapshot-t1-minimal.json']
         position_typed = deepcopy(templates['records'][0])
         position_typed.update(local_id='0', source_account_local_id='0', asset_local_id='0',
