@@ -177,7 +177,12 @@ class OracleTests(unittest.TestCase):
         })
 
     def test_o4_every_matrix_case_main_expectation(self):
-        """O4; AC-IMP-007G-01; every matrix case and its literal expectation."""
+        """O4; AC-IMP-007G-01; every matrix case and its literal expectation.
+
+        A07-13 to A07-36 qualitative literals are transcribed from the same r7
+        matrix/oracle (oracle-vs-oracle transcription check), not independently
+        derived; product acceptance rows assert product values directly.
+        """
         for case_id, case in matrix().items():
             with self.subTest(case=case_id):
                 self.assertEqual(expected(case_id), case['expected'], case_id)

@@ -55,7 +55,9 @@ class Imp007gHttpTests(Imp007gBase):
 
             def accept(meta, context, raw):
                 seen.append((meta, context, raw))
-                return (handler or upload_ack)(meta)
+                if handler is not None:
+                    return handler(meta, context, raw)
+                return upload_ack(meta)
             server = HandoffServer(tls, '127.0.0.1', 0, accept)
             try:
                 _, port = server.start()
@@ -110,13 +112,30 @@ class Imp007gHttpTests(Imp007gBase):
                 WHERE set_id=:s""", s=result['id']).one()
         return status, state, code, len(seen)
 
+    def test_defect_a07_01_native_upload_observed_imp_125(self):
+        """IMP-125 defect signature (delete when native upload is admitted)."""
+        status, state, code, seen = self.observe_native_upload('native', ORACLE['trade.csv'].encode())
+        self.assertEqual((202, 'rejected', 'import_evidence_unsupported', 1),
+                         (status, state, code, seen))
+
     @unittest.expectedFailure
     def test_a07_01_native_upload_branch_imp_125(self):
         """A07-01; AC-IMP-007G-01; IMP-125 (IMP-007Z): native upload must book."""
         status, state, code, seen = self.observe_native_upload('native', ORACLE['trade.csv'].encode())
-        self.assertEqual((202, 1), (status, seen))
-        self.assertEqual(('admitted', None), (state, code),
-                         f'observed state={state} code={code}')
+        self.assertEqual(202, status)
+        self.assertEqual(1, seen)
+        self.assertEqual('admitted', state)
+        self.assertIsNone(code)
+
+    def test_defect_a07_06_upload_branches_observed_imp_125(self):
+        """IMP-125 defect signature (delete when C1-C4 upload is admitted)."""
+        from test_imp007g_support import materialize
+        for branch in ('C1', 'C2', 'C3', 'C4'):
+            with self.subTest(branch=branch):
+                row, = materialize('A07-06', branch)
+                status, state, code, seen = self.observe_native_upload('snapshot', row['raw'])
+                self.assertEqual((202, 'rejected', 'import_evidence_unsupported', 1),
+                                 (status, state, code, seen))
 
     @unittest.expectedFailure
     def test_a07_06_upload_branches_imp_125(self):
@@ -126,9 +145,20 @@ class Imp007gHttpTests(Imp007gBase):
             with self.subTest(branch=branch):
                 row, = materialize('A07-06', branch)
                 status, state, code, seen = self.observe_native_upload('snapshot', row['raw'])
-                self.assertEqual((202, 1), (status, seen), f'{branch} status={status} seen={seen}')
-                self.assertEqual(('admitted', None), (state, code),
-                                 f'{branch} observed state={state} code={code}')
+                self.assertEqual(202, status)
+                self.assertEqual(1, seen)
+                self.assertEqual('admitted', state)
+                self.assertIsNone(code)
+
+    def test_defect_a07_07_upload_branches_observed_imp_125(self):
+        """IMP-125 defect signature (delete when V1-V5 upload is admitted)."""
+        from test_imp007g_support import materialize
+        for variant in ('V1', 'V2', 'V3', 'V4', 'V5'):
+            with self.subTest(variant=variant):
+                first, _ = materialize('A07-07', variant)
+                status, state, code, seen = self.observe_native_upload('snapshot', first['raw'])
+                self.assertEqual((202, 'rejected', 'import_evidence_unsupported', 1),
+                                 (status, state, code, seen))
 
     @unittest.expectedFailure
     def test_a07_07_upload_branches_imp_125(self):
@@ -138,19 +168,22 @@ class Imp007gHttpTests(Imp007gBase):
             with self.subTest(variant=variant):
                 first, _ = materialize('A07-07', variant)
                 status, state, code, seen = self.observe_native_upload('snapshot', first['raw'])
-                self.assertEqual((202, 1), (status, seen), f'{variant} status={status} seen={seen}')
-                self.assertEqual(('admitted', None), (state, code),
-                                 f'{variant} observed state={state} code={code}')
+                self.assertEqual(202, status)
+                self.assertEqual(1, seen)
+                self.assertEqual('admitted', state)
+                self.assertIsNone(code)
 
     def test_a07_18_credential_disable_denies_without_private_body(self):
         """A07-18; AC-IMP-007G-01, AC-IMP-007G-06: live guard denies after credential change."""
         self.provision('parser2')
         set_result, review, plan = self._ready()
         token = self.client.cookies.get(self.settings.cookie_name)
-        with self.owner_db.engine.begin() as conn:
-            from kurafolio.persistence.context import execute
-            execute(conn, """UPDATE wl_identity.users SET credential_version=credential_version+1
-                WHERE username_key='syntheticadmin'""")
+        from kurafolio.persistence.identity import IdentityStore
+        operator = IdentityStore(self.configs['migration'], schema_mode='ingestion')
+        try:
+            operator.call('set_user_enabled_v1', self.tenant, False)
+        finally:
+            operator.close()
         before = self.counts()
         response = self.client.post(
             f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,

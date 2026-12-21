@@ -5,7 +5,7 @@ from kurafolio.persistence import ingestion_schema
 from test_domain_bridge_v1 import (
     BULL_ARCHIVE, BULL_ARCHIVE_SHA256, WS_ARCHIVE, WS_ARCHIVE_SHA256,
 )
-from test_imp007g_support import ROOT, bundle_hashes, digest, expected
+from test_imp007g_support import ROOT, bundle_hashes, digest
 from test_postgres_migration import IMP_007O_ADDED, PRE_IMP_007O_RESERVE_SHA256
 
 
@@ -13,7 +13,7 @@ class Imp007gCompatTests(unittest.TestCase):
     def test_a07_32_frozen_providers_domain_parser_transport_unchanged(self):
         """A07-32; AC-IMP-007G-01, AC-IMP-007G-06: declared frozen bytes and hashes unchanged."""
         self.assertEqual(len(bundle_hashes()), 20)
-        self.assertEqual(expected('A07-32')['frozen_source_bytes'], 'unchanged')
+        # A07-32 requires frozen source bytes unchanged; the checks below prove it.
         # Declared legacy archive bytes and their published SHA-256 pins.
         self.assertEqual(WS_ARCHIVE_SHA256, digest(WS_ARCHIVE))
         self.assertEqual(BULL_ARCHIVE_SHA256, digest(BULL_ARCHIVE))

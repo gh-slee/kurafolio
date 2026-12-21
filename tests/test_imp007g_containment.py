@@ -163,7 +163,12 @@ class Imp007gContainmentTests(unittest.TestCase):
         self.assertIsNone(run.outcome)
         value = json.loads(run.output)
         self.assertEqual((10001, 10001), (value['uid'], value['gid']))
-        self.assertEqual(dict(item.split('=', 1) for item in ENVIRONMENT), value['environment'])
+        self.assertEqual({
+            'PATH': '/usr/local/bin:/usr/bin:/bin', 'LANG': 'C.UTF-8',
+            'LC_ALL': 'C.UTF-8', 'TZ': 'UTC', 'HOME': '/nonexistent',
+            'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONHASHSEED': '0',
+            'PYTHONUNBUFFERED': '1',
+        }, value['environment'])
         self.assertEqual(([2, 2], [64, 64], [0, 0]),
                          (value['cpu'], value['nofile'], value['core']))
         self.assertEqual([False, False], value['sockets'])

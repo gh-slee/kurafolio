@@ -380,7 +380,7 @@ jobs:
       - name: Verify independent IMP-007G contained launcher acceptance on native Linux amd64
         env:
           KURAFOLIO_TEST_ISOLATION: "wl-imp-007g-ci"
-        run: KURAFOLIO_LAUNCHER_TEST=1 KURAFOLIO_LAUNCHER_BASE_IMAGE="$KURAFOLIO_LAUNCHER_CHILD_IMAGE" PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_imp007g_containment.py'
+        run: KURAFOLIO_LAUNCHER_TEST=1 PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_imp007g_containment.py'
 
   postgres-identity:
     needs: changes

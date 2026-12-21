@@ -544,7 +544,7 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
         return self._trade_minimal(rows), raw, self._trade_parser2(rows, raw)
 
     def accept_set(self, *, minimal, raw, discovery, connection=None, existing=None,
-                   decide=True, expect_state=None, authorities=(), parents=()):
+                   decide=True, expect_state=None, authorities=(), parents=(), accept=True):
         members = self.new_set_body(connection or self.connection['id'])
         set_result = self.create_set(members=members)
         self.stage_member(set_result, set_result['members'][0], minimal, raw, discovery)
@@ -585,7 +585,7 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
                 return set_result, {'state': row[0], 'refused': logs.output}, None, None, decisions
             preview_id, review, plan = self.preview(set_result['id'])
         response = None
-        if review['state'] == 'READY' and plan is not None:
+        if accept and review['state'] == 'READY' and plan is not None:
             response = self.accept(review, plan)
         return set_result, review, plan, response, decisions
 
@@ -717,17 +717,22 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
 
     def book_parsed(self, raw):
         set_result = self.create_set()
-        self.ingest_raw_parsed(set_result, set_result['members'][0], raw)
+        ack, bound = self.ingest_raw_parsed(set_result, set_result['members'][0], raw)
+        self.last_raw_ack = ack
+        self.last_raw_bound = bound
         worker = self.worker()
         with self.assertLogs('kurafolio.ingestion.worker', level='INFO') as logs:
             outcome = worker._prepare_once()
         self.assertEqual(outcome, 'prepared', logs.output)
         preview_id, review, plan = self.preview(set_result['id'])
+        states = [review['state']]
         if review['state'] == 'NEEDS_MAPPING':
             self.decide_proposed(set_result['id'], review)
             with self.assertLogs('kurafolio.ingestion.worker', level='INFO') as logs:
                 self.assertEqual('prepared', worker._prepare_once(), logs.output)
             preview_id, review, plan = self.preview(set_result['id'])
+            states.append(review['state'])
+        self.last_book_states = states
         response = None
         if review['state'] == 'READY' and plan is not None:
             response = self.accept(review, plan)
@@ -1021,6 +1026,7 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
         """Pin the product's SQL clock function to one instant in this disposable DB."""
         import psycopg
         value = token.isoformat() if hasattr(token, 'isoformat') else str(token)
+        before_digest = self.snapshot_structure_digest()
         with psycopg.connect(**dict(self.admin, dbname=self.dbname), autocommit=True) as conn:
             original = conn.execute(
                 "SELECT pg_get_functiondef('wl_identity._clock_timestamp_v1()'::regprocedure)").fetchone()[0]
@@ -1032,9 +1038,79 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
             yield
         finally:
             self.admin_target_sql(original)
+            self.assertEqual(before_digest, self.snapshot_structure_digest())
 
-    def restored_target_response(self, target_db, cookie=None):
-        """Drive the real API against a quarantined restored target and return status/body."""
+    def _migrate_exact_combined_sources(self):
+        """Drive the exact r7 mixed/four-member catalog through product migrate_sources."""
+        from kurafolio.persistence.source_migration import migrate_sources
+        name = self.fresh_database()
+        owner = self.database('migration', name, 'sources')
+        return migrate_sources(owner, self.roles['runtime'], self.roles['gateway'],
+                               self.key_digest, self.combined_exact_catalog())
+
+    def finalize_restored_target(self, target_db):
+        """Attempt the IMP-109 operator finalize-ingestion-restore command."""
+        secret = self.path / ('finalize-' + uuid.uuid4().hex[:8] + '.conninfo')
+        descriptor = os.open(secret, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, 'wb') as stream:
+            stream.write(self.conninfo('migration', target_db).encode())
+        result = subprocess.run(
+            [sys.executable, '-m', 'kurafolio.web_v2', 'operator',
+             'finalize-ingestion-restore', '--secret-file', str(secret),
+             '--key-file', str(self.key_path), '--runtime-role', self.roles['runtime'],
+             '--identity-role', self.roles['gateway'], '--worker-role', self.roles['worker']],
+            cwd=str(ROOT), env={**os.environ, 'PYTHONPATH': 'src'},
+            capture_output=True, text=True, timeout=60)
+        if result.returncode:
+            raise AssertionError('IMP-109 missing: operator finalize-ingestion-restore is unavailable: '
+                                 + result.stderr.strip()[:240])
+        return json.loads(result.stdout)
+
+    def activate_restored_target(self, target_db):
+        """Drive product activate-ingestion after IMP-109 finalization succeeds."""
+        from kurafolio.ingestion import activation_inputs
+        from kurafolio.persistence.ingestion_activation import activate_ingestion
+        from test_ingestion_activation import PEER, RUNTIME_DIGEST, WORKER, receipt
+        catalog_bytes, wrapper_digest = activation_inputs.wrapper_catalog([self.profile])
+        ready = receipt(datetime.now(UTC), image_digests=sorted({self.profile['image_digest']}))
+        return activate_ingestion(
+            self.database('migration', target_db, 'ingestion'),
+            runtime_role=self.roles['runtime'], gateway_role=self.roles['gateway'],
+            worker_role=self.roles['worker'], key_digest=self.key_digest,
+            catalog_bytes=catalog_bytes, catalog_digest=wrapper_digest,
+            runtime_digest=RUNTIME_DIGEST, installation_ids={self.installation},
+            worker_id=WORKER, peer_identity=PEER, credential_epoch=1, readiness=ready)
+
+    @contextmanager
+    def restored_app(self, target_db):
+        """Yield a real API client and auth/CSRF headers for a finalized restored target."""
+        from fastapi.testclient import TestClient
+        settings = Settings(
+            self.make_config('identity', target_db), self.make_config('runtime', target_db),
+            self.key, 'http://localhost', schema_profile='ingestion',
+            source_catalog=self.catalog, worker_role=self.roles['worker'])
+        app = create_app(settings)
+        client = TestClient(app, base_url='http://localhost', raise_server_exceptions=False)
+        try:
+            auth = app.state.auth
+            anonymous, token = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+            auth.store.call('issue_anonymous_v1', auth_digest(anonymous))
+            target = auth.store.call('login_target_v1', 'syntheticadmin')
+            auth.store.call('login_commit_v1', target['user_id'], target['credential_version'],
+                            auth_digest(anonymous), auth_digest(token))
+            client.cookies.set(settings.cookie_name, token)
+            headers = {'Origin': 'http://localhost', 'X-CSRF-Token': auth.csrf(token)}
+            yield client, settings, auth, headers
+        finally:
+            client.close()
+            try:
+                app.state.auth.close()
+            except Exception:
+                pass
+
+    def restored_target_response(self, target_db, cookie=None, *, method='GET',
+                                 path='/api/v2/import-sets', json_body=None, headers=None):
+        """Drive the real API against a restored target and return status/body."""
         from fastapi.testclient import TestClient
         settings = Settings(
             self.make_config('identity', target_db), self.make_config('runtime', target_db),
@@ -1048,10 +1124,15 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
             raise
         try:
             with TestClient(app, base_url='http://localhost', raise_server_exceptions=False) as client:
-                headers = {'Origin': 'http://localhost'}
+                request_headers = {'Origin': 'http://localhost'}
+                if headers:
+                    request_headers.update(headers)
                 if cookie:
-                    headers['Cookie'] = self.settings.cookie_name + '=' + cookie
-                response = client.get('/api/v2/import-sets', headers=headers)
+                    request_headers['Cookie'] = self.settings.cookie_name + '=' + cookie
+                if method == 'POST':
+                    response = client.post(path, headers=request_headers, json=json_body)
+                else:
+                    response = client.get(path, headers=request_headers)
                 try:
                     body = response.json()
                 except Exception:
@@ -1108,6 +1189,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                        ('wealthsimple-holdings.csv' if family == 'wealthsimple'
                         else 'bull-orders.csv')).read_bytes()
                 set_result, review, plan, response = self.book_parsed(raw)
+                self.assertEqual(['NEEDS_MAPPING', 'READY'], self.last_book_states)
                 self.assertEqual('READY', review['state'], review)
                 self.assertEqual(200, response.status_code, response.text)
                 delta = self.deltas({key: 0 for key in (
@@ -1122,11 +1204,37 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 self.assertEqual(derived['source_revisions'], delta['source_revisions_delta'])
                 self.assertEqual(derived['ACCEPT_receipts'], delta['ACCEPT_receipts'])
                 self.assertEqual(derived['outbox'], delta['outbox'])
+                with self.owner_db.engine.begin() as conn:
+                    records = execute(conn, """SELECT pg_catalog.convert_from(typed_bytes,'UTF8')
+                        FROM wl_ingestion.source_revisions WHERE collection='records'""").scalars().all()
+                    active = execute(conn, """SELECT pg_catalog.convert_from(sr.typed_bytes,'UTF8')
+                        FROM wl_ingestion.activity_heads h JOIN wl_ingestion.source_revisions sr
+                          ON (sr.tenant_id,sr.portfolio_id,sr.id)=(h.tenant_id,h.portfolio_id,h.revision_id)
+                        WHERE h.active""").scalars().all()
+                    heads = execute(conn, """SELECT latest_revision_id IS NOT NULL,
+                        complete_base_revision_id IS NOT NULL FROM wl_ingestion.snapshot_heads""").all()
+                    snapshots = execute(conn, """SELECT count(*) FROM wl_ingestion.source_revisions
+                        WHERE collection='snapshots'""").scalar_one()
+                    crypto_instruments = execute(conn, """SELECT count(*) FROM wl_pg.instruments
+                        WHERE kind='CRYPTO'""").scalar_one()
                 if name == 'WS':
+                    self.assertEqual(derived['positions'], len(records))
                     self.assertEqual(derived['snapshot_heads'], delta['snapshot_heads_delta'])
+                    self.assertEqual(derived['snapshot_heads'], len(heads))
+                    self.assertEqual(derived['complete_base_heads'],
+                                     sum(1 for _, complete in heads if complete))
                     self.assertEqual(derived['activity_heads'], delta['activity_heads_delta'])
+                    self.assertEqual(0, len(active))
+                    self.assertEqual(0, int(crypto_instruments))
                 else:
                     self.assertEqual(derived['activity_heads'], delta['activity_heads_delta'])
+                    self.assertEqual(derived['activity_heads'], len(active))
+                    self.assertEqual(derived['eligible_BUYs'],
+                                     sum(1 for row in active if json.loads(row)['kind'] == 'BUY'))
+                    self.assertEqual(0, delta['snapshot_heads_delta'])
+                    self.assertEqual(0, int(snapshots))
+                    self.assertEqual([], heads)
+                    self.assertEqual(derived['activity_heads'], len(records))
 
     def test_a07_01_native_first_use_sql_admission_books_expected_counts(self):
         """A07-01; AC-IMP-007G-01, AC-IMP-007G-06: native first-use SQL admission counts."""
@@ -1153,19 +1261,20 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.assertEqual(derived['source_revisions'], after['source_revisions'])
         self.assertEqual(derived['lineage'], after['lineage'])
 
+    def test_defect_a07_01_exact_combined_catalog_observed_imp_133(self):
+        """IMP-133 defect signature (delete when owner resolves the spec conflict)."""
+        from kurafolio.data_sources.contract_v1 import ContractError
+        with self.assertRaises(ContractError) as caught:
+            self._migrate_exact_combined_sources()
+        self.assertEqual('source_context_invalid', caught.exception.code)
+
     @unittest.expectedFailure
     def test_a07_01_combined_mixed_and_four_member_sets_imp_133(self):
-        """A07-01; AC-IMP-007G-01; IMP-133: exact mixed/four-member catalog is refused."""
-        from kurafolio.data_sources.contract_v1 import ContractError
-        catalog = self.combined_exact_catalog()
-        with self.assertRaises(ContractError) as caught:
-            catalog_digest(catalog)
-        self.assertEqual('source_context_invalid', caught.exception.code)
-        self.assertEqual(['source_context_invalid'], [getattr(caught.exception, 'code', None)])
-        # Observed product rows are none because the exact catalog cannot activate.
-        observed = {}
-        self.assertEqual(expected('A07-01', 'mixed')['inserted_rows'], observed)
-        self.assertEqual(expected('A07-01', 'four')['inserted_rows'], observed)
+        """A07-01; AC-IMP-007G-01; IMP-133: exact mixed/four-member catalog must migrate."""
+        result = self._migrate_exact_combined_sources()
+        self.assertEqual('0003_source_lifecycle', result['schema_revision'])
+        # The exact frozen mixed and four-member booking counts are asserted by the
+        # acceptance path after the owner resolves the catalog-vs-r7 spec conflict.
 
     def test_a07_01_catalog_file_worker_admits_public_example(self):
         """A07-01; AC-IMP-007G-01, AC-IMP-007G-06: worker loads descriptors from a catalog file."""
@@ -1248,6 +1357,10 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.assertEqual(('s2', 's2', 2), (json.loads(latest)['source_id'],
                                            json.loads(base)['source_id'], int(retained)))
         self.assertEqual([('s2', 's2')], self.snapshot_heads())
+        with self.owner_db.engine.begin() as conn:
+            zero_rows = execute(conn, """SELECT count(*) FROM wl_ingestion.source_revisions
+                WHERE collection='records' AND typed_bytes LIKE '%"quantity":"0%'""").scalar_one()
+        self.assertEqual(0, int(zero_rows))
         # Empty complete is its own fresh branch after T1; it is valid and stores no zero row.
         self.provision('snapshot')
         _, _, t1b_plan, t1b_response = self.book(
@@ -1263,8 +1376,8 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.assertEqual([('s2', 's2')], self.snapshot_heads())
         with self.owner_db.engine.begin() as conn:
             zero_rows = execute(conn, """SELECT count(*) FROM wl_ingestion.source_revisions
-                WHERE collection='snapshots' AND typed_bytes LIKE '%"quantity":"0%'""").scalar_one()
-        self.assertEqual(0, zero_rows)
+                WHERE collection='records' AND typed_bytes LIKE '%"quantity":"0%'""").scalar_one()
+        self.assertEqual(0, int(zero_rows))
 
     def test_a07_07_partial_snapshot_keeps_base_and_no_zero(self):
         """A07-07; AC-IMP-007G-01, AC-IMP-007G-06: partial and empty partial snapshots."""
@@ -1424,33 +1537,57 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                         WHERE collection='records' AND typed_bytes LIKE '%"quantity":"0%'""").scalar_one()
                 self.assertEqual(0, int(zero_rows))
 
-    def _run_scope_variant(self, variant, *, observed_defect=False):
+    def _run_scope_variant(self, variant, *, observed=False):
         self.provision('snapshot')
-        self.book('snapshot-t1-minimal.json', 'snapshot-t1.csv', 'snapshot-t1-discovery.json')
+        _, _, t1_plan, t1_response = self.book(
+            'snapshot-t1-minimal.json', 'snapshot-t1.csv', 'snapshot-t1-discovery.json')
+        self.assertEqual(200, t1_response.status_code, t1_response.text)
         first, second = materialize('A07-07', variant)
+        before1 = self.counts()
         result1, review1, plan1, response1, decisions1 = self.accept_variant(first)
         self.assertEqual(200, response1.status_code, response1.text)
+        delta1 = self.deltas(before1, self.counts())
         existing = self.existing_targets(decisions1)
         connection = self.new_connection() if variant in ('V3', 'V4') else None
+        before2 = self.counts()
         result2, review2, plan2, response2, decisions2 = self.accept_variant(
             second, connection=connection, existing=existing)
         derived = expected('A07-07', variant)
         if derived['set_2'] == 'CONFLICT':
-            if observed_defect:
+            if observed:
                 self.assertEqual(200, response2.status_code, review2)
                 self.assertEqual('READY', review2['state'], review2)
+                with self.owner_db.engine.begin() as conn:
+                    self.assertEqual('COMMITTED', execute(conn, 'SELECT state FROM wl_ingestion.sets WHERE id=:id',
+                                                          id=result2['id']).scalar_one())
+                return
             self.assertIsNone(response2, review2)
             self.assertEqual('CONFLICT', review2['state'])
             self.assertIsNone(plan2)
         else:
             self.assertEqual(200, response2.status_code, response2.text)
+            delta2 = self.deltas(before2, self.counts())
+            self.assertEqual(derived['set_1'], 'COMMITTED')
+            self.assertEqual(derived['set_2'], 'COMMITTED')
+            self.assertEqual(derived['receipts_per_set'],
+                             (delta1['ACCEPT_receipts'], delta2['ACCEPT_receipts']))
+            head_pairs = self.snapshot_heads()
+            heads = dict(head_pairs)
+            self.assertLessEqual(set(derived['partial_heads']), set(heads))
+            self.assertEqual(derived['complete_base'], heads.get(derived['complete_base']))
+            self.assertIn((derived['complete_base'], derived['complete_base']), head_pairs)
+            items1 = self.plan_items(plan1)
+            items2 = self.plan_items(plan2)
+            self.assertEqual(derived['A_latest'], Decimal(items1['A']))
+            self.assertEqual(derived['empty_items'], items2)
+            self.assertIsNone(derived['B_current'])
+            self.assertIsNone(items1.get('B'))
+            self.assertIsNone(items2.get('B'))
+            self.assertEqual(derived['B_last_seen'], Decimal(self.plan_items(t1_plan)['B']))
             with self.owner_db.engine.begin() as conn:
-                heads = execute(conn, """SELECT sr.typed_bytes FROM wl_ingestion.snapshot_heads h
-                    JOIN wl_ingestion.source_revisions sr
-                      ON (sr.tenant_id,sr.portfolio_id,sr.id)=(h.tenant_id,h.portfolio_id,h.latest_revision_id)""").scalars().all()
-            source_ids = {json.loads(bytes(row))['source_id'] for row in heads}
-            for source_id in derived['partial_heads']:
-                self.assertIn(source_id, source_ids)
+                zero_rows = execute(conn, """SELECT count(*) FROM wl_ingestion.source_revisions
+                    WHERE collection='records' AND typed_bytes LIKE '%"quantity":"0%'""").scalar_one()
+            self.assertEqual(derived['stored_synthetic_zero_rows'], int(zero_rows))
 
     def test_a07_07_scope_variants_disjoint_v1_v2(self):
         """A07-07; AC-IMP-007G-01, AC-IMP-007G-06: V1 and V2 disjoint scopes commit."""
@@ -1458,12 +1595,18 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             with self.subTest(variant=variant):
                 self._run_scope_variant(variant)
 
+    def test_defect_a07_07_overlap_v3_v5_observed_imp_131(self):
+        """IMP-131 defect signature (delete when overlap scopes reject)."""
+        for variant in ('V3', 'V4', 'V5'):
+            with self.subTest(variant=variant):
+                self._run_scope_variant(variant, observed=True)
+
     @unittest.expectedFailure
     def test_a07_07_scope_variants_overlap_v3_to_v5_imp_131(self):
         """A07-07; AC-IMP-007G-01; IMP-131 (IMP-007X): V3 to V5 must CONFLICT."""
         for variant in ('V3', 'V4', 'V5'):
             with self.subTest(variant=variant):
-                self._run_scope_variant(variant, observed_defect=True)
+                self._run_scope_variant(variant)
 
     def test_a07_05_missing_id_twins_conflict_with_zero_effect(self):
         """A07-05; AC-IMP-007G-01, AC-IMP-007G-06: indistinguishable missing-ID twins conflict."""
@@ -1633,18 +1776,27 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                                if f['collection'] == 'records')
         return row, existing, accepted_record
 
-    @unittest.expectedFailure
-    def test_a07_09_unresolved_two_connections_imp_007x(self):
-        """A07-09; AC-IMP-007G-01; IMP-129 (IMP-007X): unresolved streams CONFLICT review."""
+    def _unresolved_two_connections(self):
         row, existing, _ = self._two_connection_first()
         connection2 = self.new_connection('Synthetic c2')
         before = self.counts()
-        _, review_conflict, plan_conflict, response_conflict, _ = self.accept_set(
+        result, review_conflict, plan_conflict, response_conflict, _ = self.accept_set(
             minimal=self._tfsa_rrsp_minimal([row]), raw=ORACLE['trade.csv'].encode(),
             discovery=ORACLE['parser2.json'], connection=connection2, existing=existing)
-        # Pin the observed refusal signature (prepare refusal import_conflict) before the expected CONFLICT.
+        return before, result, review_conflict, plan_conflict, response_conflict
+
+    def test_defect_a07_09_unresolved_observed_imp_129(self):
+        """IMP-129 defect signature (delete when CONFLICT review is offered)."""
+        before, result, review_conflict, plan_conflict, response_conflict = self._unresolved_two_connections()
         self.assertEqual('RECONCILING', review_conflict['state'])
         self.assertTrue(any('code=import_conflict' in line for line in review_conflict['refused']))
+        self.assertIsNone(response_conflict, review_conflict)
+        self.assert_delta_zero(before, self.counts())
+
+    @unittest.expectedFailure
+    def test_a07_09_unresolved_two_connections_imp_007x(self):
+        """A07-09; AC-IMP-007G-01; IMP-129 (IMP-007X): unresolved streams CONFLICT review."""
+        before, result, review_conflict, plan_conflict, response_conflict = self._unresolved_two_connections()
         self.assertIsNone(response_conflict, review_conflict)
         self.assertEqual('CONFLICT', review_conflict['state'], review_conflict)
         self.assert_delta_zero(before, self.counts())
@@ -1666,9 +1818,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             labels = execute(conn, """SELECT count(DISTINCT label) FROM wl_pg.accounts""").scalar_one()
         self.assertEqual(derived, int(groups))
 
-    @unittest.expectedFailure
-    def test_a07_09_mirror_one_group_imp_007y(self):
-        """A07-09; AC-IMP-007G-01; IMP-128 (IMP-007Y): mirror keeps one economic group."""
+    def _mirror_outcome(self):
         row = dict(id='trade-x', created_at='2026-01-01T11:00:00+00:00',
                    completed_at='2026-01-01T12:00:00+00:00', payin_cad='700.00',
                    payout_btc='0.01000000')
@@ -1685,18 +1835,29 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             minimal=self._tfsa_rrsp_minimal([row]), raw=ORACLE['trade.csv'].encode(),
             discovery=ORACLE['parser2.json'], connection=connection2, existing=existing,
             authorities=[('mirror', 'records', '0', accepted_record)])
-        # Pin the observed review state CONFLICT with fact action conflict/required_decision unsupported.
+        groups = None
+        with self.owner_db.engine.begin() as conn:
+            groups = int(execute(conn, 'SELECT count(DISTINCT economic_group_id) FROM wl_ingestion.activity_heads').scalar_one())
+        return review, plan, response, groups
+
+    def test_defect_a07_09_mirror_observed_imp_128(self):
+        """IMP-128 defect signature (delete when mirror reaches READY)."""
+        review, plan, response, groups = self._mirror_outcome()
         self.assertIsNone(response, review)
         self.assertEqual('CONFLICT', review['state'], review)
         conflict_rows = [row for row in review['content']['rows']
                          if row['type'] == 'fact' and row.get('action') == 'conflict']
         self.assertEqual(['records'], [row['collection'] for row in conflict_rows])
         self.assertEqual('unsupported', conflict_rows[0]['required_decision'])
+        self.assertEqual(1, groups)
+
+    @unittest.expectedFailure
+    def test_a07_09_mirror_one_group_imp_007y(self):
+        """A07-09; AC-IMP-007G-01; IMP-128 (IMP-007Y): mirror keeps one economic group."""
+        review, plan, response, groups = self._mirror_outcome()
         self.assertIsNotNone(response, review)
         self.assertEqual(200, response.status_code, response.text)
-        with self.owner_db.engine.begin() as conn:
-            groups = execute(conn, 'SELECT count(DISTINCT economic_group_id) FROM wl_ingestion.activity_heads').scalar_one()
-        self.assertEqual(1, int(groups))
+        self.assertEqual(1, groups)
 
     def test_a07_11_eligibility_trades_transfer_funding_and_fees(self):
         """A07-11; AC-IMP-007G-01, AC-IMP-007G-06: only supported completed BUYs are eligible."""
@@ -1886,17 +2047,25 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.provision('parser2')
         return self._ready()
 
-    @unittest.expectedFailure
-    def test_a07_16_disabled_source_makes_preview_stale_imp_130(self):
-        """A07-16; AC-IMP-007G-01; IMP-130: disabled source must report import_stale."""
+    def _disabled_source_accept(self):
         self.provision('parser2')
         set_result, review, plan = self._ready()
         self.set_connection_enabled(False)
         before = self.counts()
         response = self.accept(review, plan)
-        # Pin the observed missing-feature refusal before asserting the required code.
+        return before, response
+
+    def test_defect_a07_16_disabled_source_observed_imp_130(self):
+        """IMP-130 defect signature (delete when disabled source returns import_stale)."""
+        before, response = self._disabled_source_accept()
         self.assertEqual((409, 'source_unavailable'),
                          (response.status_code, response.json()['error']['code']), response.text)
+        self.assert_delta_zero(before, self.counts())
+
+    @unittest.expectedFailure
+    def test_a07_16_disabled_source_makes_preview_stale_imp_130(self):
+        """A07-16; AC-IMP-007G-01; IMP-130: disabled source must report import_stale."""
+        before, response = self._disabled_source_accept()
         self.assertIn(response.status_code, (409, 422))
         self.assertEqual('import_stale', response.json()['error']['code'])
         self.assert_delta_zero(before, self.counts())
@@ -1919,16 +2088,64 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.assertEqual(accepted_counts, self.counts())
 
     def test_a07_17_generation_change_between_preview_and_lock_is_stale(self):
-        """A07-17; AC-IMP-007G-01, AC-IMP-007G-06: changed mapping generation is stale."""
-        self.provision('parser2')
-        set_result, review, plan = self._ready()
-        with self.owner_db.engine.begin() as conn:
-            execute(conn, 'UPDATE wl_ingestion.roots SET mapping_generation=mapping_generation+1')
-        before = self.counts()
-        response = self.accept(review, plan)
-        self.assertIn(response.status_code, (409, 422))
-        self.assertEqual('import_stale', response.json()['error']['code'])
-        self.assert_delta_zero(before, self.counts())
+        """A07-17; AC-IMP-007G-01, AC-IMP-007G-06: product generation changes make preview stale."""
+        for change in ('accepted_generation', 'mapping_generation', 'authority'):
+            with self.subTest(change=change):
+                self.provision('parser2')
+                base_row = dict(id='base', created_at='2026-01-01T11:00:00+00:00',
+                                completed_at='2026-01-01T12:00:00+00:00',
+                                payin_cad='700.00', payout_btc='0.01000000')
+                base_minimal, base_raw, base_discovery = self._trade_fixture([base_row])
+                _, _, base_plan, base_response, base_decisions = self.accept_set(
+                    minimal=base_minimal, raw=base_raw, discovery=base_discovery)
+                self.assertEqual(200, base_response.status_code, base_response.text)
+                existing = self.existing_targets(base_decisions)
+                accepted_record = next(f['accepted_revision_id'] for f in base_plan['facts']
+                                       if f['collection'] == 'records')
+                pending_row = dict(id='pending', created_at='2026-01-01T11:05:00+00:00',
+                                   completed_at='2026-01-01T12:05:00+00:00',
+                                   payin_cad='710.00', payout_btc='0.01010000')
+                p_minimal, p_raw, p_discovery = self._trade_fixture([pending_row])
+                pending_set, pending_review, pending_plan, pending_response, _ = self.accept_set(
+                    minimal=p_minimal, raw=p_raw, discovery=p_discovery,
+                    existing=existing, accept=False)
+                self.assertIsNone(pending_response, pending_review)
+                self.assertEqual('READY', pending_review['state'], pending_review)
+                with self.owner_db.engine.begin() as conn:
+                    accepted_before, mapping_before = execute(conn, """SELECT accepted_generation,
+                        mapping_generation FROM wl_ingestion.roots""").one()
+                    links_before = int(execute(conn, 'SELECT count(*) FROM wl_ingestion.authority_links').scalar_one())
+                if change == 'accepted_generation':
+                    other_row = dict(id='other', created_at='2026-01-02T11:00:00+00:00',
+                                     completed_at='2026-01-02T12:00:00+00:00',
+                                     payin_cad='720.00', payout_btc='0.01020000')
+                    o_minimal, o_raw, o_discovery = self._trade_fixture([other_row])
+                    _, _, _, other_response, _ = self.accept_set(
+                        minimal=o_minimal, raw=o_raw, discovery=o_discovery, existing=existing)
+                    self.assertEqual(200, other_response.status_code, other_response.text)
+                else:
+                    connection2 = self.new_connection('Synthetic c2')
+                    b_minimal, b_raw, b_discovery = self._trade_fixture([base_row])
+                    _, _, _, other_response, _ = self.accept_set(
+                        minimal=b_minimal, raw=b_raw, discovery=b_discovery,
+                        connection=connection2, existing=existing,
+                        authorities=[('independent', 'records', '0', accepted_record)])
+                    self.assertEqual(200, other_response.status_code, other_response.text)
+                with self.owner_db.engine.begin() as conn:
+                    accepted_after, mapping_after = execute(conn, """SELECT accepted_generation,
+                        mapping_generation FROM wl_ingestion.roots""").one()
+                    links_after = int(execute(conn, 'SELECT count(*) FROM wl_ingestion.authority_links').scalar_one())
+                if change == 'accepted_generation':
+                    self.assertGreater(accepted_after, accepted_before)
+                elif change == 'mapping_generation':
+                    self.assertGreater(mapping_after, mapping_before)
+                else:
+                    self.assertGreater(links_after, links_before)
+                before = self.counts()
+                response = self.accept(pending_review, pending_plan)
+                self.assertIn(response.status_code, (409, 422), response.text)
+                self.assertEqual('import_stale', response.json()['error']['code'])
+                self.assert_delta_zero(before, self.counts())
 
     def test_a07_19_two_users_same_ids_isolated(self):
         """A07-19; AC-IMP-007G-01, AC-IMP-007G-06: two users never see each other's data."""
@@ -2075,21 +2292,61 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             self.assertEqual(before_expired_retry, self.counts())
         # The fresh-session GET above already proved historical receipt access after recovery.
 
+    def test_defect_imp_126_quarantined_restore_observed(self):
+        """IMP-126/IMP-109 defect signature (delete when finalize-ingestion-restore lands)."""
+        target, config, receipt, roles, receipt_id, result = self._quarantined_restore()
+        with self.assertRaises(AssertionError) as caught:
+            self.finalize_restored_target(target)
+        self.assertIn('IMP-109 missing', str(caught.exception))
+        status, body = self.restored_target_response(target, self._quarantined_cookie)
+        self.assertIsNone(status, body)
+        self.assertEqual('create_app', body.get('stage'), body)
+        self.assertEqual('instance_not_ready', body['error']['code'], body)
+        database = Database(config)
+        try:
+            with database.engine.connect() as conn:
+                ready = execute(conn, 'SELECT ready FROM wl_pg.instance_state').scalar_one()
+                workers = execute(conn, 'SELECT enabled FROM wl_ingestion.workers').scalar_one()
+                accepted = execute(conn, 'SELECT count(*) FROM wl_ingestion.accepted_inputs').scalar_one()
+                receipts = execute(conn, """SELECT count(*) FROM wl_ingestion.receipts
+                    WHERE operation_kind='ACCEPT'""").scalar_one()
+                all_receipts = execute(conn, 'SELECT count(*) FROM wl_ingestion.receipts').scalar_one()
+        finally:
+            database.close()
+        self.assertEqual((False, False, 1, 1, 3),
+                         (ready, workers, accepted, receipts, all_receipts))
+
     @unittest.expectedFailure
     def test_a07_21_restore_old_realm_post_no_effect_imp_126(self):
         """A07-21; AC-IMP-007G-01; IMP-126 (IMP-109): old-realm POST on restored target has no effect."""
         target, config, receipt, roles, receipt_id, result = self._quarantined_restore()
-        status, body = self.restored_target_response(target, self._quarantined_cookie)
-        self.assertEqual((None, 'instance_not_ready'), (status, body['error']['code']), body)
+        self.finalize_restored_target(target)
+        self.activate_restored_target(target)
+        before_counts = {'inputs': 1, 'receipts': 1}
+        status, body = self.restored_target_response(
+            target, self._quarantined_cookie, method='POST',
+            path=f"/api/v2/import-previews/{self._quarantined_review['id']}/confirm",
+            json_body={'operation_id': self._quarantined_operation,
+                       'preview_digest': codec.digest(self._quarantined_plan)},
+            headers=self._quarantined_headers)
+        self.assertIn(status, (401, 409), body)
+        self.assertEqual({'error'}, set(body), body)
+        self.assertNotIn('700.00', json.dumps(body))
         database = Database(config)
         try:
             with database.engine.connect() as conn:
-                self.assertEqual(1, execute(conn, 'SELECT count(*) FROM wl_ingestion.accepted_inputs').scalar_one())
-                self.assertEqual(1, execute(conn, 'SELECT count(*) FROM wl_ingestion.receipts').scalar_one())
+                self.assertEqual(before_counts['inputs'], int(execute(
+                    conn, 'SELECT count(*) FROM wl_ingestion.accepted_inputs').scalar_one()))
+                self.assertEqual(before_counts['receipts'], int(execute(
+                    conn, """SELECT count(*) FROM wl_ingestion.receipts
+                        WHERE operation_kind='ACCEPT'""").scalar_one()))
         finally:
             database.close()
-        status, body = self.restored_target_response(target, self._quarantined_cookie)
-        self.assertEqual(200, status, body)
+        with self.restored_app(target) as (client, settings, auth, headers):
+            response = client.get('/api/v2/import-sets', headers=headers)
+            self.assertEqual(200, response.status_code, response.text)
+            fresh_realm = client.get('/api/v2/sources', headers=headers).json()['realm']
+            self.assertNotEqual(self._quarantined_realm, fresh_realm)
 
     def test_a07_24_atomic_set_last_member_failure_books_nothing(self):
         """A07-24; AC-IMP-007G-01, AC-IMP-007G-06: a failed last member books the whole set nothing."""
@@ -2286,9 +2543,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.assertEqual(accepted.content, replay.content)
         self.assertEqual(before, self.counts())
 
-    @unittest.expectedFailure
-    def test_a07_35_b5_new_operation_same_preview_imp_132(self):
-        """A07-35; AC-IMP-007G-01; IMP-132: new operation on an accepted preview is refused."""
+    def _accepted_preview_new_operation(self):
         self.provision('parser2')
         set_result, review, plan = self._ready()
         operation = str(uuid.uuid4())
@@ -2300,12 +2555,23 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         new_op = self.client.post(
             f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
             json={'operation_id': str(uuid.uuid4()), 'preview_digest': codec.digest(plan)})
-        # Pin the observed defect signature before asserting the required refusal.
+        return accepted, before, new_op
+
+    def test_defect_a07_35_b5_observed_imp_132(self):
+        """IMP-132 defect signature (delete when new operation is refused)."""
+        accepted, before, new_op = self._accepted_preview_new_operation()
         self.assertEqual(200, new_op.status_code)
         self.assertEqual(accepted.content, new_op.content)
         self.assertEqual(before, self.counts())
         self.assertEqual(1, self.counts()['outbox'])
+
+    @unittest.expectedFailure
+    def test_a07_35_b5_new_operation_same_preview_imp_132(self):
+        """A07-35; AC-IMP-007G-01; IMP-132: new operation on an accepted preview is refused."""
+        accepted, before, new_op = self._accepted_preview_new_operation()
         self.assertIn(new_op.status_code, (409, 422), 'new operation on accepted preview must be refused')
+        self.assertEqual(before, self.counts())
+        self.assertEqual(1, self.counts()['outbox'])
 
     def test_a07_34_restore_into_two_empty_targets_quarantined(self):
         """A07-34; AC-IMP-007G-01, AC-IMP-007G-03, AC-IMP-007G-06: two-target restore authority inactive."""
@@ -2470,11 +2736,17 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         from kurafolio.persistence.ingestion_restore import backup_ingestion, restore_ingestion
         self.provision('parser2')
         set_result, review, plan = self._ready()
-        accepted = self.accept(review, plan)
+        operation = str(uuid.uuid4())
+        accepted = self.accept(review, plan, operation=operation)
         self.assertEqual(200, accepted.status_code, accepted.text)
         receipt_id = accepted.json()['id']
         self._quarantined_cookie = self.client.cookies.get(self.settings.cookie_name)
+        self._quarantined_headers = dict(self.headers)
         self._quarantined_receipt_bytes = accepted.content
+        self._quarantined_operation = operation
+        self._quarantined_review = review
+        self._quarantined_plan = plan
+        self._quarantined_realm = self.realm
         backup = self.path / ('backup-' + uuid.uuid4().hex[:8])
         backup.mkdir(mode=0o700)
         tools = self.path / ('tools-' + uuid.uuid4().hex[:8])
@@ -2499,8 +2771,8 @@ class Imp007gBookingPostgresTests(Imp007gBase):
     def test_a07_34_ready_last_after_restore_imp_126(self):
         """A07-34; AC-IMP-007G-03; IMP-126 (IMP-109): restored target ready last."""
         target, config, receipt, roles, receipt_id, result = self._quarantined_restore()
-        status, body = self.restored_target_response(target, self._quarantined_cookie)
-        self.assertEqual((None, 'instance_not_ready'), (status, body['error']['code']), body)
+        self.finalize_restored_target(target)
+        self.activate_restored_target(target)
         database = Database(config)
         try:
             with database.engine.connect() as conn:
@@ -2508,36 +2780,40 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 workers = execute(conn, 'SELECT enabled FROM wl_ingestion.workers').scalar_one()
         finally:
             database.close()
-        self.assertEqual((True, True), (ready, workers), 'restored target stays quarantined; IMP-109 missing')
+        self.assertEqual((True, True), (ready, workers))
 
     @unittest.expectedFailure
     def test_a07_21_restore_retry_receipt_imp_126(self):
         """A07-21; AC-IMP-007G-01; IMP-126 (IMP-109): restored target serves fresh retry."""
         target, config, receipt, roles, receipt_id, result = self._quarantined_restore()
-        status, body = self.restored_target_response(target, self._quarantined_cookie)
-        self.assertEqual((None, 'instance_not_ready'), (status, body['error']['code']), body)
+        self.finalize_restored_target(target)
+        self.activate_restored_target(target)
         database = Database(config)
         try:
             with database.engine.connect() as conn:
                 ready = execute(conn, 'SELECT ready FROM wl_pg.instance_state').scalar_one()
         finally:
             database.close()
-        self.assertTrue(ready, 'observed instance_not_ready on restored target (IMP-109)')
+        self.assertTrue(ready)
+        with self.restored_app(target) as (client, settings, auth, headers):
+            response = client.get('/api/v2/import-sets', headers=headers)
+            self.assertEqual(200, response.status_code, response.text)
 
     @unittest.expectedFailure
     def test_a07_18_restore_after_wait_imp_126(self):
         """A07-18; AC-IMP-007G-01; IMP-126 (IMP-109): restored instance denies with no private body."""
         target, config, receipt, roles, receipt_id, result = self._quarantined_restore()
-        status, body = self.restored_target_response(target, self._quarantined_cookie)
-        self.assertEqual((None, 'instance_not_ready'), (status, body['error']['code']), body)
+        self.finalize_restored_target(target)
+        self.activate_restored_target(target)
+        status, body = self.restored_target_response(
+            target, self._quarantined_cookie, method='POST',
+            path=f"/api/v2/import-previews/{self._quarantined_review['id']}/confirm",
+            json_body={'operation_id': self._quarantined_operation,
+                       'preview_digest': codec.digest(self._quarantined_plan)},
+            headers=self._quarantined_headers)
+        self.assertIn(status, (401, 409), body)
+        self.assertEqual({'error'}, set(body), body)
         self.assertNotIn('700.00', json.dumps(body))
-        database = Database(config)
-        try:
-            with database.engine.connect() as conn:
-                ready = execute(conn, 'SELECT ready FROM wl_pg.instance_state').scalar_one()
-        finally:
-            database.close()
-        self.assertTrue(ready, 'observed instance_not_ready on restored target (IMP-109)')
 
     def test_a07_26_no_forbidden_canary_in_tables_and_allowed_typed_values(self):
         """A07-26; AC-IMP-007G-01, AC-IMP-007G-06: canaries absent from durable surfaces, typed values retained."""
@@ -2610,6 +2886,9 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                     capture_output=True, timeout=60, check=True).stdout
                 for canary in canaries:
                     self.assertNotIn(canary, dumped)
+                marker_forms = (b'0.004', b'302e303034')
+                self.assertTrue(any(form in dumped for form in marker_forms),
+                                'positive control marker missing from pg_dump')
                 wal_path = subprocess.run(
                     ['docker', 'exec', self.container, 'sh', '-c',
                      "find /var/lib/postgresql -type d -name pg_wal | head -1"],
@@ -2617,12 +2896,18 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 self.assertTrue(wal_path.startswith('/var/lib/postgresql'), wal_path)
                 wal_parent, wal_name = wal_path.rsplit('/', 1)
                 wal_archive = self.path / ('pg_wal-' + uuid.uuid4().hex[:8] + '.tar')
+                snapshot_name = 'imp007g-wal-' + uuid.uuid4().hex[:8]
                 wal_archive.write_bytes(subprocess.run(
-                    ['docker', 'exec', self.container, 'tar', 'cf', '-', '-C', wal_parent, wal_name],
+                    ['docker', 'exec', self.container, 'sh', '-c',
+                     f'cp -a {wal_path} /tmp/{snapshot_name} && '
+                     f'tar cf - -C /tmp {snapshot_name}; status=$?; '
+                     f'rm -rf /tmp/{snapshot_name}; exit $status'],
                     capture_output=True, timeout=60, check=True).stdout)
                 data = wal_archive.read_bytes()
                 for canary in canaries:
                     self.assertNotIn(canary, data)
+                self.assertTrue(any(form in data for form in marker_forms),
+                                'positive control marker missing from WAL archive')
                 backup = self.path / ('backup-scan-' + uuid.uuid4().hex[:8])
                 backup.mkdir(mode=0o700)
                 tools = self.path / ('tools-scan-' + uuid.uuid4().hex[:8])
@@ -2643,8 +2928,33 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                         data = file.read_bytes()
                         for canary in canaries:
                             self.assertNotIn(canary, data, file.name)
+                restored_sql = subprocess.run(
+                    ['docker', 'exec', '-i', self.container, 'pg_restore', '--no-owner',
+                     '--no-privileges', '-f', '-'], input=(backup / 'ingestion.dump').read_bytes(),
+                    capture_output=True, timeout=60, check=True).stdout
+                for canary in canaries:
+                    self.assertNotIn(canary, restored_sql)
+                self.assertTrue(any(form in restored_sql for form in marker_forms),
+                                'positive control marker missing from backup restore view')
+
+            def scan_live(label, preview_status):
+                surfaces = [response.content, json.dumps(self.last_raw_ack).encode()]
+                for path, status in (
+                        (f"/api/v2/import-sets/{set_result['id']}", 200),
+                        (f"/api/v2/import-previews/{review['id']}", preview_status),
+                        (f"/api/v2/import-receipts/{response.json()['id']}", 200),
+                        ('/api/v2/import-sets', 200)):
+                    live_response = self.client.get(path, headers=self.headers)
+                    self.assertEqual(status, live_response.status_code,
+                                     (label, path, live_response.text))
+                    surfaces.append(live_response.content)
+                for surface in surfaces:
+                    self.assertNotIn(raw, surface)
+                    for canary in canaries:
+                        self.assertNotIn(canary, surface, (label, canary))
 
             scan_surfaces('before_cleanup')
+            scan_live('before_cleanup', 200)
             with self.owner_db.engine.begin() as conn:
                 self.assertEqual('pending', execute(conn, """SELECT cleanup_state FROM wl_ingestion.sets
                     WHERE id=:id""", id=set_result['id']).scalar_one())
@@ -2653,6 +2963,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 self.assertEqual(0, int(execute(conn, 'SELECT count(*) FROM wl_ingestion.stages').scalar_one()))
                 self.assertEqual(0, int(execute(conn, 'SELECT count(*) FROM wl_ingestion.previews').scalar_one()))
             scan_surfaces('after_cleanup')
+            scan_live('after_cleanup', 404)
             surface = '\n'.join(record.getMessage() for record in records).encode()
             for canary in canaries:
                 self.assertNotIn(canary, surface)
@@ -3258,6 +3569,88 @@ finally:
         self.assertEqual('COMMITTED', state)
         replay = self.accept_direct(review_m, plan_m, operation=operation)
         self.assertEqual(receipt, replay)
+        # A stale duplicate worker lease cannot prepare or read, and a terminal set schedules no prepare.
+        from kurafolio.ingestion.worker_sql import WorkerCallError
+        self.provision('parser2')
+        set_result = self.create_set()
+        self.stage_fixture(set_result, set_result['members'][0], 'minimal-parser2.json',
+                           'trade.csv', 'parser2.json')
+        token_a = secrets.token_hex(32)
+        request = {'version': 1, 'realm_digest': self._worker_context, 'credential_epoch': '1',
+                   'work_kind': 'prepare', 'claim_request_id': str(uuid.uuid4())}
+        lease_a = self.worker_sql().call('claim_plan_v1', request, token=token_a)
+        self.assertIsNotNone(lease_a['lease'])
+        lease_until = lease_a['lease']['expires_at']['token']
+        with self.clock_at(lease_until):
+            fresh_worker = self.worker()
+            with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+                first = fresh_worker._prepare_once()
+            self.assertEqual('prepared', first)
+        _, review_s, plan_s = self.preview(set_result['id'])
+        if review_s['state'] == 'NEEDS_MAPPING':
+            self.decide_proposed(set_result['id'], review_s)
+            fresh_worker = self.worker()
+            with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+                self.assertEqual('prepared', fresh_worker._prepare_once())
+            _, review_s, plan_s = self.preview(set_result['id'])
+        self.assertEqual('READY', review_s['state'])
+        accepted_s = self.accept_direct(review_s, plan_s)
+        self.assertIsNotNone(accepted_s)
+        with self.owner_db.engine.begin() as conn:
+            self.assertEqual(1, int(execute(conn, """SELECT count(*) FROM wl_ingestion.receipts
+                WHERE operation_kind='ACCEPT'""").scalar_one()))
+            self.assertEqual('COMMITTED', execute(conn, 'SELECT state FROM wl_ingestion.sets WHERE id=:id',
+                                                  id=set_result['id']).scalar_one())
+        old_request = {'version': 1, 'realm_digest': self._worker_context, 'credential_epoch': '1',
+                       'job_id': lease_a['lease']['job_id'], 'set_id': set_result['id'],
+                       'member_id': None, 'work_kind': 'prepare', 'fence': lease_a['lease']['fence'],
+                       'request_id': str(uuid.uuid4()), 'resource': 'inputs', 'cursor': None,
+                       'limit': 50}
+        with self.assertRaises(WorkerCallError) as caught:
+            self.worker_sql().call('read_plan_basis_v1', old_request, token=token_a)
+        self.assertEqual('import_stale', caught.exception.code)
+        self.assertEqual('no_work', self.worker()._prepare_once())
+
+    def _distinct_operation_race(self):
+        self.provision('parser2')
+        row = dict(id='oprace', created_at='2026-01-01T11:00:00+00:00',
+                   completed_at='2026-01-01T12:00:00+00:00', payin_cad='700.00',
+                   payout_btc='0.01000000')
+        set_result, review, plan = self._prepare_race_set(self._trade_fixture([row]))
+        before = self.counts()
+        digest = codec.digest(plan)
+        payloads = [{'operation_id': str(uuid.uuid4()), 'preview_digest': digest,
+                     'preview_id': review['id']} for _ in range(2)]
+        results = self._race_pair([('accept_preview_v1', payload) for payload in payloads],
+                                  block_set_id=set_result['id'])
+        return before, results
+
+    def test_defect_a07_20_distinct_operation_race_observed_imp_132(self):
+        """IMP-132 defect signature for A07-20 distinct-operation race (delete when refused)."""
+        before, results = self._distinct_operation_race()
+        self.assertTrue(all(r.get('result', {}).get('ok') is True for r in results), results)
+        values = [r['result']['value'] for r in results]
+        self.assertEqual(values[0], values[1])
+        delta = self.deltas(before, self.counts())
+        self.assertEqual(1, delta['ACCEPT_receipts'])
+        self.assertEqual(1, delta['outbox'])
+        self.assertEqual(1, delta['accepted_generation_delta'])
+
+    @unittest.expectedFailure
+    def test_a07_20_distinct_operation_concurrent_confirm_imp_132(self):
+        """A07-20; AC-IMP-007G-01, AC-IMP-007G-06: distinct concurrent confirms have one explicit loser."""
+        before, results = self._distinct_operation_race()
+        self.assertTrue(all('result' in r for r in results), results)
+        oks = [r['result'].get('ok') for r in results]
+        self.assertEqual(1, oks.count(True), results)
+        self.assertEqual(1, oks.count(False), results)
+        loser = results[oks.index(False)]['result']
+        self.assertIn(loser.get('code'), ('import_stale', 'import_conflict',
+                                          'import_operation_conflict'), loser)
+        delta = self.deltas(before, self.counts())
+        self.assertEqual(1, delta['ACCEPT_receipts'])
+        self.assertEqual(1, delta['outbox'])
+        self.assertEqual(1, delta['accepted_generation_delta'])
 
     def test_a07_22_rollback_fault_after_each_booked_statement(self):
         """A07-22; AC-IMP-007G-01, AC-IMP-007G-06: a fault at any statement leaves no partial booking."""
@@ -3390,8 +3783,10 @@ finally:
                             generations = execute(conn, 'SELECT accepted_generation FROM wl_ingestion.roots').scalar_one()
                         self.assertEqual((1, 1), (int(accepted), int(generations)))
                     else:
-                        with self.assertRaises(Exception):
+                        from kurafolio.persistence.identity import IdentityError
+                        with self.assertRaises(IdentityError) as caught:
                             self.accept_direct(review, plan)
+                        self.assertEqual('instance_not_ready', caught.exception.code)
                         self.assert_financial_prestate(before, before_counts)
                     elapsed = time.monotonic() - started
                     self.assertLess(elapsed, 20)
@@ -3408,8 +3803,10 @@ finally:
             self.install_fault_trigger('receipts', attempt_code='40001', fail_count=100)
             self.admin_target_sql('ALTER SEQUENCE public._imp007g_fault_seq RESTART WITH 1')
             started = time.monotonic()
-            with self.assertRaises(Exception):
+            from kurafolio.persistence.identity import IdentityError
+            with self.assertRaises(IdentityError) as caught:
                 self.accept_direct(review, plan, deadline_seconds=0.05)
+            self.assertEqual('instance_not_ready', caught.exception.code)
             self.assertLess(time.monotonic() - started, 20)
             attempts = self.fault_sequence()
             self.assertLessEqual(attempts, 3)
@@ -3428,8 +3825,10 @@ finally:
                 COMMIT;""")
         before = self.financial_rows()
         before_counts = self.counts()
-        with self.assertRaises(Exception):
+        from kurafolio.web_v2.auth import RequestError
+        with self.assertRaises(RequestError) as caught:
             self.accept_direct(review, plan)
+        self.assertEqual(('import_stale', 409), (caught.exception.code, caught.exception.status))
         self.assert_financial_prestate(before, before_counts)
         with self.owner_db.engine.begin() as conn:
             generations = execute(conn, """SELECT accepted_generation,mapping_generation,control_generation
@@ -3647,14 +4046,16 @@ finally:
             '/api/v2/sources/synthetic.qa/capabilities/PULL_API', headers=self.headers,
             json=dict(operation_id=str(uuid.uuid4()), expected_revision='0', expected_realm=realm,
                       enabled=True, installation_id=self.installation))
-        self.assertIn(pulled.status_code, (404, 409, 422), pulled.text)
+        self.assertEqual((409, 'source_capability_unavailable'),
+                         (pulled.status_code, pulled.json()['error']['code']), pulled.text)
         # Unknown source plugin is not available.
         missing = self.client.post('/api/v2/source-connections', headers=self.headers, json={
             'operation_id': str(uuid.uuid4()), 'expected_revision': '0', 'expected_realm': realm,
             'plugin_id': 'unknown.qa', 'capability': 'FILE_IMPORT',
             'installation_id': self.installation, 'display_label': 'Unknown',
             'parser_source_alias': None})
-        self.assertIn(missing.status_code, (404, 422))
+        self.assertEqual((404, 'not_found'),
+                         (missing.status_code, missing.json()['error']['code']), missing.text)
 
 
 for _name in dir(pg.IngestionAppendOnlyPostgresTests):

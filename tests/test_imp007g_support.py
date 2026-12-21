@@ -271,7 +271,13 @@ def _matrix_expected(case_id):
 
 
 def _main_expected(case_id):
-    """Build the matrix-literal outcome for the main branch of every case."""
+    """Build the matrix-literal outcome for the main branch of every case.
+
+    For A07-13 to A07-36 the qualitative entries are literal transcriptions from
+    the frozen r7 case matrix and oracle, checked only by O4 transcription tests;
+    they are not independent derivation. Product verdicts in this file's other
+    checks assert observed product values directly.
+    """
     vectors = load_vectors()
     if case_id == 'A07-01':
         ws, bull = _public_example('WS'), _public_example('Bull')
