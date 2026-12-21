@@ -1085,7 +1085,7 @@ account labels.
 - PostgreSQL (`KURAFOLIO_INGESTION_TEST=1 KURAFOLIO_TEST_ISOLATION=wl-imp-007g-c919 KURAFOLIO_TEST_PORT=26900 KURAFOLIO_PORT_BASE=26900 PYTHONPATH=src .venv/bin/python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_imp007g_pg.py'`): 61 run, 0 skipped, 0 failed, 0 errors, 11 expected failures (OK; 652.337 s).
 - HTTP (`... -p 'test_imp007g_http.py'`): 12 run, 0 skipped, 0 failed, 0 errors, 3 expected failures (OK; 111.060 s).
 - Containment on Docker Desktop Apple Silicon (`KURAFOLIO_LAUNCHER_TEST=1 KURAFOLIO_LAUNCHER_CHILD_IMAGE=sha256:ef4965a1ebd819d0c5d4d354ec64b3a5caae6134bff3e78a720313a773aebd94 KURAFOLIO_TEST_ISOLATION=wl-imp-007g-c919 PYTHONPATH=src .venv/bin/python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_imp007g_containment.py'`): 4 run, 0 skipped, 0 failed, 0 errors (OK; 36.889 s).
-- Checks: `check_language.py`, `check_publication.py --staged`, `tickets.py check` and `check_pr_image.py`: check_language.py passed (violations empty), check_publication.py --staged passed, tickets.py check 181 tickets 0 errors, spec MATCHES approved with gated sections unchanged; check_pr_image.py passed on the final clean commit (image ID, context and receipt recorded in the PR description)..
+- Checks: `check_language.py`, `check_publication.py --staged`, `tickets.py check` and `check_pr_image.py`: check_language.py passed (violations empty), check_publication.py --staged passed, tickets.py check 181 tickets 0 errors, spec MATCHES approved with gated sections unchanged; check_pr_image.py passed on the final clean commit (image ID, context and receipt recorded in the PR description).
 
 ### Product results
 
