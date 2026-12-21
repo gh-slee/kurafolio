@@ -196,6 +196,28 @@ class Imp007gHttpTests(Imp007gBase):
         self.assertNotIn('700.00', response.text)
         self.assertNotIn(token, response.text)
         self.assertEqual(before, self.counts())
+        # Credential (password) change through the real product route denies a live preview.
+        self.provision('parser2')
+        set_result, review, plan = self._ready()
+        token = self.client.cookies.get(self.settings.cookie_name)
+        before = self.counts()
+        before_rows = self.financial_rows()
+        changed_password = self.client.post(
+            '/api/v2/auth/password', headers=self.headers,
+            json={'current_password': 'Synthetic import password 123',
+                  'new_password': 'New synthetic password 456'})
+        self.assertEqual(204, changed_password.status_code, changed_password.text)
+        self.client.cookies.set(self.settings.cookie_name, token)
+        stale = self.client.post(
+            f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
+            json={'operation_id': str(uuid.uuid4()), 'preview_digest': codec.digest(plan)})
+        self.assertIn(stale.status_code, (401, 409), stale.text)
+        self.assertEqual({'error'}, set(stale.json()))
+        self.assertIn(stale.json()['error']['code'],
+                      ('credentials_changed', 'session_changed', 'authentication_required'))
+        self.assertNotIn('700.00', stale.text)
+        self.assertNotIn(token, stale.text)
+        self.assert_financial_prestate(before_rows, before)
         # Real logout path denies a live preview without private body.
         self.provision('parser2')
         set_result, review, plan = self._ready()
@@ -228,6 +250,23 @@ class Imp007gHttpTests(Imp007gBase):
                 json={'operation_id': str(uuid.uuid4()), 'preview_digest': codec.digest(plan)})
         self.assertIn(expired.status_code, (409, 422), expired.text)
         self.assertEqual('import_expired', expired.json()['error']['code'], expired.text)
+        self.assert_financial_prestate(before_rows, before)
+        # One microsecond after expiry equality is also expired.
+        from datetime import timedelta
+        self.provision('parser2')
+        set_result, review, plan = self._ready()
+        with self.owner_db.engine.begin() as conn:
+            expires_at = execute(conn, 'SELECT expires_at FROM wl_ingestion.sets WHERE id=:id',
+                                 id=set_result['id']).scalar_one()
+        before = self.counts()
+        before_rows = self.financial_rows()
+        with self.clock_at(expires_at + timedelta(microseconds=1)):
+            self.login('syntheticadmin', 'Synthetic import password 123')
+            just_after = self.client.post(
+                f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
+                json={'operation_id': str(uuid.uuid4()), 'preview_digest': codec.digest(plan)})
+        self.assertIn(just_after.status_code, (409, 422), just_after.text)
+        self.assertEqual('import_expired', just_after.json()['error']['code'], just_after.text)
         self.assert_financial_prestate(before_rows, before)
 
     def test_a07_28_upload_framing_thresholds(self):
@@ -487,8 +526,13 @@ class Imp007gHttpTests(Imp007gBase):
                     {'Origin': origin, 'Cookie': cookie, 'X-CSRF-Token': csrf,
                      'Content-Type': 'application/json'})
                 return status, json.loads(data)
+            import threading
+            barrier = threading.Barrier(10)
+            def create_synchronized(index):
+                barrier.wait(timeout=10)
+                return create(index)
             with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
-                results = list(pool.map(create, range(10)))
+                results = list(pool.map(create_synchronized, range(10)))
             created = [r for r in results if r[0] == 201]
             limited = [r for r in results if r[0] == 413 and r[1]['error']['code'] == 'import_limit']
             self.assertEqual((8, 2), (len(created), len(limited)), results)
