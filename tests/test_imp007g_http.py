@@ -419,24 +419,23 @@ class Imp007gHttpTests(Imp007gBase):
             'parser_source_alias': '../../etc/passwd'})
         self.assertIn(evil.status_code, (409, 422), evil.text)
         self.assertNotIn('/etc/passwd', evil.text)
-        # Symlink path in a filename-style field is never read or reflected.
+        # Symlink path supplied as display_label: pin the observed outcome instead
+        # of skipping or accepting a union; the symlink target is never reflected.
         symlink = Path(self.path) / 'synthetic-link'
-        try:
-            symlink.symlink_to('/etc/hostname')
-        except OSError:
-            symlink = None
-        if symlink is not None:
-            denied = self.client.post('/api/v2/source-connections', headers=self.headers, json={
-                'operation_id': str(uuid.uuid4()), 'expected_revision': '0', 'expected_realm': realm,
-                'plugin_id': self.plugin_id, 'capability': 'FILE_IMPORT',
-                'installation_id': self.installation, 'display_label': str(symlink),
-                'parser_source_alias': None})
-            self.assertIn(denied.status_code, (201, 422))
-            self.assertNotIn('/etc/hostname', denied.text)
+        symlink.symlink_to('/etc/hostname')
+        self.assertTrue(symlink.is_symlink())
+        observed = self.client.post('/api/v2/source-connections', headers=self.headers, json={
+            'operation_id': str(uuid.uuid4()), 'expected_revision': '0', 'expected_realm': realm,
+            'plugin_id': self.plugin_id, 'capability': 'FILE_IMPORT',
+            'installation_id': self.installation, 'display_label': str(symlink),
+            'parser_source_alias': None})
+        self.assertEqual(201, observed.status_code, observed.text)
+        self.assertEqual(str(symlink), observed.json()['resource']['display_label'])
+        self.assertNotIn('/etc/hostname', observed.text)
         self.assertEqual(before, self.counts())
 
     @contextmanager
-    def two_api_processes(self, *, with_handoff=False):
+    def two_api_processes(self, *, with_handoff=False, handler=None):
         """Start two real API processes against this disposable instance."""
         import http.client
         import subprocess
@@ -468,6 +467,8 @@ class Imp007gHttpTests(Imp007gBase):
             tls = PeerTLS(ca, cert, key, peers['api'][3], INSTANCE, 'api')
             def accept(meta, context, raw):
                 seen.append((meta, context, raw))
+                if handler is not None:
+                    return handler(meta, context, raw)
                 return upload_ack(meta)
             server = HandoffServer(tls, '127.0.0.1', 0, accept)
             _, handoff_port = server.start()
@@ -679,49 +680,70 @@ class Imp007gHttpTests(Imp007gBase):
                     self.reset_quotas(session, created)
 
     def test_a07_36_instance_raw_four_across_portfolios(self):
-        """A07-36; AC-IMP-007G-01, AC-IMP-007G-06: instance raw slot limit is 4 across portfolios."""
+        """A07-36; O07-20: six concurrent different-user uploads across two processes give 4x202 and 2x429, 20 rounds."""
         import concurrent.futures
         import http.client
         import threading
-        self.provision('parser2')
-        members = [self.product_member(index) for index in range(5)]
-        with self.two_api_processes(with_handoff=True) as (ports, call, seen):
-            sets = []
-            for index, session in enumerate(members):
-                status, body = self.api_create_set(call, ports, index, session)
-                self.assertEqual(201, status, body)
-                sets.append(body)
-            def upload(index):
-                port = ports[index % 2]
-                origin = f'http://127.0.0.1:{port}'
-                session = members[index]
-                path = RAW.format(set=sets[index]['id'], member=sets[index]['members'][0]['id'])
-                body = f'synthetic raw {index}'.encode()
-                conn = http.client.HTTPConnection('127.0.0.1', port, timeout=40)
-                conn.request('PUT', path, body=body, headers={
-                    'Origin': origin, 'Cookie': session['cookie'],
-                    'X-CSRF-Token': session['csrf'],
-                    'Content-Type': 'application/octet-stream',
-                    'Content-Length': str(len(body))})
-                response = conn.getresponse()
-                data = response.read()
-                status = response.status
-                conn.close()
-                return status, json.loads(data) if data else None
-            barrier = threading.Barrier(4)
-            def upload_synchronized(index):
-                barrier.wait(timeout=10)
-                return upload(index)
-            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-                results = list(pool.map(upload_synchronized, range(4)))
-            self.assertEqual([202] * 4, [status for status, _ in results], results)
-            self.assertEqual(4, len(seen))
-            fifth_status, fifth_body = upload(4)
-            self.assertEqual((429, 'import_busy'), (fifth_status, fifth_body['error']['code']),
-                             fifth_body)
-            with self.owner_db.engine.begin() as conn:
-                self.assertEqual(4, int(execute(conn, """SELECT lease_count FROM wl_ingestion.instance_budgets
-                    WHERE bucket='raw'""").scalar_one()))
+        import time as time_module
+        from test_web_v2_import_upload import upload_ack
+        for iteration in range(20):
+            with self.subTest(iteration=iteration):
+                self.provision('parser2')
+                members = [self.product_member(index) for index in range(6)]
+                entered, entered_lock = [], threading.Lock()
+                release = threading.Event()
+                def handler(meta, context, raw):
+                    with entered_lock:
+                        entered.append(meta['job_id'])
+                    return upload_ack(meta) if release.wait(timeout=15) else upload_ack(meta)
+                with self.two_api_processes(with_handoff=True, handler=handler) as (ports, call, seen):
+                    sets = []
+                    for index, session in enumerate(members):
+                        status, body = self.api_create_set(call, ports, index, session)
+                        self.assertEqual(201, status, body)
+                        sets.append(body)
+                    def upload(index):
+                        port = ports[index % 2]
+                        origin = f'http://127.0.0.1:{port}'
+                        session = members[index]
+                        path = RAW.format(set=sets[index]['id'], member=sets[index]['members'][0]['id'])
+                        body = f'synthetic raw {index}'.encode()
+                        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=40)
+                        conn.request('PUT', path, body=body, headers={
+                            'Origin': origin, 'Cookie': session['cookie'],
+                            'X-CSRF-Token': session['csrf'],
+                            'Content-Type': 'application/octet-stream',
+                            'Content-Length': str(len(body))})
+                        response = conn.getresponse()
+                        data = response.read()
+                        status = response.status
+                        conn.close()
+                        return status, json.loads(data) if data else None
+                    barrier = threading.Barrier(6)
+                    def upload_synchronized(index):
+                        barrier.wait(timeout=10)
+                        return upload(index)
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+                        futures = [pool.submit(upload_synchronized, index) for index in range(6)]
+                        deadline = time_module.monotonic() + 15
+                        while time_module.monotonic() < deadline:
+                            with entered_lock:
+                                arrived = len(entered)
+                            done = sum(1 for future in futures if future.done())
+                            if arrived == 4 and done >= 2:
+                                break
+                            time_module.sleep(0.02)
+                        release.set()
+                        results = [future.result(timeout=30) for future in futures]
+                    self.assertEqual(4, len(entered))
+                    self.assertEqual(4, len(seen))
+                    statuses = sorted(status for status, _ in results)
+                    self.assertEqual([202] * 4 + [429] * 2, statuses, results)
+                    busy = [body for status, body in results if status == 429]
+                    self.assertEqual(['import_busy'] * 2, [b['error']['code'] for b in busy])
+                    with self.owner_db.engine.begin() as conn:
+                        self.assertEqual(4, int(execute(conn, """SELECT lease_count FROM wl_ingestion.instance_budgets
+                            WHERE bucket='raw'""").scalar_one()))
 
     def test_a07_36_instance_sets_64_across_portfolios(self):
         """A07-36; AC-IMP-007G-01, AC-IMP-007G-06: instance outstanding sets limit is 64 across portfolios."""
@@ -753,30 +775,67 @@ class Imp007gHttpTests(Imp007gBase):
                     WHERE bucket='storage'""").scalar_one()))
 
     def test_a07_36_same_user_raw_parallel_is_one(self):
-        """A07-36; AC-IMP-007G-01, AC-IMP-007G-06: one concurrent raw slot per user."""
-        self.provision('parser2')
-        member = dict(self.create_body['members'][0])
-        set_result = self.create_set(members=[member, dict(member)])
-        self.assertEqual(2, len(set_result['members']))
-        with self.handoff_app() as (app, seen):
-            first_path = RAW.format(set=set_result['id'], member=set_result['members'][0]['id'])
-            headers = self.upload_headers(app, length=3)
-            status, _, body, _ = asyncio.run(raw_asgi(
-                app, first_path, headers, chunks=[chunk(b'abc')]))
-            self.assertEqual(202, status, body)
-            self.assertEqual(1, len(seen))
-            second_path = RAW.format(set=set_result['id'], member=set_result['members'][1]['id'])
-            headers = self.upload_headers(app, length=3)
-            status, _, body, _ = asyncio.run(raw_asgi(
-                app, second_path, headers, chunks=None))
-            self.assertEqual(429, status, body)
-            self.assertEqual('import_busy', body['error']['code'])
-            self.assertEqual(1, len(seen))
-        with self.owner_db.engine.begin() as conn:
-            quota = execute(conn, """SELECT lease_count FROM wl_ingestion.quotas
-                WHERE tenant_id=:t AND portfolio_id=:p AND bucket='raw'""",
-                            t=self.tenant, p=self.portfolio).scalar_one()
-        self.assertEqual(1, int(quota))
+        """A07-36; O07-20: two concurrent same-user uploads across two processes give one 202 and one 429, 20 rounds."""
+        import concurrent.futures
+        import http.client
+        import threading
+        import time as time_module
+        from test_web_v2_import_upload import upload_ack
+        for iteration in range(20):
+            with self.subTest(iteration=iteration):
+                self.provision('parser2')
+                member = dict(self.create_body['members'][0])
+                set_result = self.create_set(members=[member, dict(member)])
+                entered, entered_lock = [], threading.Lock()
+                release = threading.Event()
+                def handler(meta, context, raw):
+                    with entered_lock:
+                        entered.append(meta['job_id'])
+                    return upload_ack(meta) if release.wait(timeout=15) else upload_ack(meta)
+                with self.two_api_processes(with_handoff=True, handler=handler) as (ports, call, seen):
+                    sessions = [self.api_login(call, port) for port in ports]
+                    def upload(port_index):
+                        port = ports[port_index]
+                        origin, cookie, csrf = sessions[port_index]
+                        member_id = set_result['members'][port_index]['id']
+                        path = RAW.format(set=set_result['id'], member=member_id)
+                        body = b'synthetic same-user raw'
+                        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=40)
+                        conn.request('PUT', path, body=body, headers={
+                            'Origin': origin, 'Cookie': cookie, 'X-CSRF-Token': csrf,
+                            'Content-Type': 'application/octet-stream',
+                            'Content-Length': str(len(body))})
+                        response = conn.getresponse()
+                        data = response.read()
+                        status = response.status
+                        conn.close()
+                        return status, json.loads(data) if data else None
+                    barrier = threading.Barrier(2)
+                    def upload_synchronized(index):
+                        barrier.wait(timeout=10)
+                        return upload(index)
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                        futures = [pool.submit(upload_synchronized, index) for index in range(2)]
+                        deadline = time_module.monotonic() + 15
+                        while time_module.monotonic() < deadline:
+                            with entered_lock:
+                                arrived = len(entered)
+                            done = sum(1 for future in futures if future.done())
+                            if arrived == 1 and done >= 1:
+                                break
+                            time_module.sleep(0.02)
+                        release.set()
+                        results = [future.result(timeout=30) for future in futures]
+                    self.assertEqual(1, len(entered))
+                    self.assertEqual(1, len(seen))
+                    statuses = sorted(status for status, _ in results)
+                    self.assertEqual([202, 429], statuses, results)
+                    busy = [body for status, body in results if status == 429][0]
+                    self.assertEqual('import_busy', busy['error']['code'])
+                    with self.owner_db.engine.begin() as conn:
+                        self.assertEqual(1, int(execute(conn, """SELECT lease_count FROM wl_ingestion.quotas
+                            WHERE tenant_id=:t AND portfolio_id=:p AND bucket='raw'""",
+                            t=self.tenant, p=self.portfolio).scalar_one()))
 
     def test_a07_36_shared_bounds_and_code_only_errors(self):
         """A07-36; AC-IMP-007G-01, AC-IMP-007G-06: quotas, rates, locales and worker restart."""

@@ -365,8 +365,13 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
         self.configs['worker'] = self.make_config('worker', name)
         catalog, members = self.combined_exact_members()
         source_db = self.database('migration', name, 'sources')
+        from kurafolio.data_sources.catalog_v1 import ContentProof, _PROOF_SEAL
+        proofs = tuple(
+            ContentProof(installation_id(descriptor), descriptor.artifact_sha256,
+                         descriptor.execution_image_digest, '0' * 64, 0, _PROOF_SEAL)
+            for _, descriptor, _ in members)
         migrate_sources(source_db, self.roles['runtime'], self.roles['gateway'],
-                        self.key_digest, catalog)
+                        self.key_digest, catalog, proofs=proofs)
         self.owner_db = self.database('migration', name, 'ingestion')
         plan = ORACLE['plan-first-use.json']
         self.tenant, self.portfolio = plan['tenant_id'], plan['portfolio_id']
@@ -1954,11 +1959,9 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.assertEqual('CONFLICT', review_fork.get('state'), review_fork)
         self.assertIsNone(plan_fork)
         self.assert_delta_zero(before_fork, self.counts())
-        # Source-claim cycles are expressible in Minimal: two incoming corrections whose
-        # parent claims name each other, and a correction whose claim names its own revision.
-        def claim_cycle(rows):
-            record = self._trade_fixture(rows)[0]
-            return record
+        # Source-claim cycles: mutual and self claims are refused; a non-cyclic
+        # coverage parent-claim control with accepted basis corrections is accepted.
+        from kurafolio.ingestion.contracts import IngestionError
         cycle_rows = [
             dict(id='T3-cycle', revision='T3-r2', change='correction',
                  reason='synthetic mutual parent claim',
@@ -1984,7 +1987,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                     parent=self._claim('crypto_transactions', 'T3-self', '', 'T3-r2', account='crypto'))])):
             with self.subTest(parent=label):
                 self.provision('parser2')
-                minimal_cycle = claim_cycle(rows)
+                minimal_cycle = self._trade_fixture(rows)[0]
                 before_cycle = self.counts()
                 _, review_cycle, plan_cycle, response_cycle, _ = self.accept_set(
                     minimal=minimal_cycle, raw=ORACLE['trade.csv'].encode(),
@@ -1992,7 +1995,138 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 self.assertIsNone(response_cycle, review_cycle)
                 self.assertEqual('CONFLICT', review_cycle.get('state'), review_cycle)
                 self.assertIsNone(plan_cycle)
+                facts = [row for row in review_cycle['content']['rows']
+                         if row['type'] == 'fact' and row['collection'] == 'records']
+                self.assertTrue(facts)
+                self.assertTrue(all(row['required_decision'] == 'parent' for row in facts),
+                                [(row['collection'], row['required_decision']) for row in facts])
                 self.assert_delta_zero(before_cycle, self.counts())
+
+        # coverage-parent-cases.json literals: two distinct record_kind chains.
+        def coverage_minimal(coverage):
+            m = deepcopy(ORACLE['minimal-parser2.json'])
+            m['records'] = []
+            m['snapshots'] = []
+            m['coverage'] = coverage
+            return m
+        fixture_cov = deepcopy(ORACLE['coverage-parent-cases.json']['coverage'])
+        c1_cov = [dict(deepcopy(row), revision='c1', parent=None) for row in fixture_cov]
+        self.provision('parser2')
+        _, _, plan_c1, resp_c1, dec_c1 = self.accept_set(
+            minimal=coverage_minimal(c1_cov), raw=ORACLE['trade.csv'].encode(),
+            discovery=ORACLE['parser2.json'])
+        self.assertEqual(200, resp_c1.status_code, resp_c1.text)
+        c1_existing = self.existing_targets(dec_c1)
+        c1_facts = {(f['collection'], f['local_id']): f['accepted_revision_id']
+                    for f in plan_c1['facts']}
+        c2_parents = [
+            ('coverage', '0', c1_facts[('coverage', '0')], 'explicit correction'),
+            ('coverage', '1', c1_facts[('coverage', '1')], 'explicit correction'),
+        ]
+        _, ____, plan_c2, resp_c2, _ = self.accept_set(
+            minimal=coverage_minimal(fixture_cov), raw=ORACLE['trade.csv'].encode(),
+            discovery=ORACLE['parser2.json'], existing=c1_existing, parents=c2_parents)
+        self.assertEqual(200, resp_c2.status_code, resp_c2.text)
+        self.assertEqual([('coverage', 'correction'), ('coverage', 'correction'),
+                          ('membership', 'duplicate')],
+                         [(f['collection'], f['action']) for f in plan_c2['facts']])
+        with self.owner_db.engine.begin() as conn:
+            keys = execute(conn, """SELECT DISTINCT source_key FROM wl_ingestion.source_revisions
+                WHERE collection='coverage'""").scalars().all()
+        self.assertEqual(2, len(set(keys)))
+        self.assertEqual(2, ORACLE['coverage-parent-cases.json']['expected_distinct_chains'])
+
+        # Missing record_kind parent is rejected at the Minimal boundary.
+        self.provision('parser2')
+        missing = deepcopy(fixture_cov)
+        missing[0]['parent']['record_kind'] = None
+        before_missing = self.counts()
+        with self.assertRaises(IngestionError) as caught_missing:
+            self.accept_set(minimal=coverage_minimal(missing),
+                            raw=ORACLE['trade.csv'].encode(),
+                            discovery=ORACLE['parser2.json'])
+        self.assertEqual('import_invalid', caught_missing.exception.code)
+        self.assert_delta_zero(before_missing, self.counts())
+        # Wrong record_kind parent against the accepted basis is refused CONFLICT.
+        self.provision('parser2')
+        _, _, plan_basis, resp_basis, dec_basis = self.accept_set(
+            minimal=coverage_minimal(c1_cov), raw=ORACLE['trade.csv'].encode(),
+            discovery=ORACLE['parser2.json'])
+        self.assertEqual(200, resp_basis.status_code, resp_basis.text)
+        basis_existing = self.existing_targets(dec_basis)
+        basis_facts = {(f['collection'], f['local_id']): f['accepted_revision_id']
+                       for f in plan_basis['facts']}
+        wrong = deepcopy(fixture_cov)
+        wrong[0]['parent']['record_kind'] = 'cash_flows'
+        before_wrong = self.counts()
+        _, review_wrong, plan_wrong, resp_wrong, _ = self.accept_set(
+            minimal=coverage_minimal(wrong), raw=ORACLE['trade.csv'].encode(),
+            discovery=ORACLE['parser2.json'], existing=basis_existing,
+            parents=[('coverage', '0', basis_facts[('coverage', '0')], 'explicit correction'),
+                     ('coverage', '1', basis_facts[('coverage', '1')], 'explicit correction')])
+        self.assertIsNone(resp_wrong, review_wrong)
+        self.assertEqual('CONFLICT', review_wrong.get('state'), review_wrong)
+        self.assertIsNone(plan_wrong)
+        self.assert_delta_zero(before_wrong, self.counts())
+
+        # snapshot-seed-t2-plan.json and snapshot-historical-t1-plan.json literals via
+        # snapshot-history-effects.json sequence and frozen plan fact/head actions.
+        history = ORACLE['snapshot-history-effects.json']
+        self.provision('snapshot')
+        seed_plan = ORACLE['snapshot-seed-t2-plan.json']
+        before_seed = self.counts()
+        _, _, plan_seed, resp_seed, dec_seed = self.accept_set(
+            minimal=ORACLE['snapshot-t2-complete-minimal.json'],
+            raw=ORACLE['snapshot-t2-complete.csv'].encode(),
+            discovery=ORACLE['snapshot-t2-complete-discovery.json'])
+        self.assertEqual(200, resp_seed.status_code, resp_seed.text)
+        self.assertEqual([(f['collection'], f['action']) for f in seed_plan['facts']],
+                         [(f['collection'], f['action']) for f in plan_seed['facts']])
+        self.assertEqual(seed_plan['heads'][0]['kind'], plan_seed['heads'][0]['kind'])
+        self.assertEqual(seed_plan['heads'][0]['active'], plan_seed['heads'][0]['active'])
+        snapshot_fact = next(f for f in plan_seed['facts'] if f['collection'] == 'snapshots')
+        self.assertEqual(snapshot_fact['accepted_revision_id'],
+                         plan_seed['heads'][0]['complete_base_id'])
+
+        def inserted_delta(before, after):
+            delta = self.deltas(before, after)
+            return {
+                'accepted_inputs': delta['accepted_inputs_delta'],
+                'accepted_plans': delta['accepted_plans_delta'],
+                'activity_heads': delta['activity_heads_delta'],
+                'audit': delta['ACCEPT_audit'],
+                'authority_links': delta['authority_links_delta'],
+                'foundation_accounts': delta['foundation_accounts'],
+                'foundation_instruments': delta['foundation_instruments'],
+                'foundation_issuers': delta['foundation_issuers'],
+                'lineage': delta['lineage_delta'],
+                'mappings': delta['mappings_delta'],
+                'outbox': delta['outbox'],
+                'receipts': delta['ACCEPT_receipts'],
+                'snapshot_heads': delta['snapshot_heads_delta'],
+                'source_revisions': delta['source_revisions_delta'],
+            }
+        self.assertEqual(history['sequence'][0]['inserted_rows'],
+                         inserted_delta(before_seed, self.counts()))
+        seed_existing = self.existing_targets(dec_seed)
+        hist_plan = ORACLE['snapshot-historical-t1-plan.json']
+        before_hist = self.counts()
+        _, _, plan_hist, resp_hist, _ = self.accept_set(
+            minimal=ORACLE['snapshot-t1-minimal.json'],
+            raw=ORACLE['snapshot-t1.csv'].encode(),
+            discovery=ORACLE['snapshot-t1-discovery.json'],
+            existing=seed_existing,
+            authorities=[('historical_only', 'snapshots', '0')])
+        self.assertEqual(200, resp_hist.status_code, resp_hist.text)
+        self.assertEqual([(f['collection'], f['collection'], f['action'])
+                          for f in hist_plan['facts']],
+                         [(f['collection'], f['collection'], f['action'])
+                          for f in plan_hist['facts']])
+        self.assertTrue(all(f['action'] == 'historical' for f in plan_hist['facts']))
+        self.assertEqual([], plan_hist['heads'])
+        self.assertEqual([], hist_plan['heads'])
+        self.assertEqual(history['sequence'][1]['inserted_rows'],
+                         inserted_delta(before_hist, self.counts()))
 
     def test_a07_10_distinct_instruments_by_market_currency_and_network(self):
         """A07-10; AC-IMP-007G-01, AC-IMP-007G-06: no ticker-only or network merge."""
@@ -2217,57 +2351,76 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         one = next(row for row in values if row['identity']['source_id'] == 'zerocost')
         self.assertEqual(expected('A07-12')['one_sat'], one['legs'][1]['quantity'])
         self.assertEqual('0.00', one['acquisition_cost']['amount'])
-        # Sub-sat quantity is rejected at the codec Minimal boundary
-        # (`codec.validate` inside the test harness `stage_member`) before worker
-        # admission, with zero accepted financial effect.
+        # Sub-sat attribution: drive both one-sat and sub-sat through the identical
+        # product admit_stage_v1 path with the same raw input and no client validate.
+        from kurafolio.ingestion.worker_sql import WorkerCallError
+        control_raw = b'synthetic identical raw for sat controls\n'
+        control_discovery = ORACLE['parser2.json']
+
+        def admit_unvalidated(minimal_stage):
+            set_result = self.create_set()
+            member = set_result['members'][0]
+            ids = {'set_id': set_result['id'], 'member_id': member['id']}
+            current = self.gateway.call('reserve_member_v1', self.principal, ids | {
+                'action': 'reserve', 'expected_set_revision': set_result['revision']},
+                deadline=time.monotonic() + 30)
+            token = secrets.token_hex(32)
+            bound = self.gateway.call('reserve_member_v1', self.principal, ids | {
+                'action': 'bind', 'fence': current['fence'], 'raw_sha256': sha(control_raw),
+                'raw_bytes': len(control_raw),
+                'handoff_token_digest': sha(bytes.fromhex(token))},
+                deadline=time.monotonic() + 30)
+            context = base64.b64decode(bound['context_unpadded_base64'] + '===')
+            child = json.loads(context)
+            pins = child.get('parser_context', child)
+            evidence_reference = pins.get('source_reference', child.get('evidence_reference'))
+            raw_at = pins.get('evidence_at', child.get('evidence_at'))
+            evidence_at = (_instant_dict(raw_at, _fractional(raw_at))
+                           if isinstance(raw_at, str) else deepcopy(raw_at))
+            stage = deepcopy(minimal_stage)
+            discovery_bytes = cjson(control_discovery)
+            stage['provenance'].update(
+                evidence_reference=evidence_reference, evidence_at=evidence_at,
+                installation_id=child['installation_id'], image_digest=child['image_digest'],
+                raw_sha256=sha(control_raw), discovery_sha256=sha(discovery_bytes),
+                wrapper_profile_digest=child['wrapper_profile_digest'],
+                format_selection=child['format_version'],
+                export_version=child['format_version'])
+            stage_bytes = codec.encode(stage)
+            request = {**ids, 'version': 1, 'realm_digest': bound['realm_digest'],
+                       'credential_epoch': '1', 'job_id': bound['job_id'],
+                       'fence': bound['fence'], 'work_kind': 'normalize'}
+            sql = self.worker_sql()
+            sql.call('claim_member_v1', dict(
+                request, request_id=str(uuid.uuid4()), raw_digest=sha(control_raw),
+                context_digest=sha(context)), token=token)
+            return sql.call('admit_stage_v1', dict(
+                request, request_id=str(uuid.uuid4()), raw_digest=sha(control_raw),
+                stage_digest=sha(stage_bytes), discovery_digest=sha(discovery_bytes),
+                payload_bytes=len(stage_bytes)), stage_bytes, token=token)
+
+        # Positive control: the same path and raw input accept one sat (0.00000001).
+        self.provision('parser2')
+        one_sat = dict(id='onesat', created_at='2026-01-01T11:00:00+00:00',
+                       completed_at='2026-01-01T12:00:00+00:00', payin_cad='0.01',
+                       payout_btc='0.00000001')
+        minimal_one, _, _ = self._trade_fixture([one_sat])
+        admit_unvalidated(minimal_one)
+        with self.owner_db.engine.begin() as conn:
+            self.assertEqual(1, int(execute(conn, 'SELECT count(*) FROM wl_ingestion.stages').scalar_one()))
+            staged = json.loads(execute(conn, """SELECT pg_catalog.convert_from(minimal_bytes,'UTF8')
+                FROM wl_ingestion.stages LIMIT 1""").scalar_one())
+        self.assertEqual('0.00000001', staged['records'][0]['legs'][1]['quantity'])
+
+        # Sub-sat: same raw input and identical unvalidated path reject product-side.
         self.provision('parser2')
         before = self.counts()
         sub = dict(id='subsat', created_at='2026-01-01T11:00:00+00:00',
                    completed_at='2026-01-01T12:00:00+00:00', payin_cad='700.00',
                    payout_btc='0.000000001')
-        minimal_sub, raw_sub, discovery_sub = self._trade_fixture([sub])
-        from kurafolio.ingestion.worker_sql import WorkerCallError
-        set_result = self.create_set()
-        member = set_result['members'][0]
-        ids = {'set_id': set_result['id'], 'member_id': member['id']}
-        current = self.gateway.call('reserve_member_v1', self.principal, ids | {
-            'action': 'reserve', 'expected_set_revision': set_result['revision']},
-            deadline=time.monotonic() + 30)
-        token = secrets.token_hex(32)
-        raw = ORACLE['trade.csv'].encode()
-        bound = self.gateway.call('reserve_member_v1', self.principal, ids | {
-            'action': 'bind', 'fence': current['fence'], 'raw_sha256': sha(raw),
-            'raw_bytes': len(raw), 'handoff_token_digest': sha(bytes.fromhex(token))},
-            deadline=time.monotonic() + 30)
-        context = base64.b64decode(bound['context_unpadded_base64'] + '===')
-        child = json.loads(context)
-        pins = child.get('parser_context', child)
-        evidence_reference = pins.get('source_reference', child.get('evidence_reference'))
-        raw_at = pins.get('evidence_at', child.get('evidence_at'))
-        evidence_at = (_instant_dict(raw_at, _fractional(raw_at))
-                       if isinstance(raw_at, str) else deepcopy(raw_at))
-        stage = deepcopy(minimal_sub)
-        discovery_bytes = cjson(discovery_sub)
-        stage['provenance'].update(
-            evidence_reference=evidence_reference, evidence_at=evidence_at,
-            installation_id=child['installation_id'], image_digest=child['image_digest'],
-            raw_sha256=sha(raw), discovery_sha256=sha(discovery_bytes),
-            wrapper_profile_digest=child['wrapper_profile_digest'],
-            format_selection=child['format_version'],
-            export_version=child['format_version'])
-        stage_bytes = codec.encode(stage)
-        request = {**ids, 'version': 1, 'realm_digest': bound['realm_digest'],
-                   'credential_epoch': '1', 'job_id': bound['job_id'],
-                   'fence': bound['fence'], 'work_kind': 'normalize'}
-        sql = self.worker_sql()
-        sql.call('claim_member_v1', dict(
-            request, request_id=str(uuid.uuid4()), raw_digest=sha(raw),
-            context_digest=sha(context)), token=token)
+        minimal_sub, _, _ = self._trade_fixture([sub])
         with self.assertRaises(WorkerCallError) as caught:
-            sql.call('admit_stage_v1', dict(
-                request, request_id=str(uuid.uuid4()), raw_digest=sha(raw),
-                stage_digest=sha(stage_bytes), discovery_digest=sha(discovery_bytes),
-                payload_bytes=len(stage_bytes)), stage_bytes, token=token)
+            admit_unvalidated(minimal_sub)
         self.assertEqual('import_invalid', caught.exception.code)
         self.assert_delta_zero(before, self.counts())
         with self.owner_db.engine.begin() as conn:
@@ -2424,7 +2577,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                    'context_digest': sha(b'changed-context')}
         with self.assertRaises(WorkerCallError) as caught:
             self.worker_sql().call('claim_member_v1', request, token=token)
-        self.assertIn(caught.exception.code, ('import_stale', 'import_invalid'))
+        self.assertEqual('import_stale', caught.exception.code)
         self.assert_delta_zero(before, self.counts())
         self.provision('parser2')
         _, review, plan = self._ready()
@@ -2432,7 +2585,8 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         tampered = self.client.post(
             f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
             json={'operation_id': str(uuid.uuid4()), 'preview_digest': '0' * 64})
-        self.assertIn(tampered.status_code, (409, 422))
+        self.assertEqual(409, tampered.status_code, tampered.text)
+        self.assertEqual('import_stale', tampered.json()['error']['code'], tampered.text)
         self.assert_delta_zero(before, self.counts())
         self.assertNotIn('customer', tampered.text.lower())
 
@@ -4464,8 +4618,7 @@ finally:
                 self.assertEqual(1, oks.count(True), results)
                 self.assertEqual(1, oks.count(False), results)
                 loser = results[oks.index(False)]['result']
-                self.assertIn(loser.get('code'), ('import_stale', 'import_conflict',
-                                                  'import_operation_conflict'), loser)
+                self.assertEqual('import_stale', loser.get('code'), loser)
                 delta = self.deltas(before, self.counts())
                 self.assertEqual(1, delta['ACCEPT_receipts'])
                 self.assertEqual(1, delta['outbox'])
