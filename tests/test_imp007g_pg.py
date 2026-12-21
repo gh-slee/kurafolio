@@ -1103,6 +1103,49 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
         with self.owner_db.engine.begin() as conn:
             return _structure_digest(conn, self.roles['runtime'])
 
+    def _admit_unvalidated(self, minimal_stage, *, raw, discovery):
+        """Drive a canonical Minimal through product admit_stage_v1 without client validation."""
+        set_result = self.create_set()
+        member = set_result['members'][0]
+        ids = {'set_id': set_result['id'], 'member_id': member['id']}
+        current = self.gateway.call('reserve_member_v1', self.principal, ids | {
+            'action': 'reserve', 'expected_set_revision': set_result['revision']},
+            deadline=time.monotonic() + 30)
+        token = secrets.token_hex(32)
+        bound = self.gateway.call('reserve_member_v1', self.principal, ids | {
+            'action': 'bind', 'fence': current['fence'], 'raw_sha256': sha(raw),
+            'raw_bytes': len(raw),
+            'handoff_token_digest': sha(bytes.fromhex(token))},
+            deadline=time.monotonic() + 30)
+        context = base64.b64decode(bound['context_unpadded_base64'] + '===')
+        child = json.loads(context)
+        pins = child.get('parser_context', child)
+        evidence_reference = pins.get('source_reference', child.get('evidence_reference'))
+        raw_at = pins.get('evidence_at', child.get('evidence_at'))
+        evidence_at = (_instant_dict(raw_at, _fractional(raw_at))
+                       if isinstance(raw_at, str) else deepcopy(raw_at))
+        stage = deepcopy(minimal_stage)
+        discovery_bytes = cjson(discovery)
+        stage['provenance'].update(
+            evidence_reference=evidence_reference, evidence_at=evidence_at,
+            installation_id=child['installation_id'], image_digest=child['image_digest'],
+            raw_sha256=sha(raw), discovery_sha256=sha(discovery_bytes),
+            wrapper_profile_digest=child['wrapper_profile_digest'],
+            format_selection=child['format_version'],
+            export_version=child['format_version'])
+        stage_bytes = codec.encode(stage)
+        request = {**ids, 'version': 1, 'realm_digest': bound['realm_digest'],
+                   'credential_epoch': '1', 'job_id': bound['job_id'],
+                   'fence': bound['fence'], 'work_kind': 'normalize'}
+        sql = self.worker_sql()
+        sql.call('claim_member_v1', dict(
+            request, request_id=str(uuid.uuid4()), raw_digest=sha(raw),
+            context_digest=sha(context)), token=token)
+        return set_result, sql.call('admit_stage_v1', dict(
+            request, request_id=str(uuid.uuid4()), raw_digest=sha(raw),
+            stage_digest=sha(stage_bytes), discovery_digest=sha(discovery_bytes),
+            payload_bytes=len(stage_bytes)), stage_bytes, token=token)
+
     def book(self, minimal_name=None, raw_name=None, discovery_name=None, *, family=None,
              minimal=None, raw=None, discovery=None, members=None, decide=True):
         """Upload-free admission of one or more fixtures; returns (set result, review, plan, response)."""
@@ -2128,6 +2171,91 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.assertEqual(history['sequence'][1]['inserted_rows'],
                          inserted_delta(before_hist, self.counts()))
 
+    def test_a07_08_same_hash_unequal_preimage_conflicts(self):
+        """A07-08; AC-IMP-007G-01, AC-IMP-007G-06: key-hash collision with unequal selector conflicts."""
+        self.provision('parser2')
+        first_row = dict(id='old-x', created_at='2026-01-01T11:00:00+00:00',
+                         completed_at='2026-01-01T12:00:00+00:00',
+                         payin_cad='700.00', payout_btc='0.01000000')
+        first_min, first_raw, first_discovery = self._trade_fixture([first_row])
+        _, first_review, _, first_response, _ = self.accept_set(
+            minimal=first_min, raw=first_raw, discovery=first_discovery)
+        self.assertEqual('READY', first_review['state'], first_review)
+        self.assertEqual(200, first_response.status_code, first_response.text)
+        second_row = dict(id='new-y', created_at='2026-01-02T11:00:00+00:00',
+                          completed_at='2026-01-02T12:00:00+00:00',
+                          payin_cad='700.00', payout_btc='0.01000000')
+        second_min, second_raw, second_discovery = self._trade_fixture([second_row])
+        _, second_review, second_plan, _, _ = self.accept_set(
+            minimal=second_min, raw=second_raw, discovery=second_discovery, accept=False)
+        self.assertEqual('READY', second_review['state'], second_review)
+        self.assertIsNotNone(second_plan)
+        incoming_selector = deepcopy(ORACLE['key-preimages.json']['vectors'][0]['preimage'])
+        incoming_selector['connection_id'] = self.connection['id']
+        incoming_selector['source_id'] = 'new-y'
+        incoming_hash = sha(cjson(incoming_selector))
+        new_revision, new_plan = str(uuid.uuid4()), str(uuid.uuid4())
+        with self.owner_db.engine.begin() as conn:
+            old_rev = execute(conn, """SELECT * FROM wl_ingestion.source_revisions
+                WHERE collection='records' AND local_id='0' ORDER BY created_at LIMIT 1""").mappings().one()
+            old_id = str(old_rev['id'])
+            old_input = execute(conn, """SELECT id::text,raw_digest,discovery_digest,installation_id
+                FROM wl_ingestion.accepted_inputs WHERE id=:id""", id=old_rev['input_id']).one()
+            old_plan = execute(conn, """SELECT id::text,preview_id::text,codec,canonical_bytes,receipt_id::text
+                FROM wl_ingestion.accepted_plans WHERE canonical_bytes IS NOT NULL
+                ORDER BY created_at LIMIT 1""").one()
+            old_lineage = execute(conn, """SELECT * FROM wl_ingestion.lineage
+                WHERE source_revision_id=:id AND collection='records' AND local_id='0'""",
+                id=old_rev['id']).mappings().one()
+            self.assertNotEqual(incoming_hash, old_rev['source_key'])
+            payload = json.loads(bytes(old_plan.canonical_bytes))
+            for fact in payload['facts']:
+                if fact['accepted_revision_id'] == old_id:
+                    fact['accepted_revision_id'] = new_revision
+                if fact.get('parent_revision_id') == old_id:
+                    fact['parent_revision_id'] = new_revision
+            for head in payload.get('heads', []):
+                if head.get('next_revision_id') == old_id:
+                    head['next_revision_id'] = new_revision
+                if head.get('prior_revision_id') == old_id:
+                    head['prior_revision_id'] = new_revision
+            plan_bytes = cjson(payload)
+            execute(conn, """INSERT INTO wl_ingestion.accepted_plans(tenant_id,portfolio_id,id,preview_id,
+                codec,canonical_bytes,digest,receipt_id,created_at)
+                VALUES(:t,:p,:id,:preview,:codec,:body,:digest,:receipt,clock_timestamp())""",
+                t=self.tenant, p=self.portfolio, id=new_plan, preview=old_plan.preview_id,
+                codec=old_plan.codec, body=plan_bytes, digest=sha(plan_bytes),
+                receipt=old_plan.receipt_id)
+            execute(conn, """INSERT INTO wl_ingestion.source_revisions(tenant_id,portfolio_id,id,source_key,
+                source_revision,financial_digest,source_change,accepted_change,parent_id,input_id,collection,
+                local_id,typed_bytes,typed_digest,created_at)
+                VALUES(:t,:p,:id,:source_key,:revision,:financial,:change,:accepted,:parent,:input,
+                :collection,:local_id,:typed,:typed_digest,clock_timestamp())""",
+                t=self.tenant, p=self.portfolio, id=new_revision, source_key=incoming_hash,
+                revision=old_rev['source_revision'], financial=old_rev['financial_digest'],
+                change=old_rev['source_change'], accepted=old_rev['accepted_change'],
+                parent=old_rev['parent_id'], input=old_input.id, collection='records', local_id='0',
+                typed=bytes(old_rev['typed_bytes']), typed_digest=old_rev['typed_digest'])
+            execute(conn, """INSERT INTO wl_ingestion.lineage(tenant_id,portfolio_id,source_revision_id,
+                raw_digest,installation_id,evidence_digest,input_id,collection,local_id,source_claim_bytes)
+                VALUES(:t,:p,:source_revision,:raw,:install,:evidence,:input,'records','0',:claim)""",
+                t=self.tenant, p=self.portfolio, source_revision=new_revision,
+                raw=old_lineage['raw_digest'], install=old_lineage['installation_id'],
+                evidence=old_lineage['evidence_digest'], input=old_input.id,
+                claim=bytes(old_lineage['source_claim_bytes']))
+            stored_key, claim = execute(conn, """SELECT r.source_key,l.source_claim_bytes
+                FROM wl_ingestion.source_revisions r JOIN wl_ingestion.lineage l
+                  ON (l.tenant_id,l.portfolio_id,l.source_revision_id)=(r.tenant_id,r.portfolio_id,r.id)
+                WHERE r.id=:id""", id=new_revision).one()
+            claim_source = json.loads(bytes(claim))['source']
+        self.assertEqual(incoming_hash, stored_key)
+        self.assertNotEqual(incoming_selector, claim_source)
+        before = self.counts()
+        response = self.accept(second_review, second_plan)
+        self.assertEqual(409, response.status_code, response.text)
+        self.assertEqual('import_conflict', response.json()['error']['code'], response.text)
+        self.assert_delta_zero(before, self.counts())
+
     def test_a07_10_distinct_instruments_by_market_currency_and_network(self):
         """A07-10; AC-IMP-007G-01, AC-IMP-007G-06: no ticker-only or network merge."""
         self.provision('snapshot')
@@ -2353,59 +2481,18 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.assertEqual('0.00', one['acquisition_cost']['amount'])
         # Sub-sat attribution: drive both one-sat and sub-sat through the identical
         # product admit_stage_v1 path with the same raw input and no client validate.
+        # Both controls use the same payin_cad so only the payout quantity differs.
         from kurafolio.ingestion.worker_sql import WorkerCallError
         control_raw = b'synthetic identical raw for sat controls\n'
         control_discovery = ORACLE['parser2.json']
 
-        def admit_unvalidated(minimal_stage):
-            set_result = self.create_set()
-            member = set_result['members'][0]
-            ids = {'set_id': set_result['id'], 'member_id': member['id']}
-            current = self.gateway.call('reserve_member_v1', self.principal, ids | {
-                'action': 'reserve', 'expected_set_revision': set_result['revision']},
-                deadline=time.monotonic() + 30)
-            token = secrets.token_hex(32)
-            bound = self.gateway.call('reserve_member_v1', self.principal, ids | {
-                'action': 'bind', 'fence': current['fence'], 'raw_sha256': sha(control_raw),
-                'raw_bytes': len(control_raw),
-                'handoff_token_digest': sha(bytes.fromhex(token))},
-                deadline=time.monotonic() + 30)
-            context = base64.b64decode(bound['context_unpadded_base64'] + '===')
-            child = json.loads(context)
-            pins = child.get('parser_context', child)
-            evidence_reference = pins.get('source_reference', child.get('evidence_reference'))
-            raw_at = pins.get('evidence_at', child.get('evidence_at'))
-            evidence_at = (_instant_dict(raw_at, _fractional(raw_at))
-                           if isinstance(raw_at, str) else deepcopy(raw_at))
-            stage = deepcopy(minimal_stage)
-            discovery_bytes = cjson(control_discovery)
-            stage['provenance'].update(
-                evidence_reference=evidence_reference, evidence_at=evidence_at,
-                installation_id=child['installation_id'], image_digest=child['image_digest'],
-                raw_sha256=sha(control_raw), discovery_sha256=sha(discovery_bytes),
-                wrapper_profile_digest=child['wrapper_profile_digest'],
-                format_selection=child['format_version'],
-                export_version=child['format_version'])
-            stage_bytes = codec.encode(stage)
-            request = {**ids, 'version': 1, 'realm_digest': bound['realm_digest'],
-                       'credential_epoch': '1', 'job_id': bound['job_id'],
-                       'fence': bound['fence'], 'work_kind': 'normalize'}
-            sql = self.worker_sql()
-            sql.call('claim_member_v1', dict(
-                request, request_id=str(uuid.uuid4()), raw_digest=sha(control_raw),
-                context_digest=sha(context)), token=token)
-            return sql.call('admit_stage_v1', dict(
-                request, request_id=str(uuid.uuid4()), raw_digest=sha(control_raw),
-                stage_digest=sha(stage_bytes), discovery_digest=sha(discovery_bytes),
-                payload_bytes=len(stage_bytes)), stage_bytes, token=token)
-
         # Positive control: the same path and raw input accept one sat (0.00000001).
         self.provision('parser2')
         one_sat = dict(id='onesat', created_at='2026-01-01T11:00:00+00:00',
-                       completed_at='2026-01-01T12:00:00+00:00', payin_cad='0.01',
+                       completed_at='2026-01-01T12:00:00+00:00', payin_cad='700.00',
                        payout_btc='0.00000001')
         minimal_one, _, _ = self._trade_fixture([one_sat])
-        admit_unvalidated(minimal_one)
+        self._admit_unvalidated(minimal_one, raw=control_raw, discovery=control_discovery)
         with self.owner_db.engine.begin() as conn:
             self.assertEqual(1, int(execute(conn, 'SELECT count(*) FROM wl_ingestion.stages').scalar_one()))
             staged = json.loads(execute(conn, """SELECT pg_catalog.convert_from(minimal_bytes,'UTF8')
@@ -2420,7 +2507,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                    payout_btc='0.000000001')
         minimal_sub, _, _ = self._trade_fixture([sub])
         with self.assertRaises(WorkerCallError) as caught:
-            admit_unvalidated(minimal_sub)
+            self._admit_unvalidated(minimal_sub, raw=control_raw, discovery=control_discovery)
         self.assertEqual('import_invalid', caught.exception.code)
         self.assert_delta_zero(before, self.counts())
         with self.owner_db.engine.begin() as conn:
@@ -2613,7 +2700,8 @@ class Imp007gBookingPostgresTests(Imp007gBase):
     def test_a07_16_disabled_source_makes_preview_stale_imp_130(self):
         """A07-16; AC-IMP-007G-01; IMP-130: disabled source must report import_stale."""
         before, response = self._disabled_source_accept()
-        self.assertIn(response.status_code, (409, 422))
+        # r7 permits the closed 409/422 refusal union; pin single observed status.
+        self.assertEqual(409, response.status_code, response.text)
         self.assertEqual('import_stale', response.json()['error']['code'])
         self.assert_delta_zero(before, self.counts())
 
@@ -2690,7 +2778,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                     self.assertGreater(links_after, links_before)
                 before = self.counts()
                 response = self.accept(pending_review, pending_plan)
-                self.assertIn(response.status_code, (409, 422), response.text)
+                self.assertEqual(409, response.status_code, response.text)
                 self.assertEqual('import_stale', response.json()['error']['code'])
                 self.assert_delta_zero(before, self.counts())
 
@@ -3135,7 +3223,8 @@ class Imp007gBookingPostgresTests(Imp007gBase):
     def test_a07_35_b5_new_operation_same_preview_imp_132(self):
         """A07-35; AC-IMP-007G-01; IMP-132: new operation on an accepted preview is refused."""
         accepted, before, new_op = self._accepted_preview_new_operation()
-        self.assertIn(new_op.status_code, (409, 422), 'new operation on accepted preview must be refused')
+        # r7 permits the closed 409/422 refusal union; pin single expected refusal status.
+        self.assertEqual(409, new_op.status_code, 'new operation on accepted preview must be refused')
         self.assertEqual(before, self.counts())
         self.assertEqual(1, self.counts()['outbox'])
 
@@ -4210,7 +4299,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.set_connection_enabled(True)
         before = self.counts()
         stale = self.accept(review, plan)
-        self.assertIn(stale.status_code, (409, 422))
+        self.assertEqual(409, stale.status_code, stale.text)
         self.assertEqual('import_stale', stale.json()['error']['code'])
         self.assert_delta_zero(before, self.counts())
         # A real reparse needs a new upload; no raw bytes were archived by the first preview.
@@ -4273,15 +4362,27 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 stage_digest=sha(stage_bytes), payload_bytes=len(stage_bytes)), stage_bytes,
                 token=token)
         self.assertEqual('import_invalid', caught.exception.code)
-        # Ordinal and closed-shape tampering fail local validation with no accepted effect.
+        # Ordinal, local-reference and external-reference tampering are refused by
+        # product admit_stage_v1 with import_invalid, no stage row and zero effect.
         for label, mutate in (
                 ('ordinal', lambda doc: doc['records'][0].update(local_id='2')),
                 ('local_ref', lambda doc: doc['records'][0]['legs'][0].update(account_local_id='9')),
-                ('external_ref', lambda doc: doc['provenance'].update(unexpected='x'))):
-            doc = deepcopy(ORACLE['minimal-parser2.json'])
-            mutate(doc)
-            with self.subTest(field=label), self.assertRaises(Exception):
-                codec.validate(doc, 'Minimal')
+                ('external_ref', lambda doc: doc['records'][0]['economic_references'].append({
+                    'provider': 'synthetic.qa', 'source_account_key': None,
+                    'kind': 'holdings', 'source_id': 'trade-x', 'observation_id': '',
+                    'revision': 'r1', 'record_kind': None}))):
+            with self.subTest(field=label):
+                self.provision('parser2')
+                doc = deepcopy(ORACLE['minimal-parser2.json'])
+                mutate(doc)
+                before_mutation = self.counts()
+                with self.assertRaises(WorkerCallError) as invalid:
+                    self._admit_unvalidated(doc, raw=ORACLE['trade.csv'].encode(),
+                                            discovery=ORACLE['parser2.json'])
+                self.assertEqual('import_invalid', invalid.exception.code)
+                self.assert_delta_zero(before_mutation, self.counts())
+                with self.owner_db.engine.begin() as conn:
+                    self.assertEqual(0, int(execute(conn, 'SELECT count(*) FROM wl_ingestion.stages').scalar_one()))
         self.assert_delta_zero(before, self.counts())
         # Closed API body rejects unknown fields with no private content.
         bad_body = deepcopy(self.create_body)
@@ -4575,7 +4676,10 @@ finally:
 
     @unittest.expectedFailure
     def test_a07_20_distinct_operation_concurrent_confirm_imp_132(self):
-        """A07-20; AC-IMP-007G-01, AC-IMP-007G-06: distinct concurrent confirms have one explicit loser."""
+        """A07-20; AC-IMP-007G-01, AC-IMP-007G-06: distinct concurrent confirms have one explicit loser.
+
+        Observed loser code is pinned to single import_stale for IMP-132.
+        """
         for iteration in range(20):
             with self.subTest(iteration=iteration):
                 before, results = self._distinct_operation_race(iteration)
@@ -4741,7 +4845,6 @@ finally:
         """A07-23; AC-IMP-007G-01, AC-IMP-007G-06: three retries within deadline, no wrap."""
         from kurafolio.persistence.identity import IdentityError
         from kurafolio.web_v2.auth import RequestError
-        accepted_codes = ('internal_error', 'instance_not_ready')
         for label, fail_count, codes, succeeds in (
                 ('40001_twice', 2, ['40001'], True),
                 ('40P01_once', 1, ['40P01'], True),
@@ -4765,10 +4868,9 @@ finally:
                     else:
                         with self.assertRaises((IdentityError, RequestError)) as caught:
                             self.accept_direct(review, plan)
-                        self.assertIn(caught.exception.code, accepted_codes, caught.exception)
-                        # Observation: this product returns instance_not_ready for the
-                        # exhausted 40001 attempt; protocol-appendix.md:59 permits the
-                        # closed union internal_error or instance_not_ready.
+                        # protocol-appendix.md:59 permits the closed union internal_error
+                        # or instance_not_ready; pin the observed product code.
+                        self.assertEqual('instance_not_ready', caught.exception.code, caught.exception)
                         self.assert_financial_prestate(before, before_counts)
                     elapsed = time.monotonic() - started
                     self.assertLess(elapsed, 20)
@@ -4787,7 +4889,7 @@ finally:
             started = time.monotonic()
             with self.assertRaises((IdentityError, RequestError)) as caught:
                 self.accept_direct(review, plan, deadline_seconds=0.05)
-            self.assertIn(caught.exception.code, accepted_codes, caught.exception)
+            self.assertEqual('instance_not_ready', caught.exception.code, caught.exception)
             self.assertLess(time.monotonic() - started, 20)
             attempts = self.fault_sequence()
             self.assertLessEqual(attempts, 3)
@@ -4830,7 +4932,7 @@ finally:
         finally:
             blocker.rollback()
             blocker.close()
-        self.assertIn(caught.exception.code, accepted_codes, caught.exception)
+        self.assertEqual('instance_not_ready', caught.exception.code, caught.exception)
         self.assertGreaterEqual(elapsed, 1.8)
         self.assertLess(elapsed, 5.0)
         self.assert_financial_prestate(before, before_counts)

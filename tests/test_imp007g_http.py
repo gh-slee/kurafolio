@@ -13,7 +13,7 @@ import uuid
 
 from contextlib import contextmanager
 from test_imp007g_pg import Imp007gBase, ORACLE
-from test_imp007g_support import ROOT
+from test_imp007g_support import ROOT, expected
 from kurafolio.ingestion import codec
 from kurafolio.web_v2.api import create_app
 from kurafolio.web_v2.config import HandoffSettings
@@ -81,15 +81,19 @@ class Imp007gHttpTests(Imp007gBase):
             headers.append((b'content-length', str(length).encode()))
         return headers + list(extra)
 
-    def observe_native_upload(self, family, raw):
-        """Drive the real upload route and in-process worker for a native member."""
+    def observe_native_upload(self, family, raw, *, setup=None, connection=None,
+                              existing=None, provision=True):
+        """Drive the real upload route, then prepare/confirm an admitted member."""
         from types import SimpleNamespace
         from test_postgres_worker import _Inline
         from test_ingestion_worker import FakeLauncher
         from kurafolio.ingestion.worker import ImportWorker
         from kurafolio.data_sources.contract_v1 import primitive
-        self.provision(family)
-        result = self.create_set()
+        if provision:
+            self.provision(family)
+        prior = setup() if setup is not None else None
+        result = self.create_set(
+            members=None if connection is None else self.new_set_body(connection))
         path = RAW.format(set=result['id'], member=result['members'][0]['id'])
 
         def handler(meta, context, raw_body):
@@ -104,28 +108,55 @@ class Imp007gHttpTests(Imp007gBase):
             worker._executor.run()
             return ack
 
+        before = self.counts()
         with self.handoff_app(handler) as (app, seen):
             headers = self.upload_headers(app, length=len(raw))
             status, _, body, _ = asyncio.run(raw_asgi(app, path, headers, chunks=[chunk(raw)]))
         with self.owner_db.engine.begin() as conn:
             state, code = execute(conn, """SELECT state,error_code FROM wl_ingestion.members
                 WHERE set_id=:s""", s=result['id']).one()
-        return status, state, code, len(seen)
+        booking = None
+        if state == 'admitted':
+            worker = self.worker()
+            with self.assertLogs('kurafolio.ingestion.worker', level='INFO') as logs:
+                outcome = worker._prepare_once()
+            self.assertEqual('prepared', outcome, logs.output)
+            preview_id, review, plan = self.preview(result['id'])
+            decisions = None
+            if review['state'] == 'NEEDS_MAPPING':
+                decisions = self.decide_proposed(result['id'], review, existing=existing)
+                with self.assertLogs('kurafolio.ingestion.worker', level='INFO') as logs:
+                    outcome = worker._prepare_once()
+                self.assertEqual('prepared', outcome, logs.output)
+                preview_id, review, plan = self.preview(result['id'])
+            response = None
+            if review['state'] == 'READY' and plan is not None:
+                response = self.accept(review, plan)
+            booking = {'result': result, 'review': review, 'plan': plan,
+                       'response': response, 'decisions': decisions,
+                       'prior': prior, 'before': before, 'after': self.counts()}
+        return status, state, code, len(seen), booking
 
     def test_defect_a07_01_native_upload_observed_imp_125(self):
         """IMP-125 defect signature (delete when native upload is admitted)."""
-        status, state, code, seen = self.observe_native_upload('native', ORACLE['trade.csv'].encode())
+        status, state, code, seen, _ = self.observe_native_upload('native', ORACLE['trade.csv'].encode())
         self.assertEqual((202, 'rejected', 'import_evidence_unsupported', 1),
                          (status, state, code, seen))
 
     @unittest.expectedFailure
     def test_a07_01_native_upload_branch_imp_125(self):
         """A07-01; AC-IMP-007G-01; IMP-125 (IMP-007Z): native upload must book."""
-        status, state, code, seen = self.observe_native_upload('native', ORACLE['trade.csv'].encode())
+        status, state, code, seen, booking = self.observe_native_upload(
+            'native', ORACLE['trade.csv'].encode())
         self.assertEqual(202, status)
         self.assertEqual(1, seen)
         self.assertEqual('admitted', state)
         self.assertIsNone(code)
+        self.assertEqual(200, booking['response'].status_code, booking['response'].text)
+        after = self.counts()
+        derived = expected('A07-01', 'native_first_use')
+        self.assertEqual(derived['source_revisions'], after['source_revisions'])
+        self.assertEqual(derived['lineage'], after['lineage'])
 
     def test_defect_a07_06_upload_branches_observed_imp_125(self):
         """IMP-125 defect signature (delete when C1-C4 upload is admitted)."""
@@ -133,22 +164,42 @@ class Imp007gHttpTests(Imp007gBase):
         for branch in ('C1', 'C2', 'C3', 'C4'):
             with self.subTest(branch=branch):
                 row, = materialize('A07-06', branch)
-                status, state, code, seen = self.observe_native_upload('snapshot', row['raw'])
+                status, state, code, seen, _ = self.observe_native_upload('snapshot', row['raw'])
                 self.assertEqual((202, 'rejected', 'import_evidence_unsupported', 1),
                                  (status, state, code, seen))
 
     @unittest.expectedFailure
     def test_a07_06_upload_branches_imp_125(self):
         """A07-06; AC-IMP-007G-01; IMP-125 (IMP-007Z): C1-C4 upload branches must book."""
+        from decimal import Decimal
         from test_imp007g_support import materialize
         for branch in ('C1', 'C2', 'C3', 'C4'):
             with self.subTest(branch=branch):
                 row, = materialize('A07-06', branch)
-                status, state, code, seen = self.observe_native_upload('snapshot', row['raw'])
+                status, state, code, seen, booking = self.observe_native_upload(
+                    'snapshot', row['raw'],
+                    setup=lambda: self.book('snapshot-t1-minimal.json', 'snapshot-t1.csv',
+                                            'snapshot-t1-discovery.json'))
                 self.assertEqual(202, status)
                 self.assertEqual(1, seen)
                 self.assertEqual('admitted', state)
                 self.assertIsNone(code)
+                response = booking['response']
+                self.assertEqual('READY', booking['review']['state'], booking['review'])
+                self.assertEqual(200, response.status_code, response.text)
+                derived = expected('A07-06', branch)
+                prior_plan = booking['prior'][2]
+                self.assertEqual({k: Decimal(v) for k, v in self.plan_items(prior_plan).items()},
+                                 derived['all_items'])
+                self.assertEqual({k: Decimal(v) for k, v in self.plan_items(booking['plan']).items()},
+                                 derived['items'])
+                heads = self.snapshot_heads()
+                self.assertIn((derived['all_latest'], derived['all_latest']), heads)
+                self.assertIn((derived['latest'], derived['complete_base']), heads)
+                with self.owner_db.engine.begin() as conn:
+                    zero_rows = execute(conn, """SELECT count(*) FROM wl_ingestion.source_revisions
+                        WHERE collection='records' AND (pg_catalog.convert_from(typed_bytes,'UTF8')::jsonb->>'quantity') ~ '^0(\\.0+)?$'""").scalar_one()
+                self.assertEqual(derived['stored_synthetic_zero_rows'], int(zero_rows))
 
     def test_defect_a07_07_upload_branches_observed_imp_125(self):
         """IMP-125 defect signature (delete when V1-V5 upload is admitted)."""
@@ -156,22 +207,103 @@ class Imp007gHttpTests(Imp007gBase):
         for variant in ('V1', 'V2', 'V3', 'V4', 'V5'):
             with self.subTest(variant=variant):
                 first, _ = materialize('A07-07', variant)
-                status, state, code, seen = self.observe_native_upload('snapshot', first['raw'])
+                status, state, code, seen, _ = self.observe_native_upload('snapshot', first['raw'])
                 self.assertEqual((202, 'rejected', 'import_evidence_unsupported', 1),
                                  (status, state, code, seen))
 
     @unittest.expectedFailure
     def test_a07_07_upload_branches_imp_125(self):
         """A07-07; AC-IMP-007G-01; IMP-125 (IMP-007Z): V1-V5 upload branches must book."""
+        from decimal import Decimal
         from test_imp007g_support import materialize
         for variant in ('V1', 'V2', 'V3', 'V4', 'V5'):
             with self.subTest(variant=variant):
-                first, _ = materialize('A07-07', variant)
-                status, state, code, seen = self.observe_native_upload('snapshot', first['raw'])
-                self.assertEqual(202, status)
-                self.assertEqual(1, seen)
-                self.assertEqual('admitted', state)
-                self.assertIsNone(code)
+                first, second = materialize('A07-07', variant)
+                status1, state1, code1, seen1, booking1 = self.observe_native_upload(
+                    'snapshot', first['raw'],
+                    setup=lambda: self.book('snapshot-t1-minimal.json', 'snapshot-t1.csv',
+                                            'snapshot-t1-discovery.json'))
+                self.assertEqual(202, status1)
+                self.assertEqual(1, seen1)
+                self.assertEqual('admitted', state1)
+                self.assertIsNone(code1)
+                response1 = booking1['response']
+                self.assertEqual(200, response1.status_code, response1.text)
+                delta1 = self.deltas(booking1['before'], booking1['after'])
+                existing = self.existing_targets(booking1['decisions'])
+                connection = self.new_connection() if variant in ('V3', 'V4') else None
+                before2 = self.counts()
+                status2, state2, code2, seen2, booking2 = self.observe_native_upload(
+                    'snapshot', second['raw'], provision=False, connection=connection,
+                    existing=existing)
+                self.assertEqual(202, status2)
+                self.assertEqual(1, seen2)
+                self.assertEqual('admitted', state2)
+                self.assertIsNone(code2)
+                derived = expected('A07-07', variant)
+                if derived['set_2'] == 'CONFLICT':
+                    self.assertIsNone(booking2['response'], booking2['review'])
+                    self.assertEqual('CONFLICT', booking2['review']['state'])
+                    self.assertIsNone(booking2['plan'])
+                    delta2 = self.deltas(before2, self.counts())
+                    self.assertEqual(
+                        (0, 0, 0, 0, 0, 0),
+                        (delta2['ACCEPT_audit'], delta2['ACCEPT_receipts'],
+                         delta2['accepted_financial_rows'], delta2['accepted_generation_delta'],
+                         delta2['mapping_generation_delta'], delta2['outbox']))
+                else:
+                    response2 = booking2['response']
+                    self.assertEqual(200, response2.status_code, response2.text)
+                    delta2 = self.deltas(before2, self.counts())
+                    self.assertEqual(derived['set_1'], 'COMMITTED')
+                    self.assertEqual(derived['set_2'], 'COMMITTED')
+                    self.assertEqual(derived['receipts_per_set'],
+                                     (delta1['ACCEPT_receipts'], delta2['ACCEPT_receipts']))
+                    head_pairs = self.snapshot_heads()
+                    heads = dict(head_pairs)
+                    self.assertLessEqual(set(derived['partial_heads']), set(heads))
+                    self.assertEqual(derived['complete_base'], heads.get(derived['complete_base']))
+                    self.assertIn((derived['complete_base'], derived['complete_base']), head_pairs)
+                    items1 = self.plan_items(booking1['plan'])
+                    items2 = self.plan_items(booking2['plan'])
+                    self.assertEqual(derived['A_latest'], Decimal(items1['A']))
+                    self.assertEqual(derived['empty_items'], items2)
+                    for partial_head in derived['partial_heads']:
+                        self.assertIsNone(heads[partial_head])
+                    with self.owner_db.engine.begin() as conn:
+                        base_rows = execute(conn, """SELECT pg_catalog.convert_from(base.typed_bytes,'UTF8')
+                            FROM wl_ingestion.snapshot_heads h
+                            JOIN wl_ingestion.source_revisions base
+                              ON (base.tenant_id,base.portfolio_id,base.id)=(h.tenant_id,h.portfolio_id,h.complete_base_revision_id)
+                            WHERE pg_catalog.convert_from(h.scope_bytes,'UTF8')::jsonb->>'tag'='all'""").scalars().all()
+                        base_observations = {json.loads(row)['source_id'] for row in base_rows}
+                        self.assertIn(derived['complete_base'], base_observations)
+                        last_seen_rows = execute(conn, """SELECT pg_catalog.convert_from(r.typed_bytes,'UTF8')
+                            FROM wl_ingestion.source_revisions r
+                            WHERE r.collection='records' AND
+                              pg_catalog.convert_from(r.typed_bytes,'UTF8')::jsonb->'identity'->>'observation_id' = ANY(CAST(:obs AS text[]))""",
+                            obs=list(base_observations)).scalars().all()
+                        last_seen = {json.loads(row)['identity']['source_id']: json.loads(row)['quantity']
+                                     for row in last_seen_rows}
+                        self.assertEqual(derived['B_last_seen'], Decimal(last_seen['B']))
+                        partial_latest = execute(conn, """SELECT pg_catalog.convert_from(latest.typed_bytes,'UTF8')
+                            FROM wl_ingestion.snapshot_heads h
+                            JOIN wl_ingestion.source_revisions latest
+                              ON (latest.tenant_id,latest.portfolio_id,latest.id)=(h.tenant_id,h.portfolio_id,h.latest_revision_id)""").scalars().all()
+                        current_observations = {json.loads(row)['source_id'] for row in partial_latest
+                                                if json.loads(row)['source_id'] in derived['partial_heads']}
+                        self.assertEqual(set(derived['partial_heads']), current_observations)
+                        current_rows = execute(conn, """SELECT pg_catalog.convert_from(typed_bytes,'UTF8')
+                            FROM wl_ingestion.source_revisions WHERE collection='records'""").scalars().all()
+                        observed_b_current = next(
+                            (json.loads(row)['quantity'] for row in current_rows
+                             if json.loads(row)['identity']['observation_id'] in current_observations
+                             and json.loads(row)['identity']['source_id'] == 'B'), None)
+                        self.assertEqual(derived['B_current'], observed_b_current)
+                        zero_rows = execute(conn, """SELECT count(*) FROM wl_ingestion.source_revisions
+                            WHERE collection='records' AND
+                              (pg_catalog.convert_from(typed_bytes,'UTF8')::jsonb->>'quantity') ~ '^0(\\.0+)?$'""").scalar_one()
+                    self.assertEqual(derived['stored_synthetic_zero_rows'], int(zero_rows))
 
     def test_a07_18_credential_disable_denies_without_private_body(self):
         """A07-18; AC-IMP-007G-01, AC-IMP-007G-06: live guard denies after credential change."""
@@ -188,11 +320,11 @@ class Imp007gHttpTests(Imp007gBase):
         response = self.client.post(
             f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
             json={'operation_id': str(uuid.uuid4()), 'preview_digest': 'a' * 64})
-        self.assertIn(response.status_code, (401, 409))
+        # r7 permits the closed 401/409 union and credential code set; pin observed values.
+        self.assertEqual(401, response.status_code, response.text)
         body = response.json()
         self.assertEqual({'error'}, set(body))
-        self.assertIn(body['error']['code'], ('credentials_changed', 'session_changed',
-                                              'authentication_required'))
+        self.assertEqual('authentication_required', body['error']['code'], body)
         self.assertNotIn('700.00', response.text)
         self.assertNotIn(token, response.text)
         self.assertEqual(before, self.counts())
@@ -211,10 +343,9 @@ class Imp007gHttpTests(Imp007gBase):
         stale = self.client.post(
             f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
             json={'operation_id': str(uuid.uuid4()), 'preview_digest': codec.digest(plan)})
-        self.assertIn(stale.status_code, (401, 409), stale.text)
+        self.assertEqual(401, stale.status_code, stale.text)
         self.assertEqual({'error'}, set(stale.json()))
-        self.assertIn(stale.json()['error']['code'],
-                      ('credentials_changed', 'session_changed', 'authentication_required'))
+        self.assertEqual('authentication_required', stale.json()['error']['code'], stale.text)
         self.assertNotIn('700.00', stale.text)
         self.assertNotIn(token, stale.text)
         self.assert_financial_prestate(before_rows, before)
@@ -228,10 +359,9 @@ class Imp007gHttpTests(Imp007gBase):
         denied = self.client.post(
             f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
             json={'operation_id': str(uuid.uuid4()), 'preview_digest': codec.digest(plan)})
-        self.assertIn(denied.status_code, (401, 409), denied.text)
+        self.assertEqual(401, denied.status_code, denied.text)
         self.assertEqual({'error'}, set(denied.json()))
-        self.assertIn(denied.json()['error']['code'],
-                      ('authentication_required', 'credentials_changed', 'session_changed'))
+        self.assertEqual('authentication_required', denied.json()['error']['code'], denied.text)
         self.assertNotIn('700.00', denied.text)
         self.assertNotIn(token, denied.text)
         self.assertEqual(before, self.counts())
@@ -248,7 +378,7 @@ class Imp007gHttpTests(Imp007gBase):
             expired = self.client.post(
                 f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
                 json={'operation_id': str(uuid.uuid4()), 'preview_digest': codec.digest(plan)})
-        self.assertIn(expired.status_code, (409, 422), expired.text)
+        self.assertEqual(409, expired.status_code, expired.text)
         self.assertEqual('import_expired', expired.json()['error']['code'], expired.text)
         self.assert_financial_prestate(before_rows, before)
         # One microsecond after expiry equality is also expired.
@@ -265,7 +395,7 @@ class Imp007gHttpTests(Imp007gBase):
             just_after = self.client.post(
                 f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
                 json={'operation_id': str(uuid.uuid4()), 'preview_digest': codec.digest(plan)})
-        self.assertIn(just_after.status_code, (409, 422), just_after.text)
+        self.assertEqual(409, just_after.status_code, just_after.text)
         self.assertEqual('import_expired', just_after.json()['error']['code'], just_after.text)
         self.assert_financial_prestate(before_rows, before)
 
@@ -404,6 +534,15 @@ class Imp007gHttpTests(Imp007gBase):
                 self.assertNotIn(set_id, json.dumps(body))
                 self.assertNotIn(member_id, json.dumps(body))
                 self.assertNotIn('/etc/passwd', json.dumps(body))
+            # Percent-encoded ..%2F traversal on the raw route is a closed 404 with zero reads.
+            traversal = RAW.format(
+                set=result['id'], member=result['members'][0]['id']) + '/..%2Fraw'
+            headers = self.upload_headers(app, length=1)
+            status, _, body, reads = asyncio.run(raw_asgi(app, traversal, headers, chunks=None))
+            self.assertEqual(404, status, body)
+            self.assertEqual('not_found', body['error']['code'])
+            self.assertEqual(0, reads)
+            self.assertNotIn(result['id'], json.dumps(body))
             self.assertEqual([], seen)
         # Unknown fields and path-like aliases are closed input errors.
         bad = dict(self.create_body)
@@ -417,7 +556,7 @@ class Imp007gHttpTests(Imp007gBase):
             'plugin_id': self.plugin_id, 'capability': 'FILE_IMPORT',
             'installation_id': self.installation, 'display_label': 'Synthetic',
             'parser_source_alias': '../../etc/passwd'})
-        self.assertIn(evil.status_code, (409, 422), evil.text)
+        self.assertEqual(409, evil.status_code, evil.text)
         self.assertNotIn('/etc/passwd', evil.text)
         # Symlink path supplied as display_label: pin the observed outcome instead
         # of skipping or accepting a union; the symlink target is never reflected.
