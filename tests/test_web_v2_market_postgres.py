@@ -1,5 +1,5 @@
 """Market routes, stored prices and split status on disposable PostgreSQL 18."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import os
 import unittest
@@ -9,6 +9,7 @@ from kurafolio.market.fake import FakeQuoteProvider
 from kurafolio.persistence.context import TenantContext
 from tests import test_projection_positions as pure
 from tests import test_web_v2_analysis as analysis_fixture
+from tests import test_account_closures_postgres as account_fixture
 from tests.test_market_postgres import MarketPostgresMixin, identity
 
 UTC = timezone.utc
@@ -38,6 +39,70 @@ class WebMarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
         if isinstance(value, dict):
             value = value['amount']
         self.assertEqual(Decimal(value), Decimal(expected))
+
+    def set_live_btc(self, price=None):
+        from dataclasses import replace
+        from kurafolio.projection.model import CryptoQuote
+        from kurafolio.projection.references import FixedReferences
+        snapshot = analysis_fixture.snapshot(quote=False)
+        if price is not None:
+            snapshot = replace(snapshot, btc=CryptoQuote(
+                'BTC', Decimal(price), 'USD',
+                datetime(2026, 11, 6, 21, tzinfo=UTC), 'Synthetic live'))
+        self.app.state.analysis._references = FixedReferences(snapshot)
+
+    def move_btc_age(self, seconds):
+        from kurafolio.persistence.context import execute
+        with self.owner.engine.begin() as conn:
+            execute(conn, "UPDATE wl_market.quotes SET "
+                    "as_of=as_of - CAST(:seconds AS integer) * interval '1 second',"
+                    " fetched_at=fetched_at - CAST(:seconds AS integer) * interval '1 second',"
+                    " recorded_at=recorded_at - CAST(:seconds AS integer) * interval '1 second'"
+                    " WHERE listing_key='CRYPTO:BTC-USD'", seconds=seconds)
+            return execute(conn, "SELECT as_of FROM wl_market.quotes"
+                           " WHERE listing_key='CRYPTO:BTC-USD'").scalar_one()
+
+    def test_o1_stored_bitcoin_age_cutoff(self):
+        """O1: stored BTC is current within 2x the interval; older uses live then stored."""
+        from kurafolio.market.refresh_config import RefreshSettings
+        self.seed_user('U', analysis_fixture.securities(), analysis_fixture.purchases())
+        self.insert_quote('XNYS:DEMO-A', 'security', 'XNYS', 'DEMO-A', Decimal('100'), 'USD',
+                          datetime(2026, 11, 5, 21, tzinfo=UTC), source='Synthetic store')
+        self.insert_quote('CRYPTO:BTC-USD', 'crypto', None, 'BTC', Decimal('60000'), 'USD',
+                          datetime.now(UTC), source='Synthetic stored')
+        self.move_btc_age(60)
+        self.set_live_btc('59000')
+        within = self.report('U', 'crypto', 'CAD')
+        self.assert_amount(within['value']['complete_total'], '2520')
+        self.assert_amount(within['references']['btc']['price'], '60000')
+        self.assertEqual(within['references']['btc']['source'], 'Synthetic stored')
+
+        stored_as_of = self.move_btc_age(640).astimezone(UTC)
+        old_live = self.report('U', 'crypto', 'CAD')
+        self.assert_amount(old_live['value']['complete_total'], '2478')
+        self.assert_amount(old_live['references']['btc']['price'], '59000')
+        self.assertEqual(old_live['references']['btc']['source'], 'Synthetic live')
+
+        self.set_live_btc(None)
+        old_stored = self.report('U', 'crypto', 'CAD')
+        self.assert_amount(old_stored['value']['complete_total'], '2520')
+        self.assert_amount(old_stored['references']['btc']['price'], '60000')
+        self.assertEqual(old_stored['references']['btc']['source'], 'Synthetic stored')
+        self.assertEqual(old_stored['references']['btc']['as_of'],
+                         stored_as_of.strftime('%Y-%m-%dT%H:%M:%S.%fZ'))
+
+        self.move_btc_age(200)
+        self.set_live_btc('59000')
+        holder = identity()
+        runner, store = self.runner(settings=RefreshSettings(btc_interval_seconds=600),
+                                    holder=holder)
+        acquired = store.acquire(holder,
+                                 {'manual_min_seconds': 60, 'btc_interval_seconds': 600})
+        self.assertTrue(acquired['leader'])
+        moved = self.report('U', 'crypto', 'CAD')
+        self.assert_amount(moved['value']['complete_total'], '2520')
+        self.assert_amount(moved['references']['btc']['price'], '60000')
+        self.assertEqual(moved['references']['btc']['source'], 'Synthetic stored')
 
     def test_ac_mkt_009b_03_stored_bitcoin_drives_generation_change(self):
         """AC-MKT-009B-03: stored BTC 60000 to 61000 changes values and calculation generation only."""
@@ -133,7 +198,7 @@ class WebMarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
         self.assertFalse(client.get('/api/v2/market/status').json()['refresh_available'])
         store = self.new_store()
         holder = identity()
-        acquired = store.acquire(holder, {'manual_min_seconds': 60})
+        acquired = store.acquire(holder, {'manual_min_seconds': 60, 'btc_interval_seconds': 300})
         self.assertTrue(acquired['leader'])
         answers = [client.post('/api/v2/market/refresh', json={}, headers=headers)
                    for _ in range(3)]
@@ -168,57 +233,6 @@ class WebMarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
         self.assertTrue(status['running'])
         self.assertEqual(status['completed_round'], '1')
 
-    def test_ac_mkt_009b_08_split_jump_marks_needs_newer_import_and_excludes_value(self):
-        """AC-MKT-009B-08: G19 split-consistent jump marks unresolved until a newer import."""
-        from dataclasses import replace
-        from kurafolio.projection.accepted import read_accepted_state
-        from kurafolio.persistence.context import execute
-        splt = replace(pure.A, id='splt', ticker='SPLT', mic='XNYS', currency='USD')
-        date_old = {'tag': 'date_only', 'token': '2026-11-05', 'zone': None}
-        self.seed_user('U', (pure.head((self.position('splt', splt, '10', '1000.00', '800',
-                                         currency='USD', observed_at=date_old),),
-                                      pure.BROKER, 'complete'),))
-        self.insert_quote('XNYS:SPLT', 'security', 'XNYS', 'SPLT', Decimal('100'), 'USD',
-                          datetime(2026, 11, 5, 21, tzinfo=UTC), source='Synthetic stored')
-        provider = TimedProvider({Listing('XNYS', 'SPLT'): ('50', 'USD')},
-                                 datetime(2026, 11, 6, 21, tzinfo=UTC))
-        runner, store = self.runner(provider=provider)
-        result = runner.tick()
-        self.assertEqual(result['quotes'], 1)
-        self.assertEqual(result['split_flags'], 1)
-        with self.owner.engine.begin() as conn:
-            flag = execute(conn, "SELECT listing_key,before_as_of,after_as_of,factor_token"
-                           " FROM wl_market.split_flags").mappings().one()
-            quotes = execute(conn, "SELECT price,price_token,as_of FROM wl_market.quotes"
-                             " WHERE listing_key='XNYS:SPLT' ORDER BY as_of").mappings().all()
-        self.assertEqual((flag['listing_key'], flag['before_as_of'], flag['after_as_of'],
-                          flag['factor_token']), ('XNYS:SPLT', datetime(2026, 11, 5, 21, tzinfo=UTC),
-                                                 datetime(2026, 11, 6, 21, tzinfo=UTC), '2'))
-        self.assertEqual([str(row['price']) for row in quotes], ['100', '50'])
-        document = self.report('U', 'securities', 'USD')
-        row, = document['rows']
-        self.assertIsNone(row['value'])
-        self.assertIn('corporate_action_unresolved', row['gaps'])
-        self.assertIsNone(document['value']['complete_total'])
-        self.assertIsNone(document['value']['known_subtotal'])
-        self.assertNotIn('"500"', __import__('json').dumps(document))
-        status = self.client('U').get('/api/v2/market/status').json()
-        item, = status['listings']
-        self.assertTrue(item['needs_newer_import'])
-        self.assertEqual(item['reason'], 'corporate_action_unresolved')
-        # Newer import 20 units at date-only 2026-11-07 is valued at the stored quote.
-        date_new = {'tag': 'date_only', 'token': '2026-11-07', 'zone': None}
-        self.seed_user('V', (pure.head((self.position('splt-new', splt, '20', '2000.00', '1600',
-                                         currency='USD', observed_at=date_new),),
-                                      pure.BROKER, 'complete'),))
-        newer = self.report('V', 'securities', 'USD')
-        newer_row, = newer['rows']
-        self.assert_amount(newer_row['value'], '1000')
-        self.assertEqual(newer_row['value_basis'], 'quote')
-        self.assertEqual(newer_row['gaps'], [])
-        newer_status = self.client('V').get('/api/v2/market/status').json()
-        self.assertFalse(newer_status['listings'][0]['needs_newer_import'])
-
     def test_ac_mkt_009b_09_status_is_scoped_and_unheld_price_change_does_not_leak(self):
         """AC-MKT-009B-09: each status lists only the user's holdings; VTI change leaves U unchanged."""
         veqt, vti = self.instruments()
@@ -239,6 +253,140 @@ class WebMarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
         after = self.report('U', 'securities', 'CAD')
         self.assertEqual(after['calculation_id'], before['calculation_id'])
         self.assertEqual(after['value'], before['value'])
+
+
+@unittest.skipUnless(os.environ.get('KURAFOLIO_INGESTION_TEST') == '1',
+                     'Opt-in isolated ingestion PostgreSQL acceptance')
+class NewerImportMarketPostgresTests(account_fixture.ClosureImportPostgresTests):
+    """T1: the AC-08 newer import uses U's own portfolio through gateway and worker."""
+
+    def setUp(self):
+        import uuid
+        from kurafolio.ingestion.worker import ImportWorker
+        from kurafolio.ingestion.worker_sql import WorkerSQL
+        from psycopg.conninfo import make_conninfo
+        from kurafolio.persistence.config import PostgresConfig
+        from kurafolio.persistence.context import Database
+        f = self.fixture = self.fixture_type()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        auth = f.app.state.auth
+        self.principal = auth.resolve(f.client.cookies.get(f.settings.cookie_name))
+        self.gateway = auth.imports
+        worker = Database(PostgresConfig(make_conninfo(**(f.admin_target | {
+            'user': f.worker_role, 'password': 'example-worker-only'})), pool_size=1),
+            schema_mode='ingestion')
+        self.addCleanup(worker.close)
+        self.sql = WorkerSQL(worker, f.worker_id)
+        self.basis_seconds = 0.0
+        journal = f.path / ('market-journal-' + uuid.uuid4().hex)
+        journal.mkdir(mode=0o700)
+        self.journal = journal
+        self.worker_type = ImportWorker
+
+    def confirm(self, review, plan, operation=None):
+        from kurafolio.ingestion.codec import digest
+        import uuid
+        f = self.fixture
+        return f.client.post(f"/api/v2/import-previews/{review['id']}/confirm",
+                             json={'operation_id': operation or str(uuid.uuid4()),
+                                   'preview_digest': digest(plan)},
+                             headers=f.headers)
+
+    def splt_minimal(self, quantity, value, date_token):
+        from tests.test_account_closures_postgres import holdings_minimal
+        from kurafolio.ingestion.codec import validate
+        minimal = holdings_minimal('SPLT-' + date_token['token'] + '-' + str(quantity),
+                                   [[('P', 'all', ('SPLT',))]])
+        minimal['assets'][0].update(mic='XNYS', currency='USD', ticker='SPLT',
+                                    source_descriptor='Synthetic SPLT')
+        record = minimal['records'][0]
+        record.update(quantity=str(quantity), as_of=date_token, exchange='XNYS',
+                      market_value={'amount': str(value), 'currency': 'USD'},
+                      unit_price={'amount': '100', 'currency': 'USD'},
+                      cost_native={'amount': format(Decimal(value) * Decimal('0.8'), 'f'),
+                                   'currency': 'USD'},
+                      cost_cad={'amount': format(Decimal(value) * Decimal('1.12'), 'f'),
+                                'currency': 'CAD'})
+        minimal['snapshots'][0]['as_of'] = date_token
+        minimal['coverage'][0]['time'] = {'tag': 'point', 'at': date_token}
+        return validate(minimal, 'Minimal')
+
+    def test_ac_mkt_009b_08_split_jump_and_newer_import_in_own_portfolio(self):
+        """AC-MKT-009B-08, T1: stored split excludes the old import until U's newer import."""
+        from dataclasses import replace
+        from psycopg.conninfo import conninfo_to_dict, make_conninfo
+        from kurafolio.market.fake import FakeQuoteProvider
+        from kurafolio.market.refresh import RefreshRunner
+        from kurafolio.market.refresh_config import RefreshSettings
+        from kurafolio.market.service import QuoteService
+        from kurafolio.market.store import MarketStore
+        from kurafolio.persistence.config import PostgresConfig
+        from kurafolio.projection.references import FixedReferences
+        f = self.fixture
+        old_date = {'tag': 'date_only', 'token': '2026-11-05', 'zone': 'America/New_York'}
+        new_date = {'tag': 'date_only', 'token': '2026-11-07', 'zone': 'America/New_York'}
+        old_minimal = self.splt_minimal(10, 1000, old_date)
+        mapped, evidence, _, _ = self.paid(old_minimal, existing={})
+        f.app.state.analysis._references = FixedReferences(analysis_fixture.snapshot(quote=False))
+        with f.owner.engine.begin() as conn:
+            f.execute(conn, """
+                INSERT INTO wl_market.quotes(listing_key,kind,mic,symbol,price,price_token,currency,
+                    as_of,fetched_at,source,delay_class,evidence_sha256,round,recorded_at)
+                VALUES('XNYS:SPLT','security','XNYS','SPLT',CAST('100' AS numeric),'100','USD',
+                    :as_of,:as_of,'Synthetic stored','delayed',NULL,1,pg_catalog.clock_timestamp())
+            """, as_of=datetime(2026, 11, 5, 21, tzinfo=UTC))
+        options = dict(conninfo_to_dict(f.configs['runtime'].conninfo),
+                       user=f.market_role, password='example-market-only')
+        market_config = PostgresConfig(make_conninfo(**options), pool_size=1)
+        store = MarketStore.from_config(market_config, lease_seconds=60)
+        self.addCleanup(store.close)
+        provider = TimedProvider({Listing('XNYS', 'SPLT'): ('50', 'USD')},
+                                 datetime(2026, 11, 6, 21, tzinfo=UTC))
+        service = QuoteService(provider, cache_seconds=0,
+                               clock=lambda: datetime.now(UTC))
+        runner = RefreshRunner(store, service, RefreshSettings(),
+                               btc_fetch=lambda *_: (_ for _ in ()).throw(
+                                   AssertionError('Bitcoin fetch must not run')),
+                               request_budget=30)
+        result = runner.tick()
+        self.assertEqual(result['quotes'], 1)
+        self.assertEqual(result['split_flags'], 1)
+        with f.owner.engine.begin() as conn:
+            flag = f.execute(conn, "SELECT listing_key,before_as_of,after_as_of,factor_token"
+                             " FROM wl_market.split_flags").mappings().one()
+            quotes = f.execute(conn, "SELECT price,price_token,as_of FROM wl_market.quotes"
+                               " WHERE listing_key='XNYS:SPLT' ORDER BY as_of").mappings().all()
+        self.assertEqual((flag['listing_key'], flag['before_as_of'], flag['after_as_of'],
+                          flag['factor_token']), ('XNYS:SPLT', datetime(2026, 11, 5, 21, tzinfo=UTC),
+                                                 datetime(2026, 11, 6, 21, tzinfo=UTC), '2'))
+        self.assertEqual([str(row['price']) for row in quotes], ['100', '50'])
+        document = f.client.get('/api/v2/analysis/securities?currency=USD').json()
+        row, = document['rows']
+        self.assertIsNone(row['value'])
+        self.assertIn('corporate_action_unresolved', row['gaps'])
+        self.assertIsNone(document['value']['complete_total'])
+        self.assertIsNone(document['value']['known_subtotal'])
+        status = f.client.get('/api/v2/market/status').json()
+        item, = status['listings']
+        self.assertTrue(item['needs_newer_import'])
+        self.assertEqual(item['reason'], 'corporate_action_unresolved')
+        self.after_evidence(evidence)
+        new_minimal = self.splt_minimal(20, 2000, new_date)
+        mapped_new, _, _, _ = self.paid(new_minimal, existing=mapped)
+        self.assertEqual(set(mapped_new), set(mapped))
+        newer = f.client.get('/api/v2/analysis/securities?currency=USD').json()
+        newer_row, = newer['rows']
+        self.assertEqual(Decimal(newer_row['value']['amount']), Decimal('1000'))
+        self.assertEqual(newer_row['value_basis'], 'quote')
+        self.assertEqual(newer_row['gaps'], [])
+        newer_status = f.client.get('/api/v2/market/status').json()
+        self.assertFalse(newer_status['listings'][0]['needs_newer_import'])
+
+
+for _inherited_test in dir(account_fixture.ClosureImportPostgresTests):
+    if _inherited_test.startswith('test_'):
+        setattr(NewerImportMarketPostgresTests, _inherited_test, None)
 
 
 if __name__ == '__main__':

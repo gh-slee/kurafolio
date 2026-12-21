@@ -23,6 +23,7 @@ import { toolbarState } from "./analysis-toolbar-model";
 import { type Me, read, V2Error } from "./api";
 import {
   marketStatusKey,
+  marketToolbarTimes,
   readMarketStatus,
   requestMarketRefresh,
 } from "./market";
@@ -138,14 +139,15 @@ export function InvestmentsPage({ me }: { me: Me }) {
     token == null
       ? "—"
       : formatSourceTime(token, locale, preferences.data?.time_zone ?? "UTC");
+  const marketTimes = marketToolbarTimes(market.data);
   const state = toolbarState({
     hasData: !!doc,
     fetching: analysis.isFetching || marketRefresh === "updating",
     failed: analysis.isError || marketRefresh === "stale",
     valuationTime: doc?.valuation_time ?? null,
     sourceTimes: doc?.observations.map((row) => row.observed_at) ?? [],
-    marketAsOf: market.data?.as_of ?? null,
-    marketChecked: market.data?.last_checked_at ?? null,
+    marketAsOf: marketTimes.asOf,
+    marketChecked: marketTimes.checkedAt,
   });
   const displayState =
     state.kind === "loading"

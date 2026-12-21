@@ -8,11 +8,12 @@ from . import preferences_schema
 from . import validator_migration
 from . import validator_schema
 
-# Frozen from the synthetic PG18 catalog.
-EXPECTED_STRUCTURE_SHA256_0009 = "a850d02f49f72f6ee5f3ad5a914f18107e7086fc43f07447d25d33b6232e6f3c"
-EXPECTED_RESTORED_STRUCTURE_SHA256_0009 = "ab655495a590f4b06899883dd3fe272cf9639272f9e7abacfd2b2f9f41161539"
-EXPECTED_MARKET_STRUCTURE_SHA256 = "0f0f1b7914fc248018f9af76f4d608443307875184565753340c48624e3f2fc9"
-EXPECTED_RESTORED_MARKET_STRUCTURE_SHA256 = "b9fa753e83fd091d5bea56ab04ade4a386a4510648b767918c6c5fedb9d7d091"
+# The four hashed namespaces stay unchanged; aliases follow validator_migration's digests.
+EXPECTED_STRUCTURE_SHA256_0009 = validator_migration.EXPECTED_STRUCTURE_SHA256_0008
+EXPECTED_RESTORED_STRUCTURE_SHA256_0009 = validator_migration.EXPECTED_RESTORED_STRUCTURE_SHA256_0008
+# Re-frozen from the synthetic PG18 catalog for the round-2 market constraints and policies.
+EXPECTED_MARKET_STRUCTURE_SHA256 = "40a16755c48312e8446ca6014683e2129db27fc80458670da3ee1015a93a2309"
+EXPECTED_RESTORED_MARKET_STRUCTURE_SHA256 = "78bf70198f077c24ae73c56067ea4d24190fa265c6550c1dfd9f7f32374516a3"
 
 _FUNCTION = re.compile(
     r"CREATE FUNCTION wl_market\.([a-z_0-9]+)\(([^)]*)\)\s+RETURNS ([a-z_0-9. ]+?) "
@@ -23,14 +24,14 @@ _TYPES = {"pg_catalog.uuid": "uuid", "pg_catalog.int4": "integer",
           "pg_catalog.int8": "bigint", "pg_catalog.jsonb": "jsonb"}
 
 
-def market_structure_digest(conn, runtime_role, *, restored=False):
+def market_structure_digest(conn, runtime_role, *, market_role=None, restored=False):
     """Fingerprint only the wl_market schema objects."""
     import hashlib
 
     from ..data_sources.contract_v1 import canonical
 
     snapshot = ingestion_migration._structure_snapshot(
-        conn, runtime_role, namespaces=("wl_market",), restored=restored)
+        conn, runtime_role, namespaces=("wl_market",), restored=restored, market_role=market_role)
     return hashlib.sha256(canonical(snapshot)).hexdigest()
 
 
@@ -170,7 +171,8 @@ def _verify_installed(conn, owner, *, runtime_role, gateway_role, worker_role, m
                         else EXPECTED_MARKET_STRUCTURE_SHA256)
     if (source_structure_digest(conn) != SOURCE_STRUCTURE_SHA256
             or ingestion_migration._structure_digest(conn, runtime_role, restored=quarantined) != structure
-            or market_structure_digest(conn, runtime_role, restored=quarantined) != market_structure):
+            or market_structure_digest(conn, runtime_role, market_role=market_role,
+                                       restored=quarantined) != market_structure):
         raise PersistenceError("migration_target_invalid")
     functions = ingestion_migration.verify_functions(
         conn, revision=schema.REVISION, extra=_expected_extra(), replaced=_expected_replaced(),
@@ -248,6 +250,21 @@ def verify_market_runtime(conn):
     from .errors import PersistenceError
 
     try:
+        safe = execute(conn, """
+            SELECT r.rolcanlogin AND NOT (r.rolsuper OR r.rolbypassrls OR r.rolcreatedb
+              OR r.rolcreaterole OR r.rolreplication) AND NOT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid)
+              AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_shdepend d
+                WHERE d.refclassid='pg_catalog.pg_authid'::regclass AND d.refobjid=r.oid
+                AND d.deptype='o' AND d.dbid IN (0,(
+                  SELECT oid FROM pg_catalog.pg_database
+                  WHERE datname=pg_catalog.current_database())))
+              AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n
+                WHERE n.nspname='wl_market' AND n.nspowner=r.oid)
+            FROM pg_catalog.pg_roles r WHERE r.rolname=current_user
+        """).scalar_one_or_none()
+        if not safe:
+            raise PersistenceError("migration_role_required")
         value = execute(conn, "SELECT wl_market.needed_listings_v1()").scalar_one()
         if isinstance(value, dict) and value.get("ok") is False:
             raise PersistenceError(value.get("code", "migration_target_invalid"))

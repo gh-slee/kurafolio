@@ -12,12 +12,19 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from kurafolio.market.contract import DelayClass, Listing
+from sqlalchemy.exc import OperationalError
+
+from kurafolio.market.contract import DelayClass, Listing, Quote
+from kurafolio.market.fake import (FakeQuoteProvider, ORACLE_AS_OF,
+                                  ORACLE_FETCHED_AT)
+from kurafolio.market.refresh import NEEDED_CACHE_SECONDS, RefreshRunner
 from kurafolio.market.refresh_config import FLOORS, RefreshSettings
+from kurafolio.market.service import QuoteService
 from kurafolio.market.sessions import due
 from kurafolio.market.splits import factor_token, previous_close, split_factor
+from kurafolio.market.store import MarketError
 from kurafolio.projection.positions import ARITHMETIC
-from kurafolio.projection.held import observed_before
+from kurafolio.projection.held import held_listings, observed_before
 from kurafolio.projection.references import LiveReferences, btc_quote
 
 D = Decimal
@@ -197,6 +204,362 @@ class BitcoinQuoteTests(OfflineTestCase):
         self.assertEqual(quote.as_of, NOW - timedelta(minutes=5))
         self.assertTrue(calls[0][0].startswith('https://api.exchange.coinbase.com/products/BTC-USD/candles?'))
         self.assertEqual(calls[0][1], 4)
+
+
+class FakeStore:
+    """In-memory MarketStore used by runner unit tests."""
+
+    def __init__(self, now, needed_items, *, checks=None, activity=None):
+        self.now = now
+        self.needed_items = list(needed_items)
+        self.checks_rows = dict(checks or {})
+        self.activity = now if activity is None else activity
+        self.calls = []
+        self.token = 1
+        self.leader = True
+        self.manual = False
+        self.manual_round = None
+        self.last_manual_round = None
+        self.next_round = 1
+        self.running_round = None
+        self.running_kind = None
+        self.completed_round = 0
+        self.begin_results = []
+        self.finish_results = []
+        self.released = []
+        self.needed_error = None
+        self.fail_needed_after_begin = False
+        self.checks_error = None
+        self.begin_abandoned = None
+        self.last_activity_calls = 0
+        self.needed_calls = 0
+        self.checks_calls = 0
+
+    def acquire(self, holder, settings, *, seconds=None):
+        self.calls.append(("acquire", holder, dict(settings), seconds))
+        if not self.leader:
+            return {"leader": False}
+        return {"leader": True, "token": self.token, "now": self.now}
+
+    def release(self, holder, token):
+        self.calls.append(("release", holder, token))
+        self.released.append((holder, token))
+        return {"released": True}
+
+    def manual_pending(self):
+        self.calls.append(("manual_pending",))
+        return bool(self.manual or self.manual_round is not None)
+
+    def last_activity(self):
+        self.calls.append(("last_activity",))
+        self.last_activity_calls += 1
+        return self.activity
+
+    def needed(self):
+        self.calls.append(("needed",))
+        self.needed_calls += 1
+        if self.needed_error is not None:
+            error = self.needed_error
+            self.needed_error = None
+            raise error
+        return [dict(item) for item in self.needed_items]
+
+    def checks(self):
+        self.calls.append(("checks",))
+        self.checks_calls += 1
+        if self.checks_error is not None:
+            error = self.checks_error
+            self.checks_error = None
+            raise error
+        return {key: dict(value) for key, value in self.checks_rows.items()}
+
+    def begin(self, holder, token):
+        self.calls.append(("begin", holder, token))
+        abandoned = self.running_round
+        self.begin_abandoned = abandoned
+        if self.running_round is not None:
+            self.running_round = None
+            self.running_kind = None
+        if self.manual_round is not None:
+            round_value = self.manual_round
+            kind = "manual"
+        else:
+            round_value = self.next_round
+            self.next_round += 1
+            kind = "scheduled"
+        self.running_round = round_value
+        self.running_kind = kind
+        if self.fail_needed_after_begin:
+            self.fail_needed_after_begin = False
+            self.needed_error = MarketError("schema_unsupported")
+        answer = {"round": round_value, "kind": kind, "now": self.now, "abandoned": abandoned}
+        self.begin_results.append(answer)
+        return answer
+
+    def finish(self, holder, token, round_value, results):
+        self.calls.append(("finish", holder, token, round_value, list(results)))
+        self.finish_results.append((round_value, list(results)))
+        for item in results:
+            if "flag" in item:
+                continue
+            key = item["key"]
+            if item["outcome"] == "quote":
+                self.checks_rows[key] = {
+                    "kind": item["kind"], "mic": item["mic"], "symbol": item["symbol"],
+                    "status": "fresh", "reason": None, "last_checked_at": self.now,
+                }
+            else:
+                existing = key in self.checks_rows
+                self.checks_rows[key] = {
+                    "kind": item["kind"], "mic": item["mic"], "symbol": item["symbol"],
+                    "status": "stale" if existing else "unavailable",
+                    "reason": item["reason"], "last_checked_at": self.now,
+                }
+        self.running_round = None
+        self.running_kind = None
+        if self.manual_round == round_value:
+            self.manual_round = None
+            self.last_manual_round = round_value
+        self.completed_round = max(self.completed_round, round_value)
+        quotes = sum(1 for item in results if item.get("outcome") == "quote")
+        checks = sum(1 for item in results if "flag" not in item)
+        flags = sum(1 for item in results if "flag" in item)
+        return {"quotes": quotes, "checks": checks, "split_flags": flags}
+
+    def recent_quotes(self, keys):
+        self.calls.append(("recent_quotes", tuple(keys)))
+        return {}
+
+
+class RunnerTests(OfflineTestCase):
+    NOW = NOW
+
+    def make_provider(self, listings, *, batch_size=50):
+        latest = {listing: ("10", "CAD") for listing in listings}
+        return FakeQuoteProvider(latest=latest, max_batch_size=batch_size)
+
+    def make_runner(self, store, provider=None, *, settings=None, budget=None):
+        provider = provider or self.make_provider([])
+        service = QuoteService(provider, cache_seconds=0, max_requests=(budget or 30),
+                               per_seconds=60, clock=lambda: store.now)
+        return RefreshRunner(store, service, settings or RefreshSettings(), btc_fetch=lambda *_: None,
+                             request_budget=budget)
+
+    def test_needed_cache_avoids_rounds_and_reloads_for_manual(self):
+        listing = {"kind": "security", "mic": "XOFF", "symbol": "A"}
+        checks = {"XOFF:A": {"status": "fresh", "reason": None, "last_checked_at": NOW - timedelta(seconds=10)}}
+        store = FakeStore(NOW, [listing], checks=checks)
+        provider = self.make_provider([Listing("XOFF", "A")])
+        runner = self.make_runner(store, provider)
+        for _ in range(30):
+            self.assertEqual(runner.tick(), {"leader": True, "round": None})
+            store.now += timedelta(seconds=1)
+        self.assertNotIn("begin", [call[0] for call in store.calls])
+        self.assertEqual(store.needed_calls, 1)
+        self.assertEqual(store.last_activity_calls, 1)
+        self.assertEqual(store.checks_calls, 1)
+        store.now = NOW + timedelta(seconds=31)
+        store.manual = True
+        store.manual_round = 1
+        store.next_round = 2
+        before = store.needed_calls
+        result = runner.tick()
+        self.assertEqual((result["leader"], result["round"], result["kind"]), (True, 1, "manual"))
+        self.assertEqual(store.needed_calls, before + 1)
+        self.assertEqual(store.last_activity_calls, 2)
+        self.assertEqual(store.completed_round, 1)
+        self.assertEqual(store.running_round, None)
+        self.assertEqual(store.checks_rows["XOFF:A"]["status"], "fresh")
+        self.assertEqual(store.checks_rows["XOFF:A"]["last_checked_at"], store.now)
+
+    def test_run_survives_operational_error_and_ticks_again(self):
+        listing = {"kind": "security", "mic": "XOFF", "symbol": "A"}
+        store = FakeStore(NOW, [listing])
+        store.needed_error = OperationalError("synthetic", {}, Exception("db unavailable"))
+        provider = self.make_provider([Listing("XOFF", "A")])
+        settings = RefreshSettings(poll_seconds=1)
+        runner = self.make_runner(store, provider, settings=settings)
+
+        class StopAfterTwoWaits:
+            def __init__(self):
+                self.waits = 0
+                self.stopped = False
+
+            def is_set(self):
+                return self.stopped
+
+            def wait(self, seconds):
+                self.waits += 1
+                if self.waits >= 2:
+                    self.stopped = True
+                return self.stopped
+
+        stop = StopAfterTwoWaits()
+        with self.assertLogs("kurafolio.market", level="WARNING") as captured:
+            runner.run(stop)
+        self.assertEqual(store.needed_calls, 2)
+        self.assertEqual(store.completed_round, 1)
+        self.assertEqual([call[0] for call in store.calls].count("begin"), 1)
+        self.assertEqual(len(store.released), 1)
+        self.assertTrue(any("code=operation_failed" in line for line in captured.output))
+
+    def test_failed_round_logs_abandoned_and_next_tick_completes_manual(self):
+        listing = {"kind": "security", "mic": "XOFF", "symbol": "A"}
+        store = FakeStore(NOW, [listing])
+        store.manual_round = 1
+        store.next_round = 2
+        store.manual = True
+        store.fail_needed_after_begin = True
+        provider = self.make_provider([Listing("XOFF", "A")])
+        runner = self.make_runner(store, provider)
+        with self.assertLogs("kurafolio.market", level="WARNING") as captured:
+            with self.assertRaises(MarketError) as raised:
+                runner.tick()
+        self.assertEqual(raised.exception.code, "schema_unsupported")
+        self.assertTrue(any("market refresh abandoned round=1 code=schema_unsupported" in line
+                            for line in captured.output))
+        self.assertEqual(store.finish_results, [])
+        self.assertEqual(store.calls[-1][0], "needed")
+        self.assertEqual(store.running_round, 1)
+        result = runner.tick()
+        self.assertEqual((result["round"], result["kind"]), (1, "manual"))
+        self.assertEqual(store.begin_results[-1]["abandoned"], 1)
+        self.assertEqual(store.running_round, None)
+        self.assertEqual(store.manual_round, None)
+        self.assertEqual(store.completed_round, 1)
+
+    def test_rate_limit_budget_windows_oldest_first_and_renews_after_batches(self):
+        symbols = ["A", "B", "C", "D", "E"]
+        listings = [Listing("XOFF", symbol) for symbol in symbols]
+        needed = [{"kind": "security", "mic": "XOFF", "symbol": symbol} for symbol in symbols]
+        store = FakeStore(NOW, needed)
+        provider = self.make_provider(listings, batch_size=1)
+        runner = self.make_runner(store, provider, budget=2)
+
+        first = runner.tick()
+        self.assertEqual((first["round"], first["leader"]), (1, True))
+        self.assertEqual([tuple(call) for call in provider.latest_calls],
+                         [tuple([listings[0]]), tuple([listings[1]])])
+        self.assertEqual(set(store.checks_rows), {"XOFF:A", "XOFF:B"})
+        self.assertFalse(any("rate_limited" in (row.get("reason") or "")
+                             for row in store.checks_rows.values()))
+        calls_after_first_tick = [call[0] for call in store.calls]
+        begin_at = calls_after_first_tick.index("begin")
+        finish_at = calls_after_first_tick.index("finish")
+        self.assertEqual(calls_after_first_tick[begin_at + 1:finish_at].count("acquire"), 2)
+
+        store.now = NOW + timedelta(seconds=59)
+        self.assertEqual(runner.tick(), {"leader": True, "round": None})
+        self.assertEqual(len(provider.latest_calls), 2)
+        self.assertEqual(set(store.checks_rows), {"XOFF:A", "XOFF:B"})
+
+        store.now = NOW + timedelta(seconds=61)
+        second = runner.tick()
+        self.assertEqual(second["round"], 2)
+        self.assertEqual([tuple(call) for call in provider.latest_calls[2:]], [
+            tuple([listings[2]]), tuple([listings[3]])])
+        self.assertEqual(set(store.checks_rows), {"XOFF:A", "XOFF:B", "XOFF:C", "XOFF:D"})
+        store.now = NOW + timedelta(seconds=122)
+        third = runner.tick()
+        self.assertEqual(third["round"], 3)
+        self.assertEqual(set(store.checks_rows), {"XOFF:A", "XOFF:B", "XOFF:C", "XOFF:D", "XOFF:E"})
+        self.assertEqual(len(provider.latest_calls), 5)
+        self.assertEqual(len({call[0] for call in provider.latest_calls}), 5)
+
+    def test_rate_limited_result_is_not_recorded_and_sets_backoff(self):
+        listing = Listing("XOFF", "A")
+        needed = [{"kind": "security", "mic": "XOFF", "symbol": "A"}]
+        store = FakeStore(NOW, needed)
+        provider = self.make_provider([listing], batch_size=1)
+        service = QuoteService(provider, cache_seconds=0, max_requests=1, per_seconds=60,
+                               clock=lambda: store.now)
+        self.assertTrue(service.limiter.try_acquire(store.now))
+        runner = RefreshRunner(store, service, RefreshSettings(), btc_fetch=lambda *_: None,
+                               request_budget=1)
+        with self.assertLogs("kurafolio.market", level="WARNING"):
+            result = runner.tick()
+        self.assertEqual(result["quotes"], 0)
+        self.assertEqual(store.finish_results[-1][1], [])
+        self.assertEqual(store.checks_rows, {})
+        store.now = NOW + timedelta(seconds=59)
+        self.assertEqual(runner.tick(), {"leader": True, "round": None})
+        store.now = NOW + timedelta(seconds=61)
+        result = runner.tick()
+        self.assertEqual(result["quotes"], 1)
+        self.assertEqual(set(store.checks_rows), {"XOFF:A"})
+
+    def test_quote_validation_turns_bad_source_into_unexpected_shape_failure(self):
+        listing = Listing("XOFF", "A")
+        bad = Quote(listing, D("10"), "CAD", ORACLE_AS_OF, "Synthetic valid",
+                    DelayClass.DELAYED, ORACLE_FETCHED_AT)
+        object.__setattr__(bad, "source", "bad/source")
+
+        class BadSourceProvider(FakeQuoteProvider):
+            def fetch_latest(self, listings):
+                return {item: bad for item in listings}
+
+        provider = BadSourceProvider(latest={listing: ("10", "CAD")}, max_batch_size=1)
+        store = FakeStore(NOW, [{"kind": "security", "mic": "XOFF", "symbol": "A"}])
+        runner = RefreshRunner(store, QuoteService(provider, cache_seconds=0, max_requests=30,
+                                                   clock=lambda: store.now),
+                               RefreshSettings(), btc_fetch=lambda *_: None, request_budget=1)
+        with self.assertLogs("kurafolio.market", level="WARNING"):
+            result = runner.tick()
+        self.assertEqual(result["quotes"], 0)
+        self.assertEqual(store.finish_results[-1][1][0]["outcome"], "failure")
+        self.assertEqual(store.finish_results[-1][1][0]["reason"], "unexpected_shape")
+        self.assertEqual(store.checks_rows["XOFF:A"]["status"], "unavailable")
+        self.assertEqual(store.checks_rows["XOFF:A"]["reason"], "unexpected_shape")
+
+    def test_renewal_token_change_stops_without_finish_and_logs_market_lease_lost(self):
+        listing = Listing("XOFF", "A")
+        needed = [{"kind": "security", "mic": "XOFF", "symbol": "A"}]
+        class RenewingStore(FakeStore):
+            def __init__(self):
+                super().__init__(NOW, needed)
+                self.acquires = 0
+
+            def acquire(self, holder, settings, *, seconds=None):
+                self.calls.append(("acquire", holder, dict(settings), seconds))
+                self.acquires += 1
+                if self.acquires == 1:
+                    return {"leader": True, "token": 1, "now": self.now}
+                return {"leader": True, "token": 2, "now": self.now}
+
+        store = RenewingStore()
+        provider = self.make_provider([listing], batch_size=1)
+        runner = self.make_runner(store, provider, budget=2)
+        with self.assertLogs("kurafolio.market", level="WARNING") as captured:
+            result = runner.tick()
+        self.assertTrue(result.get("lease_lost"))
+        self.assertEqual(store.finish_results, [])
+        self.assertEqual(store.acquires, 2)
+        self.assertTrue(any("market_lease_lost" in line for line in captured.output))
+
+    def test_token_change_reloads_checks_and_needed_cache(self):
+        listing = {"kind": "security", "mic": "XOFF", "symbol": "A"}
+        checks = {"XOFF:A": {"status": "fresh", "reason": None,
+                             "last_checked_at": NOW - timedelta(seconds=10)}}
+        store = FakeStore(NOW, [listing], checks=checks)
+        provider = self.make_provider([Listing("XOFF", "A")])
+        runner = self.make_runner(store, provider)
+        self.assertEqual(runner.tick(), {"leader": True, "round": None})
+        self.assertEqual(store.needed_calls, 1)
+        self.assertEqual(store.checks_calls, 1)
+        store.token = 2
+        self.assertEqual(runner.tick(), {"leader": True, "round": None})
+        self.assertEqual(store.needed_calls, 2)
+        self.assertEqual(store.checks_calls, 2)
+
+    def test_held_listings_with_no_mic_is_unlisted_not_none_listing(self):
+        from dataclasses import replace
+        from tests import test_projection_positions as pure
+        missing_mic = replace(pure.A, id="missing", mic=None, ticker="VEQT", currency="CAD")
+        state = pure.state((), (pure.head((pure.position("missing", missing_mic, "1", "10", "10"),),),))
+        held = held_listings(state)
+        self.assertEqual(held.securities, frozenset())
+        self.assertEqual(held.unlisted, ((None, "VEQT"),))
+        self.assertNotIn("NONE:VEQT", {listing.key() for listing in held.securities})
 
 
 if __name__ == '__main__':

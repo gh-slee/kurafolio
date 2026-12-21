@@ -76,9 +76,11 @@ value show zero. Broker cash is a separate line on Total.
 
 `references` contains the latest available BTC/USD quote with its date and
 source, the USD FX pivot, and any available CAD and TWD rates with their
-effective dates and sources. When the market store holds a Bitcoin price it takes
-precedence and appears here; otherwise the request-time Coinbase quote is used as
-before. The reference provider uses Coinbase Exchange,
+effective dates and sources. A stored Bitcoin price within twice the runner's
+`btc_interval_seconds` (ten minutes when no settings are published) takes
+precedence; an older stored price falls back to the request-time Coinbase quote
+when one is available, and is otherwise kept with its own `as_of` time. The
+reference provider uses Coinbase Exchange,
 Bank of Canada and CBC. It refreshes the shared snapshot after 60 seconds,
 accepts a Bitcoin candle up to five minutes old, and caches FX rates for one
 hour. A daily rate older than ten days is unavailable. A failed source is

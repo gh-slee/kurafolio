@@ -219,13 +219,16 @@ class MarketPostgresMixin:
                 currency=currency, as_of=as_of, fetched_at=fetched_at, source=source,
                 delay_class=delay_class, round=round_value)
 
-    def runner(self, *, provider=None, btc_fetch=None, settings=None, holder=None, store=None):
+    def runner(self, *, provider=None, btc_fetch=None, settings=None, holder=None, store=None,
+               request_budget=None):
         store = store or self.new_store(lease_seconds=60)
         service = QuoteService(provider, cache_seconds=0, clock=lambda: datetime.now(timezone.utc))
         def no_btc(fetch_url, timeout):
             raise AssertionError('Bitcoin fetch must not run')
         runner = RefreshRunner(store, service, settings or RefreshSettings(), holder=holder,
-                               btc_fetch=btc_fetch or no_btc)
+                               btc_fetch=btc_fetch or no_btc,
+                               request_budget=(service.limiter.max_requests
+                                               if request_budget is None else request_budget))
         return runner, store
 
     def instruments(self):
@@ -407,7 +410,7 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
         self.seed_user('U', (pure.head((self.position('veqt', veqt, '100', '4100', '3000'),),),))
         store_a, store_b = self.new_store(), self.new_store()
         holder_a, holder_b = identity(), identity()
-        acquired_a = store_a.acquire(holder_a, {'manual_min_seconds': 60})
+        acquired_a = store_a.acquire(holder_a, {'manual_min_seconds': 60, 'btc_interval_seconds': 300})
         self.assertEqual(acquired_a['token'], 1)
         runtime_engine = self.role_engine('runtime')
         with runtime_engine.begin() as conn:
@@ -419,7 +422,7 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
         with self.owner.engine.begin() as conn:
             execute(conn, "UPDATE wl_market.runner SET lease_expires_at="
                     "pg_catalog.clock_timestamp() - interval '1 second' WHERE id=1")
-        acquired_b = store_b.acquire(holder_b, {'manual_min_seconds': 60})
+        acquired_b = store_b.acquire(holder_b, {'manual_min_seconds': 60, 'btc_interval_seconds': 300})
         self.assertTrue(acquired_b['leader'])
         self.assertEqual(acquired_b['token'], acquired_a['token'] + 1)
         started_b = store_b.begin(holder_b, acquired_b['token'])
@@ -555,7 +558,7 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
             self.assertEqual(error.exception.orig.sqlstate, '42501')
         with self.assertRaises(DBAPIError) as error, runtime.begin() as conn:
             conn.execute(text('SELECT wl_market.acquire_lease_v1(NULL, 60, CAST(:settings AS jsonb))'),
-                         {'settings': '{"manual_min_seconds":60}'})
+                         {'settings': '{"manual_min_seconds":60,"btc_interval_seconds":300}'})
         self.assertEqual(error.exception.orig.sqlstate, '42501')
         for table in ('wl_ingestion.roots', 'wl_identity.users', 'wl_pg.accounts'):
             with self.subTest(table=table), self.assertRaises(DBAPIError) as error, market.begin() as conn:
@@ -572,6 +575,7 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
         funding = replace(pure.BROKER, id='funding', role='funding')
         broker2 = replace(pure.BROKER, id='broker2')
         bad = replace(pure.A, id='bad', ticker='BAD TICKER', mic='XTSE', currency='CAD')
+        tab = replace(pure.A, id='tab', ticker='\tTABB', mic='XTSE', currency='CAD')
         groups = {
             'U': (pure.head((self.position('funding-veqt', veqt, '100', '4100', '3000',
                                            account=funding),), funding, 'complete'),),
@@ -579,7 +583,8 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
                             pure.BROKER, 'complete'),
                   pure.head((replace(self.position('v-vti', vti, '10', '2800', '2000'), account=broker2),),
                             broker2, 'complete')),
-            'W': (pure.head((self.position('bad', bad, '1', '10', '10'),), pure.BROKER, 'complete'),),
+            'W': (pure.head((self.position('bad', bad, '1', '10', '10'),
+                             self.position('tab', tab, '1', '10', '10')), pure.BROKER, 'complete'),),
         }
         scopes = {
             'V': [{'tag': 'all', 'category': None, 'instrument_ids': []},
@@ -593,6 +598,10 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
                     self.entities[name] = self._seed_scoped(
                         conn, self.contexts[name], holdings, scopes[name],
                         pure.purchases() if name == 'W' else ())
+        with self.owner.engine.begin() as conn:
+            self._seed_superseding_plan(conn, self.contexts['V'], self.entities['V'],
+                                        'broker', 'veqt')
+            self._insert_malformed_plan(conn)
         expected = set()
         btc = False
         for name, context in self.contexts.items():
@@ -608,8 +617,14 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
         self.assertIn({'kind': 'crypto', 'mic': None, 'symbol': 'BTC'}, needed)
         # U's funding account contributed nothing; V's category CASH head skipped VTI.
         self.assertIn(('XTSE', 'VEQT'), securities)
+        self.assertIn(('XTSE', 'TABB'), securities)
         self.assertNotIn(('ARCX', 'VTI'), securities)
         self.assertNotIn(('XTSE', 'BAD TICKER'), securities)
+        with self.owner.engine.begin() as conn:
+            self.assertEqual(execute(conn, "SELECT count(*) FROM wl_ingestion.accepted_plans"
+                                     " WHERE tenant_id=:t AND portfolio_id=:p",
+                                     **{'t': self.contexts['V'].tenant_id,
+                                        'p': self.contexts['V'].portfolio_id}).scalar_one(), 2)
 
     def _seed_scoped(self, conn, context, holdings, scopes, activities=()):
         return self._seed_copy(conn, context, holdings, activities, scopes)
@@ -757,6 +772,489 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
                 'WHERE tenant_id=:tenant_id AND portfolio_id=:portfolio_id', **scope)
         return entity_ids
 
+    def test_o1_acquire_settings_requires_both_bounded_keys(self):
+        """O1: acquire_lease_v1 accepts only the manual and Bitcoin interval keys."""
+        market = self.role_engine('market')
+        holder = identity()
+        bad = (
+            '{"manual_min_seconds":60}',
+            '{"manual_min_seconds":60,"btc_interval_seconds":300,"extra":1}',
+            '{"manual_min_seconds":29,"btc_interval_seconds":300}',
+            '{"manual_min_seconds":60,"btc_interval_seconds":59}',
+            '{"manual_min_seconds":60,"btc_interval_seconds":300.5}',
+        )
+        for settings in bad:
+            with self.subTest(settings=settings), market.begin() as conn:
+                value = conn.execute(text(
+                    "SELECT wl_market.acquire_lease_v1(CAST(:holder AS uuid), 60,"
+                    " CAST(:settings AS jsonb))"),
+                    {'holder': holder, 'settings': settings}).scalar_one()
+            self.assertEqual(value, {'ok': False, 'code': 'invalid_config'})
+        with market.begin() as conn:
+            value = conn.execute(text(
+                "SELECT wl_market.acquire_lease_v1(CAST(:holder AS uuid), 60,"
+                " CAST(:settings AS jsonb))"),
+                {'holder': holder,
+                 'settings': '{"manual_min_seconds":60,"btc_interval_seconds":300}'}).scalar_one()
+        self.assertEqual((value['leader'], value['token']), (True, 1))
+        self.assertTrue(value['now'].endswith('Z'))
+
+    def test_f2_needed_listings_scale_five_imports_of_200_positions(self):
+        """F2: needed() handles five accepted imports of 200 positions within 5 s."""
+        from time import monotonic
+        with self.owner.engine.begin() as conn:
+            self._seed_scale_imports(conn, self.contexts['U'])
+        store = self.new_store()
+        started = monotonic()
+        needed = store.needed()
+        elapsed = monotonic() - started
+        self.assertLess(elapsed, 5.0)
+        securities = {(item['mic'], item['symbol']) for item in needed
+                      if item['kind'] == 'security'}
+        self.assertEqual(securities, {('XTSE', f'S{index:03d}') for index in range(200)})
+
+    def test_f1_failed_scheduled_round_is_abandoned_and_not_reused(self):
+        """F1: a failed scheduled round is cleared and its number is not reused."""
+        _, vti = self.instruments()
+        self.seed_user('U', (pure.head((self.position('vti', vti, '10', '2800', '2000'),),),))
+
+        class FailingStore:
+            def __init__(self, inner):
+                self.inner = inner
+                self.fail_recent = False
+                self.failed = False
+
+            def __getattr__(self, name):
+                return getattr(self.inner, name)
+
+            def begin(self, holder, token):
+                result = self.inner.begin(holder, token)
+                if not self.failed:
+                    self.fail_recent = True
+                return result
+
+            def recent_quotes(self, keys):
+                if self.fail_recent:
+                    self.fail_recent = False
+                    self.failed = True
+                    raise MarketError("schema_unsupported")
+                return self.inner.recent_quotes(keys)
+
+        inner = self.new_store()
+        store = FailingStore(inner)
+        provider = FakeQuoteProvider()
+        runner, _ = self.runner(provider=provider, store=store)
+        with self.assertLogs('kurafolio.market', level='WARNING') as captured:
+            with self.assertRaises(MarketError) as raised:
+                runner.tick()
+        self.assertEqual(raised.exception.code, 'schema_unsupported')
+        self.assertTrue(any('market refresh abandoned round=1 code=schema_unsupported' in line
+                            for line in captured.output))
+        with self.owner.engine.begin() as conn:
+            row = execute(conn, "SELECT running_round,next_round,completed_round"
+                           " FROM wl_market.runner WHERE id=1").mappings().one()
+            self.assertEqual(execute(conn, "SELECT count(*) FROM wl_market.checks").scalar_one(), 0)
+        self.assertEqual((row['running_round'], row['next_round'], row['completed_round']), (1, 2, 0))
+        result = runner.tick()
+        self.assertEqual((result['round'], result['kind']), (2, 'scheduled'))
+        with self.owner.engine.begin() as conn:
+            row = execute(conn, "SELECT running_round,manual_round,completed_round"
+                           " FROM wl_market.runner WHERE id=1").mappings().one()
+        self.assertEqual((row['running_round'], row['manual_round'], row['completed_round']),
+                         (None, None, 2))
+
+    def test_f1_failed_round_keeps_pending_manual_and_completes_same_round(self):
+        """F1: a failed manual round completes under its original number; status stops running."""
+        veqt, _ = self.instruments()
+        self.seed_user('U', (pure.head((self.position('veqt', veqt, '100', '4100', '3000'),),),))
+        self.queue_manual()
+
+        class FailingStore:
+            def __init__(self, inner):
+                self.inner = inner
+                self.fail_needed = False
+                self.failed = False
+
+            def __getattr__(self, name):
+                return getattr(self.inner, name)
+
+            def begin(self, holder, token):
+                result = self.inner.begin(holder, token)
+                if not self.failed:
+                    self.fail_needed = True
+                return result
+
+            def needed(self):
+                if self.fail_needed:
+                    self.fail_needed = False
+                    self.failed = True
+                    raise MarketError("schema_unsupported")
+                return self.inner.needed()
+
+        store = FailingStore(self.new_store())
+        provider = FakeQuoteProvider()
+        runner, _ = self.runner(provider=provider, store=store)
+        with self.assertLogs('kurafolio.market', level='WARNING') as captured:
+            with self.assertRaises(MarketError):
+                runner.tick()
+        self.assertTrue(any('market refresh abandoned round=1 code=schema_unsupported' in line
+                            for line in captured.output))
+        with self.owner.engine.begin() as conn:
+            row = execute(conn, "SELECT running_round,running_kind,manual_round,next_round"
+                           " FROM wl_market.runner WHERE id=1").mappings().one()
+        self.assertEqual((row['running_round'], row['running_kind'], row['manual_round'],
+                          row['next_round']), (1, 'manual', 1, 2))
+        result = runner.tick()
+        self.assertEqual((result['round'], result['kind']), (1, 'manual'))
+        status = self.client('U').get('/api/v2/market/status').json()
+        self.assertFalse(status['running'])
+        self.assertEqual(status['completed_round'], '1')
+        with self.owner.engine.begin() as conn:
+            row = execute(conn, "SELECT running_round,manual_round,last_manual_round"
+                           " FROM wl_market.runner WHERE id=1").mappings().one()
+        self.assertEqual((row['running_round'], row['manual_round'], row['last_manual_round']),
+                         (None, None, 1))
+
+    def test_m3_bad_quote_source_is_unexpected_shape_for_one_listing(self):
+        """m3: one invalid provider quote records unavailable/unexpected_shape only."""
+        veqt, vti = self.instruments()
+        self.seed_user('U', (pure.head((self.position('veqt', veqt, '100', '4100', '3000'),
+                                        self.position('vti', vti, '10', '2800', '2000')),),))
+
+        class BadSourceProvider(FakeQuoteProvider):
+            def fetch_latest(self, listings):
+                answer = super().fetch_latest(listings)
+                bad = answer.get(NEW_YORK)
+                if bad is not None:
+                    object.__setattr__(bad, 'source', 'bad/source')
+                return answer
+
+        provider = BadSourceProvider()
+        runner, _ = self.runner(provider=provider)
+        with self.assertLogs('kurafolio.market', level='WARNING'):
+            result = runner.tick()
+        self.assertEqual(result['quotes'], 1)
+        self.assertEqual(result['checks'], 2)
+        with self.owner.engine.begin() as conn:
+            quotes = execute(conn, "SELECT listing_key FROM wl_market.quotes"
+                             " ORDER BY listing_key").scalars().all()
+            checks = execute(conn, "SELECT listing_key,status,reason FROM wl_market.checks"
+                             " ORDER BY listing_key").mappings().all()
+        self.assertEqual(quotes, ['XTSE:VEQT'])
+        self.assertEqual([(row['listing_key'], row['status'], row['reason']) for row in checks],
+                         [('ARCX:VTI', 'unavailable', 'unexpected_shape'),
+                          ('XTSE:VEQT', 'fresh', None)])
+
+    def test_m2_verify_market_runtime_refuses_operator_and_bypassrls(self):
+        """m2: refresh-market refuses the operator and a BYPASSRLS role."""
+        from psycopg import connect, sql
+        from psycopg.conninfo import conninfo_to_dict, make_conninfo
+        from kurafolio.persistence.market_migration import verify_market_runtime
+        with self.assertRaises(PersistenceError) as caught, self.owner.engine.begin() as conn:
+            verify_market_runtime(conn)
+        self.assertEqual(caught.exception.code, 'migration_role_required')
+        role = 'synthetic_bypass_' + identity().replace('-', '')[:8]
+        with connect(**self.admin, autocommit=True) as conn:
+            conn.execute(sql.SQL("CREATE ROLE {} LOGIN BYPASSRLS PASSWORD 'example-bypass-only'")
+                         .format(sql.Identifier(role)))
+        def drop_role():
+            with connect(**self.admin, autocommit=True) as conn:
+                conn.execute(sql.SQL('DROP ROLE IF EXISTS {}').format(sql.Identifier(role)))
+        self.addCleanup(drop_role)
+        options = dict(conninfo_to_dict(self.configs['runtime'].conninfo),
+                       user=role, password='example-bypass-only')
+        engine = _create_engine(options)
+        self.addCleanup(engine.dispose)
+        with self.assertRaises(PersistenceError) as caught, engine.begin() as conn:
+            verify_market_runtime(conn)
+        self.assertEqual(caught.exception.code, 'migration_role_required')
+
+    def test_ac_mkt_009b_checks_shape_constraints(self):
+        """Nits: checks kind and listing-key shape constraints reject mismatches."""
+        with self.assertRaises(DBAPIError) as error, self.owner.engine.begin() as conn:
+            execute(conn, "INSERT INTO wl_market.checks(listing_key,kind,mic,symbol,status,"
+                    "reason,last_checked_at,stale_since,round) VALUES('XTSE:VEQT','other',"
+                    "'XTSE','VEQT','unavailable','no_data',clock_timestamp(),NULL,1)")
+        self.assertEqual(error.exception.orig.sqlstate, '23514')
+        with self.assertRaises(DBAPIError) as error, self.owner.engine.begin() as conn:
+            execute(conn, "INSERT INTO wl_market.checks(listing_key,kind,mic,symbol,status,"
+                    "reason,last_checked_at,stale_since,round) VALUES('XTSE:OTHER','security',"
+                    "'XTSE','VEQT','unavailable','no_data',clock_timestamp(),NULL,1)")
+        self.assertEqual(error.exception.orig.sqlstate, '23514')
+        with self.assertRaises(DBAPIError) as error, self.owner.engine.begin() as conn:
+            execute(conn, "INSERT INTO wl_market.checks(listing_key,kind,mic,symbol,status,"
+                    "reason,last_checked_at,stale_since,round) VALUES('CRYPTO:BTC-EUR','crypto',"
+                    "NULL,'BTC','unavailable','no_data',clock_timestamp(),NULL,1)")
+        self.assertEqual(error.exception.orig.sqlstate, '23514')
+
+    def _seed_superseding_plan(self, conn, context, entity_ids, account_key, instrument_key):
+        from copy import deepcopy
+        from kurafolio.ingestion.codec import digest, encode
+        from tests import test_projection_accepted_postgres as accepted_fixture
+        ORACLE = accepted_fixture.ORACLE
+        identity = accepted_fixture.identity
+        scope = {'tenant_id': context.tenant_id, 'portfolio_id': context.portfolio_id}
+        def insert(table, values):
+            parameters = {**scope, **values}
+            execute(conn, 'INSERT INTO ' + table + '(' + ','.join(parameters) + ') VALUES(' +
+                    ','.join(':' + name for name in parameters) + ')', **parameters)
+        account_id = entity_ids[('account', account_key)]
+        instrument_id = entity_ids[('instrument', instrument_key)]
+        account_version = execute(conn,
+            'SELECT version FROM wl_pg.accounts WHERE tenant_id=:tenant_id'
+            ' AND portfolio_id=:portfolio_id AND id=:id', id=account_id, **scope).scalar_one()
+        instrument_version = execute(conn,
+            'SELECT version FROM wl_pg.instruments WHERE tenant_id=:tenant_id'
+            ' AND portfolio_id=:portfolio_id AND id=:id', id=instrument_id, **scope).scalar_one()
+        later = pure.NOW + timedelta(minutes=1)
+        member, input_id, plan_id, receipt_id, preview_id = (identity() for _ in range(5))
+        templates = ORACLE['snapshot-t1-minimal.json']
+        position_typed = deepcopy(templates['records'][0])
+        position_typed.update(local_id='0', source_account_local_id='0', asset_local_id='0',
+                              quantity='50', as_of=pure.TIME,
+                              market_value={'amount': '500', 'currency': 'CAD'},
+                              cost_native={'amount': '400', 'currency': 'CAD'},
+                              cost_cad={'amount': '400', 'currency': 'CAD'},
+                              support={'classification': 'supported_shape', 'reasons': []})
+        coverage_typed = deepcopy(templates['coverage'][0])
+        coverage_typed.update(local_id='0', account_local_id='0', kind='holdings',
+                              status='complete')
+        snapshot_typed = deepcopy(templates['snapshots'][0])
+        snapshot_typed.update(local_id='0', account_local_ids=['0'], as_of=pure.TIME,
+                              position_local_ids=['0'], coverage_local_ids=['0'])
+        position_revision, coverage_revision, snapshot_revision = (identity() for _ in range(3))
+        documents = (('records', position_revision, position_typed),
+                     ('coverage', coverage_revision, coverage_typed),
+                     ('snapshots', snapshot_revision, snapshot_typed))
+        plan = deepcopy(ORACLE['plan-first-use.json'])
+        plan.update(tenant_id=context.tenant_id, portfolio_id=context.portfolio_id,
+                    mappings=[
+                        {'member_id': member, 'entity_kind': 'account', 'local_id': '0',
+                         'target': {'mode': 'existing', 'id': account_id,
+                                    'version': account_version}},
+                        {'member_id': member, 'entity_kind': 'instrument', 'local_id': '0',
+                         'target': {'mode': 'existing', 'id': instrument_id,
+                                    'version': instrument_version}},
+                    ], facts=[
+                        {'member_id': member, 'accepted_revision_id': revision,
+                         'action': 'append', 'collection': collection, 'local_id': '0',
+                         'economic_group_id': None, 'financial_digest': digest(typed),
+                         'parent_revision_id': None}
+                        for collection, revision, typed in documents])
+        evidence = deepcopy(ORACLE['minimal-native.json'])
+        evidence.update(records=[position_typed], coverage=[coverage_typed],
+                        snapshots=[snapshot_typed])
+        insert('wl_ingestion.accepted_inputs', {
+            'id': input_id, 'codec': 'minimal-evidence-v1',
+            'canonical_bytes': encode(evidence), 'digest': digest(evidence),
+            'raw_digest': '6' * 64, 'discovery_digest': '7' * 64,
+            'installation_id': self.installation, 'created_at': later})
+        insert('wl_ingestion.accepted_plans', {
+            'id': plan_id, 'preview_id': preview_id, 'codec': 'acceptance-plan-v1',
+            'canonical_bytes': encode(plan), 'digest': digest(plan),
+            'receipt_id': receipt_id, 'created_at': later})
+        realm = execute(conn, 'SELECT incarnation,restore_epoch FROM wl_pg.instance_state'
+                              ' WHERE id=1').mappings().one()
+        insert('wl_ingestion.receipts', {
+            'id': receipt_id, **realm, 'operation_id': identity(), 'operation_kind': 'ACCEPT',
+            'request_digest': '8' * 64, 'preview_id': preview_id,
+            'accepted_plan_id': plan_id, 'plan_digest': digest(plan),
+            'result_bytes': encode({}), 'created_at': later})
+        for collection, revision, typed in documents:
+            insert('wl_ingestion.source_revisions', {
+                'id': revision, 'source_key': digest({'revision': revision}),
+                'source_revision': 'r2', 'financial_digest': digest(typed),
+                'source_change': 'original', 'accepted_change': 'original',
+                'parent_id': None, 'input_id': input_id, 'collection': collection,
+                'local_id': '0', 'typed_bytes': encode(typed),
+                'typed_digest': digest(typed), 'created_at': later})
+            insert('wl_ingestion.lineage', {
+                'source_revision_id': revision, 'raw_digest': '6' * 64,
+                'installation_id': self.installation, 'evidence_digest': digest(typed),
+                'input_id': input_id, 'collection': collection, 'local_id': '0',
+                'source_claim_bytes': encode({})})
+        execute(conn, 'UPDATE wl_ingestion.snapshot_heads SET latest_revision_id=:revision,'
+                ' complete_base_revision_id=:revision WHERE tenant_id=:tenant_id'
+                ' AND portfolio_id=:portfolio_id AND account_id=:account_id',
+                revision=snapshot_revision, account_id=account_id, **scope)
+        execute(conn, 'UPDATE wl_ingestion.roots SET accepted_generation=accepted_generation+1,'
+                ' mapping_generation=mapping_generation+1 WHERE tenant_id=:tenant_id'
+                ' AND portfolio_id=:portfolio_id', **scope)
+
+    def _insert_malformed_plan(self, conn):
+        from kurafolio.ingestion.codec import encode
+        scope = {'tenant_id': identity(), 'portfolio_id': identity()}
+        execute(conn, 'INSERT INTO wl_pg.tenant_roots VALUES(:tenant_id,:portfolio_id)', **scope)
+        execute(conn, 'INSERT INTO wl_pg.portfolios(tenant_id,portfolio_id)'
+                ' VALUES(:tenant_id,:portfolio_id)', **scope)
+        plan_id, receipt_id, preview_id = (identity() for _ in range(3))
+        raw = encode({'facts': [{'member_id': 'malformed',
+                                 'accepted_revision_id': 'not-a-uuid',
+                                 'action': 'append', 'collection': 'records',
+                                 'local_id': '0'}],
+                      'mappings': [{'member_id': 'malformed',
+                                    'entity_kind': 'instrument', 'local_id': '0',
+                                    'target': {'id': 'not-a-uuid', 'version': 'v'}}]})
+        digest_value = hashlib.sha256(raw).hexdigest()
+        parameters = {**scope, 'id': plan_id, 'preview_id': preview_id,
+                      'canonical_bytes': raw, 'digest': digest_value,
+                      'receipt_id': receipt_id, 'created_at': pure.NOW}
+        execute(conn, "INSERT INTO wl_ingestion.accepted_plans(tenant_id,portfolio_id,id,"
+                "preview_id,codec,canonical_bytes,digest,receipt_id,created_at) "
+                "VALUES(:tenant_id,:portfolio_id,:id,:preview_id,'acceptance-plan-v1',"
+                ":canonical_bytes,:digest,:receipt_id,:created_at)", **parameters)
+        realm = execute(conn, 'SELECT incarnation,restore_epoch FROM wl_pg.instance_state'
+                              ' WHERE id=1').mappings().one()
+        receipt = {**scope, **realm, 'id': receipt_id, 'operation_id': identity(),
+                   'operation_kind': 'ACCEPT', 'request_digest': '9' * 64,
+                   'preview_id': preview_id, 'accepted_plan_id': plan_id,
+                   'plan_digest': digest_value, 'result_bytes': encode({}),
+                   'created_at': pure.NOW}
+        execute(conn, 'INSERT INTO wl_ingestion.receipts(tenant_id,portfolio_id,id,incarnation,'
+                'restore_epoch,operation_id,operation_kind,request_digest,preview_id,'
+                'accepted_plan_id,plan_digest,result_bytes,created_at) VALUES(:tenant_id,'
+                ':portfolio_id,:id,:incarnation,:restore_epoch,:operation_id,:operation_kind,'
+                ':request_digest,:preview_id,:accepted_plan_id,:plan_digest,:result_bytes,'
+                ':created_at)', **receipt)
+
+    def _seed_scale_imports(self, conn, context, *, imports=5, positions=200):
+        from copy import deepcopy
+        from kurafolio.ingestion.codec import digest, encode
+        from tests import test_projection_accepted_postgres as accepted_fixture
+        ORACLE = accepted_fixture.ORACLE
+        identity = accepted_fixture.identity
+        scope = {'tenant_id': context.tenant_id, 'portfolio_id': context.portfolio_id}
+        def insert(table, values):
+            parameters = {**scope, **values}
+            execute(conn, 'INSERT INTO ' + table + '(' + ','.join(parameters) + ') VALUES(' +
+                    ','.join(':' + name for name in parameters) + ')', **parameters)
+        insert('wl_ingestion.roots', {'accepted_generation': 0, 'mapping_generation': 0,
+                                      'control_generation': 0})
+        account_id = identity()
+        account_body = {'role': 'investment', 'category': 'brokerage',
+                        'label': 'Synthetic scale'}
+        account_version = digest(account_body)
+        insert('wl_pg.accounts', {'id': account_id, 'version': account_version,
+                'body': encode(account_body).decode(), **account_body})
+        instrument_ids, instrument_versions = [], []
+        for index in range(positions):
+            instrument_id = identity()
+            body = {'kind': 'SECURITY', 'currency': 'CAD', 'ticker': f'S{index:03d}',
+                    'mic': 'XTSE', 'symbol': None, 'network': None,
+                    'settlement_identity': None}
+            version = digest(body)
+            instrument_ids.append(instrument_id)
+            instrument_versions.append(version)
+            insert('wl_pg.instruments', {'id': instrument_id, 'version': version,
+                    'body': encode(body).decode(), **body, 'identifiers': '[]'})
+        account_scope = {'tag': 'all', 'category': None, 'instrument_ids': []}
+        head_key = digest({'version': 1, **scope, 'account_id': account_id,
+                           'record_kind': 'holdings', 'instrument_scope': account_scope})
+        position_template = deepcopy(ORACLE['snapshot-t1-minimal.json']['records'][0])
+        snapshot_template = deepcopy(ORACLE['snapshot-t1-minimal.json']['snapshots'][0])
+        last_snapshot = None
+        for import_index in range(imports):
+            member = identity()
+            input_id, plan_id, receipt_id, preview_id = (identity() for _ in range(4))
+            created_at = pure.NOW + timedelta(minutes=import_index)
+            raw_evidence = b'{"synthetic_scale":' + str(import_index).encode() + b'}'
+            insert('wl_ingestion.accepted_inputs', {
+                'id': input_id, 'codec': 'minimal-evidence-v1',
+                'canonical_bytes': raw_evidence,
+                'digest': hashlib.sha256(raw_evidence).hexdigest(),
+                'raw_digest': '6' * 64, 'discovery_digest': '7' * 64,
+                'installation_id': self.installation, 'created_at': created_at})
+            position_revisions, position_typed = [], []
+            for pos_index in range(positions):
+                revision = identity()
+                typed = deepcopy(position_template)
+                typed.update(local_id=str(pos_index), as_of=pure.TIME,
+                             source_account_local_id='0', asset_local_id=str(pos_index),
+                             quantity='1', market_value={'amount': '10', 'currency': 'CAD'},
+                             cost_native={'amount': '8', 'currency': 'CAD'},
+                             cost_cad={'amount': '8', 'currency': 'CAD'},
+                             support={'classification': 'supported_shape', 'reasons': []})
+                position_revisions.append(revision)
+                position_typed.append(typed)
+                insert('wl_ingestion.source_revisions', {
+                    'id': revision, 'source_key': digest({'revision': revision}),
+                    'source_revision': f'r{import_index}', 'financial_digest': digest(typed),
+                    'source_change': 'original', 'accepted_change': 'original',
+                    'parent_id': None, 'input_id': input_id, 'collection': 'records',
+                    'local_id': str(pos_index), 'typed_bytes': encode(typed),
+                    'typed_digest': digest(typed), 'created_at': created_at})
+                insert('wl_ingestion.lineage', {
+                    'source_revision_id': revision, 'raw_digest': '6' * 64,
+                    'installation_id': self.installation, 'evidence_digest': digest(typed),
+                    'input_id': input_id, 'collection': 'records',
+                    'local_id': str(pos_index), 'source_claim_bytes': encode({})})
+            snapshot_revision = identity()
+            snapshot_typed = deepcopy(snapshot_template)
+            snapshot_typed.update(local_id='0', source_id=f's{import_index}',
+                                  revision=f'r{import_index}', as_of=pure.TIME,
+                                  account_local_ids=['0'], coverage_local_ids=[],
+                                  position_local_ids=[str(i) for i in range(positions)])
+            insert('wl_ingestion.source_revisions', {
+                'id': snapshot_revision, 'source_key': digest({'revision': snapshot_revision}),
+                'source_revision': f'r{import_index}', 'financial_digest': digest(snapshot_typed),
+                'source_change': 'original', 'accepted_change': 'original',
+                'parent_id': None, 'input_id': input_id, 'collection': 'snapshots',
+                'local_id': '0', 'typed_bytes': encode(snapshot_typed),
+                'typed_digest': digest(snapshot_typed), 'created_at': created_at})
+            plan = deepcopy(ORACLE['plan-first-use.json'])
+            mappings = [{'member_id': member, 'entity_kind': 'account', 'local_id': '0',
+                         'target': {'mode': 'existing', 'id': account_id,
+                                    'version': account_version}}]
+            mappings.extend(
+                {'member_id': member, 'entity_kind': 'instrument',
+                 'local_id': str(index),
+                 'target': {'mode': 'existing', 'id': instrument_ids[index],
+                            'version': instrument_versions[index]}}
+                for index in range(positions))
+            facts = [{'member_id': member, 'accepted_revision_id': revision,
+                      'action': 'append', 'collection': 'records',
+                      'local_id': str(index), 'economic_group_id': None,
+                      'financial_digest': digest(position_typed[index]),
+                      'parent_revision_id': None}
+                     for index, revision in enumerate(position_revisions)]
+            facts.append({'member_id': member, 'accepted_revision_id': snapshot_revision,
+                          'action': 'append', 'collection': 'snapshots', 'local_id': '0',
+                          'economic_group_id': None,
+                          'financial_digest': digest(snapshot_typed),
+                          'parent_revision_id': None})
+            plan.update(tenant_id=context.tenant_id, portfolio_id=context.portfolio_id,
+                        mappings=mappings, facts=facts)
+            insert('wl_ingestion.accepted_plans', {
+                'id': plan_id, 'preview_id': preview_id, 'codec': 'acceptance-plan-v1',
+                'canonical_bytes': encode(plan), 'digest': digest(plan),
+                'receipt_id': receipt_id, 'created_at': created_at})
+            realm = execute(conn, 'SELECT incarnation,restore_epoch FROM wl_pg.instance_state'
+                                  ' WHERE id=1').mappings().one()
+            insert('wl_ingestion.receipts', {
+                'id': receipt_id, **realm, 'operation_id': identity(),
+                'operation_kind': 'ACCEPT', 'request_digest': '8' * 64,
+                'preview_id': preview_id, 'accepted_plan_id': plan_id,
+                'plan_digest': digest(plan), 'result_bytes': encode({}),
+                'created_at': created_at})
+            last_snapshot = snapshot_revision
+            snapshot_head = {
+                'key_digest': head_key, 'account_id': account_id,
+                'account_version': account_version, 'fact_kind': 'holdings',
+                'scope_bytes': encode(account_scope),
+                'latest_revision_id': snapshot_revision,
+                'complete_base_revision_id': snapshot_revision}
+            if import_index == 0:
+                insert('wl_ingestion.snapshot_heads', snapshot_head)
+            else:
+                execute(conn, 'UPDATE wl_ingestion.snapshot_heads SET latest_revision_id=:rev,'
+                        ' complete_base_revision_id=:rev WHERE tenant_id=:tenant_id'
+                        ' AND portfolio_id=:portfolio_id AND key_digest=:key',
+                        rev=snapshot_revision, key=head_key, **scope)
+            execute(conn, 'UPDATE wl_ingestion.roots SET accepted_generation=accepted_generation+1,'
+                    ' mapping_generation=mapping_generation+1 WHERE tenant_id=:tenant_id'
+                    ' AND portfolio_id=:portfolio_id', **scope)
+        return last_snapshot
+
     def test_ac_mkt_009b_08_last_activity_ignores_anonymous_and_revoked(self):
         """AC-MKT-009B-08: idle detection reads the newest authenticated live session only."""
         store = self.new_store()
@@ -815,6 +1313,39 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
                 conn, runtime_role=roles['runtime_role'], gateway_role=roles['gateway_role'],
                 worker_role=roles['worker_role'], market_role=roles['market_role'], quarantined=True),
                 {'schema_revision': '0009_market_prices', 'functions': 71})
+        # T2: a pre-migrate_market 0008 manifest still validates and restores under 0009 code.
+        from kurafolio.persistence import validator_migration
+        old_data = self.provision_database(with_market=False)
+        old_owner = old_data['owner']
+        self.addCleanup(old_owner.close)
+        old_roles = dict(runtime_role=self.fixture['runtime_role'],
+                         gateway_role=self.fixture['identity_role'],
+                         worker_role=self.worker_role)
+        old_backup = self.path / ('market-backup-0008-' + identity().replace('-', '')[:8])
+        old_backup.mkdir(mode=0o700)
+        target8 = 'wl_market_restore8_' + identity().replace('-', '')[:12]
+        with connect(**self.admin, autocommit=True) as conn:
+            conn.execute(sql.SQL('CREATE DATABASE {} OWNER {}').format(
+                sql.Identifier(target8), sql.Identifier(self.fixture['migration_role'])))
+            conn.execute(sql.SQL('REVOKE CONNECT,TEMP ON DATABASE {} FROM PUBLIC')
+                         .format(sql.Identifier(target8)))
+        target8_config = PostgresConfig(make_conninfo(**dict(options, dbname=target8)), pool_size=1)
+        with patch.dict(os.environ, {'PATH': str(self.pg_tools()) + os.pathsep + os.environ['PATH']}):
+            receipt8 = ingestion_restore.backup_ingestion(
+                old_data['configs']['migration'], old_backup.resolve(), old_roles)['manifest_sha256']
+            manifest8 = json.loads((old_backup / 'manifest.json').read_text())
+            self.assertEqual({key: manifest8[key] for key in ingestion_restore.PROFILE_0008},
+                             ingestion_restore.PROFILE_0008)
+            result8 = ingestion_restore.restore_ingestion(
+                target8_config, old_backup.resolve(), receipt8, old_roles)
+        self.assertEqual(result8, {'schema_revision': '0008_bounded_validators',
+                                   'ready': False, 'quarantined': True})
+        target8_db = Database(target8_config)
+        self.addCleanup(target8_db.close)
+        with target8_db.engine.begin() as conn:
+            self.assertEqual(validator_migration.verify_inventory(
+                conn, **old_roles, quarantined=True),
+                {'schema_revision': '0008_bounded_validators', 'functions': 71})
         self.assertEqual(ingestion_restore.PROFILE_0007['revision'], '0007_account_closures')
         self.assertEqual(ingestion_restore.PROFILE_0008['revision'], '0008_bounded_validators')
 

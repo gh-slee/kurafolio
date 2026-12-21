@@ -245,7 +245,8 @@ def _structure_digest(conn, runtime_role, *, predecessor=False, restored=False):
                                                         restored=restored))).hexdigest()
 
 
-def _structure_snapshot(conn, runtime_role, *, predecessor=False, restored=False, namespaces=None):
+def _structure_snapshot(conn, runtime_role, *, predecessor=False, restored=False, namespaces=None,
+                        market_role=None):
     """Return the stable catalog rows that _structure_digest hashes."""
     from .context import execute
 
@@ -296,6 +297,7 @@ def _structure_snapshot(conn, runtime_role, *, predecessor=False, restored=False
             SELECT n.nspname,c.relname,p.polname,p.polcmd,p.polpermissive,
                    ARRAY(SELECT CASE WHEN r=0 THEN 'PUBLIC' WHEN r=n.nspowner THEN 'OWNER'
                        WHEN r=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=:runtime) THEN 'READER'
+                       WHEN r=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=:market) THEN 'MARKET'
                        ELSE 'UNEXPECTED' END FROM pg_catalog.unnest(p.polroles) r ORDER BY 1),
                    pg_catalog.pg_get_expr(p.polqual,p.polrelid),pg_catalog.pg_get_expr(p.polwithcheck,p.polrelid)
             FROM pg_catalog.pg_policy p
@@ -326,7 +328,7 @@ def _structure_snapshot(conn, runtime_role, *, predecessor=False, restored=False
         if restored and key == "constraints":
             query = query.replace("pg_catalog.pg_get_constraintdef(k.oid)",
                                   "pg_catalog.pg_get_constraintdef(k.oid, true)")
-        parameters = {"runtime": runtime_role} if key == "policies" else {}
+        parameters = {"runtime": runtime_role, "market": market_role} if key == "policies" else {}
         snapshot[key] = [list(row) for row in execute(conn, query, **parameters).all()]
     return snapshot
 

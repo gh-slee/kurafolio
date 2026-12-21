@@ -362,8 +362,10 @@ class AnalysisService:
             held = held_listings(state)
             stored = self._market.read(unit.connection, held) if self._market is not None else None
             incarnation, restore_epoch = unit.incarnation, unit.epoch
-        if stored is not None and stored.btc is not None and held.btc:
-            snapshot = replace(snapshot, btc=stored.btc)
+        live = snapshot.btc
+        if stored is not None and held.btc and stored.btc is not None:
+            if stored.btc_current or live is None:
+                snapshot = replace(snapshot, btc=stored.btc)
         inputs = snapshot.inputs(currency)
         if stored is not None:
             securities = {listing: quote for listing, quote in stored.securities.items()

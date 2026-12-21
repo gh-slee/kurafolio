@@ -39,10 +39,15 @@ def held_listings(state) -> HeldListings:
             if fact.unsupported_reasons:
                 continue
             if fact.instrument.kind == 'SECURITY':
-                try:
-                    securities.add(Listing.of(fact.instrument.mic, fact.instrument.ticker))
-                except ValueError:
-                    unlisted.add((fact.instrument.mic, fact.instrument.ticker))
+                mic, ticker = fact.instrument.mic, fact.instrument.ticker
+                if (isinstance(mic, str) and mic.isascii()
+                        and isinstance(ticker, str) and ticker.isascii()):
+                    try:
+                        securities.add(Listing.of(mic, ticker))
+                    except ValueError:
+                        unlisted.add((mic, ticker))
+                else:
+                    unlisted.add((mic, ticker))
             elif _btc_instrument(fact.instrument):
                 btc = True
     for activity in state.activities:

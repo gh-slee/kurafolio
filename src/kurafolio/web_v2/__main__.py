@@ -107,7 +107,8 @@ def _refresh_market(args):
     try:
         with store.engine.begin() as conn:
             verify_market_runtime(conn)
-        runner = RefreshRunner(store, service, refresh_settings, btc_fetch=_download)
+        runner = RefreshRunner(store, service, refresh_settings, btc_fetch=_download,
+                               request_budget=market_settings.max_requests_per_minute)
         if args.once:
             result = runner.tick()
             print(json.dumps(result))

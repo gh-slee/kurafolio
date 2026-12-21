@@ -1,6 +1,6 @@
 """PostgreSQL market store: privileged writer functions and public readers."""
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
 
@@ -101,8 +101,14 @@ class MarketStore:
                  "results": json.dumps(results, separators=(",", ":"))}).scalar_one()
         return _check(value)
 
+    def manual_pending(self):
+        with self.engine.begin() as conn:
+            return bool(conn.execute(text(
+                "SELECT manual_round IS NOT NULL FROM wl_market.runner WHERE id=1")).scalar_one())
+
     def needed(self):
         with self.engine.begin() as conn:
+            conn.execute(text("SET LOCAL statement_timeout = '30s'"))
             value = conn.execute(text("SELECT wl_market.needed_listings_v1()")).scalar_one()
         value = _check(value)
         if not isinstance(value, list) or any(
@@ -156,6 +162,7 @@ class StoredPrices:
     securities: object
     btc: CryptoQuote | None
     splits: object
+    btc_current: bool = False
 
 
 class MarketReader:
@@ -212,7 +219,18 @@ class MarketReader:
         split_rows = self._splits(connection, [listing.key() for listing in held.securities])
         splits = {listing: split_rows[listing.key()] for listing in held.securities
                   if listing.key() in split_rows}
-        return StoredPrices(securities=securities, btc=btc, splits=splits)
+        runner = connection.execute(text(
+            "SELECT settings, pg_catalog.now() AS now FROM wl_market.runner WHERE id=1"
+        )).mappings().one()
+        btc_interval = 300
+        settings = runner["settings"]
+        if isinstance(settings, dict):
+            value = settings.get("btc_interval_seconds")
+            if type(value) is int and 60 <= value <= 86400:
+                btc_interval = value
+        btc_current = (btc is not None
+                       and runner["now"] - btc.as_of <= timedelta(seconds=2 * btc_interval))
+        return StoredPrices(securities=securities, btc=btc, splits=splits, btc_current=btc_current)
 
     def status(self, connection, held: HeldListings, state) -> dict:
         keys = [listing.key() for listing in held.securities]
@@ -230,8 +248,12 @@ class MarketReader:
                     continue
                 if fact.unsupported_reasons or fact.instrument.kind != "SECURITY":
                     continue
+                mic, ticker = fact.instrument.mic, fact.instrument.ticker
+                if not (isinstance(mic, str) and mic.isascii()
+                        and isinstance(ticker, str) and ticker.isascii()):
+                    continue
                 try:
-                    listing = Listing.of(fact.instrument.mic, fact.instrument.ticker)
+                    listing = Listing.of(mic, ticker)
                 except ValueError:
                     continue
                 observed.setdefault(listing.key(), []).append(fact.observed_at)

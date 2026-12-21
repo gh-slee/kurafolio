@@ -503,7 +503,7 @@ class AnalysisServiceTests(unittest.TestCase):
             securities={listing: Quote(listing, D(999), 'USD', moment, 'Synthetic stored',
                                        DelayClass.DELAYED, moment)},
             btc=CryptoQuote('BTC', D(61000), 'USD', moment, 'Synthetic stored'),
-            splits={listing: moment})
+            splits={listing: moment}, btc_current=True)
         service = AnalysisService(lambda: object(), FixedReferences(snapshot()),
                                   market=SimpleNamespace(read=lambda connection, held: stored))
         baseline = self.service.read(self.principal, 'total', 'CAD')

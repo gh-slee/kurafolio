@@ -84,7 +84,7 @@ REVOKE ALL ON TABLE wl_market.quotes FROM PUBLIC;
 
 CREATE TABLE wl_market.checks(
  listing_key text COLLATE "C" PRIMARY KEY,
- kind text NOT NULL,
+ kind text NOT NULL CHECK(kind IN ('security','crypto')),
  mic text COLLATE "C",
  symbol text COLLATE "C" NOT NULL,
  status text NOT NULL CHECK(status IN ('fresh','stale','unavailable')),
@@ -95,7 +95,11 @@ CREATE TABLE wl_market.checks(
  CHECK(pg_catalog.isfinite(last_checked_at)),
  CHECK(stale_since IS NULL OR pg_catalog.isfinite(stale_since)),
  CHECK((status='fresh') = (reason IS NULL)),
- CHECK((status='stale') = (stale_since IS NOT NULL))
+ CHECK((status='stale') = (stale_since IS NOT NULL)),
+ CHECK((kind='security' AND mic ~ '^[A-Z0-9]{4}$' AND symbol ~ '^[A-Z0-9][A-Z0-9.-]{0,23}$'
+        AND listing_key = mic||':'||symbol)
+    OR (kind='crypto' AND mic IS NULL AND symbol ~ '^[A-Z0-9]{2,10}$'
+        AND listing_key = 'CRYPTO:'||symbol||'-USD'))
 );
 ALTER TABLE wl_market.checks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE wl_market.checks FORCE ROW LEVEL SECURITY;
@@ -212,11 +216,14 @@ def _acquire_lease():
         " OR p_settings IS NULL OR pg_catalog.jsonb_typeof(p_settings) <> 'object' THEN\n"
         "  RETURN pg_catalog.jsonb_build_object('ok',false,'code','invalid_config');\n"
         " END IF;\n"
-        " IF (SELECT pg_catalog.count(*) FROM pg_catalog.jsonb_object_keys(p_settings)) <> 1\n"
-        "    OR NOT (p_settings ? 'manual_min_seconds')\n"
+        " IF (SELECT pg_catalog.count(*) FROM pg_catalog.jsonb_object_keys(p_settings)) <> 2\n"
+        "    OR NOT (p_settings ?& ARRAY['manual_min_seconds','btc_interval_seconds'])\n"
         "    OR pg_catalog.jsonb_typeof(p_settings->'manual_min_seconds') <> 'number'\n"
+        "    OR pg_catalog.jsonb_typeof(p_settings->'btc_interval_seconds') <> 'number'\n"
         "    OR (p_settings->>'manual_min_seconds') !~ '^(0|[1-9][0-9]*)$'\n"
-        "    OR (p_settings->>'manual_min_seconds')::pg_catalog.int4 NOT BETWEEN 30 AND 3600 THEN\n"
+        "    OR (p_settings->>'btc_interval_seconds') !~ '^(0|[1-9][0-9]*)$'\n"
+        "    OR (p_settings->>'manual_min_seconds')::pg_catalog.numeric NOT BETWEEN 30 AND 3600\n"
+        "    OR (p_settings->>'btc_interval_seconds')::pg_catalog.numeric NOT BETWEEN 60 AND 86400 THEN\n"
         "  RETURN pg_catalog.jsonb_build_object('ok',false,'code','invalid_config');\n"
         " END IF;\n"
         " SELECT * INTO r FROM wl_market.runner WHERE id=1 FOR UPDATE;\n"
@@ -267,23 +274,24 @@ def _begin_round():
         " OR r.lease_expires_at <= n THEN\n"
         "  RETURN pg_catalog.jsonb_build_object('ok',false,'code','market_lease_lost');\n"
         " END IF;\n"
+        " abandoned := r.running_round;\n"
         " IF r.running_round IS NOT NULL THEN\n"
-        "  RETURN pg_catalog.jsonb_build_object('ok',false,'code','market_round_running');\n"
+        "  UPDATE wl_market.runner SET running_round=NULL, running_kind=NULL WHERE id=1;\n"
         " END IF;\n"
         " IF r.manual_round IS NOT NULL THEN\n"
         "  UPDATE wl_market.runner SET running_round=r.manual_round, running_kind='manual' WHERE id=1;\n"
         "  RETURN pg_catalog.jsonb_build_object('round',r.manual_round,'kind','manual','now',"
-        + _ts("n") + ");\n"
+        + _ts("n") + ",'abandoned',abandoned);\n"
         " END IF;\n"
         " UPDATE wl_market.runner SET running_round=r.next_round, running_kind='scheduled',"
         " next_round=r.next_round+1 WHERE id=1;\n"
         " RETURN pg_catalog.jsonb_build_object('round',r.next_round,'kind','scheduled','now',"
-        + _ts("n") + ");"
+        + _ts("n") + ",'abandoned',abandoned);"
     )
     return _json_function(
         "begin_round_v1",
         "p_holder pg_catalog.uuid, p_token pg_catalog.int8",
-        " r wl_market.runner%ROWTYPE; n pg_catalog.timestamptz;", body)
+        " r wl_market.runner%ROWTYPE; n pg_catalog.timestamptz; abandoned pg_catalog.int8;", body)
 
 
 def _finish_round():
@@ -461,153 +469,244 @@ def _finish_round():
 
 
 def _needed_listings():
+    # Cost note: one call is linear in accepted plans, holdings heads, positions and
+    # mappings; the runner runs it at most once a minute plus once per accepted manual round.
     body = r"""
  out := '[]'::pg_catalog.jsonb;
- FOR head IN SELECT sh.tenant_id, sh.portfolio_id, sh.key_digest, sh.account_id, sh.account_version,
-                    sh.scope_bytes, sh.latest_revision_id
-             FROM wl_ingestion.snapshot_heads sh
-             WHERE sh.fact_kind = 'holdings'
-             ORDER BY sh.tenant_id, sh.portfolio_id, sh.key_digest LOOP
-  SELECT a.id, a.role INTO account_row FROM wl_pg.accounts a
+ DROP TABLE IF EXISTS pg_temp._market_needed_facts;
+ DROP TABLE IF EXISTS pg_temp._market_needed_mappings;
+ DROP TABLE IF EXISTS pg_temp._market_needed_positions;
+ CREATE TEMP TABLE pg_temp._market_needed_facts(
+  tenant_id pg_catalog.uuid NOT NULL,
+  portfolio_id pg_catalog.uuid NOT NULL,
+  accepted_revision_id pg_catalog.uuid NOT NULL,
+  member_id pg_catalog.text,
+  PRIMARY KEY (tenant_id, portfolio_id, accepted_revision_id)
+ );
+ CREATE TEMP TABLE pg_temp._market_needed_mappings(
+  tenant_id pg_catalog.uuid NOT NULL,
+  portfolio_id pg_catalog.uuid NOT NULL,
+  member_id pg_catalog.text NOT NULL,
+  entity_kind pg_catalog.text NOT NULL,
+  local_id pg_catalog.text NOT NULL,
+  target_id pg_catalog.text NOT NULL,
+  target_version pg_catalog.text NOT NULL,
+  PRIMARY KEY (tenant_id, portfolio_id, member_id, entity_kind, local_id)
+ );
+ CREATE TEMP TABLE pg_temp._market_needed_positions(
+  tenant_id pg_catalog.uuid NOT NULL,
+  portfolio_id pg_catalog.uuid NOT NULL,
+  account_id pg_catalog.uuid NOT NULL,
+  scope pg_catalog.jsonb,
+  input_id pg_catalog.uuid NOT NULL,
+  revision_id pg_catalog.uuid NOT NULL,
+  body pg_catalog.jsonb NOT NULL
+ );
+ FOR plan_row IN SELECT ap.tenant_id, ap.portfolio_id, ap.canonical_bytes
+  FROM wl_ingestion.accepted_plans ap ORDER BY ap.created_at, ap.id LOOP
+  plan_body := NULL;
+  BEGIN
+   plan_body := pg_catalog.convert_from(plan_row.canonical_bytes, 'UTF8')::pg_catalog.jsonb;
+  EXCEPTION WHEN others THEN
+   CONTINUE;
+  END;
+  IF plan_body IS NULL OR pg_catalog.jsonb_typeof(plan_body) <> 'object' THEN
+   CONTINUE;
+  END IF;
+  IF pg_catalog.jsonb_typeof(plan_body->'mappings') = 'array' THEN
+   FOR mapping IN SELECT value FROM pg_catalog.jsonb_array_elements(plan_body->'mappings') LOOP
+    IF pg_catalog.jsonb_typeof(mapping) = 'object'
+       AND pg_catalog.jsonb_typeof(mapping->'member_id') = 'string'
+       AND pg_catalog.jsonb_typeof(mapping->'entity_kind') = 'string'
+       AND pg_catalog.jsonb_typeof(mapping->'local_id') = 'string'
+       AND (mapping->>'entity_kind') IN ('account','instrument')
+       AND pg_catalog.jsonb_typeof(mapping->'target') = 'object'
+       AND pg_catalog.jsonb_typeof(mapping->'target'->'id') = 'string'
+       AND pg_catalog.jsonb_typeof(mapping->'target'->'version') = 'string' THEN
+     BEGIN
+      INSERT INTO pg_temp._market_needed_mappings(tenant_id, portfolio_id, member_id,
+        entity_kind, local_id, target_id, target_version)
+      VALUES (plan_row.tenant_id, plan_row.portfolio_id, mapping->>'member_id',
+        mapping->>'entity_kind', mapping->>'local_id', mapping->'target'->>'id',
+        mapping->'target'->>'version')
+      ON CONFLICT (tenant_id, portfolio_id, member_id, entity_kind, local_id) DO UPDATE
+      SET target_id = EXCLUDED.target_id, target_version = EXCLUDED.target_version;
+     EXCEPTION WHEN others THEN
+      CONTINUE;
+     END;
+    END IF;
+   END LOOP;
+  END IF;
+  IF pg_catalog.jsonb_typeof(plan_body->'facts') = 'array' THEN
+   FOR fact IN SELECT value FROM pg_catalog.jsonb_array_elements(plan_body->'facts') LOOP
+    IF pg_catalog.jsonb_typeof(fact) = 'object'
+       AND fact->>'action' IS DISTINCT FROM 'duplicate'
+       AND pg_catalog.jsonb_typeof(fact->'accepted_revision_id') = 'string'
+       AND (fact->>'accepted_revision_id') ~
+           '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+     revision_text := fact->>'accepted_revision_id';
+     BEGIN
+      INSERT INTO pg_temp._market_needed_facts(tenant_id, portfolio_id,
+        accepted_revision_id, member_id)
+      VALUES (plan_row.tenant_id, plan_row.portfolio_id,
+        revision_text::pg_catalog.uuid, fact->>'member_id')
+      ON CONFLICT (tenant_id, portfolio_id, accepted_revision_id) DO NOTHING;
+     EXCEPTION WHEN others THEN
+      CONTINUE;
+     END;
+    END IF;
+   END LOOP;
+  END IF;
+ END LOOP;
+
+ FOR head IN SELECT sh.tenant_id, sh.portfolio_id, sh.account_id, sh.account_version,
+                     sh.scope_bytes, sh.latest_revision_id
+  FROM wl_ingestion.snapshot_heads sh
+  WHERE sh.fact_kind = 'holdings'
+  ORDER BY sh.tenant_id, sh.portfolio_id, sh.key_digest LOOP
+  account_role := NULL;
+  SELECT a.role INTO account_role FROM wl_pg.accounts a
    WHERE a.tenant_id = head.tenant_id AND a.portfolio_id = head.portfolio_id
      AND a.id = head.account_id AND a.version = head.account_version;
-  IF NOT FOUND OR account_row.role = 'funding' THEN
+  IF account_role IS NULL OR account_role = 'funding' THEN
    CONTINUE;
   END IF;
-  SELECT sr.id, sr.collection, sr.input_id, pg_catalog.convert_from(sr.typed_bytes,'UTF8')::pg_catalog.jsonb AS body
-   INTO snap_row FROM wl_ingestion.source_revisions sr
+  snap_collection := NULL; snap_input := NULL; snap_bytes := NULL;
+  SELECT sr.collection, sr.input_id, sr.typed_bytes
+   INTO snap_collection, snap_input, snap_bytes
+   FROM wl_ingestion.source_revisions sr
    WHERE sr.tenant_id = head.tenant_id AND sr.portfolio_id = head.portfolio_id
      AND sr.id = head.latest_revision_id;
-  IF NOT FOUND OR snap_row.collection <> 'snapshots' THEN
+  IF snap_collection IS DISTINCT FROM 'snapshots' OR snap_bytes IS NULL THEN
    CONTINUE;
   END IF;
-  scope := pg_catalog.convert_from(head.scope_bytes,'UTF8')::pg_catalog.jsonb;
-  IF scope IS NULL OR pg_catalog.jsonb_typeof(snap_row.body->'position_local_ids') <> 'array' THEN
+  snap_body := NULL;
+  BEGIN
+   snap_body := pg_catalog.convert_from(snap_bytes, 'UTF8')::pg_catalog.jsonb;
+  EXCEPTION WHEN others THEN
+   CONTINUE;
+  END;
+  scope_json := NULL;
+  BEGIN
+   scope_json := pg_catalog.convert_from(head.scope_bytes, 'UTF8')::pg_catalog.jsonb;
+  EXCEPTION WHEN others THEN
+   CONTINUE;
+  END;
+  IF snap_body IS NULL OR pg_catalog.jsonb_typeof(snap_body) <> 'object'
+     OR pg_catalog.jsonb_typeof(snap_body->'position_local_ids') <> 'array' THEN
    CONTINUE;
   END IF;
-  FOR local_pos IN SELECT value AS local_id FROM pg_catalog.jsonb_array_elements_text(snap_row.body->'position_local_ids') LOOP
+  FOR local_pos IN SELECT value AS value
+    FROM pg_catalog.jsonb_array_elements(snap_body->'position_local_ids') LOOP
+   IF pg_catalog.jsonb_typeof(local_pos.value) <> 'string' THEN
+    CONTINUE;
+   END IF;
+   local_text := (local_pos.value #>> '{}');
+   lineage_count := 0; lineage_id := NULL;
    SELECT pg_catalog.count(*), (pg_catalog.array_agg(l.source_revision_id))[1]
     INTO lineage_count, lineage_id
     FROM wl_ingestion.lineage l
     WHERE l.tenant_id = head.tenant_id AND l.portfolio_id = head.portfolio_id
-      AND l.input_id = snap_row.input_id AND l.collection = 'records'
-      AND l.local_id = local_pos.local_id;
+      AND l.input_id = snap_input AND l.collection = 'records'
+      AND l.local_id = local_text;
    IF lineage_count <> 1 OR lineage_id IS NULL THEN
     CONTINUE;
    END IF;
-   SELECT sr.id, sr.collection, pg_catalog.convert_from(sr.typed_bytes,'UTF8')::pg_catalog.jsonb AS body
-    INTO revision_row FROM wl_ingestion.source_revisions sr
+   record_collection := NULL; position_bytes := NULL;
+   SELECT sr.collection, sr.typed_bytes INTO record_collection, position_bytes
+    FROM wl_ingestion.source_revisions sr
     WHERE sr.tenant_id = head.tenant_id AND sr.portfolio_id = head.portfolio_id
       AND sr.id = lineage_id;
-   IF NOT FOUND OR revision_row.collection <> 'records'
-      OR revision_row.body->>'record_type' IS DISTINCT FROM 'position' THEN
+   IF record_collection IS DISTINCT FROM 'records' OR position_bytes IS NULL THEN
     CONTINUE;
    END IF;
-   IF pg_catalog.jsonb_typeof(revision_row.body->'support'->'reasons') = 'array'
-      AND pg_catalog.jsonb_array_length(revision_row.body->'support'->'reasons') > 0 THEN
+   position_body := NULL;
+   BEGIN
+    position_body := pg_catalog.convert_from(position_bytes, 'UTF8')::pg_catalog.jsonb;
+   EXCEPTION WHEN others THEN
+    CONTINUE;
+   END;
+   IF position_body IS NULL OR pg_catalog.jsonb_typeof(position_body) <> 'object' THEN
     CONTINUE;
    END IF;
-   fact_found := false;
-   FOR plan_row IN SELECT ap.canonical_bytes
-    FROM wl_ingestion.accepted_plans ap
-    WHERE ap.tenant_id = head.tenant_id AND ap.portfolio_id = head.portfolio_id
-    ORDER BY ap.created_at, ap.id LOOP
-    plan_body := pg_catalog.convert_from(plan_row.canonical_bytes,'UTF8')::pg_catalog.jsonb;
-    IF pg_catalog.jsonb_typeof(plan_body->'facts') <> 'array' THEN
-     CONTINUE;
-    END IF;
-    FOR fact IN SELECT value FROM pg_catalog.jsonb_array_elements(plan_body->'facts') LOOP
-     IF fact->>'accepted_revision_id' = lineage_id::text
-        AND fact->>'action' IS DISTINCT FROM 'duplicate' THEN
-      member := fact->>'member_id';
-      fact_found := true;
-      EXIT;
-     END IF;
-    END LOOP;
-    IF fact_found THEN
-     EXIT;
-    END IF;
-   END LOOP;
-   IF NOT fact_found THEN
-    CONTINUE;
-   END IF;
-   mapping_acc := NULL;
-   mapping_inst := NULL;
-   IF pg_catalog.jsonb_typeof(plan_body->'mappings') = 'array' THEN
-    FOR mapping IN SELECT value FROM pg_catalog.jsonb_array_elements(plan_body->'mappings') LOOP
-     IF mapping->>'member_id' = member AND mapping->>'entity_kind' = 'account'
-        AND mapping->>'local_id' = revision_row.body->>'source_account_local_id' THEN
-      mapping_acc := mapping;
-     END IF;
-     IF mapping->>'member_id' = member AND mapping->>'entity_kind' = 'instrument'
-        AND mapping->>'local_id' = revision_row.body->>'asset_local_id' THEN
-      mapping_inst := mapping;
-     END IF;
-    END LOOP;
-   END IF;
-   IF mapping_acc IS NULL OR mapping_inst IS NULL
-      OR mapping_acc->'target'->>'id' IS DISTINCT FROM head.account_id::text THEN
-    CONTINUE;
-   END IF;
-   IF pg_catalog.jsonb_typeof(mapping_inst->'target'->'id') IS DISTINCT FROM 'string'
-      OR pg_catalog.jsonb_typeof(mapping_inst->'target'->'version') IS DISTINCT FROM 'string' THEN
-    CONTINUE;
-   END IF;
-   SELECT i.id, i.kind, i.mic, i.ticker INTO inst_row FROM wl_pg.instruments i
-    WHERE i.tenant_id = head.tenant_id AND i.portfolio_id = head.portfolio_id
-      AND i.id = (mapping_inst->'target'->>'id')::pg_catalog.uuid
-      AND i.version = mapping_inst->'target'->>'version';
-   IF NOT FOUND OR inst_row.kind <> 'SECURITY' THEN
-    CONTINUE;
-   END IF;
-   in_scope := false;
-   IF scope->>'tag' = 'all' THEN
-    in_scope := true;
-   ELSIF scope->>'tag' = 'category' THEN
-    in_scope := (scope->>'category' = inst_row.kind);
-   ELSIF scope->>'tag' = 'instruments'
-         AND pg_catalog.jsonb_typeof(scope->'instrument_ids') = 'array' THEN
-    in_scope := EXISTS (SELECT 1 FROM pg_catalog.jsonb_array_elements_text(scope->'instrument_ids') x
-                        WHERE x.value = inst_row.id::text);
-   END IF;
-   IF NOT in_scope THEN
-    CONTINUE;
-   END IF;
-   IF inst_row.mic IS NOT NULL AND inst_row.ticker IS NOT NULL THEN
-    mic_value := pg_catalog.upper(pg_catalog.btrim(inst_row.mic));
-    symbol_value := pg_catalog.upper(pg_catalog.btrim(inst_row.ticker));
-    IF mic_value ~ '^[A-Z0-9]{4}$' AND symbol_value ~ '^[A-Z0-9][A-Z0-9.-]{0,23}$' THEN
-     out := out || pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object(
-       'kind','security','mic',mic_value,'symbol',symbol_value));
-    END IF;
-   END IF;
+   INSERT INTO pg_temp._market_needed_positions(tenant_id, portfolio_id, account_id,
+     scope, input_id, revision_id, body)
+   VALUES (head.tenant_id, head.portfolio_id, head.account_id, scope_json,
+     snap_input, lineage_id, position_body);
   END LOOP;
  END LOOP;
- IF EXISTS (SELECT 1 FROM wl_pg.instruments i
-            WHERE i.kind = 'CRYPTO'
-              AND ((i.symbol = 'BTC' AND i.network = 'bitcoin')
-                   OR (i.symbol = 'LBTC' AND i.network = 'liquid'))) THEN
-  out := out || pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object(
-    'kind','crypto','mic',NULL,'symbol','BTC'));
- END IF;
- SELECT COALESCE(pg_catalog.jsonb_agg(value), '[]'::pg_catalog.jsonb) INTO out FROM (
-  SELECT value FROM (
-   SELECT DISTINCT value, value->>'kind' AS kind_key,
-          COALESCE(value->>'mic','') AS mic_key, value->>'symbol' AS symbol_key
-   FROM pg_catalog.jsonb_array_elements(out)
-  ) distinct_items
-  ORDER BY kind_key, mic_key, symbol_key
-  LIMIT 5000
- ) unique_items;
+
+ out := COALESCE((
+  SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
+    'kind', kind, 'mic', mic, 'symbol', symbol))
+  FROM (
+   SELECT kind, mic, symbol FROM (
+    SELECT DISTINCT kind, mic, symbol FROM (
+     SELECT 'security'::pg_catalog.text AS kind, trimmed.mic AS mic,
+            trimmed.symbol AS symbol
+     FROM pg_temp._market_needed_positions p
+     JOIN pg_temp._market_needed_facts f
+       ON f.tenant_id = p.tenant_id AND f.portfolio_id = p.portfolio_id
+      AND f.accepted_revision_id = p.revision_id
+     JOIN pg_temp._market_needed_mappings acct
+       ON acct.tenant_id = p.tenant_id AND acct.portfolio_id = p.portfolio_id
+      AND acct.member_id = f.member_id AND acct.entity_kind = 'account'
+      AND acct.local_id = p.body->>'source_account_local_id'
+     JOIN pg_temp._market_needed_mappings inst
+       ON inst.tenant_id = p.tenant_id AND inst.portfolio_id = p.portfolio_id
+      AND inst.member_id = f.member_id AND inst.entity_kind = 'instrument'
+      AND inst.local_id = p.body->>'asset_local_id'
+     JOIN wl_pg.instruments i
+       ON i.tenant_id = p.tenant_id AND i.portfolio_id = p.portfolio_id
+      AND i.id::pg_catalog.text = inst.target_id AND i.version = inst.target_version
+     CROSS JOIN LATERAL (
+      SELECT pg_catalog.upper(pg_catalog.btrim(i.mic,
+               E' \t\n\r\x0b\x0c\x1c\x1d\x1e\x1f')) AS mic,
+             pg_catalog.upper(pg_catalog.btrim(i.ticker,
+               E' \t\n\r\x0b\x0c\x1c\x1d\x1e\x1f')) AS symbol
+     ) trimmed
+     WHERE p.body->>'record_type' = 'position'
+       AND acct.target_id = p.account_id::pg_catalog.text
+       AND inst.target_id ~
+           '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+       AND NOT COALESCE(pg_catalog.jsonb_typeof(p.body->'support'->'reasons') = 'array'
+                        AND pg_catalog.jsonb_array_length(p.body->'support'->'reasons') > 0,
+                        false)
+       AND i.kind = 'SECURITY' AND i.mic IS NOT NULL AND i.ticker IS NOT NULL
+       AND (p.scope->>'tag' = 'all'
+            OR (p.scope->>'tag' = 'category' AND p.scope->>'category' = i.kind)
+            OR (p.scope->>'tag' = 'instruments'
+                AND pg_catalog.jsonb_typeof(p.scope->'instrument_ids') = 'array'
+                AND EXISTS (SELECT 1 FROM pg_catalog.jsonb_array_elements_text(
+                              p.scope->'instrument_ids') x WHERE x.value = i.id::text)))
+       AND trimmed.mic ~ '^[A-Z0-9]{4}$'
+       AND trimmed.symbol ~ '^[A-Z0-9][A-Z0-9.-]{0,23}$'
+     UNION ALL
+     SELECT 'crypto'::pg_catalog.text, NULL::pg_catalog.text, 'BTC'::pg_catalog.text
+     WHERE EXISTS (SELECT 1 FROM wl_pg.instruments i
+                   WHERE i.kind = 'CRYPTO'
+                     AND ((i.symbol = 'BTC' AND i.network = 'bitcoin')
+                          OR (i.symbol = 'LBTC' AND i.network = 'liquid')))
+    ) all_items
+   ) distinct_items
+   ORDER BY kind, COALESCE(mic, ''), symbol
+   LIMIT 5000
+  ) ordered_items
+ ), '[]'::pg_catalog.jsonb);
+ DROP TABLE IF EXISTS pg_temp._market_needed_positions;
+ DROP TABLE IF EXISTS pg_temp._market_needed_mappings;
+ DROP TABLE IF EXISTS pg_temp._market_needed_facts;
  RETURN out;
 """
     declarations = (
-        " out pg_catalog.jsonb; head record; account_row record; snap_row record; scope pg_catalog.jsonb;\n"
-        " local_pos record; lineage_count pg_catalog.int8; lineage_id pg_catalog.uuid; revision_row record;\n"
-        " plan_row record; plan_body pg_catalog.jsonb; fact pg_catalog.jsonb; fact_found pg_catalog.bool;\n"
-        " member pg_catalog.text; mapping pg_catalog.jsonb; mapping_acc pg_catalog.jsonb;\n"
-        " mapping_inst pg_catalog.jsonb; inst_row record; in_scope pg_catalog.bool;\n"
-        " mic_value pg_catalog.text; symbol_value pg_catalog.text;"
+        " out pg_catalog.jsonb; plan_row record; plan_body pg_catalog.jsonb;\n"
+        " mapping pg_catalog.jsonb; fact pg_catalog.jsonb; revision_text pg_catalog.text;\n"
+        " head record; account_role pg_catalog.text; snap_collection pg_catalog.text;\n"
+        " snap_input pg_catalog.uuid; snap_bytes pg_catalog.bytea; snap_body pg_catalog.jsonb;\n"
+        " scope_json pg_catalog.jsonb; local_pos record; local_text pg_catalog.text;\n"
+        " lineage_count pg_catalog.int8; lineage_id pg_catalog.uuid;\n"
+        " record_collection pg_catalog.text; position_bytes pg_catalog.bytea;\n"
+        " position_body pg_catalog.jsonb;"
     )
     return _json_function("needed_listings_v1", "", declarations, body)
 

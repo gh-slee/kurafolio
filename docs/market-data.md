@@ -151,8 +151,10 @@ in `wl_identity.sessions` exists or the newest activity is older than
 A unit of listing identity is the exchange plus symbol (for example `XTSE:VEQT`)
 or the crypto pair (`CRYPTO:BTC-USD`). The needed set is derived from what users
 currently hold, across all portfolios, through an operator-owned function that
-returns only listing identities. One upstream request is made per listing per
-round, whatever the number of users holding it. A failure or empty answer keeps
+returns only listing identities. One call is linear in accepted plans, holdings
+heads, positions and mappings, and runs at most once a minute plus once per
+accepted manual round. One upstream request is made per listing per round,
+whatever the number of users holding it. A failure or empty answer keeps
 the last valid price, marks the check `stale` with a reason and its time, and
 never stores zero. Split detection compares each new security quote with the
 previous stored close from an earlier local trading date: a price ratio within 3%
@@ -169,8 +171,11 @@ The two routes are available only on the `ingestion` profile:
 | `GET /api/v2/market/status` | For the signed-in user's holdings: newest `as_of`, newest check time, `running`, `refresh_available`, `completed_round` and each listing with its status, last valid price, reason and `needs_newer_import` |
 
 A user cannot trigger more than one manual round per `manual_min_seconds`; an
-earlier request answers with the last check time. Several requests while a round
-is running join it. Out of scope for this store: FX rates and the currency list
+earlier request answers with the last check time. In a `POST /api/v2/market/refresh`
+answer, `checked_at` is the time the answering manual round was accepted (for
+`recent`, the last manual round), while each listing's check times are in
+`/market/status`. Several requests while a round is running join it. Out of scope
+for this store: FX rates and the currency list
 (MKT-009C), historical prices and the daily curve (MKT-009D), an official keyed
 provider (MKT-101) and ETF holdings (ETF-010A).
 
