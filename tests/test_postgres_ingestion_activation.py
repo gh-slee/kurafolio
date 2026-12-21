@@ -75,7 +75,7 @@ class ActivationPostgresTests(unittest.TestCase):
         cls.key = cls.key_path.read_bytes()
         cls.key_digest = hashlib.sha256(cls.key).hexdigest()
 
-    def provision(self, level=8):
+    def provision(self, level=9):
         import psycopg
         from psycopg import sql
         from psycopg.conninfo import conninfo_to_dict, make_conninfo

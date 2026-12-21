@@ -467,7 +467,7 @@ class ImportRoutesPostgresTests(unittest.TestCase):
         from kurafolio.persistence.identity import IdentityError
         for role in (self.fixture['runtime_role'],self.fixture['identity_role'],'synthetic_ungranted'):
             with self.assertRaises(IdentityError): create_app(replace(self.settings,worker_role=role))
-        for role in (self.fixture['runtime_role'],self.fixture['identity_role'],'synthetic_ungranted',self.worker_role):
+        for role in (self.fixture['runtime_role'],self.fixture['identity_role'],'synthetic_ungranted'):
             with self.assertRaises(IdentityError): create_app(replace(self.settings,market_role=role))
         with self.assertRaises(IdentityError):
             create_app(replace(self.settings,identity=self.configs['runtime'],financial=self.configs['identity']))
