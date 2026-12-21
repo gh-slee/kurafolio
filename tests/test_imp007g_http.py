@@ -435,16 +435,15 @@ class Imp007gHttpTests(Imp007gBase):
             self.assertNotIn('/etc/hostname', denied.text)
         self.assertEqual(before, self.counts())
 
-    def test_a07_36_two_api_processes_share_quotas(self):
-        """A07-36; AC-IMP-007G-01, AC-IMP-007G-06: two API processes share user/instance limits."""
-        import concurrent.futures
+    @contextmanager
+    def two_api_processes(self, *, with_handoff=False):
+        """Start two real API processes against this disposable instance."""
         import http.client
         import subprocess
         import sys
         import time
         from kurafolio.data_sources.contract_v1 import canonical, primitive
-        from kurafolio.web_v2.config import private_bytes
-        self.provision('parser2')
+        from test_web_v2_import_upload import upload_ack
         files = self.path / ('serve-' + uuid.uuid4().hex[:8])
         files.mkdir(mode=0o700)
         identity_file = files / 'identity.conninfo'
@@ -458,6 +457,26 @@ class Imp007gHttpTests(Imp007gBase):
                 stream.write(value)
         ports = (self.port_base + 1, self.port_base + 2)
         processes = []
+        seen = []
+        directory = None
+        server = None
+        handoff_args = []
+        if with_handoff:
+            directory = tempfile.TemporaryDirectory(prefix=self.isolation + '-http-tls-')
+            peers = make_peers(directory.name, ('api', 'worker'))
+            ca, cert, key, dns = peers['worker']
+            tls = PeerTLS(ca, cert, key, peers['api'][3], INSTANCE, 'api')
+            def accept(meta, context, raw):
+                seen.append((meta, context, raw))
+                return upload_ack(meta)
+            server = HandoffServer(tls, '127.0.0.1', 0, accept)
+            _, handoff_port = server.start()
+            api_ca, api_cert, api_key, _ = peers['api']
+            handoff_args = [
+                '--handoff-url', f'https://127.0.0.1:{handoff_port}',
+                '--handoff-peer-dns', dns, '--handoff-instance-id', INSTANCE,
+                '--handoff-ca-file', str(api_ca), '--handoff-cert-file', str(api_cert),
+                '--handoff-key-file', str(api_key)]
         env = {**os.environ, 'PYTHONPATH': 'src'}
         try:
             for port in ports:
@@ -467,7 +486,7 @@ class Imp007gHttpTests(Imp007gBase):
                      '--key-file', str(self.key_path), '--origin', f'http://127.0.0.1:{port}',
                      '--host', '127.0.0.1', '--port', str(port), '--schema-profile', 'ingestion',
                      '--source-catalog-file', str(catalog_file),
-                     '--worker-role', self.roles['worker']],
+                     '--worker-role', self.roles['worker'], *handoff_args],
                     cwd=str(ROOT), env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                 processes.append(process)
                 deadline = time.monotonic() + 25
@@ -486,8 +505,8 @@ class Imp007gHttpTests(Imp007gBase):
                 else:
                     raise AssertionError('API process did not become ready')
 
-            def call(port, method, path, body=None, headers=None):
-                conn = http.client.HTTPConnection('127.0.0.1', port, timeout=20)
+            def call(port, method, path, body=None, headers=None, timeout=30):
+                conn = http.client.HTTPConnection('127.0.0.1', port, timeout=timeout)
                 conn.request(method, path, body=json.dumps(body) if body is not None else None,
                              headers=headers or {})
                 response = conn.getresponse()
@@ -496,50 +515,7 @@ class Imp007gHttpTests(Imp007gBase):
                 conn.close()
                 return result
 
-            sessions = []
-            for port in ports:
-                origin = f'http://127.0.0.1:{port}'
-                status, headers, data = call(port, 'GET', '/api/v2/auth/csrf',
-                                             headers={'Origin': origin})
-                self.assertEqual(200, status, data)
-                csrf = json.loads(data)['csrf_token']
-                csrf_cookie = headers.get('set-cookie', '').split(';', 1)[0]
-                login_headers = {'Origin': origin, 'X-CSRF-Token': csrf,
-                                 'Content-Type': 'application/json'}
-                if csrf_cookie:
-                    login_headers['Cookie'] = csrf_cookie
-                status, headers, data = call(
-                    port, 'POST', '/api/v2/auth/login',
-                    {'username': 'syntheticadmin', 'password': 'Synthetic import password 123'},
-                    login_headers)
-                self.assertEqual(200, status, data)
-                cookie = headers.get('set-cookie', '').split(';', 1)[0]
-                sessions.append((origin, cookie, json.loads(data)['csrf_token']))
-
-            members = [dict(self.create_body['members'][0])]
-            def create(index):
-                port = ports[index % 2]
-                origin, cookie, csrf = sessions[index % 2]
-                status, _, data = call(
-                    port, 'POST', '/api/v2/import-sets',
-                    {'operation_id': str(uuid.uuid4()), 'members': members},
-                    {'Origin': origin, 'Cookie': cookie, 'X-CSRF-Token': csrf,
-                     'Content-Type': 'application/json'})
-                return status, json.loads(data)
-            import threading
-            barrier = threading.Barrier(10)
-            def create_synchronized(index):
-                barrier.wait(timeout=10)
-                return create(index)
-            with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
-                results = list(pool.map(create_synchronized, range(10)))
-            created = [r for r in results if r[0] == 201]
-            limited = [r for r in results if r[0] == 413 and r[1]['error']['code'] == 'import_limit']
-            self.assertEqual((8, 2), (len(created), len(limited)), results)
-            with self.owner_db.engine.begin() as conn:
-                self.assertEqual(8, int(execute(conn, 'SELECT count(*) FROM wl_ingestion.sets').scalar_one()))
-                self.assertEqual(8, int(execute(conn, """SELECT outstanding_sets FROM wl_ingestion.instance_budgets
-                    WHERE bucket='storage'""").scalar_one()))
+            yield ports, call, seen
         finally:
             for process in processes:
                 process.terminate()
@@ -548,6 +524,233 @@ class Imp007gHttpTests(Imp007gBase):
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait(timeout=5)
+                try:
+                    process.stderr.close()
+                except Exception:
+                    pass
+            if server is not None:
+                server.stop()
+            if directory is not None:
+                directory.cleanup()
+
+    def api_login(self, call, port):
+        origin = f'http://127.0.0.1:{port}'
+        status, headers, data = call(port, 'GET', '/api/v2/auth/csrf',
+                                     headers={'Origin': origin})
+        self.assertEqual(200, status, data)
+        csrf = json.loads(data)['csrf_token']
+        csrf_cookie = headers.get('set-cookie', '').split(';', 1)[0]
+        login_headers = {'Origin': origin, 'X-CSRF-Token': csrf,
+                         'Content-Type': 'application/json'}
+        if csrf_cookie:
+            login_headers['Cookie'] = csrf_cookie
+        status, headers, data = call(
+            port, 'POST', '/api/v2/auth/login',
+            {'username': 'syntheticadmin', 'password': 'Synthetic import password 123'},
+            login_headers)
+        self.assertEqual(200, status, data)
+        cookie = headers.get('set-cookie', '').split(';', 1)[0]
+        return origin, cookie, json.loads(data)['csrf_token']
+
+    def product_member(self, index):
+        """Create a separate user/portfolio and connection through product routes."""
+        from fastapi.testclient import TestClient
+        from kurafolio.persistence.identity import IdentityStore
+        from kurafolio.web_v2.auth import digest as auth_digest
+        invite = secrets.token_urlsafe(32)
+        operator = IdentityStore(self.configs['migration'], schema_mode='ingestion')
+        try:
+            operator.call('issue_invite_v1', auth_digest(invite))
+        finally:
+            operator.close()
+        username = f'SyntheticMember{index}'
+        passphrase = 'Synthetic import password 123'
+        with TestClient(self.app, base_url='http://localhost',
+                        client=(f'127.0.1.{index + 1}', 1234)) as member:
+            status = member.get('/api/v2/auth/csrf')
+            self.assertEqual(200, status.status_code, status.text)
+            csrf = status.json()['csrf_token']
+            registered = member.post(
+                '/api/v2/auth/register',
+                headers={'Origin': 'http://localhost', 'X-CSRF-Token': csrf},
+                json={'invite_token': invite, 'username': username, 'password': passphrase})
+            self.assertEqual(201, registered.status_code, registered.text)
+            csrf = member.get('/api/v2/auth/csrf').json()['csrf_token']
+            login = member.post(
+                '/api/v2/auth/login',
+                headers={'Origin': 'http://localhost', 'X-CSRF-Token': csrf},
+                json={'username': username, 'password': passphrase})
+            self.assertEqual(200, login.status_code, login.text)
+            cookie = login.headers.get('set-cookie', '').split(';', 1)[0]
+            self.assertTrue(cookie.startswith(self.settings.cookie_name + '='), cookie)
+            csrf_token = login.json()['csrf_token']
+            headers = {'Origin': 'http://localhost', 'X-CSRF-Token': csrf_token}
+            realm = member.get('/api/v2/sources', headers=headers).json()['realm']
+            common = dict(operation_id=str(uuid.uuid4()), expected_revision='0', expected_realm=realm)
+            enabled = member.put(
+                f'/api/v2/sources/{self.plugin_id}/capabilities/FILE_IMPORT',
+                headers=headers,
+                json=common | dict(enabled=True, installation_id=self.installation))
+            self.assertEqual(200, enabled.status_code, enabled.text)
+            created = member.post(
+                '/api/v2/source-connections', headers=headers,
+                json=common | dict(operation_id=str(uuid.uuid4()), plugin_id=self.plugin_id,
+                                   capability='FILE_IMPORT', installation_id=self.installation,
+                                   display_label=f'Synthetic member {index}',
+                                   parser_source_alias=None))
+            self.assertEqual(201, created.status_code, created.text)
+            return {'username': username, 'cookie': cookie, 'csrf': csrf_token,
+                    'token': cookie.split('=', 1)[1],
+                    'connection': created.json()['resource']['id']}
+
+    def api_create_set(self, call, ports, index, session):
+        port = ports[index % 2]
+        origin = f'http://127.0.0.1:{port}'
+        status, _, data = call(
+            port, 'POST', '/api/v2/import-sets',
+            {'operation_id': str(uuid.uuid4()), 'members': [{
+                'connection_id': session['connection'], 'installation_id': self.installation,
+                'format_version': self.format_version, 'declared_bytes': None}]},
+            {'Origin': origin, 'Cookie': session['cookie'], 'X-CSRF-Token': session['csrf'],
+             'Content-Type': 'application/json'})
+        return status, json.loads(data)
+
+    def reset_quotas(self, session, created_sets):
+        """Cancel round sets through the product gateway and run the real cleanup worker."""
+        import time
+        from kurafolio.persistence.identity import REALM_KEYS
+        principal = self.app.state.auth.resolve(session['token'])
+        for body in created_sets:
+            cancelled = self.app.state.auth.imports.call(
+                'cancel_set_v1', principal,
+                {'operation_id': str(uuid.uuid4()),
+                 'expected_set_revision': str(body['revision']), 'set_id': body['id']},
+                deadline=time.monotonic() + 20)
+            self.assertEqual('CANCELLED', cancelled['state'])
+        self._worker_context = codec.digest(dict(zip(REALM_KEYS, principal.realm)))
+        worker = self.worker()
+        outstanding = None
+        for _ in range(40):
+            with self.owner_db.engine.begin() as conn:
+                outstanding = int(execute(conn, """SELECT outstanding_sets FROM wl_ingestion.instance_budgets
+                    WHERE bucket='storage'""").scalar_one())
+            if outstanding == 0:
+                break
+            worker._cleanup_once()
+        self.assertEqual(0, outstanding)
+
+    def test_a07_36_two_api_processes_share_quotas(self):
+        """A07-36; AC-IMP-007G-01, AC-IMP-007G-06: two API processes share user/instance limits in 20 rounds."""
+        import concurrent.futures
+        import threading
+        from kurafolio.persistence.context import execute
+        self.provision('parser2')
+        members = [self.product_member(index) for index in range(7)]
+        with self.two_api_processes() as (ports, call, _):
+            for iteration in range(20):
+                with self.subTest(iteration=iteration):
+                    session = members[iteration // 3]
+                    barrier = threading.Barrier(10)
+                    def create_synchronized(index):
+                        barrier.wait(timeout=10)
+                        port = ports[index % 2]
+                        origin = f'http://127.0.0.1:{port}'
+                        status, _, data = call(
+                            port, 'POST', '/api/v2/import-sets',
+                            {'operation_id': str(uuid.uuid4()), 'members': [{
+                                'connection_id': session['connection'],
+                                'installation_id': self.installation,
+                                'format_version': self.format_version,
+                                'declared_bytes': None}]},
+                            {'Origin': origin, 'Cookie': session['cookie'],
+                             'X-CSRF-Token': session['csrf'],
+                             'Content-Type': 'application/json'})
+                        return status, json.loads(data)
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
+                        results = list(pool.map(create_synchronized, range(10)))
+                    created = [body for status, body in results if status == 201]
+                    limited = [body for status, body in results
+                               if status == 413 and body['error']['code'] == 'import_limit']
+                    self.assertEqual((8, 2), (len(created), len(limited)), results)
+                    with self.owner_db.engine.begin() as conn:
+                        self.assertEqual(8, int(execute(conn, "SELECT count(*) FROM wl_ingestion.sets WHERE state NOT IN ('CANCELLED','EXPIRED','COMMITTED','REJECTED')").scalar_one()))
+                        self.assertEqual(8, int(execute(conn, """SELECT outstanding_sets FROM wl_ingestion.instance_budgets
+                            WHERE bucket='storage'""").scalar_one()))
+                    self.reset_quotas(session, created)
+
+    def test_a07_36_instance_raw_four_across_portfolios(self):
+        """A07-36; AC-IMP-007G-01, AC-IMP-007G-06: instance raw slot limit is 4 across portfolios."""
+        import concurrent.futures
+        import http.client
+        import threading
+        self.provision('parser2')
+        members = [self.product_member(index) for index in range(5)]
+        with self.two_api_processes(with_handoff=True) as (ports, call, seen):
+            sets = []
+            for index, session in enumerate(members):
+                status, body = self.api_create_set(call, ports, index, session)
+                self.assertEqual(201, status, body)
+                sets.append(body)
+            def upload(index):
+                port = ports[index % 2]
+                origin = f'http://127.0.0.1:{port}'
+                session = members[index]
+                path = RAW.format(set=sets[index]['id'], member=sets[index]['members'][0]['id'])
+                body = f'synthetic raw {index}'.encode()
+                conn = http.client.HTTPConnection('127.0.0.1', port, timeout=40)
+                conn.request('PUT', path, body=body, headers={
+                    'Origin': origin, 'Cookie': session['cookie'],
+                    'X-CSRF-Token': session['csrf'],
+                    'Content-Type': 'application/octet-stream',
+                    'Content-Length': str(len(body))})
+                response = conn.getresponse()
+                data = response.read()
+                status = response.status
+                conn.close()
+                return status, json.loads(data) if data else None
+            barrier = threading.Barrier(4)
+            def upload_synchronized(index):
+                barrier.wait(timeout=10)
+                return upload(index)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                results = list(pool.map(upload_synchronized, range(4)))
+            self.assertEqual([202] * 4, [status for status, _ in results], results)
+            self.assertEqual(4, len(seen))
+            fifth_status, fifth_body = upload(4)
+            self.assertEqual((429, 'import_busy'), (fifth_status, fifth_body['error']['code']),
+                             fifth_body)
+            with self.owner_db.engine.begin() as conn:
+                self.assertEqual(4, int(execute(conn, """SELECT lease_count FROM wl_ingestion.instance_budgets
+                    WHERE bucket='raw'""").scalar_one()))
+
+    def test_a07_36_instance_sets_64_across_portfolios(self):
+        """A07-36; AC-IMP-007G-01, AC-IMP-007G-06: instance outstanding sets limit is 64 across portfolios."""
+        import concurrent.futures
+        import threading
+        self.provision('parser2')
+        members = [self.product_member(index) for index in range(9)]
+        with self.two_api_processes() as (ports, call, _):
+            for index in range(8):
+                for _ in range(7):
+                    status, body = self.api_create_set(call, ports, index, members[index])
+                    self.assertEqual(201, status, body)
+            with self.owner_db.engine.begin() as conn:
+                self.assertEqual(56, int(execute(conn, """SELECT outstanding_sets FROM wl_ingestion.instance_budgets
+                    WHERE bucket='storage'""").scalar_one()))
+            barrier = threading.Barrier(9)
+            def create_synchronized(index):
+                barrier.wait(timeout=10)
+                return self.api_create_set(call, ports, index, members[index])
+            with concurrent.futures.ThreadPoolExecutor(max_workers=9) as pool:
+                results = list(pool.map(create_synchronized, range(9)))
+            created = [body for status, body in results if status == 201]
+            limited = [body for status, body in results
+                       if status == 413 and body['error']['code'] == 'import_limit']
+            self.assertEqual((8, 1), (len(created), len(limited)), results)
+            with self.owner_db.engine.begin() as conn:
+                self.assertEqual(64, int(execute(conn, 'SELECT count(*) FROM wl_ingestion.sets').scalar_one()))
+                self.assertEqual(64, int(execute(conn, """SELECT outstanding_sets FROM wl_ingestion.instance_budgets
+                    WHERE bucket='storage'""").scalar_one()))
 
     def test_a07_36_same_user_raw_parallel_is_one(self):
         """A07-36; AC-IMP-007G-01, AC-IMP-007G-06: one concurrent raw slot per user."""

@@ -24,7 +24,6 @@ from kurafolio.data_sources.contract_v1 import (
     Availability, CatalogSnapshot, Definition, Descriptor, canonical, decode as decode_contract,
     installation_id, primitive,
 )
-from kurafolio.data_sources.catalog_v1 import catalog_digest
 from kurafolio.ingestion import codec
 import kurafolio.persistence.ingestion_schema as schema
 from kurafolio.persistence.closure_migration import migrate_account_closures
@@ -241,10 +240,15 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
                         for kind in ('migration', 'runtime', 'identity')}
         self.configs['worker'] = self.make_config('worker', name)
         source_db = self.database('migration', name, 'sources')
-        empty = CatalogSnapshot(1, '0', (), (), ())
+        self.family = family
+        self.descriptor, self.profile, self.catalog, self.installation = self.family_setup(family)
+        from kurafolio.data_sources.catalog_v1 import ContentProof, _PROOF_SEAL
+        proof = ContentProof(self.installation, self.descriptor.artifact_sha256,
+                             self.descriptor.execution_image_digest, '0' * 64, 0, _PROOF_SEAL)
         migrate_sources(source_db, self.roles['runtime'], self.roles['gateway'],
-                        self.key_digest, empty)
+                        self.key_digest, self.catalog, proofs=(proof,))
         self.owner_db = self.database('migration', name, 'ingestion')
+        catalog = self.catalog
         plan = ORACLE['plan-first-use.json']
         self.tenant, self.portfolio = plan['tenant_id'], plan['portfolio_id']
         from pwdlib import PasswordHash
@@ -263,20 +267,9 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
         for migration in (migrate_ingestion, migrate_invite_status, migrate_preferences,
                           migrate_account_closures):
             migration(self.owner_db, self.roles['runtime'], self.roles['gateway'],
-                      self.roles['worker'], self.key_digest, empty)
-        self.family = family
-        self.descriptor, self.profile, self.catalog, self.installation = self.family_setup(family)
+                      self.roles['worker'], self.key_digest, catalog)
         self.format_version = self.profile['format_versions'][0]
-        with self.owner_db.engine.begin() as conn:
-            execute(conn, """INSERT INTO wl_sources.installations
-                VALUES(:id,:plugin,:provider,:adapter,:body,clock_timestamp())""",
-                    id=self.installation, plugin=self.descriptor.plugin_id,
-                    provider=self.descriptor.provider_id, adapter=self.descriptor.adapter_id,
-                    body=wire_canonical(primitive(self.descriptor)))
-            execute(conn, """UPDATE wl_sources.catalog_state SET revision=1,digest=:d,bundle_bytes=:b,
-                updated_at=clock_timestamp() WHERE id=1""",
-                    d=catalog_digest(self.catalog), b=wire_canonical(primitive(self.catalog)))
-        self.catalog_digest = sha(wire_canonical(primitive(self.catalog)))
+        self.catalog_digest = sha(wire_canonical(primitive(catalog)))
         if activate:
             from kurafolio.ingestion import activation_inputs
             catalog_bytes, wrapper_digest = activation_inputs.wrapper_catalog([self.profile])
@@ -1961,8 +1954,45 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.assertEqual('CONFLICT', review_fork.get('state'), review_fork)
         self.assertIsNone(plan_fork)
         self.assert_delta_zero(before_fork, self.counts())
-        # A same-set mutual parent cycle is not expressible through import parent decisions
-        # (parent_revision_id must be an accepted basis revision); that branch is FAIL under IMP-135.
+        # Source-claim cycles are expressible in Minimal: two incoming corrections whose
+        # parent claims name each other, and a correction whose claim names its own revision.
+        def claim_cycle(rows):
+            record = self._trade_fixture(rows)[0]
+            return record
+        cycle_rows = [
+            dict(id='T3-cycle', revision='T3-r2', change='correction',
+                 reason='synthetic mutual parent claim',
+                 created_at='2026-03-01T11:00:00+00:00',
+                 completed_at='2026-03-01T12:00:00+00:00',
+                 payin_cad='700.00', payout_btc='0.01000000',
+                 parent=self._claim('crypto_transactions', 'T3-cycle', '', 'T3-r3', account='crypto')),
+            dict(id='T3-cycle', revision='T3-r3', change='correction',
+                 reason='synthetic mutual parent claim',
+                 created_at='2026-03-01T11:00:00+00:00',
+                 completed_at='2026-03-01T12:00:00+00:00',
+                 payin_cad='700.00', payout_btc='0.01000000',
+                 parent=self._claim('crypto_transactions', 'T3-cycle', '', 'T3-r2', account='crypto')),
+        ]
+        for label, rows in (
+                ('mutual_claims', cycle_rows),
+                ('self_claim', [dict(
+                    id='T3-self', revision='T3-r2', change='correction',
+                    reason='synthetic self parent claim',
+                    created_at='2026-03-01T11:00:00+00:00',
+                    completed_at='2026-03-01T12:00:00+00:00',
+                    payin_cad='700.00', payout_btc='0.01000000',
+                    parent=self._claim('crypto_transactions', 'T3-self', '', 'T3-r2', account='crypto'))])):
+            with self.subTest(parent=label):
+                self.provision('parser2')
+                minimal_cycle = claim_cycle(rows)
+                before_cycle = self.counts()
+                _, review_cycle, plan_cycle, response_cycle, _ = self.accept_set(
+                    minimal=minimal_cycle, raw=ORACLE['trade.csv'].encode(),
+                    discovery=ORACLE['parser2.json'])
+                self.assertIsNone(response_cycle, review_cycle)
+                self.assertEqual('CONFLICT', review_cycle.get('state'), review_cycle)
+                self.assertIsNone(plan_cycle)
+                self.assert_delta_zero(before_cycle, self.counts())
 
     def test_a07_10_distinct_instruments_by_market_currency_and_network(self):
         """A07-10; AC-IMP-007G-01, AC-IMP-007G-06: no ticker-only or network merge."""
@@ -2196,11 +2226,52 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                    completed_at='2026-01-01T12:00:00+00:00', payin_cad='700.00',
                    payout_btc='0.000000001')
         minimal_sub, raw_sub, discovery_sub = self._trade_fixture([sub])
-        from kurafolio.ingestion.contracts import IngestionError
-        with self.assertRaises(IngestionError) as caught:
-            self.accept_set(minimal=minimal_sub, raw=raw_sub, discovery=discovery_sub)
+        from kurafolio.ingestion.worker_sql import WorkerCallError
+        set_result = self.create_set()
+        member = set_result['members'][0]
+        ids = {'set_id': set_result['id'], 'member_id': member['id']}
+        current = self.gateway.call('reserve_member_v1', self.principal, ids | {
+            'action': 'reserve', 'expected_set_revision': set_result['revision']},
+            deadline=time.monotonic() + 30)
+        token = secrets.token_hex(32)
+        raw = ORACLE['trade.csv'].encode()
+        bound = self.gateway.call('reserve_member_v1', self.principal, ids | {
+            'action': 'bind', 'fence': current['fence'], 'raw_sha256': sha(raw),
+            'raw_bytes': len(raw), 'handoff_token_digest': sha(bytes.fromhex(token))},
+            deadline=time.monotonic() + 30)
+        context = base64.b64decode(bound['context_unpadded_base64'] + '===')
+        child = json.loads(context)
+        pins = child.get('parser_context', child)
+        evidence_reference = pins.get('source_reference', child.get('evidence_reference'))
+        raw_at = pins.get('evidence_at', child.get('evidence_at'))
+        evidence_at = (_instant_dict(raw_at, _fractional(raw_at))
+                       if isinstance(raw_at, str) else deepcopy(raw_at))
+        stage = deepcopy(minimal_sub)
+        discovery_bytes = cjson(discovery_sub)
+        stage['provenance'].update(
+            evidence_reference=evidence_reference, evidence_at=evidence_at,
+            installation_id=child['installation_id'], image_digest=child['image_digest'],
+            raw_sha256=sha(raw), discovery_sha256=sha(discovery_bytes),
+            wrapper_profile_digest=child['wrapper_profile_digest'],
+            format_selection=child['format_version'],
+            export_version=child['format_version'])
+        stage_bytes = codec.encode(stage)
+        request = {**ids, 'version': 1, 'realm_digest': bound['realm_digest'],
+                   'credential_epoch': '1', 'job_id': bound['job_id'],
+                   'fence': bound['fence'], 'work_kind': 'normalize'}
+        sql = self.worker_sql()
+        sql.call('claim_member_v1', dict(
+            request, request_id=str(uuid.uuid4()), raw_digest=sha(raw),
+            context_digest=sha(context)), token=token)
+        with self.assertRaises(WorkerCallError) as caught:
+            sql.call('admit_stage_v1', dict(
+                request, request_id=str(uuid.uuid4()), raw_digest=sha(raw),
+                stage_digest=sha(stage_bytes), discovery_digest=sha(discovery_bytes),
+                payload_bytes=len(stage_bytes)), stage_bytes, token=token)
         self.assertEqual('import_invalid', caught.exception.code)
         self.assert_delta_zero(before, self.counts())
+        with self.owner_db.engine.begin() as conn:
+            self.assertEqual(0, int(execute(conn, 'SELECT count(*) FROM wl_ingestion.stages').scalar_one()))
 
     def test_a07_12_precision_and_tokens_survive_restore(self):
         """A07-12; AC-IMP-007G-01, AC-IMP-007G-03, AC-IMP-007G-06: restore preserves typed precision."""
@@ -3071,6 +3142,64 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         dangling, dangling_receipt = manifest_variant(
             lambda b: b['relations']['wl_ingestion.accepted_inputs'].update(sha256='0' * 64))
         refuse_case('dangling_relation', dangling, dangling_receipt)
+        # Real archives with valid manifest relation evidence but dangling logical
+        # head/parent/receipt references, or an uninitialized identity source.
+        from kurafolio.persistence.ingestion_restore import _relation_evidence
+        from psycopg.conninfo import conninfo_to_dict
+        def corrupt_archive(label, mutation_sql):
+            work = self.fresh_database(revoke=True)
+            work_config = self.make_config('migration', work)
+            with patch.dict(os.environ, {'PATH': str(tools) + os.pathsep + os.environ['PATH']}):
+                restore_ingestion(work_config, backup.resolve(), receipt, roles)
+            import psycopg
+            with psycopg.connect(**dict(self.admin, dbname=work), autocommit=False) as conn:
+                with conn.transaction():
+                    conn.execute('SET LOCAL session_replication_role=replica')
+                    conn.execute(mutation_sql)
+            work_db = Database(work_config)
+            try:
+                with work_db.engine.begin() as conn:
+                    incarnation, epoch = execute(conn, """SELECT incarnation,restore_epoch
+                        FROM wl_pg.instance_state WHERE id=1""").one()
+                    relations = _relation_evidence(conn, '0007_account_closures')
+            finally:
+                work_db.close()
+            work_conn = conninfo_to_dict(self.conninfo('migration', work))
+            dump_env = {'PATH': str(tools) + os.pathsep + os.environ['PATH'],
+                        'PGHOST': '127.0.0.1', 'PGPORT': '5432', 'PGDATABASE': work,
+                        'PGUSER': work_conn['user'], 'PGPASSWORD': work_conn['password'],
+                        'PGSSLMODE': work_conn.get('sslmode', 'disable'),
+                        'PGCLIENTENCODING': 'UTF8', 'LC_ALL': 'C'}
+            dump = subprocess.run(
+                [str(tools / 'pg_dump'), '--format=custom', '--enable-row-security'],
+                env=dump_env, capture_output=True, timeout=180, check=True).stdout
+            changed = json.loads(original_manifest)
+            changed.update(incarnation=str(incarnation), restore_epoch=str(epoch),
+                           dump_sha256=hashlib.sha256(dump).hexdigest(), relations=relations)
+            raw = json.dumps(changed, sort_keys=True, separators=(',', ':')).encode('ascii')
+            variant = self.path / ('archive-' + uuid.uuid4().hex[:8])
+            variant.mkdir(mode=0o700)
+            (variant / 'manifest.json').write_bytes(raw); (variant / 'manifest.json').chmod(0o600)
+            (variant / 'ingestion.dump').write_bytes(dump); (variant / 'ingestion.dump').chmod(0o600)
+            with patch.dict(os.environ, {'PATH': str(tools) + os.pathsep + os.environ['PATH']}):
+                refuse_case(label, variant, __import__('hashlib').sha256(raw).hexdigest())
+        corrupt_archive('dangling_head_archive', """
+            UPDATE wl_ingestion.activity_heads
+            SET revision_id=(SELECT id FROM wl_ingestion.source_revisions
+                             WHERE collection='coverage' ORDER BY 1 LIMIT 1)
+            WHERE revision_id IS NOT NULL""")
+        corrupt_archive('dangling_parent_archive', """
+            UPDATE wl_ingestion.source_revisions
+            SET accepted_change='correction', parent_id=id
+            WHERE id=(SELECT id FROM wl_ingestion.source_revisions
+                      WHERE collection='records' ORDER BY 1 LIMIT 1)""")
+        corrupt_archive('dangling_receipt_archive', """
+            UPDATE wl_ingestion.receipts SET operation_kind='CANCEL',
+              accepted_plan_id=NULL, plan_digest=NULL
+            WHERE operation_kind='ACCEPT'""")
+        corrupt_archive('uninitialized_source_archive', """
+            UPDATE wl_identity.instance_auth_state
+            SET bootstrap_closed=false, admin_user_id=NULL WHERE id=1""")
         newer, newer_receipt = manifest_variant(lambda b: b.update(revision='9999_future'))
         refuse_case('newer_schema', newer, newer_receipt)
         refuse_case('wrong_receipt', backup, '0' * 64)
@@ -3078,12 +3207,13 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         nonempty = self.fresh_database(revoke=True)
         self.admin_sql('CREATE TABLE public.synthetic_nonempty(id integer)', database=nonempty)
         refuse_case('nonempty_target', backup, receipt, target=nonempty)
-        # Unrevoked empty DB (PUBLIC still holds CONNECT) is refused as uninitialized.
+        # `unrevoked_empty_target` is the label; the refusal code is restore_required.
         unrevoked_empty = self.fresh_database()
         refuse_case('unrevoked_empty_target', backup, receipt, target=unrevoked_empty)
         # Every restore finalization barrier fault leaves the target not ready and is resumable.
         for boundary in ('after_archive_load', 'after_restore_verification', 'after_restore_epoch',
-                         'after_identity_invalidation', 'before_restore_commit'):
+                         'after_identity_invalidation', 'before_restore_commit',
+                         'before_final_verification'):
             with self.subTest(barrier=boundary):
                 name = self.fresh_database(revoke=True)
                 config = self.make_config('migration', name)
@@ -3093,12 +3223,20 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 with patch.dict(os.environ, {'PATH': str(tools) + os.pathsep + os.environ['PATH']}):
                     with self.assertRaises(RuntimeError):
                         restore_ingestion(config, backup.resolve(), receipt, roles, fault=fault)
-                    resumed = restore_ingestion(config, backup.resolve(), receipt, roles, resume=True)
-                self.assertFalse(resumed['ready'])
+                    if boundary == 'before_final_verification':
+                        # The quarantine transaction has committed and cleared the restore marker;
+                        # retrying resume is refused with the closed restore_required code.
+                        with self.assertRaises(PersistenceError) as resume_error:
+                            restore_ingestion(config, backup.resolve(), receipt, roles, resume=True)
+                        self.assertEqual('restore_required', resume_error.exception.code)
+                    else:
+                        resumed = restore_ingestion(config, backup.resolve(), receipt, roles, resume=True)
+                        self.assertFalse(resumed['ready'])
                 database = Database(config)
                 try:
                     with database.engine.connect() as conn:
                         self.assertFalse(execute(conn, 'SELECT ready FROM wl_pg.instance_state').scalar_one())
+                        self.assertFalse(execute(conn, 'SELECT ready FROM wl_ingestion.instance_state').scalar_one())
                 finally:
                     database.close()
         # Ready-last on a restored target needs IMP-109 (IMP-126).
@@ -3202,8 +3340,9 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         return target, config, receipt, roles, receipt_id, result
 
     def _restore_barrier_ready_states(self):
-        """Restore a ready backup into fresh targets and record ready flags after each barrier fault."""
+        """Restore a ready backup into fresh targets and observe effective readiness after each barrier fault."""
         from unittest.mock import patch
+        import psycopg
         from kurafolio.persistence.context import Database, execute
         from kurafolio.persistence.ingestion_restore import backup_ingestion, restore_ingestion
         self.provision('parser2')
@@ -3227,7 +3366,8 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         with patch.dict(os.environ, {'PATH': str(tools) + os.pathsep + os.environ['PATH']}):
             receipt = backup_ingestion(self.configs['migration'], backup.resolve(), roles)['manifest_sha256']
             for boundary in ('after_archive_load', 'after_restore_verification', 'after_restore_epoch',
-                             'after_identity_invalidation', 'before_restore_commit'):
+                             'after_identity_invalidation', 'before_restore_commit',
+                             'before_final_verification'):
                 name = self.fresh_database(revoke=True)
                 config = self.make_config('migration', name)
                 def fault(phase, boundary=boundary):
@@ -3242,23 +3382,50 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                         ingestion_ready = bool(execute(conn, 'SELECT ready FROM wl_ingestion.instance_state').scalar_one())
                 finally:
                     database.close()
-                states.append((boundary, pg_ready, ingestion_ready))
+                with psycopg.connect(**dict(self.admin, dbname=name), autocommit=True) as admin:
+                    role_grants = {}
+                    for role in roles.values():
+                        connect = bool(admin.execute(
+                            "SELECT pg_catalog.has_database_privilege(%s,current_database(),'CONNECT')",
+                            (role,)).fetchone()[0])
+                        usage = bool(admin.execute(
+                            "SELECT pg_catalog.has_schema_privilege(%s,'wl_ingestion','USAGE')",
+                            (role,)).fetchone()[0])
+                        role_grants[role] = (connect, usage)
+                api_status, api_body = self.restored_target_response(name)
+                api_observation = (api_status, api_body.get('stage'),
+                                   (api_body.get('error') or {}).get('code'))
+                states.append({'boundary': boundary, 'ready': (pg_ready, ingestion_ready),
+                               'role_grants': role_grants, 'api': api_observation})
         return states
 
     @unittest.expectedFailure
     def test_a07_34_barrier_fault_leaves_target_not_ready_imp_136(self):
         """A07-34; AC-IMP-007G-03; IMP-136: an interrupted restore barrier leaves the target not ready."""
         states = self._restore_barrier_ready_states()
-        for boundary, pg_ready, ingestion_ready in states:
-            with self.subTest(boundary=boundary):
-                self.assertEqual((False, False), (pg_ready, ingestion_ready), boundary)
+        for state in states:
+            with self.subTest(boundary=state['boundary']):
+                self.assertEqual((False, False), state['ready'], state)
+                self.assertFalse(any(connect or usage
+                                     for connect, usage in state['role_grants'].values()), state)
 
     def test_defect_imp_136_barrier_fault_ready_flags_observed(self):
         """IMP-136 defect signature (delete when barrier faults leave ready flags false)."""
-        expected_states = [(boundary, True, True) for boundary in (
-            'after_archive_load', 'after_restore_verification', 'after_restore_epoch',
-            'after_identity_invalidation', 'before_restore_commit')]
-        self.assertEqual(expected_states, self._restore_barrier_ready_states())
+        states = self._restore_barrier_ready_states()
+        observed = {state['boundary']: state for state in states}
+        self.assertEqual({'after_archive_load', 'after_restore_verification',
+                          'after_restore_epoch', 'after_identity_invalidation',
+                          'before_restore_commit', 'before_final_verification'}, set(observed))
+        for boundary in ('after_archive_load', 'after_restore_verification',
+                         'after_restore_epoch', 'after_identity_invalidation',
+                         'before_restore_commit'):
+            self.assertEqual((True, True), observed[boundary]['ready'], observed[boundary])
+        self.assertEqual((False, False), observed['before_final_verification']['ready'],
+                         observed['before_final_verification'])
+        for state in states:
+            self.assertFalse(any(connect or usage
+                                 for connect, usage in state['role_grants'].values()), state)
+            self.assertEqual((None, 'create_app', 'instance_not_ready'), state['api'], state)
 
     @unittest.expectedFailure
     def test_a07_34_ready_last_after_restore_imp_126(self):
@@ -3608,6 +3775,26 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                     self.assertEqual('CONFLICT', review_bad.get('state'), review_bad)
                     self.assertIsNone(plan_bad)
                 self.assert_delta_zero(before, self.counts())
+        # Snapshot coverage source claims whose parents name each other.
+        self.provision('snapshot')
+        snap_cycle = self._snapshot_minimal('T3-cycle', '2026-03-01T12:00:00+00:00', {'A': '8'})
+        cov = deepcopy(snap_cycle['coverage'][0])
+        cov0 = dict(cov, local_id='0', revision='c2',
+                    parent=self._claim('coverage', 'positions', 'T3-cycle', 'c3'))
+        cov1 = dict(cov, local_id='1', revision='c3',
+                    parent=self._claim('coverage', 'positions', 'T3-cycle', 'c2'))
+        snap_cycle['coverage'] = [cov0, cov1]
+        snap_cycle['snapshots'][0]['coverage_local_ids'] = ['0', '1']
+        before_cycle = self.counts()
+        _, review_cycle, plan_cycle, response_cycle, _ = self.accept_set(
+            minimal=snap_cycle, raw=ORACLE['snapshot-t2-complete.csv'].encode(),
+            discovery=ORACLE['snapshot-t2-complete-discovery.json'])
+        self.assertIsNone(response_cycle, review_cycle)
+        self.assertEqual('RECONCILING', review_cycle.get('state'), review_cycle)
+        self.assertTrue(any('code=import_conflict' in line
+                            for line in review_cycle.get('refused', ())), review_cycle)
+        self.assertIsNone(plan_cycle)
+        self.assert_delta_zero(before_cycle, self.counts())
 
     def test_a07_11_transfer_balance_funding_fees_and_void_chain(self):
         """A07-11; AC-IMP-007G-01, AC-IMP-007G-06: non-BUY diagnostics and lifecycle chain."""
@@ -4243,8 +4430,7 @@ finally:
                 self.assertEqual(1, oks.count(True), results)
                 self.assertEqual(1, oks.count(False), results)
                 loser = results[oks.index(False)]['result']
-                self.assertIn(loser.get('code'), ('import_stale', 'import_conflict',
-                                                  'import_operation_conflict'), loser)
+                self.assertEqual('import_stale', loser.get('code'), loser)
                 delta = self.deltas(before, self.counts())
                 self.assertEqual(1, delta['ACCEPT_receipts'])
                 self.assertEqual(1, delta['outbox'])
@@ -4524,14 +4710,17 @@ finally:
             self.assertEqual('READY', review['state'], review)
             return set_result, review, plan
 
-        def set_fences_max(set_id):
+        def set_fences(set_id, value=maximum):
             with psycopg.connect(**dict(self.admin, dbname=self.dbname), autocommit=False) as conn:
                 with conn.transaction():
                     conn.execute('SET LOCAL session_replication_role=replica')
                     conn.execute('UPDATE wl_ingestion.members SET fence=%s WHERE set_id=%s',
-                                 (maximum, set_id))
+                                 (value, set_id))
                     conn.execute('UPDATE wl_ingestion.leases SET fence=%s WHERE set_id=%s',
-                                 (maximum, set_id))
+                                 (value, set_id))
+
+        def set_fences_max(set_id):
+            set_fences(set_id, maximum)
 
         # Generations-only: roots are max before prepare, so the READY preview
         # pins max and confirm overflows at generation increment.
@@ -4579,6 +4768,25 @@ finally:
                             execute(conn, 'SELECT max(fence) FROM wl_ingestion.leases').scalar_one())
         self.assertEqual((maximum,) * 3, tuple(generations))
         self.assertEqual((maximum, maximum), fences_after)
+
+        # Fences max-1 control at the same expiry instant: the expiry update can
+        # increment to max without overflow, so refusal is import_expired, not
+        # import_invalid. This attributes the max-fence refusal to overflow.
+        set_result, review, plan = prepared_at()
+        with self.owner_db.engine.begin() as conn:
+            preview_expires = execute(conn, 'SELECT expires_at FROM wl_ingestion.previews WHERE id=:id',
+                                      id=review['id']).scalar_one()
+        set_fences(set_result['id'], maximum - 1)
+        before = self.financial_rows()
+        before_counts = self.counts()
+        with self.clock_at(preview_expires):
+            self.login('syntheticadmin', 'Synthetic import password 123')
+            self.principal = self.app.state.auth.resolve(
+                self.client.cookies.get(self.settings.cookie_name))
+            with self.assertRaises(RequestError) as caught:
+                self.accept_direct(review, plan)
+        self.assertEqual('import_expired', caught.exception.code)
+        self.assert_financial_prestate(before, before_counts)
 
         # Fences-only: expiry update increments a member fence from max; confirm
         # refuses with import_invalid and rolls back without changing state.
@@ -4726,9 +4934,8 @@ finally:
             self.assertEqual(0, execute(conn, 'SELECT count(*) FROM wl_ingestion.receipts WHERE operation_kind=\'ACCEPT\'').scalar_one())
 
 
-    def test_a07_36_instance_parallel_four_and_failed_cleanup_quota(self):
-        """A07-36; AC-IMP-007G-01, AC-IMP-007G-06: instance parallel 4 and failed cleanup keeps quota."""
-        from sqlalchemy.exc import DBAPIError
+    def test_a07_36_failed_cleanup_keeps_quota(self):
+        """A07-36; AC-IMP-007G-01, AC-IMP-007G-06: failed cleanup keeps quota, successful cleanup releases it."""
         self.provision('parser2')
         set_result, review, plan, response = self.book(
             'minimal-parser2.json', 'trade.csv', 'parser2.json')
@@ -4764,62 +4971,6 @@ finally:
                   ON (q.tenant_id,q.portfolio_id)=(s.tenant_id,s.portfolio_id)
                 WHERE s.id=:id AND q.bucket='storage'""", id=set_result['id']).one()
             self.assertEqual(('complete', 0, 0), (cleanup, int(outstanding), int(reserved)))
-        # Instance parallel raw limit is 4 across portfolios.
-        portfolios = []
-        with self.owner_db.engine.begin() as conn:
-            for _ in range(5):
-                tenant, portfolio = str(uuid.uuid4()), str(uuid.uuid4())
-                execute(conn, 'INSERT INTO wl_pg.tenant_roots VALUES(:t,:p)', t=tenant, p=portfolio)
-                execute(conn, 'INSERT INTO wl_pg.portfolios(tenant_id,portfolio_id) VALUES(:t,:p)',
-                        t=tenant, p=portfolio)
-                portfolios.append((tenant, portfolio))
-        for tenant, portfolio in portfolios[:4]:
-            with self.owner_db.engine.begin() as conn:
-                execute(conn, "SELECT wl_ingestion._quota_v1(CAST(:t AS uuid),CAST(:p AS uuid),'raw',1,0)",
-                        t=tenant, p=portfolio)
-        with self.owner_db.engine.begin() as conn:
-            self.assertEqual(4, int(execute(conn, "SELECT lease_count FROM wl_ingestion.instance_budgets WHERE bucket='raw'").scalar_one()))
-        tenant, portfolio = portfolios[4]
-        with self.assertRaises(DBAPIError) as caught:
-            with self.owner_db.engine.begin() as conn:
-                execute(conn, "SELECT wl_ingestion._quota_v1(CAST(:t AS uuid),CAST(:p AS uuid),'raw',1,0)",
-                        t=tenant, p=portfolio)
-        self.assertEqual('22023', caught.exception.orig.sqlstate)
-        self.assertIn('import_busy', str(caught.exception.orig))
-        for tenant, portfolio in portfolios[:4]:
-            with self.owner_db.engine.begin() as conn:
-                execute(conn, "SELECT wl_ingestion._quota_v1(CAST(:t AS uuid),CAST(:p AS uuid),'raw',-1,0)",
-                        t=tenant, p=portfolio)
-        with self.owner_db.engine.begin() as conn:
-            self.assertEqual(0, int(execute(conn, "SELECT lease_count FROM wl_ingestion.instance_budgets WHERE bucket='raw'").scalar_one()))
-        # Instance outstanding-sets limit is 64 across portfolios.
-        set_portfolios = []
-        with self.owner_db.engine.begin() as conn:
-            for _ in range(65):
-                tenant, portfolio = str(uuid.uuid4()), str(uuid.uuid4())
-                execute(conn, 'INSERT INTO wl_pg.tenant_roots VALUES(:t,:p)', t=tenant, p=portfolio)
-                execute(conn, 'INSERT INTO wl_pg.portfolios(tenant_id,portfolio_id) VALUES(:t,:p)',
-                        t=tenant, p=portfolio)
-                set_portfolios.append((tenant, portfolio))
-        for tenant, portfolio in set_portfolios[:64]:
-            with self.owner_db.engine.begin() as conn:
-                execute(conn, "SELECT wl_ingestion._quota_v1(CAST(:t AS uuid),CAST(:p AS uuid),'storage',1,16777216)",
-                        t=tenant, p=portfolio)
-        with self.owner_db.engine.begin() as conn:
-            self.assertEqual(64, int(execute(conn, "SELECT outstanding_sets FROM wl_ingestion.instance_budgets WHERE bucket='storage'").scalar_one()))
-        tenant, portfolio = set_portfolios[64]
-        with self.assertRaises(DBAPIError) as caught:
-            with self.owner_db.engine.begin() as conn:
-                execute(conn, "SELECT wl_ingestion._quota_v1(CAST(:t AS uuid),CAST(:p AS uuid),'storage',1,16777216)",
-                        t=tenant, p=portfolio)
-        self.assertEqual('22023', caught.exception.orig.sqlstate)
-        self.assertIn('import_limit', str(caught.exception.orig))
-        for tenant, portfolio in set_portfolios[:64]:
-            with self.owner_db.engine.begin() as conn:
-                execute(conn, "SELECT wl_ingestion._quota_v1(CAST(:t AS uuid),CAST(:p AS uuid),'storage',-1,-16777216)",
-                        t=tenant, p=portfolio)
-        with self.owner_db.engine.begin() as conn:
-            self.assertEqual(0, int(execute(conn, "SELECT outstanding_sets FROM wl_ingestion.instance_budgets WHERE bucket='storage'").scalar_one()))
 
     def test_a07_13_dependency_free_accepts_facts_only(self):
         """A07-13; AC-IMP-007G-01, AC-IMP-007G-06: acceptance does not call render or references."""
