@@ -465,11 +465,11 @@ python3 scripts/tickets.py spec RPT-013A --base origin/main
 
 - [x] Owner Gate A.
 - [x] Owner answers Decisions needed items 1 to 7 (2026-12-20, option (a) of each).
-- [ ] Part A: pins in the analysis service.
-- [ ] Part B: the book, escaping and catalog keys.
-- [ ] Part C: ODS, Excel, Markdown and PDF writers and charts.
-- [ ] Part D: export service, routes and schemas.
-- [ ] Part E: OpenAPI fixture, generated types, docs and the follow-up ticket for Excel charts.
+- [x] Part A: pins in the analysis service.
+- [x] Part B: the book, escaping and catalog keys.
+- [x] Part C: ODS, Excel, Markdown and PDF writers and charts.
+- [x] Part D: export service, routes and schemas.
+- [x] Part E: OpenAPI fixture, generated types, docs and the follow-up ticket for Excel charts.
 - [ ] Manual open in Microsoft Excel and LibreOffice Calc, recorded in the PR (AC-04).
 - [ ] Independent QA.
 
@@ -510,11 +510,12 @@ Planning on 2026-12-20 found these choices, which neither the ticket nor the mer
 Owner's answers, 2026-12-20: (1) the in-memory job list in the API process, one render thread, no migration, accepting the departure from the PostgreSQL job and lease pointer; (2) the analysis service remembers in memory the prices behind each served `calculation_id`, with 409 `export_calculation_expired` after a new import or a restart; (3) one file with Overview, Securities, Crypto, chart data and Notes, all API figures plus weights, in UTC, without the browser-only monthly and cumulative Bitcoin tables; (4) two PNG charts in ODS and PDF, tables in Excel and Markdown, and the builder files the follow-up for native Excel charts; (5) exact decimal strings, rounding only through number formats, and the builder stops on any repair prompt; (6) two pending jobs per user and eight per instance, 429 `export_busy`, 15-minute retention, at most four files per user and 256 MiB in total; (7) characters XML cannot hold become U+FFFD in the exported file only.
 
 ## Handoff
-- State: Parts A to E implemented and committed on the ticket branch. Analysis pins, shared book, ODS/XLSX/Markdown/PDF writers, export service/routes/schemas, exports OpenAPI fixture, generated types, docs and follow-up RPT-104 are in place. Focused tests, pinned workbook/source-report classes, language check, publication worktree check and ticket check pass. Full suite, frontend checks, Opt-in PostgreSQL tests, image gate and manual AC-04 open remain.
-- Next step: Run the full Python suite, frontend checks, PostgreSQL opt-in tests if a local server is available, then the pre-PR image gate on the final clean commit and write the PR body.
-- Verify: `PYTHONPATH=src:tests .venv/bin/python -m unittest tests.test_workbook tests.test_source_report tests.test_web_v2_exports tests.test_web_v2_analysis tests.test_web_v2_imports tests.test_web_v2_api -v`; `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v`; `python scripts/check_language.py`; `python scripts/check_publication.py --worktree`; `python scripts/check_publication.py --staged`; `scripts/export_web_v2_analysis_schema.py --contract exports --output tests/fixtures/web_v2/exports-openapi.json`; frontend format/build/test; `python scripts/check_pr_image.py`.
-- Gotchas: Use the primary checkout `.venv/bin/python` from the worktree (the worktree has no .venv). `ErrorDetail` keeps the frozen ANL-012A error-code enum so the analysis fixture stays byte-identical; the three new export codes are runtime `ERROR_CODES` values. Manual AC-04 Excel/LibreOffice open is not yet done.
+- State: Parts A to E committed on the ticket branch; ready-to-push, not pushed and no PR. Focused Python suites, the full unittest suite (1953 tests OK, 416 skipped), opt-in PostgreSQL export/analysis tests (4 tests OK), frontend format/build/test, language, publication and ticket checks pass. Manual GUI AC-04 open in Microsoft Excel/LibreOffice Calc was not run; LibreOffice 26.8.0.3 headless import of the three locale xlsx files succeeded (not a manual open). Independent review is NOT RUN (the orchestrator starts the reviewer after the PR is opened).
+- Next step: Orchestrator owner-approved push and PR creation using the prepared canonical body under ignored `work/pr-body.md`, then start independent review. After a PR URL exists, the handoff commit sets `status: done` and `pr:`.
+- Verify: `PYTHONPATH=src:tests .venv/bin/python -m unittest tests.test_workbook tests.test_source_report tests.test_web_v2_exports tests.test_web_v2_analysis tests.test_web_v2_imports tests.test_web_v2_api -v` (use the primary checkout `.venv/bin/python`); `KURAFOLIO_INGESTION_TEST=1 KURAFOLIO_TEST_ISOLATION=wl-rpt-013a-8be9 PYTHONPATH=src:tests .venv/bin/python -m unittest tests.test_web_v2_exports_postgres tests.test_web_v2_analysis_postgres -v`; `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v`; `npm --prefix frontend run format:check && npm --prefix frontend run build && npm --prefix frontend test`; `python scripts/check_language.py`; `python scripts/check_publication.py --worktree`; `python scripts/check_publication.py --staged`; `python scripts/check_pr_image.py`.
+- Gotchas: Use the primary checkout `.venv/bin/python` from the worktree (the worktree has no `.venv`). `ErrorDetail` keeps the frozen ANL-012A error-code enum so the analysis fixture stays byte-identical; the three new export codes are runtime `ERROR_CODES` values. Running both PostgreSQL classes together with a fixed `KURAFOLIO_TEST_PORT` hits a TIME_WAIT bind on the second class; run with the claim's port for one class at a time or let the harness pick its OS port. Manual Excel/LibreOffice open remains a gap for the PR and reviewer.
 - Open questions: None.
+
 
 ## Log
 
@@ -527,3 +528,4 @@ Owner's answers, 2026-12-20: (1) the in-memory job list in the API process, one 
 - 2026-12-21 opencode/opus-5.5: the plan pull request is #219 (https://github.com/gh-slee/kurafolio/pull/219), from branch `plan/rpt-013a`.
 - 2026-12-21 opencode/deepseek-flash: claimed ticket; building Parts A to E per the merged Build plan.
 - 2026-12-21 opencode/deepseek-flash: checkpoint; Parts A to E, tests, docs, fixture, generated types and RPT-104 written; focused suites and checks pass; full suite, PostgreSQL opt-in, frontend checks, image gate and manual AC-04 open pending.
+- 2026-12-21 opencode/deepseek-flash: final implementation commit ready-to-push; focused/full Python, PostgreSQL opt-in, frontend, language, publication and ticket checks pass; manual GUI AC-04 open NOT RUN (LibreOffice headless import of xlsx succeeded); independent review NOT RUN.
