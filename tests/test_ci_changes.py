@@ -247,6 +247,28 @@ class WorkflowTest(unittest.TestCase):
         self.assertTrue(any('tickets.py pr-check --branch "$HEAD_REF"' in line for line in last))
         self.assertTrue(any('github.event_name == '"'pull_request'" in line for line in last))
 
+    def test_main_job_budget_and_full_unit_command(self):
+        """AC-ENG-122-02, AC-ENG-122-03, AC-ENG-122-04: 40-minute job budget and full unit command with durations."""
+        job = workflow_jobs()['python-312-linux']
+        timeout_lines = [line for line in job if 'timeout-minutes' in line]
+        self.assertEqual(timeout_lines, ['    timeout-minutes: 40'])
+        steps = steps_of(job)
+        unit_steps = [
+            step for step in steps
+            if any(line.lstrip().startswith('run:') and 'unittest discover' in line for line in step)
+        ]
+        self.assertEqual(len(unit_steps), 1)
+        run_lines = [line for line in unit_steps[0] if line.lstrip().startswith('run:')]
+        self.assertEqual(
+            run_lines,
+            ['        run: PYTHONPATH=src python -m unittest discover -s tests -v --durations 25'],
+        )
+        for option in ('-p', '-k', '-t'):
+            self.assertNotIn(f' {option} ', run_lines[0])
+        guide = (ROOT / 'docs/development.md').read_text(encoding='utf-8')
+        self.assertIn('PYTHONPATH=src python -m unittest discover -s tests -v --durations 25', guide)
+        self.assertIn('40-minute', guide)
+
     def test_light_path_runs_every_ticket_reader(self):
         """AC-ENG-121-01: the light command runs both ticket-reading modules."""
         modules = light_test_modules()

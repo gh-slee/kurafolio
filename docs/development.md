@@ -61,7 +61,7 @@ python scripts/check_language.py
 python scripts/check_publication.py --worktree
 python scripts/check_publication.py --staged
 python scripts/tickets.py check
-PYTHONPATH=src python -m unittest discover -s tests -v
+PYTHONPATH=src python -m unittest discover -s tests -v --durations 25
 python examples/demo.py --output work/demo-default
 python examples/demo.py --output work/demo-proxy --btc-cost-policy bull_average_proxy
 python examples/demo.py --output work/demo-tc --locale zh-TW
@@ -69,6 +69,8 @@ python examples/demo.py --output work/demo-sc --locale zh-CN
 ```
 
 A small `changes` job first decides whether the change is ticket-only (`scripts/ci_changes.py`): every path it adds, modifies, renames or deletes is under `tickets/`, compared with the pull request's base or, for a push, with the branch's previous head. On a ticket-only change, `python-312-linux` still runs the language check, both publication checks, `python scripts/tickets.py check` and the test modules that read files under `tickets/` (`tests/test_tickets.py` and `tests/test_agent_definitions.py`), and skips the full unit suite and the report demos; every other job reports as skipped. A test in `tests/test_ci_changes.py` fails when a module under `tests/` reads files under `tickets/` and the light path does not run it. A new branch, a rewritten history, a manual run or any detection error runs everything. On every pull request, `python scripts/tickets.py pr-check --branch <head branch>` fails when the pull request's own ticket is not `done` with `pr:` set.
+
+`python-312-linux` has a 40-minute limit because its full suite took about 15 to 19.5 minutes on `main` in December 2026, and one slower runner took 1.38 times as long and hit the old 25-minute limit three times on one pull request. The 40 minutes cover a runner 1.5 times slower than the slowest measured run, plus the demos, with room for growth. `--durations 25` prints the 25 slowest tests after a completed run; a cancelled run prints no list, and `-v` still shows each failure as it happens. ENG-122 records the measurements, and ENG-105 covers splitting the suite into parallel jobs.
 
 These commands use only synthetic/public-format inputs. Run relevant focused tests
 while iterating and the full suite before publication. For financial/report changes,
