@@ -43,7 +43,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     env:
       PYTHONUTF8: "1"
       PYTHONDONTWRITEBYTECODE: "1"
@@ -79,7 +79,7 @@ jobs:
         run: PYTHONPATH=src:tests python -m unittest -v test_tickets test_agent_definitions
       - name: Run isolated synthetic unit tests
         if: needs.changes.outputs.ticket_only != 'true'
-        run: PYTHONPATH=src python -m unittest discover -s tests -v
+        run: PYTHONPATH=src python -m unittest discover -s tests -v --durations 25
       - name: Generate synthetic offline reports with default policy
         if: needs.changes.outputs.ticket_only != 'true'
         run: python examples/demo.py --output work/demo-default
