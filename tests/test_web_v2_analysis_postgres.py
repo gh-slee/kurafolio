@@ -77,6 +77,9 @@ class AnalysisPostgresTests(harness.ImportRoutesPostgresTests):
         from kurafolio.persistence.closure_migration import migrate_account_closures
         migrate_account_closures(self.owner, self.fixture['runtime_role'], self.fixture['identity_role'],
                                  self.worker_role, key_digest, catalog)
+        from kurafolio.persistence.validator_migration import migrate_bounded_validators
+        migrate_bounded_validators(self.owner, self.fixture['runtime_role'], self.fixture['identity_role'],
+                                   self.worker_role, key_digest, catalog)
         descriptor = encode({'plugin_id': 'synthetic.projection', 'provider_id': 'synthetic.projection',
                              'adapter_id': 'synthetic.projection'})
         type(self).installation = hashlib.sha256(descriptor).hexdigest()

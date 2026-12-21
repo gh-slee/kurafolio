@@ -1,7 +1,7 @@
 # V2 CSV ingestion
 
 The explicit `ingestion` profile serves authenticated import control and history
-routes on PostgreSQL `0007_account_closures`. Completing an import also needs
+routes on PostgreSQL `0008_bounded_validators`. Completing an import also needs
 instance activation, the upload handoff and the dedicated worker. This profile
 does not provide a new browser import workflow. Use
 the existing [daily source workflow](source-projections.md#default-daily-workflow)
@@ -509,9 +509,10 @@ Revision `0005_invite_status` adds one gateway function, `wl_identity.invite_sta
 check the revision. `0005` adds no table, column, constraint, index, policy, type or
 trigger, so the structure digests of `0004` still apply. Run the operator order for
 an ingestion instance as follows: `migrate-ingestion`, then `migrate-invite-status`,
-then `migrate-preferences`, `migrate-account-closures` and `serve --schema-profile ingestion`.
-The `ingestion` runtime profile now serves `0007_account_closures`, so a `0004`,
-`0005` or `0006` database is refused at startup, and so are the operator `setup`, `invite`,
+then `migrate-preferences`, `migrate-account-closures`, `migrate-bounded-validators`
+and `serve --schema-profile ingestion`.
+The `ingestion` runtime profile serves only `0008_bounded_validators`. An older
+database is refused at startup, and so are the operator `setup`, `invite`,
 `account` and `identity status` commands with `--schema-profile ingestion`.
 
 ```sh
@@ -530,8 +531,8 @@ and answers `schema_unsupported` on a `0005` database. `0005` is not applied to
 `identity` or `sources` instances. Take `backup-ingestion` first; to go back, restore
 that `0004` backup into a new empty database.
 
-`backup-ingestion` and `restore-ingestion` accept `0004`, `0005`, `0006` and `0007`.
-The manifest `revision` selects the profile (`functions` is `68`, `69`, `71` and `71`,
+`backup-ingestion` and `restore-ingestion` accept `0004` through `0008`.
+The manifest `revision` selects the profile (`functions` is `68`, `69`, `71`, `71` and `71`,
 respectively). Other revisions return `restore_required`. Earlier manifests verify
 unchanged, and a restore returns the revision the backup recorded.
 
@@ -543,11 +544,12 @@ to any role), and two gateway functions, `read_preferences_v1(text, bigint)` and
 `write_preferences_v1(text, bigint, bigint, text, text, text)`. Both find the user from
 the session digest only; no argument names a user. `0006` re-guards the 29 functions
 that check the revision (the 28 of `0005` and `invite_status_v1`). The profile checks the
-installed revision and inventory at startup and refuses databases older than `0007`; a
+installed revision and inventory at startup and refuses databases older than `0008`; a
 catalog whose revision row disagrees with the function bodies answers
 `instance_not_ready`. The
 operator order for an ingestion instance is `migrate-ingestion`, `migrate-invite-status`,
-`migrate-preferences`, `migrate-account-closures`, then `serve --schema-profile ingestion`.
+`migrate-preferences`, `migrate-account-closures`, `migrate-bounded-validators`,
+then `serve --schema-profile ingestion`.
 
 ```sh
 python -m kurafolio.web_v2 operator migrate-preferences \
@@ -573,7 +575,7 @@ setup codes. The contract is in [web-v2-identity.md](web-v2-identity.md#user-pre
 ## Explicit 0007 account closures
 
 Run `migrate-account-closures` after `migrate-preferences` and before
-`serve --schema-profile ingestion`:
+`migrate-bounded-validators`:
 
 ```sh
 python -m kurafolio.web_v2 operator migrate-account-closures \
@@ -654,6 +656,29 @@ facts. A closure increments `accepted_generation` once for the set. The unchange
 `facts.accepted.v1` event includes each closure pin in `changed_head_keys`; prepare
 refuses plans that would put more than 40,000 keys in that list. Replaying the same
 confirmation changes nothing.
+
+## Explicit 0008 bounded validators
+
+Run `migrate-bounded-validators` after `migrate-account-closures` and before
+starting the `ingestion` profile:
+
+```sh
+python -m kurafolio.web_v2 operator migrate-bounded-validators \
+  --secret-file operator.conninfo --key-file identity.key \
+  --source-catalog-file source-catalog.json \
+  --runtime-role financial_reader --identity-role identity_gateway \
+  --worker-role ingestion_worker
+```
+
+On a verified, initialized `0007` database, the command replaces the two validator
+bodies and moves 31 revision checks to `0008` in one transaction. It returns
+`{"schema_revision": "0008_bounded_validators", "functions": 71, "ready": ...}`.
+Active ingestion stays ready; the command does not activate an inactive instance.
+A second run verifies the installed catalog.
+
+Backup and restore accept `0008` and continue to verify `0007` backups. There is
+no downgrade. Take a `0007` backup before upgrading; to roll back, restore that
+backup to a new empty database.
 
 ## Verify a synthetic 0004 backup and restore
 

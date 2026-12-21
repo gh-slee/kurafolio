@@ -18,14 +18,15 @@ import uuid
 from unittest.mock import patch
 
 from kurafolio.ingestion import codec
-from kurafolio.persistence.closure_migration import EXPECTED_STRUCTURE_SHA256_0007
+from kurafolio.persistence.validator_migration import EXPECTED_STRUCTURE_SHA256_0008
 from tests.test_ingestion_activation import (CATALOG_DIGEST, FLAGS, INSTALLATION, INSTANCE, NIL,
                                              PEER, RUNTIME_DIGEST, WORKER, private_file, profile, receipt)
 
 ROOT = Path(__file__).resolve().parents[1]
 REVISIONS = (None, '0001_foundation', '0002_identity', '0003_source_lifecycle',
-             '0004_ingestion', '0005_invite_status', '0006_user_preferences', '0007_account_closures')
-STRUCTURE = EXPECTED_STRUCTURE_SHA256_0007
+             '0004_ingestion', '0005_invite_status', '0006_user_preferences', '0007_account_closures',
+             '0008_bounded_validators')
+STRUCTURE = EXPECTED_STRUCTURE_SHA256_0008
 TABLES = ('instance_state', 'instance_budgets', 'workers')
 EMPTY = ([], [], [])
 
@@ -73,7 +74,7 @@ class ActivationPostgresTests(unittest.TestCase):
         cls.key = cls.key_path.read_bytes()
         cls.key_digest = hashlib.sha256(cls.key).hexdigest()
 
-    def provision(self, level=7):
+    def provision(self, level=8):
         import psycopg
         from psycopg import sql
         from psycopg.conninfo import conninfo_to_dict, make_conninfo
@@ -86,6 +87,7 @@ class ActivationPostgresTests(unittest.TestCase):
         from kurafolio.persistence.preferences_migration import migrate_preferences
         from kurafolio.persistence.closure_migration import migrate_account_closures
         from kurafolio.persistence.source_migration import migrate_sources
+        from kurafolio.persistence.validator_migration import migrate_bounded_validators
 
         dbname = 'wl_test_imp007s_' + uuid.uuid4().hex[:12]
         self.paths = self.directory / dbname
@@ -118,10 +120,11 @@ class ActivationPostgresTests(unittest.TestCase):
             migrate_sources(sources, runtime, gateway, self.key_digest, empty)
             if level >= 4:
                 self.initialize_identity()
-                chain = (migrate_ingestion, migrate_invite_status, migrate_preferences, migrate_account_closures)
+                chain = (migrate_ingestion, migrate_invite_status, migrate_preferences, migrate_account_closures,
+                         migrate_bounded_validators)
                 for command in chain[:level-3]:
                     command(self.owner, runtime, gateway, worker, self.key_digest, empty)
-        if level == 7:
+        if level == 8:
             self.apply_source_catalog()
 
     def initialize_identity(self):
@@ -258,15 +261,15 @@ class ActivationPostgresTests(unittest.TestCase):
     def test_ac_imp_007s_01_04_05_06_activate_live_import_route(self):
         """AC-IMP-007S-01, AC-IMP-007S-04, AC-IMP-007S-05, AC-IMP-007S-06."""
         from kurafolio.persistence.ingestion_migration import _structure_digest
-        from kurafolio.persistence.closure_migration import verify_inventory
+        from kurafolio.persistence.validator_migration import verify_inventory
 
         self.provision()
         post = self.open_client()
         response = post()
         self.assertEqual(response.status_code, 503, response.text)
         self.assertEqual(response.json()['error']['code'], 'instance_not_ready')
-        self.assertEqual(self.verb('SELECT version_num FROM wl_pg.alembic_version'), [REVISIONS[7]])
-        expected = dict(ready=True, schema_revision=REVISIONS[7], wrapper_catalog_digest=CATALOG_DIGEST,
+        self.assertEqual(self.verb('SELECT version_num FROM wl_pg.alembic_version'), [REVISIONS[8]])
+        expected = dict(ready=True, schema_revision=REVISIONS[8], wrapper_catalog_digest=CATALOG_DIGEST,
                         runtime_profile_digest=RUNTIME_DIGEST, profiles=1, budget_buckets=4,
                         worker_enabled=True, changed=True)
         self.assertEqual(self.run_cli(), expected)
@@ -284,7 +287,7 @@ class ActivationPostgresTests(unittest.TestCase):
         before = self.snapshot()  # The live route can increment accounting counters.
         self.assertEqual(self.run_cli(), expected | {'changed': False})
         self.assertEqual(self.snapshot(), before)
-        self.assertEqual(self.verb('SELECT version_num FROM wl_pg.alembic_version'), [REVISIONS[7]])
+        self.assertEqual(self.verb('SELECT version_num FROM wl_pg.alembic_version'), [REVISIONS[8]])
         with self.owner.engine.begin() as conn:
             verify_inventory(conn, **self.roles)
             self.assertEqual(_structure_digest(conn, self.roles['runtime_role']), STRUCTURE)
@@ -292,7 +295,7 @@ class ActivationPostgresTests(unittest.TestCase):
             FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
             WHERE n.nspname='wl_ingestion' AND p.proname='_guard_worker_v1'""")
         self.assertEqual(len(guard), 1)
-        self.assertIn("'0007_account_closures'", guard[0])
+        self.assertIn("'0008_bounded_validators'", guard[0])
 
     def test_ac_imp_007s_02_06_ready_last_and_fault_rollback(self):
         """AC-IMP-007S-02, AC-IMP-007S-06: observe the last write before rollback."""
@@ -379,12 +382,12 @@ class ActivationPostgresTests(unittest.TestCase):
 
     def test_ac_imp_007s_03_06_unserved_revisions_and_unknown(self):
         """AC-IMP-007S-03, AC-IMP-007S-06: reject unserved revisions before row locks."""
-        for level in range(8):
+        for level in range(9):
             with self.subTest(level=level):
                 self.provision(level)
                 recorded = REVISIONS[level]
-                if level == 7:
-                    recorded = '0008_unknown'
+                if level == 8:
+                    recorded = '0009_unknown'
                     self.verb('UPDATE wl_pg.alembic_version SET version_num=:revision', revision=recorded)
                 self.run_cli(error='schema_unsupported', migrated=level >= 2)
                 if level == 0:
@@ -405,9 +408,9 @@ class ActivationPostgresTests(unittest.TestCase):
         for level in (1, 4):
             with self.subTest(level=level):
                 self.provision(level)
-                self.verb('UPDATE wl_pg.alembic_version SET version_num=:revision', revision=REVISIONS[7])
+                self.verb('UPDATE wl_pg.alembic_version SET version_num=:revision', revision=REVISIONS[8])
                 self.run_cli(error='migration_target_invalid', migrated=level >= 2)
-                self.assertEqual(self.verb('SELECT version_num FROM wl_pg.alembic_version'), [REVISIONS[7]])
+                self.assertEqual(self.verb('SELECT version_num FROM wl_pg.alembic_version'), [REVISIONS[8]])
                 if level == 1:
                     for schema in ('wl_identity', 'wl_ingestion'):
                         self.assertEqual(self.verb('SELECT pg_catalog.to_regnamespace(:schema) IS NULL', schema=schema), [True])

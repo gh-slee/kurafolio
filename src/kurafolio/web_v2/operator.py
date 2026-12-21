@@ -134,7 +134,8 @@ def execute_command(args):
         return restore_ingestion(config, args.backup_directory, args.manifest_sha256, roles,
                                  resume=args.resume_loaded)
     if args.action == 'operator' and args.operation in {
-            'migrate-ingestion', 'migrate-invite-status', 'migrate-preferences', 'migrate-account-closures'}:
+            'migrate-ingestion', 'migrate-invite-status', 'migrate-preferences', 'migrate-account-closures',
+            'migrate-bounded-validators'}:
         from kurafolio.data_sources.catalog_v1 import read_catalog_file
         from kurafolio.persistence.context import Database
         if args.operation == 'migrate-ingestion':
@@ -143,8 +144,10 @@ def execute_command(args):
             from kurafolio.persistence.invite_status_migration import migrate_invite_status as migrate
         elif args.operation == 'migrate-preferences':
             from kurafolio.persistence.preferences_migration import migrate_preferences as migrate
-        else:
+        elif args.operation == 'migrate-account-closures':
             from kurafolio.persistence.closure_migration import migrate_account_closures as migrate
+        else:
+            from kurafolio.persistence.validator_migration import migrate_bounded_validators as migrate
 
         key = private_bytes(args.key_file, 32)
         if len(key) != 32:

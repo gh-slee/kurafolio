@@ -11,7 +11,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import closure_migration, closure_schema, ingestion_schema, invite_status_schema, preferences_migration, preferences_schema, source_schema
+from . import closure_migration, closure_schema, ingestion_schema, invite_status_schema, preferences_migration, preferences_schema, source_schema, validator_migration, validator_schema
 from .context import COUNTER_MAX, execute
 from .errors import PersistenceError
 from .ingestion_migration import EXPECTED_STRUCTURE_SHA256
@@ -44,14 +44,18 @@ PROFILE_0006 = dict(PROFILE, revision=preferences_schema.REVISION, functions=str
                     structure_sha256=preferences_migration.EXPECTED_STRUCTURE_SHA256_0006)
 PROFILE_0007 = dict(PROFILE_0006, revision=closure_schema.REVISION, functions=str(closure_schema.FUNCTIONS),
                     structure_sha256=closure_migration.EXPECTED_STRUCTURE_SHA256_0007)
-PROFILES = {profile["revision"]: profile for profile in (PROFILE, PROFILE_0005, PROFILE_0006, PROFILE_0007)}
+PROFILE_0008 = dict(PROFILE_0007, revision=validator_schema.REVISION, functions=str(validator_schema.FUNCTIONS),
+                    structure_sha256=validator_migration.EXPECTED_STRUCTURE_SHA256_0008)
+PROFILES = {profile["revision"]: profile for profile in (PROFILE, PROFILE_0005, PROFILE_0006, PROFILE_0007, PROFILE_0008)}
 
 
 def relations(revision):
     """Select the exact evidence relations for a supported manifest revision."""
     if revision not in PROFILES:
         raise PersistenceError("restore_required")
-    return RELATIONS + ("wl_ingestion.account_closures",) if revision == closure_schema.REVISION else RELATIONS
+    if revision in (closure_schema.REVISION, validator_schema.REVISION):
+        return RELATIONS + ("wl_ingestion.account_closures",)
+    return RELATIONS
 
 
 def _inventory(revision):
@@ -64,6 +68,8 @@ def _inventory(revision):
         from .preferences_migration import verify_inventory
     elif revision == PROFILE_0007["revision"]:
         from .closure_migration import verify_inventory
+    elif revision == PROFILE_0008["revision"]:
+        from .validator_migration import verify_inventory
     else:
         raise PersistenceError("restore_required")
     return verify_inventory
