@@ -446,7 +446,7 @@ the recommended option (a) for each. The Build plan follows these answers.
 
 ## Handoff
 
-- State: Not started. Gate A recorded 2026-11-12. APP-011A and APP-011E are done. Build plan written 2026-12-20 on a planning branch; the owner answered Decisions needed 1-4 on 2026-12-20 (option (a) each). It waits for the plan PR to merge.
+- State: Not started. Gate A recorded 2026-11-12. APP-011A and APP-011E are done. Build plan written 2026-12-20 on a planning branch; the owner answered Decisions needed 1-4 on 2026-12-20 (option (a) each). It waits for the plan PR (https://github.com/gh-slee/kurafolio/pull/218) to merge.
 - Next step: After the plan merges, start with Build plan steps 1-5 and their unit tests.
 - Verify: `npm --prefix frontend run build`; `npm --prefix frontend test`; `npm --prefix frontend run check:source`; `npm --prefix frontend run test:e2e`
 - Gotchas: The browser suite needs local port binding and a headless browser. If your sandbox has neither (see ENG-102), say so here and leave browser criteria unchecked.
@@ -460,3 +460,4 @@ the recommended option (a) for each. The Build plan follows these answers.
 - 2026-11-18 claude-code/opus-5.5: the owner confirmed the migrated text of this ticket in conversation with "Confirm all 29", the batch listed in ENG-113 decision 3; `spec_approved` records sha256:d5ad3972d46a3b9c06b503d92c39cfc5bd5ff9874c528b8a894de73dac3bed7d.
 - 2026-12-20 opencode/opus-5.5: wrote the first Build plan from `main` at `cd785aa`, added a rechecked Context section and recorded Decisions needed 1-4 for the owner. Gated sections unchanged.
 - 2026-12-20 opencode/opus-5.5: recorded the owner's answers to Decisions needed 1-4, given in the orchestrator session on 2026-12-20: option (a) for each (read-only reporting defaults with a Profile link; the language applies and saves at once; the shell applies the saved language and the signed-in sidebar saves it; three GitHub `blob/main` operator doc links). Build plan and Handoff updated to match. Gated sections unchanged.
+- 2026-12-20 opencode/opus-5.5: plan PR https://github.com/gh-slee/kurafolio/pull/218 opened from `plan/APP-011F` with the owner's approval.
