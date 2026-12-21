@@ -857,8 +857,8 @@ of that budget. The API sends the frame in chunks of at most 64 KiB. It gives up
 if a chunk does not finish within 5 seconds or the budget runs out. After
 sending the frame, the API waits for the worker's answer for the rest of the
 budget. The worker answers only after claiming the member, so claim time counts
-against the same budget. A 10 MiB file (10,485,760 bytes) needs a link of at least
-about 4.2 Mbit/s between the API and worker, or about 4.6 Mbit/s with the
+against the same budget. A 10 MiB file (10,485,760 bytes) needs a link of at
+least about 4.2 Mbit/s between the API and worker, or about 4.6 Mbit/s with the
 largest member context and metadata. Both figures exclude TCP and TLS overhead
 and the time needed for the worker to claim the member.
 
