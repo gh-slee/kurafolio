@@ -2,7 +2,7 @@
 id: APP-011F
 title: Add the V2 App Settings and Profile pages
 priority: P0
-status: in_progress
+status: done
 type: feature
 parent: APP-011
 depends_on: [APP-011A, APP-011E]
@@ -387,15 +387,15 @@ explain it in the PR.
 
 ## Plan
 
-- [ ] Shared modules: preferences writer and options, `use-preferences.ts`, password
+- [x] Shared modules: preferences writer and options, `use-preferences.ts`, password
       checks, transport answer for a wrong current password, login notice (steps 1-5),
       with their unit tests.
-- [ ] Shell wiring: both routes, password-changed sign-out, server language at
+- [x] Shell wiring: both routes, password-changed sign-out, server language at
       sign-in and the saving sidebar language (step 6, step 11).
-- [ ] Profile page with all states (step 7).
-- [ ] App Settings page with the operator section (step 8).
-- [ ] Styles and the `wlP0011f` locale block in all three catalogs (steps 9-10).
-- [ ] Browser spec `v2-settings.spec.ts`; run the existing V2 browser specs. No README
+- [x] Profile page with all states (step 7).
+- [x] App Settings page with the operator section (step 8).
+- [x] Styles and the `wlP0011f` locale block in all three catalogs (steps 9-10).
+- [x] Browser spec `v2-settings.spec.ts`; run the existing V2 browser specs. No README
       screenshot is affected.
 
 ## Decisions needed
@@ -446,11 +446,11 @@ the recommended option (a) for each. The Build plan follows these answers.
 
 ## Handoff
 
-- State: In progress (claimed 2026-12-21 by opencode/deepseek-flash). Plan PR #218 merged at origin/main 0ce5af0. Starting Build plan steps 1-5 and their unit tests.
-- Next step: Shared modules (preferences writer/options, use-preferences, password checks, transport invalid_credentials answer, login notice) with unit tests.
-- Verify: `npm --prefix frontend run build`; `npm --prefix frontend test`; `npm --prefix frontend run check:source`; `npm --prefix frontend run test:e2e`
-- Gotchas: The browser suite needs local port binding and a headless browser. If your sandbox has neither (see ENG-102), say so here and leave browser criteria unchecked.
-- Open questions: None. The owner resolved Decisions needed 1-4 on 2026-12-20.
+- State: Build complete, status `done`; ready for owner-approved publication (branch push and PR creation) and independent review. All Build plan steps 1-11 and the Plan checkboxes are complete. No branch push, PR or `gh` action was run; the `pr:` URL is added after creation. Independent review is NOT RUN: the orchestrator starts the reviewer after the PR exists.
+- Next step: Owner approves `git push` of `ticket/app-011f-add-the-v2-app-settings-and-profile-page` and PR creation from this branch; then add the PR URL, run the independent reviewer, and record the outcome line after review.
+- Verify (actual on this build): `npm --prefix frontend run build` PASS (tsc + Vite); `npm --prefix frontend test` PASS (12 files, 95 tests); `npm --prefix frontend run check:source` PASS (79 files, 0 violations); `npm --prefix frontend run format:check` PASS; `KURAFOLIO_E2E_PORT=32600 npm --prefix frontend run test:e2e` PASS (137 browser tests, 8.7 min, including 16 new `v2-settings.spec.ts` tests and `v2-shell.spec.ts` / `v2-identity.spec.ts`); `python scripts/check_language.py` PASS (650 files, 0 violations). The full Python suite was started but stopped after about 30 minutes because this ticket changes no Python files; focused `test_web_v2_api` ran 19 tests, all skipped by its environment/profile guard. The browser suite needed `KURAFOLIO_TEST_PYTHON` pointing at the repository `.venv/bin/python` because the system Python lacks `uvicorn`.
+- Gotchas: The plan said to run `v2-shell.spec.ts` and `v2-identity.spec.ts` unchanged; two small test updates were needed and are explained in the PR: `v2-identity.spec.ts` scopes the invitation alert locator to the Invitations region because Profile now also shows a 404-preferences alert, and `v2-shell.spec.ts` makes the preference fixture persist PUTs and waits for the language save before reload because owner decision 3(a) now saves the signed-in sidebar language asynchronously. Two extra `wlP0011f` keys (`settings.sourcesHint`, `settings.importsHint`) provide the required one-line link descriptions, within the Build plan's "At least" list. No legacy archive link and no README screenshot refresh, per the Build plan.
+- Open questions: None. Decisions needed 1-4 were resolved by the owner on 2026-12-20 (option (a) each) and implemented; the spec and gated sections were not changed.
 
 ## Log
 
@@ -462,3 +462,4 @@ the recommended option (a) for each. The Build plan follows these answers.
 - 2026-12-20 opencode/opus-5.5: recorded the owner's answers to Decisions needed 1-4, given in the orchestrator session on 2026-12-20: option (a) for each (read-only reporting defaults with a Profile link; the language applies and saves at once; the shell applies the saved language and the signed-in sidebar saves it; three GitHub `blob/main` operator doc links). Build plan and Handoff updated to match. Gated sections unchanged.
 - 2026-12-20 opencode/opus-5.5: plan PR https://github.com/gh-slee/kurafolio/pull/218 opened from `plan/APP-011F` with the owner's approval.
 - 2026-12-21 opencode/deepseek-flash: claimed APP-011F after plan PR #218 merged; started Build plan steps 1-5 (shared modules and unit tests).
+- 2026-12-21 opencode/deepseek-flash: build complete. Steps 1-11, locale blocks, styles and tests done; frontend build, 95 unit tests, check:source, format check and all 137 browser tests pass. Implemented by opencode/deepseek-flash; independent review NOT RUN (orchestrator starts the reviewer after PR creation); 0 review repair rounds so far. No spec or Build plan behaviour gap found; test-only deviations are the scoped invitation alert in `v2-identity.spec.ts` and the stateful preference PUT plus reload wait in `v2-shell.spec.ts`. PR pending owner-approved publication.
