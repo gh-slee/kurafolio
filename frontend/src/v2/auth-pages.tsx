@@ -22,7 +22,12 @@ import { Language } from "./language";
 import "./identity.css";
 
 export type LoginNotice =
-  "signedOut" | "signOutFailed" | "expired" | "setupDone" | "registered";
+  | "signedOut"
+  | "signOutFailed"
+  | "expired"
+  | "setupDone"
+  | "registered"
+  | "passwordChanged";
 export type LoginState = { notice?: LoginNotice; username?: string };
 
 const notices: Record<LoginNotice, Message> = {
@@ -31,6 +36,7 @@ const notices: Record<LoginNotice, Message> = {
   expired: "expired",
   setupDone: "wlP0011b.notice.setupDone",
   registered: "wlP0011b.notice.registered",
+  passwordChanged: "wlP0011f.notice.passwordChanged",
 };
 
 // Failures share these messages. Error codes stay out of the page.
@@ -85,7 +91,7 @@ type FieldProps = {
   error?: string;
 } & ComponentProps<"input">;
 
-function Field({ id, label, hint, error, ...input }: FieldProps) {
+export function Field({ id, label, hint, error, ...input }: FieldProps) {
   const described = [hint && `${id}-hint`, error && `${id}-error`]
     .filter(Boolean)
     .join(" ");
@@ -113,7 +119,7 @@ function Field({ id, label, hint, error, ...input }: FieldProps) {
   );
 }
 
-function Alert({ message }: { message: string }) {
+export function Alert({ message }: { message: string }) {
   return (
     <p role="alert" className="error v2-auth-alert">
       {message}
