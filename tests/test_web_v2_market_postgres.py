@@ -1,6 +1,7 @@
 """Market routes, stored prices and split status on disposable PostgreSQL 18."""
 from datetime import datetime, timezone
 from decimal import Decimal
+import os
 import unittest
 
 from kurafolio.market.contract import DelayClass, Listing, Quote
@@ -29,6 +30,8 @@ class TimedProvider(FakeQuoteProvider):
         return answer
 
 
+@unittest.skipUnless(os.environ.get('KURAFOLIO_INGESTION_TEST') == '1',
+                     'Opt-in isolated ingestion PostgreSQL acceptance')
 class WebMarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
     def assert_amount(self, value, expected):
         self.assertIsNotNone(value)

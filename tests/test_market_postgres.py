@@ -251,6 +251,8 @@ class MarketPostgresMixin:
         return response.json()
 
 
+@unittest.skipUnless(os.environ.get('KURAFOLIO_INGESTION_TEST') == '1',
+                     'Opt-in isolated ingestion PostgreSQL acceptance')
 class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
     def test_ac_mkt_009b_01_one_round_stores_each_listing_once(self):
         """AC-MKT-009B-01: one fake-provider round stores both listings and fresh checks."""
