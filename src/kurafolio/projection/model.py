@@ -1,5 +1,5 @@
 """Frozen calculation inputs and JSON-safe outputs; no persistence or registration."""
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass, field, fields, is_dataclass
 from datetime import datetime
 from decimal import Decimal
 from enum import Enum
@@ -142,6 +142,7 @@ class ValuationInputs:
     fx: FxTable | None
     security_quotes: Mapping[Listing, Quote]
     crypto_quotes: Mapping[str, CryptoQuote]
+    split_flags: Mapping[Listing, datetime] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -250,6 +251,9 @@ def calculation_id(state: AcceptedState, inputs: ValuationInputs) -> str:
         'crypto_quotes': [{'key': symbol, 'quote': _document(quote)}
                           for symbol, quote in sorted(inputs.crypto_quotes.items())],
     }
+    if inputs.split_flags:
+        canonical['split_flags'] = [{'key': listing.key(), 'after_as_of': instant.isoformat()}
+                                    for listing, instant in sorted(inputs.split_flags.items())]
     return hashlib.sha256(encode({'format': 'kurafolio-calculation', 'version': 1,
         'tenant_id': state.tenant_id, 'portfolio_id': state.portfolio_id,
         'accepted_generation': str(state.accepted_generation),

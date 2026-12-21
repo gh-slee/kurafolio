@@ -8,13 +8,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from ..ingestion.activation_inputs import RECEIPT_MAX_AGE_SECONDS
 from ..ingestion.codec import sha256
 from ..ingestion.contracts import IngestionError
-from . import validator_migration, validator_schema
+from . import market_migration, market_schema
 from .context import execute
 from .errors import PersistenceError
 from .ingestion_migration import _checked_roles
 from .source_migration import _source_operator_lock
 
-INVENTORIES = {validator_schema.REVISION: validator_migration.verify_inventory}
+INVENTORIES = {market_schema.REVISION: market_migration.verify_inventory}
 _BUCKETS = ('read', 'control', 'raw', 'storage')
 _CATALOG_STATE = 'SELECT * FROM wl_ingestion.instance_state WHERE id=1'
 
@@ -24,7 +24,7 @@ def _catalog_values(row):
             row['runtime_profile_digest'])
 
 
-def activate_ingestion(database, *, runtime_role, gateway_role, worker_role, key_digest,
+def activate_ingestion(database, *, runtime_role, gateway_role, worker_role, market_role, key_digest,
                        catalog_bytes, catalog_digest, runtime_digest, installation_ids,
                        worker_id, peer_identity, credential_epoch, readiness, fault=None):
     """Activate from validated inputs; a refusal leaves all three tables unchanged."""
@@ -43,7 +43,7 @@ def activate_ingestion(database, *, runtime_role, gateway_role, worker_role, key
     params = dict(catalog_bytes=catalog_bytes, digest=catalog_digest, runtime=runtime_digest)
     try:
         with database.engine.begin() as conn:
-            _checked_roles(conn, (runtime_role, gateway_role, worker_role))
+            _checked_roles(conn, (runtime_role, gateway_role, worker_role, market_role))
             execute(conn, 'SELECT pg_catalog.pg_advisory_xact_lock(1950174004)')
             if not execute(conn, "SELECT pg_catalog.to_regclass('wl_pg.alembic_version') IS NOT NULL").scalar_one():
                 raise PersistenceError('schema_unsupported')
@@ -51,7 +51,7 @@ def activate_ingestion(database, *, runtime_role, gateway_role, worker_role, key
                 raise PersistenceError('schema_unsupported')
             _source_operator_lock(conn)
             INVENTORIES[served](conn, runtime_role=runtime_role, gateway_role=gateway_role,
-                                worker_role=worker_role, quarantined=False)
+                                worker_role=worker_role, market_role=market_role, quarantined=False)
             state = execute(conn, """
                 SELECT a.key_digest,st.ready,
                        a.bootstrap_closed AND u.id IS NOT NULL AS initialized

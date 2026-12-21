@@ -129,13 +129,15 @@ def execute_command(args):
         config = PostgresConfig.from_secret_file(args.secret_file)
         roles = dict(runtime_role=args.runtime_role, gateway_role=args.identity_role,
                      worker_role=args.worker_role)
+        if getattr(args, 'market_role', None) is not None:
+            roles['market_role'] = args.market_role
         if args.operation == 'backup-ingestion':
             return backup_ingestion(config, args.backup_directory, roles)
         return restore_ingestion(config, args.backup_directory, args.manifest_sha256, roles,
                                  resume=args.resume_loaded)
     if args.action == 'operator' and args.operation in {
             'migrate-ingestion', 'migrate-invite-status', 'migrate-preferences', 'migrate-account-closures',
-            'migrate-bounded-validators'}:
+            'migrate-bounded-validators', 'migrate-market'}:
         from kurafolio.data_sources.catalog_v1 import read_catalog_file
         from kurafolio.persistence.context import Database
         if args.operation == 'migrate-ingestion':
@@ -146,8 +148,10 @@ def execute_command(args):
             from kurafolio.persistence.preferences_migration import migrate_preferences as migrate
         elif args.operation == 'migrate-account-closures':
             from kurafolio.persistence.closure_migration import migrate_account_closures as migrate
-        else:
+        elif args.operation == 'migrate-bounded-validators':
             from kurafolio.persistence.validator_migration import migrate_bounded_validators as migrate
+        else:
+            from kurafolio.persistence.market_migration import migrate_market as migrate
 
         key = private_bytes(args.key_file, 32)
         if len(key) != 32:
@@ -155,6 +159,9 @@ def execute_command(args):
         catalog = read_catalog_file(args.source_catalog_file)
         database = Database(PostgresConfig.from_secret_file(args.secret_file))
         try:
+            if args.operation == 'migrate-market':
+                return migrate(database, args.runtime_role, args.identity_role, args.worker_role,
+                               args.market_role, hashlib.sha256(key).hexdigest(), catalog)
             return migrate(database, args.runtime_role, args.identity_role, args.worker_role,
                            hashlib.sha256(key).hexdigest(), catalog)
         finally:
@@ -168,7 +175,7 @@ def execute_command(args):
         database = Database(PostgresConfig.from_secret_file(args.secret_file), schema_mode='ingestion')
         try:
             return activate_ingestion(database, runtime_role=args.runtime_role, gateway_role=args.identity_role,
-                                      worker_role=args.worker_role, **inputs)
+                                      worker_role=args.worker_role, market_role=args.market_role, **inputs)
         finally:
             database.close()
     source_action=args.action=='sources' or args.action=='operator' and args.operation=='migrate-sources'

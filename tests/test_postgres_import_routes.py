@@ -46,8 +46,10 @@ class ImportRoutesPostgresTests(unittest.TestCase):
         options = conninfo_to_dict(PostgresConfig.from_secret_file(cls.path/'migration.conninfo').conninfo)
         cls.admin = dict(options,user='postgres',password=(cls.path/'bootstrap.secret').read_text())
         cls.worker_role = 'synthetic_ingestion_worker'
+        cls.market_role = 'synthetic_ingestion_market'
         with psycopg.connect(**cls.admin,autocommit=True) as conn:
             conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD 'example-worker-only'").format(sql.Identifier(cls.worker_role)))
+            conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD 'example-market-only'").format(sql.Identifier(cls.market_role)))
             conn.execute('CREATE ROLE synthetic_ungranted LOGIN')
         cls.key = (cls.path/'identity.key').read_bytes()
         cls.oracle = json.loads((cls.root/'tests/fixtures/ingestion/oracle.json').read_text())
@@ -102,6 +104,9 @@ class ImportRoutesPostgresTests(unittest.TestCase):
         from kurafolio.persistence.validator_migration import migrate_bounded_validators
         migrate_bounded_validators(self.owner,self.fixture['runtime_role'],self.fixture['identity_role'],self.worker_role,
                                    hashlib.sha256(self.key).hexdigest(),empty)
+        from kurafolio.persistence.market_migration import migrate_market
+        migrate_market(self.owner,self.fixture['runtime_role'],self.fixture['identity_role'],self.worker_role,
+                       self.market_role,hashlib.sha256(self.key).hexdigest(),empty)
         descriptor = replace(builtin_descriptors(package_distribution='synthetic-import-tests',package_version='1',
             artifact_sha256='a'*64,execution_image_digest='b'*64,entry_point_target='kurafolio.source_builtin:registrations')[0],
             plugin_id='synthetic.qa',provider_id='synthetic.qa',adapter_id='synthetic.qa.csv',
@@ -126,8 +131,10 @@ class ImportRoutesPostgresTests(unittest.TestCase):
             for bucket in ('read','control','raw','storage'):
                 execute(conn,'INSERT INTO wl_ingestion.instance_budgets VALUES(:b,clock_timestamp(),0,0,0,0)',b=bucket)
             execute(conn,'UPDATE wl_ingestion.instance_state SET ready=true WHERE id=1')
+        self.market_role = type(self).market_role
         self.settings = Settings(self.configs['identity'],self.configs['runtime'],self.key,'http://localhost',
-                                 schema_profile='ingestion',source_catalog=self.catalog,worker_role=self.worker_role)
+                                 schema_profile='ingestion',source_catalog=self.catalog,worker_role=self.worker_role,
+                                 market_role=self.market_role)
         self.app = create_app(self.settings)
         self.client = TestClient(self.app,base_url='http://localhost')
         self.client.__enter__();self.addCleanup(self.client.__exit__,None,None,None)
@@ -460,6 +467,8 @@ class ImportRoutesPostgresTests(unittest.TestCase):
         from kurafolio.persistence.identity import IdentityError
         for role in (self.fixture['runtime_role'],self.fixture['identity_role'],'synthetic_ungranted'):
             with self.assertRaises(IdentityError): create_app(replace(self.settings,worker_role=role))
+        for role in (self.fixture['runtime_role'],self.fixture['identity_role'],'synthetic_ungranted',self.worker_role):
+            with self.assertRaises(IdentityError): create_app(replace(self.settings,market_role=role))
         with self.assertRaises(IdentityError):
             create_app(replace(self.settings,identity=self.configs['runtime'],financial=self.configs['identity']))
         with self.owner.engine.begin() as conn:

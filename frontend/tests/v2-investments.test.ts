@@ -6,6 +6,7 @@ import {
   share,
 } from "../src/v2/analysis-format";
 import { toolbarState } from "../src/v2/analysis-toolbar-model";
+import { marketStatusKey } from "../src/v2/market";
 import { V2Error } from "../src/v2/api";
 import {
   allocation,
@@ -134,6 +135,34 @@ describe("toolbar", () => {
       asOf: "2026-11-28",
       lastChecked: valuationTime,
     });
+  });
+  it("toolbar: market status times override analysis times when present", () => {
+    expect(
+      toolbarState({
+        ...input,
+        marketAsOf: "2026-12-02T15:00:00Z",
+        marketChecked: "2026-12-02T15:05:00Z",
+      }),
+    ).toEqual({
+      kind: "ready",
+      asOf: "2026-12-02T15:00:00Z",
+      lastChecked: "2026-12-02T15:05:00Z",
+    });
+    expect(
+      toolbarState({ ...input, marketAsOf: null, marketChecked: null }),
+    ).toEqual({
+      kind: "ready",
+      asOf: "2026-11-28",
+      lastChecked: valuationTime,
+    });
+  });
+  it("market status query key is scoped by user", () => {
+    expect(marketStatusKey("synthetic-user")).toEqual([
+      "v2",
+      "synthetic-user",
+      "market",
+      "status",
+    ]);
   });
 });
 

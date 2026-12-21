@@ -332,6 +332,9 @@ async function mockPage(
       return;
     await route.fulfill({ json: preferences });
   });
+  await page.route("**/api/v2/market/status", (route) =>
+    v2Error(route, 404, "not_found"),
+  );
   await page.route("**/api/v2/analysis/securities?*", async (route) => {
     const code =
       new URL(route.request().url()).searchParams.get("currency") ?? "";
@@ -734,6 +737,88 @@ test("AC-ANL-012B-07 has no synthetic plot before daily prices arrive", async ({
   ).toBeVisible();
   await expect(history.getByRole("button")).toHaveCount(0);
   await expect(history.getByRole("img")).toHaveCount(0);
+});
+
+test("AC-MKT-009B toolbar refresh polls market status and refetches analysis", async ({
+  page,
+}) => {
+  let statusCalls = 0;
+  await mockPage(page, {
+    beforeAnalysis: async (route, count) => {
+      if (count === 2) {
+        await route.fulfill({
+          json: { ...good("CAD"), valuation_time: "2026-12-02T15:00:00Z" },
+        });
+        return true;
+      }
+      return false;
+    },
+  });
+  await page.route("**/api/v2/market/status", async (route) => {
+    statusCalls += 1;
+    const fresh = statusCalls > 1;
+    await route.fulfill({
+      json: {
+        as_of: fresh ? "2026-12-02T15:00:00.000000Z" : null,
+        last_checked_at: fresh ? "2026-12-02T15:05:00.000000Z" : null,
+        running: false,
+        refresh_available: true,
+        completed_round: fresh ? "1" : "0",
+        listings: [],
+      },
+    });
+  });
+  await page.route("**/api/v2/market/refresh", (route) =>
+    route.fulfill({
+      status: 202,
+      json: {
+        outcome: "queued",
+        round: "1",
+        checked_at: "2026-12-02T15:00:00.000000Z",
+        running: true,
+      },
+    }),
+  );
+  await page.goto(investments);
+  await expect(headline(page)).toHaveText("CA$6,325.00");
+  const checked = page.getByText(/^Prices and rates checked/);
+  await expect(checked).toContainText("Dec 1, 2026");
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Updating…" }),
+  ).toBeVisible();
+  await expect(checked).toContainText("Dec 2, 2026");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(statusCalls).toBeGreaterThan(1);
+});
+
+test("AC-MKT-009B market refresh failure keeps previous values with Retry", async ({
+  page,
+}) => {
+  await mockPage(page);
+  await page.route("**/api/v2/market/status", (route) =>
+    route.fulfill({
+      json: {
+        as_of: null,
+        last_checked_at: null,
+        running: false,
+        refresh_available: true,
+        completed_round: "0",
+        listings: [],
+      },
+    }),
+  );
+  await page.route("**/api/v2/market/refresh", (route) =>
+    v2Error(route, 500, "internal_error"),
+  );
+  await page.goto(investments);
+  await expect(headline(page)).toHaveText("CA$6,325.00");
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("Couldn’t refresh");
+  await expect(headline(page)).toHaveText("CA$6,325.00");
+  await expect(
+    page.getByRole("button", { name: "Retry", exact: true }),
+  ).toBeVisible();
 });
 
 for (const [name, fixture] of [

@@ -304,6 +304,10 @@ jobs:
         run: PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_postgres_ingestion_activation.py'
       - name: Verify tenant-scoped analysis HTTP on synthetic PostgreSQL
         run: PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_web_v2_analysis_postgres.py'
+      - name: Verify market price storage, refresh and routes on synthetic PostgreSQL
+        run: |
+          PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_market_postgres.py'
+          PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_web_v2_market_postgres.py'
       # The original optional effects fixture still needs source-lifecycle seeding.
       - name: Verify accepted projection reads on synthetic PostgreSQL
         run: PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 1 -- discover -s tests -p 'test_projection_accepted_postgres.py'

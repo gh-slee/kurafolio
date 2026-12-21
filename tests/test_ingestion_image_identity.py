@@ -347,6 +347,7 @@ class ImageIdentityActivationTests(DockerFixture, unittest.TestCase):
         """AC-IMP-116-01: activate against the real catalog and readiness receipt."""
         from kurafolio.persistence.closure_migration import migrate_account_closures
         from kurafolio.persistence.validator_migration import migrate_bounded_validators
+        from kurafolio.persistence.market_migration import migrate_market
         from kurafolio.persistence.context import execute
         from kurafolio.persistence.ingestion_migration import migrate_ingestion
         from kurafolio.persistence.invite_status_migration import migrate_invite_status
@@ -366,7 +367,7 @@ class ImageIdentityActivationTests(DockerFixture, unittest.TestCase):
             'installations': [dict(installation_id=installation_id(d),
                                    artifact_file=self.artifact.name, image_root='/app/src') for d in descriptors],
         }))
-        runtime, identity, worker = (self.roles[key] for key in ('runtime_role', 'gateway_role', 'worker_role'))
+        runtime, identity, worker, market = (self.roles[key] for key in ('runtime_role', 'gateway_role', 'worker_role', 'market_role'))
         common = ('--secret-file', str(self.secret_path), '--runtime-role', runtime,
                   '--identity-role', identity, '--key-file', str(self.key_path))
         with self.catalog_cleanup_checked():
@@ -382,6 +383,7 @@ class ImageIdentityActivationTests(DockerFixture, unittest.TestCase):
         for migrate in (migrate_ingestion, migrate_invite_status, migrate_preferences, migrate_account_closures,
                         migrate_bounded_validators):
             migrate(self.owner, runtime, identity, worker, self.key_digest, catalog)
+        migrate_market(self.owner, runtime, identity, worker, market, self.key_digest, catalog)
         profiles = [profile(installation_id=installation_id(d), image_digest=self.digest,
                             distribution=d.package_distribution, entry_point=d.entry_point_target,
                             format_versions=list(d.format_versions),
@@ -389,7 +391,7 @@ class ImageIdentityActivationTests(DockerFixture, unittest.TestCase):
                                              else 'snapshot_semantic')) for d in descriptors]
         self.profiles.write_bytes(codec.encode(profiles))
         self.check_readiness()
-        values = (self.secret_path, runtime, identity, worker, self.key_path, self.profiles,
+        values = (self.secret_path, runtime, identity, worker, market, self.key_path, self.profiles,
                   self.instance, uuid.uuid4(), '1', self.receipt)
         args = [part for flag, value in zip(FLAGS, values, strict=True) for part in ('--'+flag, str(value))]
         self.assertIs(self.cli('operator', 'activate-ingestion', *args)['ready'], True)

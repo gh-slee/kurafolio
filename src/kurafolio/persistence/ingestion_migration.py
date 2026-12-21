@@ -71,7 +71,7 @@ def _checked_roles(conn, roles, *, owner=None):
     from .migration import _operator, _role
 
     owner = _operator(conn) if owner is None else owner
-    if len({owner, *roles}) != 4:
+    if len(roles) not in (3, 4) or len({owner, *roles}) != len(roles) + 1:
         raise PersistenceError("migration_role_required")
     quoted_roles = {role: _role(role) for role in roles}
     for role in roles:
@@ -245,20 +245,26 @@ def _structure_digest(conn, runtime_role, *, predecessor=False, restored=False):
                                                         restored=restored))).hexdigest()
 
 
-def _structure_snapshot(conn, runtime_role, *, predecessor=False, restored=False):
+def _structure_snapshot(conn, runtime_role, *, predecessor=False, restored=False, namespaces=None):
     """Return the stable catalog rows that _structure_digest hashes."""
     from .context import execute
 
+    namespaces = ("wl_pg", "wl_identity", "wl_sources", "wl_ingestion") if namespaces is None else tuple(namespaces)
+    if any(type(name) is not str or name not in ("wl_pg", "wl_identity", "wl_sources", "wl_ingestion", "wl_market")
+           for name in namespaces):
+        raise ValueError("Unknown structure namespace")
+    namespace_list = "(" + ",".join("'" + name + "'" for name in namespaces) + ")"
+
     # Role names and object OIDs differ across independent installation targets.
     queries = {
-        "relations": """
+        "relations": f"""
             SELECT n.nspname,c.relname,c.relkind,c.relpersistence,c.relispartition,c.relrowsecurity,
                    c.relforcerowsecurity,c.relowner=n.nspowner
             FROM pg_catalog.pg_class c
             JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-            WHERE n.nspname IN ('wl_pg','wl_identity','wl_sources','wl_ingestion') ORDER BY n.nspname,c.relname
+            WHERE n.nspname IN {namespace_list} ORDER BY n.nspname,c.relname
         """,
-        "columns": """
+        "columns": f"""
             SELECT n.nspname,c.relname,a.attnum,a.attname,pg_catalog.format_type(a.atttypid,a.atttypmod),
                    a.attnotnull,a.attgenerated,a.attidentity,a.attisdropped,cn.nspname,co.collname,
                    pg_catalog.pg_get_expr(d.adbin,d.adrelid)
@@ -268,25 +274,25 @@ def _structure_snapshot(conn, runtime_role, *, predecessor=False, restored=False
             LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum
             LEFT JOIN pg_catalog.pg_collation co ON co.oid=a.attcollation
             LEFT JOIN pg_catalog.pg_namespace cn ON cn.oid=co.collnamespace
-            WHERE n.nspname IN ('wl_pg','wl_identity','wl_sources','wl_ingestion') AND c.relkind='r' AND a.attnum>0
+            WHERE n.nspname IN {namespace_list} AND c.relkind='r' AND a.attnum>0
             ORDER BY n.nspname,c.relname,a.attnum
         """,
-        "constraints": """
+        "constraints": f"""
             SELECT n.nspname,c.relname,k.conname,k.contype,k.condeferrable,k.condeferred,k.convalidated,
                    k.conenforced,pg_catalog.pg_get_constraintdef(k.oid)
             FROM pg_catalog.pg_constraint k
             JOIN pg_catalog.pg_class c ON c.oid=k.conrelid
             JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-            WHERE n.nspname IN ('wl_pg','wl_identity','wl_sources','wl_ingestion') ORDER BY n.nspname,c.relname,k.conname
+            WHERE n.nspname IN {namespace_list} ORDER BY n.nspname,c.relname,k.conname
         """,
-        "indexes": """
+        "indexes": f"""
             SELECT n.nspname,c.relname,i.indisvalid,i.indisready,i.indislive,pg_catalog.pg_get_indexdef(c.oid)
             FROM pg_catalog.pg_index i
             JOIN pg_catalog.pg_class c ON c.oid=i.indexrelid
             JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-            WHERE n.nspname IN ('wl_pg','wl_identity','wl_sources','wl_ingestion') ORDER BY n.nspname,c.relname
+            WHERE n.nspname IN {namespace_list} ORDER BY n.nspname,c.relname
         """,
-        "policies": """
+        "policies": f"""
             SELECT n.nspname,c.relname,p.polname,p.polcmd,p.polpermissive,
                    ARRAY(SELECT CASE WHEN r=0 THEN 'PUBLIC' WHEN r=n.nspowner THEN 'OWNER'
                        WHEN r=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=:runtime) THEN 'READER'
@@ -295,22 +301,22 @@ def _structure_snapshot(conn, runtime_role, *, predecessor=False, restored=False
             FROM pg_catalog.pg_policy p
             JOIN pg_catalog.pg_class c ON c.oid=p.polrelid
             JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-            WHERE n.nspname IN ('wl_pg','wl_identity','wl_sources','wl_ingestion') ORDER BY n.nspname,c.relname,p.polname
+            WHERE n.nspname IN {namespace_list} ORDER BY n.nspname,c.relname,p.polname
         """,
-        "types": """
+        "types": f"""
             SELECT n.nspname,t.typname,t.typtype,t.typcategory,c.relname,e.typname
             FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid=t.typnamespace
             LEFT JOIN pg_catalog.pg_class c ON c.oid=t.typrelid
             LEFT JOIN pg_catalog.pg_type e ON e.oid=t.typelem
-            WHERE n.nspname IN ('wl_pg','wl_identity','wl_sources','wl_ingestion')
+            WHERE n.nspname IN {namespace_list}
             ORDER BY n.nspname,t.typname
         """,
-        "triggers": """
+        "triggers": f"""
             SELECT n.nspname,c.relname,t.tgname,t.tgenabled,pg_catalog.pg_get_triggerdef(t.oid)
             FROM pg_catalog.pg_trigger t
             JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
             JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-            WHERE n.nspname IN ('wl_pg','wl_identity','wl_sources','wl_ingestion') AND NOT t.tgisinternal ORDER BY n.nspname,c.relname,t.tgname
+            WHERE n.nspname IN {namespace_list} AND NOT t.tgisinternal ORDER BY n.nspname,c.relname,t.tgname
         """,
     }
     snapshot = {}
@@ -336,14 +342,14 @@ EXPECTED_RESTORED_STRUCTURE_SHA256 = "7008e006523e3bb88f72b7816061f4658f1eade299
 
 
 def verify_grants(conn, runtime_role, gateway_role, worker_role, *, quarantined=False, owner=None,
-                  extra_gateway=(), extra_read=()):
+                  extra_gateway=(), extra_read=(), market_role=None):
     """Reject extra ACLs, grant options, role powers, or missing grants."""
     from . import identity_schema
     from .context import execute
     from .errors import PersistenceError
     from .schema import ddl
 
-    roles = (runtime_role, gateway_role, worker_role)
+    roles = (runtime_role, gateway_role, worker_role) + ((market_role,) if market_role is not None else ())
     owner, _ = _checked_roles(conn, roles, owner=owner)
     expected = set()
     for role, namespaces in (
@@ -367,12 +373,25 @@ def verify_grants(conn, runtime_role, gateway_role, worker_role, *, quarantined=
         expected.update((namespace, "function", name, role, "EXECUTE") for name in names)
     expected.update((namespace, "function", name, gateway_role, "EXECUTE") for namespace, name in extra_gateway)
     expected.update((namespace, "table", name, runtime_role, "SELECT") for namespace, name in extra_read)
+    names = ("wl_pg", "wl_identity", "wl_sources", "wl_ingestion")
+    if market_role is not None:
+        from . import market_schema
+        names = (*names, "wl_market")
+        for role in (runtime_role, market_role):
+            expected.add(("wl_market", "schema", "wl_market", role, "USAGE"))
+            expected.update(("wl_market", "table", table, role, "SELECT") for table in market_schema.TABLES)
+        expected.update(("wl_market", "function", name, runtime_role, "EXECUTE")
+                        for name in market_schema.RUNTIME_FUNCTIONS)
+        expected.update(("wl_market", "function", name, market_role, "EXECUTE")
+                        for name in market_schema.MARKET_FUNCTIONS
+                        if name not in market_schema.RUNTIME_FUNCTIONS)
+    namespace_list = "(" + ",".join("'" + name + "'" for name in names) + ")"
     if quarantined:
         expected.clear()
-    rows = execute(conn, """
+    rows = execute(conn, f"""
         WITH namespaces AS (
             SELECT * FROM pg_catalog.pg_namespace
-            WHERE nspname IN ('wl_pg','wl_identity','wl_sources','wl_ingestion')
+            WHERE nspname IN {namespace_list}
         ), rights AS (
             SELECT n.nspname,'schema' AS kind,n.nspname AS object_name,a.*
             FROM namespaces n CROSS JOIN LATERAL pg_catalog.aclexplode(

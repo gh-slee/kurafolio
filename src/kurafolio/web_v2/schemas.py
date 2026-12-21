@@ -597,3 +597,39 @@ class TotalAnalysis(AnalysisBase):
 class CryptoAnalysis(AnalysisBase):
     scope: Literal['crypto']
     crypto: CryptoDetail
+
+# Scheduled and on-demand market refresh routes.
+MarketReason = Annotated[str, Field(pattern=r'^[a-z][a-z0-9_]{0,47}$')]
+
+
+class MarketRefreshRequest(Closed):
+    pass
+
+
+class MarketRefresh(Closed):
+    outcome: Literal['queued', 'joined', 'recent', 'unavailable']
+    round: Counter | None
+    checked_at: Timestamp | None
+    running: bool
+
+
+class MarketListing(Closed):
+    key: Text | None
+    kind: Literal['security', 'crypto']
+    mic: Text | None
+    symbol: Text | None
+    status: Literal['fresh', 'stale', 'unavailable', 'not_checked']
+    price: Amount | None
+    as_of: Timestamp | None
+    checked_at: Timestamp | None
+    reason: MarketReason | None
+    needs_newer_import: bool
+
+
+class MarketStatus(Closed):
+    as_of: Timestamp | None
+    last_checked_at: Timestamp | None
+    running: bool
+    refresh_available: bool
+    completed_round: Counter
+    listings: list[MarketListing]

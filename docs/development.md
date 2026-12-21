@@ -529,7 +529,7 @@ The `postgres-ingestion` CI job pulls the image pinned in
 `test_postgres_migration.py`, so every pull request that changes a path outside
 `tickets/` runs the real ingestion SQL fragment tests. The separate
 `postgres-closures` job uses the same pinned image and
-`KURAFOLIO_INGESTION_TEST=1` to run the closure suite and the `0008` upgrade tests.
+`KURAFOLIO_INGESTION_TEST=1` to run the closure suite, the `0008` upgrade tests and the `0009` market tests.
 Every step that runs an opt-in suite in `docker-foundation`,
 `postgres-foundation`, `postgres-ingestion`, `postgres-closures`, `postgres-identity` and
 `postgres-sources` goes through `scripts/run_gated_tests.py`. The script runs

@@ -23,10 +23,11 @@ def parser():
     serve.add_argument('--schema-profile',choices=['identity','sources','ingestion'],default='identity')
     serve.add_argument('--source-catalog-file',type=Path)
     serve.add_argument('--worker-role')
+    serve.add_argument('--market-role')
     serve.add_argument('--no-reference-fetch', action='store_true')
     for name in HANDOFF_FLAGS:
         serve.add_argument('--handoff-' + name, type=Path if name.endswith('-file') else str)
-    for action,operations in [('operator',['migrate-identity','migrate-sources','migrate-ingestion','activate-ingestion','migrate-invite-status','migrate-preferences','migrate-account-closures','migrate-bounded-validators','backup-ingestion','restore-ingestion']),('identity',['status','finalize-restore']),
+    for action,operations in [('operator',['migrate-identity','migrate-sources','migrate-ingestion','activate-ingestion','migrate-invite-status','migrate-preferences','migrate-account-closures','migrate-bounded-validators','migrate-market','backup-ingestion','restore-ingestion']),('identity',['status','finalize-restore']),
                                ('sources',['status','catalog-apply','finalize-restore']),
                                ('setup',['arm','revoke']),('invite',['issue','revoke']),
                                ('account',['reset-password','disable','enable'])]:
@@ -34,14 +35,18 @@ def parser():
         for operation in operations:
             item=group.add_parser(operation)
             item.add_argument('--secret-file',required=True,type=Path)
-            if operation in {'migrate-identity','migrate-sources','migrate-ingestion','activate-ingestion','migrate-invite-status','migrate-preferences','migrate-account-closures','migrate-bounded-validators','finalize-restore'} or action=='sources':
+            if operation in {'migrate-identity','migrate-sources','migrate-ingestion','activate-ingestion','migrate-invite-status','migrate-preferences','migrate-account-closures','migrate-bounded-validators','migrate-market','finalize-restore'} or action=='sources':
                 item.add_argument('--runtime-role',required=True)
                 item.add_argument('--identity-role',required=True)
                 item.add_argument('--key-file',required=True,type=Path)
             if action in {'setup','invite','account'} or action=='identity' and operation=='status':
                 item.add_argument('--schema-profile',choices=['identity','sources','ingestion'],default='identity')
-            if operation in {'migrate-ingestion','activate-ingestion','migrate-invite-status','migrate-preferences','migrate-account-closures','migrate-bounded-validators','backup-ingestion','restore-ingestion'}:
+            if operation in {'migrate-ingestion','activate-ingestion','migrate-invite-status','migrate-preferences','migrate-account-closures','migrate-bounded-validators','migrate-market','backup-ingestion','restore-ingestion'}:
                 item.add_argument('--worker-role',required=True)
+            if operation in {'migrate-market','activate-ingestion'}:
+                item.add_argument('--market-role',required=True)
+            if operation in {'backup-ingestion','restore-ingestion'}:
+                item.add_argument('--market-role')
             if operation == 'activate-ingestion':
                 for name in ('wrapper-profiles-file', 'native-readiness-file'):
                     item.add_argument('--'+name, required=True, type=Path)
@@ -54,9 +59,9 @@ def parser():
             if operation=='restore-ingestion':
                 item.add_argument('--manifest-sha256',required=True)
                 item.add_argument('--resume-loaded',action='store_true')
-            if action=='sources' or operation in {'migrate-sources','migrate-ingestion','migrate-invite-status','migrate-preferences','migrate-account-closures','migrate-bounded-validators'}:
+            if action=='sources' or operation in {'migrate-sources','migrate-ingestion','migrate-invite-status','migrate-preferences','migrate-account-closures','migrate-bounded-validators','migrate-market'}:
                 item.add_argument('--source-catalog-file',required=True,type=Path)
-                if operation not in {'status','migrate-ingestion','migrate-invite-status','migrate-preferences','migrate-account-closures','migrate-bounded-validators'}:item.add_argument('--source-proof-file',type=Path)
+                if operation not in {'status','migrate-ingestion','migrate-invite-status','migrate-preferences','migrate-account-closures','migrate-bounded-validators','migrate-market'}:item.add_argument('--source-proof-file',type=Path)
             if action=='sources' and operation=='catalog-apply':
                 item.add_argument('--expected-catalog-revision',required=True)
             if operation=='finalize-restore':
@@ -65,7 +70,59 @@ def parser():
             if operation=='revoke':item.add_argument('--record-id',required=True)
             if action=='account':item.add_argument('--user-id',required=True)
             if operation=='reset-password':item.add_argument('--password-stdin',action='store_true')
+    refresh=commands.add_parser('refresh-market')
+    refresh.add_argument('--market-file',required=True,type=Path)
+    refresh.add_argument('--market-config',required=True,type=Path)
+    refresh.add_argument('--refresh-config',type=Path)
+    refresh.add_argument('--once',action='store_true')
     return root
+
+
+def _refresh_market(args):
+    import os
+    import signal
+    import threading
+    from kurafolio.market.config import MarketSettings, build_quote_service
+    from kurafolio.market.contract import DelayClass
+    from kurafolio.market.refresh import RefreshRunner
+    from kurafolio.market.refresh_config import RefreshSettings
+    from kurafolio.market.store import MarketStore
+    from kurafolio.persistence.config import PostgresConfig
+    from kurafolio.persistence.market_migration import verify_market_runtime
+    from kurafolio.projection.references import _download
+
+    if any(name.startswith('PG') and value for name, value in os.environ.items()):
+        raise ValueError('Private configuration only')
+    market_settings = MarketSettings.from_file(args.market_config)
+    service = build_quote_service(market_settings)
+    provider = service.provider
+    delay_class = (getattr(provider, 'delay_class', DelayClass.REAL_TIME)
+                   if provider is not None else DelayClass.REAL_TIME)
+    if args.refresh_config is not None:
+        refresh_settings = RefreshSettings.from_file(args.refresh_config, delay_class=delay_class)
+    else:
+        refresh_settings = RefreshSettings.from_mapping({}, delay_class=delay_class)
+    config = PostgresConfig.from_secret_file(args.market_file)
+    store = MarketStore.from_config(config, lease_seconds=refresh_settings.lease_seconds)
+    try:
+        with store.engine.begin() as conn:
+            verify_market_runtime(conn)
+        runner = RefreshRunner(store, service, refresh_settings, btc_fetch=_download)
+        if args.once:
+            result = runner.tick()
+            print(json.dumps(result))
+            return 0 if result.get('leader') else 3
+        stop = threading.Event()
+
+        def handle(*_):
+            stop.set()
+
+        signal.signal(signal.SIGTERM, handle)
+        signal.signal(signal.SIGINT, handle)
+        runner.run(stop)
+        return 0
+    finally:
+        store.close()
 
 
 def main(argv=None):
@@ -79,13 +136,15 @@ def main(argv=None):
         if has_handoff and (None in handoff_values or args.schema_profile != 'ingestion'):
             arguments.error('All six --handoff flags and --schema-profile ingestion are required for uploads')
     try:
+        if args.action=='refresh-market':
+            return _refresh_market(args)
         if args.action=='serve':
             if not 1<=args.port<=65535:raise ValueError()
             from .config import HandoffSettings, Settings
             from .api import create_app
             import uvicorn
             handoff = HandoffSettings(*handoff_values) if has_handoff else None
-            settings=Settings.from_files(args.identity_file,args.financial_file,args.key_file,args.origin,schema_profile=args.schema_profile,source_catalog_file=args.source_catalog_file,worker_role=args.worker_role,handoff=handoff)
+            settings=Settings.from_files(args.identity_file,args.financial_file,args.key_file,args.origin,schema_profile=args.schema_profile,source_catalog_file=args.source_catalog_file,worker_role=args.worker_role,handoff=handoff,market_role=args.market_role)
             import ipaddress
             import ssl
             bind='127.0.0.1' if args.host=='localhost' else args.host
@@ -122,7 +181,7 @@ def main(argv=None):
                    'password_input_required','password_confirmation_failed','migration_target_invalid',
                    'migration_role_required','schema_unsupported','restore_required','counter_exhausted',
                    'stale_generation','setup_closed','setup_already_armed','setup_not_active','operator_not_found',
-                   'invite_not_active','setup_required','instance_not_ready','native_readiness_failed'}
+                   'invite_not_active','setup_required','instance_not_ready','native_readiness_failed','market_lease_lost'}
         result={'error':code if code in permitted else 'operation_failed'}
         if isinstance(error,OperatorError) and error.record_id:
             result.update(record_id=error.record_id,revoked=error.resolved,needs_reconciliation=not error.resolved)

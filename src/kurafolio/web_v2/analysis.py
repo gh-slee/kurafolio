@@ -1,6 +1,6 @@
 """Build scoped V2 analysis responses from accepted positions."""
 from collections import OrderedDict, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timezone
 from decimal import Decimal, localcontext
 from threading import Lock
@@ -14,6 +14,7 @@ from kurafolio.persistence.identity import IdentityError
 
 from kurafolio.projection.accepted import ProjectionUnavailable, read_accepted_state
 from kurafolio.projection.entities import read_current_entities
+from kurafolio.projection.held import held_listings
 from kurafolio.projection.model import Money, calculation_id
 from kurafolio.projection.positions import ARITHMETIC, calculate, convert_money, counted_activities
 from kurafolio.projection.references import NoReferences
@@ -325,9 +326,10 @@ def build_document(calculation, state, snapshot, scope, currency, entities, coun
 class AnalysisService:
     """Read one scoped snapshot and cache only validated response documents."""
 
-    def __init__(self, database_of, references, *, cache_entries=64):
+    def __init__(self, database_of, references, *, market=None, cache_entries=64):
         self._database_of = database_of
         self._references = references
+        self._market = market
         self._no_references = NoReferences()
         self._cache_entries = cache_entries
         self._cache = OrderedDict()
@@ -357,8 +359,18 @@ class AnalysisService:
         with database.transaction(context, readonly=True) as unit:
             state = read_accepted_state(unit.connection, context)
             entities = read_current_entities(unit.connection, context)
+            held = held_listings(state)
+            stored = self._market.read(unit.connection, held) if self._market is not None else None
             incarnation, restore_epoch = unit.incarnation, unit.epoch
+        if stored is not None and stored.btc is not None and held.btc:
+            snapshot = replace(snapshot, btc=stored.btc)
         inputs = snapshot.inputs(currency)
+        if stored is not None:
+            securities = {listing: quote for listing, quote in stored.securities.items()
+                          if listing in held.securities}
+            splits = {listing: instant for listing, instant in stored.splits.items()
+                      if listing in held.securities}
+            inputs = replace(inputs, security_quotes=securities, split_flags=splits)
         identifier = calculation_id(state, inputs)
         key = (principal.user_id, context.tenant_id, context.portfolio_id,
                incarnation, restore_epoch, scope, currency, state.accepted_generation,

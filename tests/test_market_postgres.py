@@ -1,0 +1,821 @@
+"""Opt-in PostgreSQL acceptance for market storage, refresh, migration and grants."""
+from dataclasses import replace
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+import hashlib
+import json
+import os
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+from uuid import UUID
+
+from sqlalchemy import create_engine, text
+from sqlalchemy.exc import DBAPIError
+
+from kurafolio.market.contract import DelayClass, Listing, Quote
+from kurafolio.market.fake import FakeQuoteProvider, NEW_YORK, TORONTO, ORACLE_AS_OF, ORACLE_FETCHED_AT
+from kurafolio.market.refresh import RefreshRunner
+from kurafolio.market.refresh_config import RefreshSettings
+from kurafolio.market.service import QuoteService
+from kurafolio.market.store import MarketError, MarketStore
+from kurafolio.persistence.config import PostgresConfig
+from kurafolio.persistence.context import Database, TenantContext, execute
+from kurafolio.persistence.errors import PersistenceError
+from kurafolio.projection.accepted import read_accepted_state
+from kurafolio.projection.held import held_listings
+from kurafolio.web_v2.api import create_app
+from kurafolio.web_v2.config import Settings
+from tests import test_postgres_import_routes as harness
+from tests import test_projection_accepted_postgres as accepted_fixture
+from tests import test_projection_positions as pure
+from tests import test_web_v2_analysis as analysis_fixture
+
+
+def identity():
+    return str(UUID(int=UUID(bytes=os.urandom(16)).int, version=4))
+
+
+def _create_engine(options):
+    return create_engine("postgresql+psycopg://", connect_args=options, pool_size=1,
+                         max_overflow=0, pool_timeout=5, hide_parameters=True, echo=False)
+
+
+class MarketPostgresMixin:
+    @classmethod
+    def setUpClass(cls):
+        harness.ImportRoutesPostgresTests.setUpClass.__func__(cls)
+
+    @classmethod
+    def seed(cls, conn, context, holdings, activities=(), *, append=False):
+        return accepted_fixture.ProjectionAcceptedPostgresTests.seed.__func__(
+            cls, conn, context, holdings, activities, mapping_rows=True, append=append)
+
+    def provision_database(self, *, with_market=True, prefix='wl_market_'):
+        import psycopg
+        from psycopg import sql
+        from psycopg.conninfo import conninfo_to_dict, make_conninfo
+        from pwdlib import PasswordHash
+        from kurafolio.data_sources.contract_v1 import CatalogSnapshot
+        from kurafolio.persistence.ingestion_migration import migrate_ingestion
+        from kurafolio.persistence.invite_status_migration import migrate_invite_status
+        from kurafolio.persistence.market_migration import migrate_market
+        from kurafolio.persistence.preferences_migration import migrate_preferences
+        from kurafolio.persistence.closure_migration import migrate_account_closures
+        from kurafolio.persistence.source_migration import migrate_sources
+        from kurafolio.persistence.validator_migration import migrate_bounded_validators
+        from kurafolio.ingestion.codec import encode
+
+        dbname = prefix + identity().replace('-', '')[:12]
+        admin = dict(self.admin, autocommit=True)
+        with psycopg.connect(**admin) as conn:
+            conn.execute(sql.SQL('CREATE DATABASE {} OWNER {}').format(
+                sql.Identifier(dbname), sql.Identifier(self.fixture['migration_role'])))
+        configs = {kind: PostgresConfig(make_conninfo(**dict(conninfo_to_dict(
+            PostgresConfig.from_secret_file(self.path / (kind + '.conninfo')).conninfo),
+            dbname=dbname)), pool_size=1) for kind in ('migration', 'runtime', 'identity')}
+        owner = Database(configs['migration'], schema_mode='sources')
+        catalog = CatalogSnapshot(1, '0', (), (), ())
+        key_digest = hashlib.sha256(self.key).hexdigest()
+        migrate_sources(owner, self.fixture['runtime_role'], self.fixture['identity_role'],
+                        key_digest, catalog)
+        contexts = {name: TenantContext(identity(), identity()) for name in ('U', 'V', 'W')}
+        user_password = 'Synthetic market password 123'
+        password_hash = PasswordHash.recommended().hash(user_password)
+        with owner.engine.begin() as conn:
+            for name, context in zip(('SyntheticAlpha', 'SyntheticBeta', 'SyntheticGamma'), contexts.values()):
+                values = {'t': context.tenant_id, 'p': context.portfolio_id}
+                execute(conn, 'INSERT INTO wl_pg.tenant_roots VALUES(:t,:p)', **values)
+                execute(conn, 'INSERT INTO wl_pg.portfolios(tenant_id,portfolio_id) VALUES(:t,:p)', **values)
+                execute(conn, """INSERT INTO wl_identity.users(id,portfolio_id,username,username_key,
+                    argon_hash,credential_incarnation,credential_epoch,created_at)
+                    SELECT :t,:p,:username,:username_key,:password,
+                        incarnation,restore_epoch,clock_timestamp() FROM wl_pg.instance_state WHERE id=1""",
+                        **values, username=name, username_key=name.lower(), password=password_hash)
+            execute(conn, 'UPDATE wl_identity.instance_auth_state SET bootstrap_closed=true,'
+                    'admin_user_id=:admin WHERE id=1', admin=contexts['U'].tenant_id)
+            execute(conn, 'UPDATE wl_pg.instance_state SET ready=true WHERE id=1')
+        roles = dict(runtime_role=self.fixture['runtime_role'], gateway_role=self.fixture['identity_role'],
+                     worker_role=self.worker_role)
+        migrate_ingestion(owner, roles['runtime_role'], roles['gateway_role'], roles['worker_role'],
+                          key_digest, catalog)
+        migrate_invite_status(owner, roles['runtime_role'], roles['gateway_role'], roles['worker_role'],
+                              key_digest, catalog)
+        migrate_preferences(owner, roles['runtime_role'], roles['gateway_role'], roles['worker_role'],
+                            key_digest, catalog)
+        migrate_account_closures(owner, roles['runtime_role'], roles['gateway_role'], roles['worker_role'],
+                                 key_digest, catalog)
+        migrate_bounded_validators(owner, roles['runtime_role'], roles['gateway_role'], roles['worker_role'],
+                                   key_digest, catalog)
+        if with_market:
+            migrate_market(owner, roles['runtime_role'], roles['gateway_role'], roles['worker_role'],
+                           self.market_role, key_digest, catalog)
+        descriptor = encode({'plugin_id': 'synthetic.market', 'provider_id': 'synthetic.market',
+                             'adapter_id': 'synthetic.market'})
+        installation = hashlib.sha256(descriptor).hexdigest()
+        with owner.engine.begin() as conn:
+            execute(conn, 'UPDATE wl_pg.instance_state SET ready=true WHERE id=1')
+            execute(conn, """INSERT INTO wl_sources.installations VALUES(
+                :id,'synthetic.market','synthetic.market','synthetic.market',:body,now())""",
+                id=installation, body=descriptor)
+            if not with_market:
+                execute(conn, "INSERT INTO wl_ingestion.instance_state VALUES"
+                              "(1,convert_to('[]','UTF8'),encode(sha256(convert_to('[]','UTF8')),'hex'),"
+                              "repeat('a',64),false)")
+                execute(conn, "UPDATE wl_ingestion.instance_state SET ready=true WHERE id=1")
+        return {
+            'dbname': dbname, 'configs': configs, 'owner': owner, 'contexts': contexts,
+            'catalog': catalog, 'key_digest': key_digest, 'password': user_password,
+            'installation': installation, 'descriptor': descriptor,
+        }
+
+    def setUp(self):
+        self.fixture_data = self.provision_database()
+        self.dbname = self.fixture_data['dbname']
+        self.configs = self.fixture_data['configs']
+        self.owner = self.fixture_data['owner']
+        self.addCleanup(self.owner.close)
+        self.contexts = self.fixture_data['contexts']
+        self.catalog = self.fixture_data['catalog']
+        self.key_digest = self.fixture_data['key_digest']
+        self.password = self.fixture_data['password']
+        type(self).installation = self.fixture_data['installation']
+        self.runtime = Database(self.configs['runtime'], schema_mode='ingestion')
+        self.addCleanup(self.runtime.close)
+        from psycopg.conninfo import conninfo_to_dict, make_conninfo
+        runtime_options = conninfo_to_dict(self.configs['runtime'].conninfo)
+        market_options = dict(runtime_options, user=self.market_role, password='example-market-only')
+        self.market_config = PostgresConfig(make_conninfo(**market_options), pool_size=1)
+        self.settings = Settings(self.configs['identity'], self.configs['runtime'], self.key,
+                                 'http://localhost', schema_profile='ingestion',
+                                 source_catalog=self.catalog, worker_role=self.worker_role,
+                                 market_role=self.market_role)
+        self.app = create_app(self.settings, references=analysis_fixture.FixedReferences(
+            analysis_fixture.snapshot(quote=False)))
+        self.clients = {}
+        from fastapi.testclient import TestClient
+        from kurafolio.web_v2.auth import digest
+        for name, context in self.contexts.items():
+            client = TestClient(self.app, base_url=self.settings.origin)
+            client.__enter__()
+            self.addCleanup(client.__exit__, None, None, None)
+            username = {'U': 'SyntheticAlpha', 'V': 'SyntheticBeta', 'W': 'SyntheticGamma'}[name]
+            token = client.get('/api/v2/auth/csrf').json()['csrf_token']
+            response = client.post('/api/v2/auth/login',
+                json={'username': username, 'password': self.password},
+                headers={'Origin': self.settings.origin, 'X-CSRF-Token': token})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.clients[name] = client
+        self.entities = {}
+
+    def seed_user(self, name, holdings, activities=()):
+        with self.owner.engine.begin() as conn:
+            self.entities[name] = self.seed(conn, self.contexts[name], holdings, activities)
+        return self.entities[name]
+
+    def new_store(self, *, lease_seconds=60):
+        store = MarketStore.from_config(self.market_config, lease_seconds=lease_seconds)
+        self.addCleanup(store.close)
+        return store
+
+    def role_engine(self, role, configs=None):
+        from psycopg.conninfo import conninfo_to_dict, make_conninfo
+        configs = self.configs if configs is None else configs
+        if role == 'gateway':
+            options = conninfo_to_dict(configs['identity'].conninfo)
+        elif role == 'runtime':
+            options = conninfo_to_dict(configs['runtime'].conninfo)
+        elif role == 'market':
+            options = dict(conninfo_to_dict(configs['runtime'].conninfo),
+                           user=self.market_role, password='example-market-only')
+        elif role == 'worker':
+            options = dict(conninfo_to_dict(configs['runtime'].conninfo),
+                           user=self.worker_role, password='example-worker-only')
+        else:
+            raise ValueError(role)
+        engine = _create_engine(options)
+        self.addCleanup(engine.dispose)
+        return engine
+
+    def queue_manual(self):
+        with self.owner.engine.begin() as conn:
+            execute(conn, 'UPDATE wl_market.runner SET manual_round=next_round,'
+                    ' next_round=next_round+1, manual_accepted_at=pg_catalog.clock_timestamp()'
+                    ' WHERE id=1')
+
+    def insert_quote(self, key, kind, mic, symbol, price, currency, as_of,
+                     fetched_at=None, source='Synthetic store', delay_class='delayed', round_value=1):
+        token = format(price, 'f') if isinstance(price, Decimal) else str(price)
+        fetched_at = as_of if fetched_at is None else fetched_at
+        with self.owner.engine.begin() as conn:
+            execute(conn, """
+                INSERT INTO wl_market.quotes(listing_key,kind,mic,symbol,price,price_token,currency,
+                    as_of,fetched_at,source,delay_class,evidence_sha256,round,recorded_at)
+                VALUES(:key,:kind,:mic,:symbol,CAST(:price AS numeric),:token,:currency,:as_of,
+                    :fetched_at,:source,:delay_class,NULL,:round,pg_catalog.clock_timestamp())
+            """, key=key, kind=kind, mic=mic, symbol=symbol, price=token, token=token,
+                currency=currency, as_of=as_of, fetched_at=fetched_at, source=source,
+                delay_class=delay_class, round=round_value)
+
+    def runner(self, *, provider=None, btc_fetch=None, settings=None, holder=None, store=None):
+        store = store or self.new_store(lease_seconds=60)
+        service = QuoteService(provider, cache_seconds=0, clock=lambda: datetime.now(timezone.utc))
+        def no_btc(fetch_url, timeout):
+            raise AssertionError('Bitcoin fetch must not run')
+        runner = RefreshRunner(store, service, settings or RefreshSettings(), holder=holder,
+                               btc_fetch=btc_fetch or no_btc)
+        return runner, store
+
+    def instruments(self):
+        from tests.test_projection_positions import Account, Instrument
+        veqt = replace(pure.A, id='veqt', ticker='VEQT', mic='XTSE', currency='CAD')
+        vti = replace(pure.A, id='vti', ticker='VTI', mic='ARCX', currency='USD')
+        return veqt, vti
+
+    def position(self, name, instrument, quantity='100', value=None, cost=None, currency=None,
+                 observed_at=None, account=pure.BROKER):
+        fact = pure.position(name, instrument, quantity, value, cost,
+                             instrument.currency if currency is None else currency, account=account)
+        if observed_at is not None:
+            fact = replace(fact, observed_at=observed_at)
+        return fact
+
+    def client(self, name):
+        return self.clients[name]
+
+    def report(self, name, scope, currency):
+        response = self.clients[name].get(f'/api/v2/analysis/{scope}?currency={currency}')
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+
+class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
+    def test_ac_mkt_009b_01_one_round_stores_each_listing_once(self):
+        """AC-MKT-009B-01: one fake-provider round stores both listings and fresh checks."""
+        veqt, vti = self.instruments()
+        self.seed_user('U', (pure.head((self.position('veqt', veqt, '100', '4100', '3000'),
+                                        self.position('vti', vti, '10', '2800', '2000')),),))
+        provider = FakeQuoteProvider()
+        runner, _ = self.runner(provider=provider)
+        result = runner.tick()
+        self.assertTrue(result['leader'])
+        self.assertEqual(result['round'], 1)
+        self.assertEqual(result['quotes'], 2)
+        with self.owner.engine.begin() as conn:
+            quotes = execute(conn, "SELECT listing_key,kind,mic,symbol,price,price_token,currency,"
+                "as_of,fetched_at,source,delay_class,round FROM wl_market.quotes ORDER BY listing_key").mappings().all()
+        self.assertEqual([row['listing_key'] for row in quotes], ['ARCX:VTI', 'XTSE:VEQT'])
+        expected = {
+            'ARCX:VTI': ('security', 'ARCX', 'VTI', Decimal('287.15'), 'USD'),
+            'XTSE:VEQT': ('security', 'XTSE', 'VEQT', Decimal('41.27'), 'CAD'),
+        }
+        for row in quotes:
+            kind, mic, symbol, price, currency = expected[row['listing_key']]
+            self.assertEqual((row['kind'], row['mic'], row['symbol'], row['price'], row['currency']),
+                             (kind, mic, symbol, price, currency))
+            self.assertEqual(row['as_of'], ORACLE_AS_OF)
+            self.assertEqual(row['fetched_at'], ORACLE_FETCHED_AT)
+            self.assertEqual(row['source'], 'Synthetic fake')
+            self.assertEqual(row['delay_class'], 'delayed')
+            self.assertEqual(row['round'], 1)
+        with self.owner.engine.begin() as conn:
+            checks = execute(conn, "SELECT listing_key,status,reason,stale_since,round"
+                             " FROM wl_market.checks ORDER BY listing_key").mappings().all()
+            users = execute(conn, "SELECT id::text FROM wl_identity.users").scalars().all()
+            rows_text = [str(dict(row)) for row in quotes] + [str(dict(row)) for row in checks]
+        self.assertEqual([(row['listing_key'], row['status'], row['reason'], row['stale_since'],
+                           row['round']) for row in checks],
+                         [('ARCX:VTI', 'fresh', None, None, 1),
+                          ('XTSE:VEQT', 'fresh', None, None, 1)])
+        for user_id in users + [self.contexts['U'].tenant_id, self.contexts['U'].portfolio_id]:
+            self.assertFalse(any(user_id in text for text in rows_text))
+
+    def test_ac_mkt_009b_02_two_users_holding_one_listing_share_one_request(self):
+        """AC-MKT-009B-02: one upstream request for a listing two users hold."""
+        veqt, vti = self.instruments()
+        self.seed_user('U', (pure.head((self.position('vti', vti, '10', '2800', '2000'),),),))
+        self.seed_user('V', (pure.head((self.position('vti', vti, '5', '1400', '1000'),),),))
+        provider = FakeQuoteProvider()
+        runner, _ = self.runner(provider=provider)
+        result = runner.tick()
+        self.assertTrue(result['leader'])
+        tuples = [call for call in provider.latest_calls if NEW_YORK in call]
+        self.assertEqual(len(tuples), 1)
+        self.assertEqual(tuples[0].count(NEW_YORK), 1)
+        with self.owner.engine.begin() as conn:
+            count = execute(conn, "SELECT count(*) FROM wl_market.quotes").scalar_one()
+        self.assertEqual(count, 1)
+
+    def test_ac_mkt_009b_04_failure_keeps_last_price_marked_stale(self):
+        """AC-MKT-009B-04: a failed check stores no quote and marks the row stale."""
+        veqt, _ = self.instruments()
+        self.seed_user('U', (pure.head((self.position('veqt', veqt, '100', '4100', '3000'),),),))
+        provider = FakeQuoteProvider()
+        runner, store = self.runner(provider=provider)
+        first = runner.tick()
+        self.assertEqual((first['round'], first['quotes']), (1, 1))
+        before = self.report('U', 'securities', 'CAD')
+        before_row = next(row for row in before['rows'] if row['instrument']['ticker'] == 'VEQT')
+        self.assertEqual(Decimal(before_row['value']['amount']), Decimal('4127'))
+        self.assertEqual(before_row['value_basis'], 'quote')
+        self.assertEqual(before_row['value_as_of'], '2026-11-06T20:45:00+00:00')
+        before_id = before['calculation_id']
+        self.queue_manual()
+        provider.fail_with = 'provider_error'
+        second = runner.tick()
+        self.assertEqual((second['round'], second['quotes']), (2, 0))
+        with self.owner.engine.begin() as conn:
+            checks = execute(conn, "SELECT status,reason,last_checked_at,stale_since FROM wl_market.checks"
+                             " WHERE listing_key='XTSE:VEQT'").mappings().one()
+            quotes = execute(conn, "SELECT count(*) FROM wl_market.quotes").scalar_one()
+        self.assertEqual(quotes, 1)
+        self.assertEqual((checks['status'], checks['reason']), ('stale', 'provider_error'))
+        self.assertEqual(checks['stale_since'], checks['last_checked_at'])
+        after = self.report('U', 'securities', 'CAD')
+        after_row = next(row for row in after['rows'] if row['instrument']['ticker'] == 'VEQT')
+        self.assertEqual(Decimal(after_row['value']['amount']), Decimal('4127'))
+        self.assertEqual(after_row['value_basis'], 'quote')
+        self.assertEqual(after_row['value_as_of'], '2026-11-06T20:45:00+00:00')
+        self.assertEqual(after['calculation_id'], before_id)
+        status = self.client('U').get('/api/v2/market/status').json()
+        item, = [row for row in status['listings'] if row['key'] == 'XTSE:VEQT']
+        self.assertEqual((item['status'], item['reason'], item['needs_newer_import']),
+                         ('stale', 'provider_error', False))
+        self.assertEqual(Decimal(item['price']['amount']), Decimal('41.27'))
+        self.assertEqual(item['price']['currency'], 'CAD')
+        expected_checked = checks['last_checked_at'].astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+        self.assertEqual(item['checked_at'], expected_checked)
+        self.assertNotIn(Decimal('0'), [Decimal(row['value']['amount']) for row in after['rows']
+                                        if row['value'] is not None])
+
+    def test_ac_mkt_009b_04_never_priced_listing_is_unavailable(self):
+        """AC-MKT-009B-04: a listing that never had a price is unavailable with its reason."""
+        veqt, vti = self.instruments()
+        self.seed_user('U', (pure.head((self.position('vti', vti, '10', '2800', '2000'),),),))
+        provider = FakeQuoteProvider()
+        provider.no_data.add(NEW_YORK)
+        runner, _ = self.runner(provider=provider)
+        result = runner.tick()
+        self.assertEqual(result['quotes'], 0)
+        with self.owner.engine.begin() as conn:
+            checks = execute(conn, "SELECT status,reason,stale_since FROM wl_market.checks"
+                             " WHERE listing_key='ARCX:VTI'").mappings().one()
+        self.assertEqual((checks['status'], checks['reason'], checks['stale_since']),
+                         ('unavailable', 'no_data', None))
+        status = self.client('U').get('/api/v2/market/status').json()
+        item, = status['listings']
+        self.assertEqual((item['status'], item['reason'], item['price']), ('unavailable', 'no_data', None))
+
+    def test_ac_mkt_009b_07_two_runners_start_at_once_only_one_fetches(self):
+        """AC-MKT-009B-07: the lease lets only one of two simultaneous runners fetch."""
+        _, vti = self.instruments()
+        self.seed_user('U', (pure.head((self.position('vti', vti, '10', '2800', '2000'),),),))
+        provider = FakeQuoteProvider()
+        barrier = threading.Barrier(2)
+        results = []
+        errors = []
+        def work():
+            runner, _ = self.runner(provider=provider)
+            barrier.wait()
+            try:
+                results.append(runner.tick())
+            except Exception as error:
+                errors.append(error)
+        threads = [threading.Thread(target=work) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+        self.assertEqual(errors, [])
+        leaders = [item for item in results if item.get('leader')]
+        nonleaders = [item for item in results if not item.get('leader')]
+        self.assertEqual(len(leaders), 1)
+        self.assertEqual(len(nonleaders), 1)
+        self.assertEqual(nonleaders[0], {'leader': False})
+        self.assertEqual(leaders[0]['round'], 1)
+        self.assertEqual(len(provider.latest_calls), 1)
+        with self.owner.engine.begin() as conn:
+            self.assertEqual(execute(conn, "SELECT count(*) FROM wl_market.quotes").scalar_one(), 1)
+
+    def test_ac_mkt_009b_07_expired_lease_drops_old_token_and_keeps_manual_round(self):
+        """AC-MKT-009B-07: an expired lease fences the old runner and keeps the pending manual round."""
+        veqt, _ = self.instruments()
+        self.seed_user('U', (pure.head((self.position('veqt', veqt, '100', '4100', '3000'),),),))
+        store_a, store_b = self.new_store(), self.new_store()
+        holder_a, holder_b = identity(), identity()
+        acquired_a = store_a.acquire(holder_a, {'manual_min_seconds': 60})
+        self.assertEqual(acquired_a['token'], 1)
+        runtime_engine = self.role_engine('runtime')
+        with runtime_engine.begin() as conn:
+            queued = conn.execute(text('SELECT wl_market.request_refresh_v1()')).scalar_one()
+        self.assertEqual(queued['outcome'], 'queued')
+        self.assertEqual(queued['round'], 1)
+        started_a = store_a.begin(holder_a, acquired_a['token'])
+        self.assertEqual((started_a['round'], started_a['kind']), (1, 'manual'))
+        with self.owner.engine.begin() as conn:
+            execute(conn, "UPDATE wl_market.runner SET lease_expires_at="
+                    "pg_catalog.clock_timestamp() - interval '1 second' WHERE id=1")
+        acquired_b = store_b.acquire(holder_b, {'manual_min_seconds': 60})
+        self.assertTrue(acquired_b['leader'])
+        self.assertEqual(acquired_b['token'], acquired_a['token'] + 1)
+        started_b = store_b.begin(holder_b, acquired_b['token'])
+        self.assertEqual((started_b['round'], started_b['kind']), (1, 'manual'))
+        quote_item = {
+            'key': 'XTSE:VEQT', 'kind': 'security', 'mic': 'XTSE', 'symbol': 'VEQT',
+            'outcome': 'quote', 'price': '41.27', 'currency': 'CAD',
+            'as_of': '2026-11-06T20:45:00.000000Z', 'fetched_at': '2026-11-06T21:00:00.000000Z',
+            'source': 'Synthetic fake', 'delay_class': 'delayed', 'evidence_sha256': None,
+        }
+        with self.assertRaises(MarketError) as caught:
+            store_a.finish(holder_a, acquired_a['token'], 1, [quote_item])
+        self.assertEqual(caught.exception.code, 'market_lease_lost')
+        with self.owner.engine.begin() as conn:
+            count = execute(conn, "SELECT count(*) FROM wl_market.quotes").scalar_one()
+            runner = execute(conn, "SELECT manual_round, running_round, running_kind, token"
+                             " FROM wl_market.runner WHERE id=1").mappings().one()
+        self.assertEqual(count, 0)
+        self.assertEqual((runner['manual_round'], runner['running_round'], runner['running_kind'],
+                          runner['token']), (1, 1, 'manual', acquired_b['token']))
+        finished = store_b.finish(holder_b, acquired_b['token'], 1, [])
+        self.assertEqual(finished['quotes'], 0)
+        with self.owner.engine.begin() as conn:
+            cleared = execute(conn, "SELECT manual_round, completed_round FROM wl_market.runner"
+                              " WHERE id=1").mappings().one()
+        self.assertEqual((cleared['manual_round'], cleared['completed_round']), (None, 1))
+
+    # helpers for report
+    def client(self, name):
+        return self.clients[name]
+
+    def report(self, name, scope, currency):
+        response = self.clients[name].get(f'/api/v2/analysis/{scope}?currency={currency}')
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def pg_tools(self):
+        tools = self.path / ('tools-' + identity().replace('-', '')[:8])
+        tools.mkdir()
+        for name in ('pg_dump', 'pg_restore'):
+            wrapper = tools / name
+            wrapper.write_text('#!/bin/sh\nexport PGHOST=127.0.0.1 PGPORT=5432\nexec docker exec -i '
+                               '-e PGHOST -e PGPORT -e PGDATABASE -e PGUSER -e PGPASSWORD -e PGSSLMODE '
+                               '-e PGCLIENTENCODING ' + self.fixture['container'] + ' ' + name + ' "$@"\n')
+            wrapper.chmod(0o700)
+        return tools
+
+    def test_ac_mkt_009b_migration_0008_to_0009_and_faults(self):
+        """AC-MKT-009B-01/07/08: transactional 0008→0009 migration, inventory and fault rollback."""
+        from kurafolio.persistence import ingestion_migration, market_migration, validator_migration
+        data = self.provision_database(with_market=False)
+        owner = data['owner']
+        self.addCleanup(owner.close)
+        fixture = self.fixture
+        roles = dict(runtime_role=fixture['runtime_role'], gateway_role=fixture['identity_role'],
+                     worker_role=self.worker_role)
+        arguments = (fixture['runtime_role'], fixture['identity_role'], self.worker_role,
+                     self.market_role, data['key_digest'], data['catalog'])
+        points = ('after_schema', 'after_tables', 'after_guards', 'after_functions',
+                  'after_policies', 'after_grants', 'before_commit')
+        for point in points:
+            with self.subTest(point=point):
+                def fault(name, expected=point):
+                    if name == expected:
+                        raise RuntimeError('synthetic fault')
+                with self.assertRaisesRegex(RuntimeError, 'synthetic fault'):
+                    market_migration.migrate_market(owner, *arguments, fault=fault)
+                with owner.engine.begin() as conn:
+                    self.assertEqual(execute(conn, 'SELECT version_num FROM wl_pg.alembic_version')
+                                     .scalars().all(), ['0008_bounded_validators'])
+                    validator_migration.verify_inventory(conn, **roles)
+        result = market_migration.migrate_market(owner, *arguments)
+        self.assertEqual((result['schema_revision'], result['functions']),
+                         ('0009_market_prices', 71))
+        self.assertIs(result['ready'], True)
+        self.assertEqual(market_migration.migrate_market(owner, *arguments), result)
+        with owner.engine.begin() as conn:
+            self.assertEqual(market_migration.verify_inventory(
+                conn, **roles, market_role=self.market_role),
+                {'schema_revision': '0009_market_prices', 'functions': 71})
+        runtime_engine = self.role_engine('runtime', data['configs'])
+        with runtime_engine.begin() as conn:
+            checked = market_migration.verify_runtime_inventory(
+                conn, runtime_role=fixture['runtime_role'], gateway_role=fixture['identity_role'],
+                worker_role=self.worker_role, market_role=self.market_role)
+        self.assertEqual(checked, {'schema_revision': '0009_market_prices', 'functions': 71})
+        for grant, revoke in (
+            (f'GRANT INSERT ON wl_market.quotes TO "{fixture["runtime_role"]}"',
+             f'REVOKE INSERT ON wl_market.quotes FROM "{fixture["runtime_role"]}"'),
+            (f'GRANT SELECT ON wl_market.quotes TO "{self.worker_role}"',
+             f'REVOKE SELECT ON wl_market.quotes FROM "{self.worker_role}"'),
+            (f'GRANT USAGE ON SCHEMA wl_ingestion TO "{self.market_role}"',
+             f'REVOKE USAGE ON SCHEMA wl_ingestion FROM "{self.market_role}"'),
+        ):
+            with self.subTest(grant=grant):
+                with owner.engine.begin() as conn:
+                    execute(conn, grant)
+                try:
+                    with owner.engine.begin() as conn, self.assertRaises(PersistenceError) as caught:
+                        market_migration.verify_inventory(conn, **roles, market_role=self.market_role)
+                    self.assertEqual(caught.exception.code, 'migration_target_invalid')
+                    with runtime_engine.begin() as conn, self.assertRaises(PersistenceError) as caught:
+                        market_migration.verify_runtime_inventory(
+                            conn, runtime_role=fixture['runtime_role'],
+                            gateway_role=fixture['identity_role'], worker_role=self.worker_role,
+                            market_role=self.market_role)
+                    self.assertEqual(caught.exception.code, 'migration_target_invalid')
+                finally:
+                    with owner.engine.begin() as conn:
+                        execute(conn, revoke)
+
+    def test_ac_mkt_009b_07_rls_and_privileges(self):
+        """AC-MKT-009B-07: public reads, function-only writes and no cross-schema access."""
+        self.insert_quote('XTSE:VEQT', 'security', 'XTSE', 'VEQT', Decimal('41.27'), 'CAD',
+                          ORACLE_AS_OF, ORACLE_FETCHED_AT)
+        runtime = self.role_engine('runtime')
+        market = self.role_engine('market')
+        gateway = self.role_engine('gateway')
+        worker = self.role_engine('worker')
+        with runtime.begin() as conn:
+            self.assertEqual(conn.execute(text('SELECT count(*) FROM wl_market.quotes')).scalar_one(), 1)
+        with market.begin() as conn:
+            self.assertEqual(conn.execute(text('SELECT count(*) FROM wl_market.quotes')).scalar_one(), 1)
+        for statement in (
+            "INSERT INTO wl_market.quotes VALUES('XTSE:X','security','XTSE','X',1,'1','CAD',now(),now(),"
+            "'synthetic','delayed',NULL,1,now())",
+            "UPDATE wl_market.quotes SET price=price",
+            "DELETE FROM wl_market.quotes",
+        ):
+            with self.subTest(statement=statement), self.assertRaises(DBAPIError) as error, \
+                    runtime.begin() as conn:
+                conn.execute(text(statement))
+            self.assertEqual(error.exception.orig.sqlstate, '42501')
+        with self.assertRaises(DBAPIError) as error, runtime.begin() as conn:
+            conn.execute(text('SELECT wl_market.acquire_lease_v1(NULL, 60, CAST(:settings AS jsonb))'),
+                         {'settings': '{"manual_min_seconds":60}'})
+        self.assertEqual(error.exception.orig.sqlstate, '42501')
+        for table in ('wl_ingestion.roots', 'wl_identity.users', 'wl_pg.accounts'):
+            with self.subTest(table=table), self.assertRaises(DBAPIError) as error, market.begin() as conn:
+                conn.execute(text('SELECT * FROM ' + table))
+            self.assertEqual(error.exception.orig.sqlstate, '42501')
+        for engine in (gateway, worker):
+            with self.assertRaises(DBAPIError) as error, engine.begin() as conn:
+                conn.execute(text('SELECT * FROM wl_market.quotes'))
+            self.assertEqual(error.exception.orig.sqlstate, '42501')
+
+    def test_ac_mkt_009b_01_02_needed_listings_parity(self):
+        """AC-MKT-009B-01/02: the SQL holdings walk matches held_listings across three portfolios."""
+        veqt, vti = self.instruments()
+        funding = replace(pure.BROKER, id='funding', role='funding')
+        broker2 = replace(pure.BROKER, id='broker2')
+        bad = replace(pure.A, id='bad', ticker='BAD TICKER', mic='XTSE', currency='CAD')
+        groups = {
+            'U': (pure.head((self.position('funding-veqt', veqt, '100', '4100', '3000',
+                                           account=funding),), funding, 'complete'),),
+            'V': (pure.head((self.position('v-eqt', veqt, '100', '4100', '3000'),),
+                            pure.BROKER, 'complete'),
+                  pure.head((replace(self.position('v-vti', vti, '10', '2800', '2000'), account=broker2),),
+                            broker2, 'complete')),
+            'W': (pure.head((self.position('bad', bad, '1', '10', '10'),), pure.BROKER, 'complete'),),
+        }
+        scopes = {
+            'V': [{'tag': 'all', 'category': None, 'instrument_ids': []},
+                  {'tag': 'category', 'category': 'CASH', 'instrument_ids': []}],
+            'W': [{'tag': 'all', 'category': None, 'instrument_ids': []}],
+            'U': [{'tag': 'all', 'category': None, 'instrument_ids': []}],
+        }
+        for name, holdings in groups.items():
+            with self.subTest(portfolio=name):
+                with self.owner.engine.begin() as conn:
+                    self.entities[name] = self._seed_scoped(
+                        conn, self.contexts[name], holdings, scopes[name],
+                        pure.purchases() if name == 'W' else ())
+        expected = set()
+        btc = False
+        for name, context in self.contexts.items():
+            with self.runtime.transaction(context, readonly=True) as unit:
+                state = read_accepted_state(unit.connection, context)
+                held = held_listings(state)
+            expected.update((listing.mic, listing.symbol) for listing in held.securities)
+            btc = btc or held.btc
+        needed = self.new_store().needed()
+        securities = {(item['mic'], item['symbol']) for item in needed if item['kind'] == 'security'}
+        self.assertEqual(securities, expected)
+        self.assertTrue(btc)
+        self.assertIn({'kind': 'crypto', 'mic': None, 'symbol': 'BTC'}, needed)
+        # U's funding account contributed nothing; V's category CASH head skipped VTI.
+        self.assertIn(('XTSE', 'VEQT'), securities)
+        self.assertNotIn(('ARCX', 'VTI'), securities)
+        self.assertNotIn(('XTSE', 'BAD TICKER'), securities)
+
+    def _seed_scoped(self, conn, context, holdings, scopes, activities=()):
+        return self._seed_copy(conn, context, holdings, activities, scopes)
+
+    def _seed_copy(self, conn, context, holdings, activities, scopes):
+        from copy import deepcopy
+        from kurafolio.ingestion.codec import digest, encode
+        from tests import test_projection_accepted_postgres as accepted_fixture
+        ORACLE = accepted_fixture.ORACLE
+        identity = accepted_fixture.identity
+        pure = accepted_fixture.pure
+        scope = {'tenant_id': context.tenant_id, 'portfolio_id': context.portfolio_id}
+        def insert(table, values):
+            parameters = {**scope, **values}
+            execute(conn, 'INSERT INTO ' + table + '(' + ','.join(parameters) + ') VALUES(' +
+                    ','.join(':' + name for name in parameters) + ')', **parameters)
+        insert('wl_ingestion.roots', {'accepted_generation': 0, 'mapping_generation': 0, 'control_generation': 0})
+        accounts, instruments = {}, {}
+        all_heads = tuple(holdings)
+        for head in all_heads:
+            accounts[head.account.id] = head.account
+            for position in head.positions:
+                accounts[position.account.id] = position.account
+                instruments[position.instrument.id] = position.instrument
+        for activity in activities:
+            accounts[activity.source_account.id] = activity.source_account
+            for leg in activity.legs:
+                accounts[leg.account.id] = leg.account
+                instruments[leg.instrument.id] = leg.instrument
+        entity_ids = {('account', name): identity() for name in accounts}
+        entity_ids.update({('instrument', name): identity() for name in instruments})
+        versions = {}
+        for name, account in accounts.items():
+            body = {'role': account.role, 'category': account.category, 'label': account.label}
+            version = versions[('account', name)] = digest(body)
+            insert('wl_pg.accounts', {'id': entity_ids[('account', name)], 'version': version,
+                'body': encode(body).decode(), **body})
+        for name, instrument in instruments.items():
+            body = {field: getattr(instrument, field) for field in
+                    ('kind', 'currency', 'ticker', 'mic', 'symbol', 'network', 'settlement_identity')}
+            version = versions[('instrument', name)] = digest(body)
+            insert('wl_pg.instruments', {'id': entity_ids[('instrument', name)], 'version': version,
+                'body': encode(body).decode(), **body, 'identifiers': '[]'})
+        locals_ = {key: str(index) for index, key in enumerate(entity_ids)}
+        member, input_id, plan_id, receipt_id, preview_id = (identity() for _ in range(5))
+        plan = deepcopy(ORACLE['plan-first-use.json'])
+        plan.update(tenant_id=context.tenant_id, portfolio_id=context.portfolio_id,
+                    mappings=[{'member_id': member, 'entity_kind': kind, 'local_id': locals_[(kind, name)],
+                        'target': {'mode': 'existing', 'id': entity_ids[(kind, name)], 'version': versions[(kind, name)]}}
+                        for kind, name in entity_ids], facts=[])
+        documents = []
+        def add(collection, typed, *, parent=None):
+            revision = identity()
+            typed = deepcopy(typed)
+            typed['local_id'] = str(sum(item[0] == collection for item in documents))
+            plan['facts'].append({'member_id': member, 'accepted_revision_id': revision, 'action': 'append',
+                'collection': collection, 'local_id': typed['local_id'], 'economic_group_id': None,
+                'financial_digest': digest(typed), 'parent_revision_id': parent})
+            documents.append((collection, typed, revision, parent))
+            return typed['local_id'], revision
+        snapshot_heads = []
+        position_template = ORACLE['snapshot-t1-minimal.json']['records'][0]
+        coverage_template = ORACLE['snapshot-t1-minimal.json']['coverage'][0]
+        snapshot_template = ORACLE['snapshot-t1-minimal.json']['snapshots'][0]
+        for index, head in enumerate(all_heads):
+            local_positions, coverage_locals = [], []
+            for item in head.positions:
+                typed = deepcopy(position_template)
+                typed.update(source_account_local_id=locals_[('account', item.account.id)],
+                    asset_local_id=locals_[('instrument', item.instrument.id)], quantity=str(item.quantity),
+                    market_value=accepted_fixture.money_doc(item.market_value),
+                    cost_native=accepted_fixture.money_doc(item.cost_native),
+                    cost_cad=accepted_fixture.money_doc(item.cost_cad), as_of=item.observed_at,
+                    support={'classification': 'supported_shape', 'reasons': []})
+                local, _ = add('records', typed)
+                local_positions.append(local)
+            coverage = deepcopy(coverage_template)
+            coverage.update(account_local_id=locals_[('account', head.account.id)], kind='holdings',
+                            status=head.coverage_status)
+            coverage_local, _ = add('coverage', coverage)
+            coverage_locals.append(coverage_local)
+            snapshot = deepcopy(snapshot_template)
+            snapshot.update(account_local_ids=[locals_[('account', head.account.id)]],
+                            as_of=head.observed_at, position_local_ids=local_positions,
+                            coverage_local_ids=coverage_locals)
+            _, revision = add('snapshots', snapshot)
+            snapshot_heads.append((head, revision, scopes[index]))
+        activity_revisions = []
+        for activity in activities:
+            typed = deepcopy(ORACLE['minimal-native.json']['records'][0])
+            typed.update(source_account_local_id=locals_[('account', activity.source_account.id)],
+                kind=activity.kind, status=activity.status, event_time=activity.occurred_at,
+                legs=[{'account_local_id': locals_[('account', leg.account.id)],
+                       'asset_local_id': locals_[('instrument', leg.instrument.id)],
+                       'quantity': str(leg.quantity), 'role': leg.role} for leg in activity.legs],
+                acquisition_cost=accepted_fixture.money_doc(activity.acquisition_cost), fees=None,
+                support={'classification': 'supported_shape', 'reasons': []})
+            _, revision = add('records', typed)
+            group = identity()
+            plan['facts'][-1]['economic_group_id'] = group
+            activity_revisions.append((activity, group, revision))
+        evidence = deepcopy(ORACLE['minimal-native.json'])
+        evidence.update(records=[typed for collection, typed, _, _ in documents if collection == 'records'],
+                        coverage=[typed for collection, typed, _, _ in documents if collection == 'coverage'],
+                        snapshots=[typed for collection, typed, _, _ in documents if collection == 'snapshots'])
+        insert('wl_ingestion.accepted_inputs', {'id': input_id, 'codec': 'minimal-evidence-v1',
+            'canonical_bytes': encode(evidence), 'digest': digest(evidence), 'raw_digest': '1' * 64,
+            'discovery_digest': '2' * 64, 'installation_id': self.installation, 'created_at': pure.NOW})
+        insert('wl_ingestion.accepted_plans', {'id': plan_id, 'preview_id': preview_id,
+            'codec': 'acceptance-plan-v1', 'canonical_bytes': encode(plan), 'digest': digest(plan),
+            'receipt_id': receipt_id, 'created_at': pure.NOW})
+        realm = execute(conn, 'SELECT incarnation,restore_epoch FROM wl_pg.instance_state WHERE id=1').mappings().one()
+        insert('wl_ingestion.receipts', {'id': receipt_id, **realm, 'operation_id': identity(),
+            'operation_kind': 'ACCEPT', 'request_digest': '3' * 64, 'preview_id': preview_id,
+            'accepted_plan_id': plan_id, 'plan_digest': digest(plan), 'result_bytes': encode({}), 'created_at': pure.NOW})
+        for (kind, name), value in entity_ids.items():
+            insert('wl_ingestion.mappings', {'id': identity(), 'revision': 1,
+                'connection_id': identity(), 'source_key': digest({'key': name, 'kind': kind}),
+                'entity_kind': kind, 'evidence_digest': '5' * 64, 'plan_id': plan_id,
+                kind + '_id': value, kind + '_version': versions[(kind, name)]})
+        for collection, typed, revision, parent in documents:
+            insert('wl_ingestion.source_revisions', {'id': revision, 'source_key': digest({'revision': revision}),
+                'source_revision': 'r1', 'financial_digest': digest(typed), 'source_change': 'original',
+                'accepted_change': 'original', 'parent_id': parent, 'input_id': input_id, 'collection': collection,
+                'local_id': typed['local_id'], 'typed_bytes': encode(typed), 'typed_digest': digest(typed),
+                'created_at': pure.NOW})
+            insert('wl_ingestion.lineage', {'source_revision_id': revision, 'raw_digest': '1' * 64,
+                'installation_id': self.installation, 'evidence_digest': digest(typed), 'input_id': input_id,
+                'collection': collection, 'local_id': typed['local_id'], 'source_claim_bytes': encode({})})
+        for head, revision, canonical_scope in snapshot_heads:
+            head_key = digest({'version': 1, **scope, 'account_id': entity_ids[('account', head.account.id)],
+                               'record_kind': 'holdings', 'instrument_scope': canonical_scope})
+            insert('wl_ingestion.snapshot_heads', {'key_digest': head_key,
+                'account_id': entity_ids[('account', head.account.id)],
+                'account_version': versions[('account', head.account.id)],
+                'fact_kind': 'holdings', 'scope_bytes': encode(canonical_scope),
+                'latest_revision_id': revision, 'complete_base_revision_id': revision})
+        for activity, group, revision in activity_revisions:
+            insert('wl_ingestion.activity_heads', {'economic_group_id': group, 'revision_id': revision,
+                                                   'active': activity.active})
+        execute(conn, 'UPDATE wl_ingestion.roots SET accepted_generation=accepted_generation+1,'
+                'mapping_generation=mapping_generation+1 '
+                'WHERE tenant_id=:tenant_id AND portfolio_id=:portfolio_id', **scope)
+        execute(conn, 'UPDATE wl_ingestion.roots SET accepted_generation=2 '
+                'WHERE tenant_id=:tenant_id AND portfolio_id=:portfolio_id', **scope)
+        return entity_ids
+
+    def test_ac_mkt_009b_08_last_activity_ignores_anonymous_and_revoked(self):
+        """AC-MKT-009B-08: idle detection reads the newest authenticated live session only."""
+        store = self.new_store()
+        self.assertIsNotNone(store.last_activity())
+        for client in self.clients.values():
+            csrf = client.get('/api/v2/auth/csrf').json()['csrf_token']
+            response = client.post('/api/v2/auth/logout', json={},
+                                   headers={'Origin': self.settings.origin, 'X-CSRF-Token': csrf})
+            self.assertEqual(response.status_code, 204)
+        self.assertIsNone(store.last_activity())
+        from fastapi.testclient import TestClient
+        with TestClient(self.app, base_url=self.settings.origin, client=('127.0.0.9', 1234)) as anonymous:
+            self.assertEqual(anonymous.get('/api/v2/auth/csrf').status_code, 200)
+            self.assertIsNone(store.last_activity())
+        with TestClient(self.app, base_url=self.settings.origin, client=('127.0.0.10', 1234)) as fresh:
+            token = fresh.get('/api/v2/auth/csrf').json()['csrf_token']
+            response = fresh.post('/api/v2/auth/login',
+                json={'username': 'SyntheticAlpha', 'password': self.password},
+                headers={'Origin': self.settings.origin, 'X-CSRF-Token': token})
+            self.assertEqual(response.status_code, 200)
+            self.assertIsNotNone(store.last_activity())
+
+    def test_ac_mkt_009b_01_backup_and_restore_0009_keeps_market_rows(self):
+        """AC-MKT-009B-01: an 0009 backup records wl_market evidence and restores quarantined."""
+        from psycopg import connect, sql
+        from psycopg.conninfo import conninfo_to_dict, make_conninfo
+        from kurafolio.persistence import ingestion_restore, market_migration
+        self.insert_quote('XTSE:VEQT', 'security', 'XTSE', 'VEQT', Decimal('41.27'), 'CAD',
+                          ORACLE_AS_OF, ORACLE_FETCHED_AT)
+        roles = dict(runtime_role=self.fixture['runtime_role'], gateway_role=self.fixture['identity_role'],
+                     worker_role=self.worker_role, market_role=self.market_role)
+        target = 'wl_market_restore_' + identity().replace('-', '')[:12]
+        with connect(**self.admin, autocommit=True) as conn:
+            conn.execute(sql.SQL('CREATE DATABASE {} OWNER {}').format(
+                sql.Identifier(target), sql.Identifier(self.fixture['migration_role'])))
+            conn.execute(sql.SQL('REVOKE CONNECT,TEMP ON DATABASE {} FROM PUBLIC').format(sql.Identifier(target)))
+        options = conninfo_to_dict(self.configs['migration'].conninfo)
+        target_config = PostgresConfig(make_conninfo(**dict(options, dbname=target)), pool_size=1)
+        backup = self.path / ('market-backup-' + identity().replace('-', '')[:8])
+        backup.mkdir(mode=0o700)
+        with patch.dict(os.environ, {'PATH': str(self.pg_tools()) + os.pathsep + os.environ['PATH']}):
+            receipt = ingestion_restore.backup_ingestion(self.configs['migration'], backup.resolve(), roles)['manifest_sha256']
+            manifest = json.loads((backup / 'manifest.json').read_text())
+            self.assertEqual({key: manifest[key] for key in ingestion_restore.PROFILE_0009},
+                             ingestion_restore.PROFILE_0009)
+            for table in ('quotes', 'checks', 'split_flags', 'runner'):
+                self.assertIn('wl_market.' + table, manifest['relations'])
+            self.assertEqual(manifest['relations']['wl_market.quotes']['rows'], '1')
+            result = ingestion_restore.restore_ingestion(target_config, backup.resolve(), receipt, roles)
+        self.assertEqual(result, {'schema_revision': '0009_market_prices', 'ready': False,
+                                  'quarantined': True})
+        target_db = Database(target_config)
+        self.addCleanup(target_db.close)
+        with target_db.engine.begin() as conn:
+            self.assertEqual(market_migration.verify_inventory(
+                conn, runtime_role=roles['runtime_role'], gateway_role=roles['gateway_role'],
+                worker_role=roles['worker_role'], market_role=roles['market_role'], quarantined=True),
+                {'schema_revision': '0009_market_prices', 'functions': 71})
+        self.assertEqual(ingestion_restore.PROFILE_0007['revision'], '0007_account_closures')
+        self.assertEqual(ingestion_restore.PROFILE_0008['revision'], '0008_bounded_validators')
+
+
+if __name__ == '__main__':
+    unittest.main()
