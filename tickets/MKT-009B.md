@@ -2,7 +2,7 @@
 id: MKT-009B
 title: Store market prices in PostgreSQL and refresh them on a schedule and on demand
 priority: P0
-status: blocked
+status: in_progress
 type: feature
 parent: MKT-009
 depends_on: [MKT-009A, ANL-012A, IMP-007T, ANL-012B]
@@ -52,6 +52,15 @@ The owner wants the values on the analysis pages to follow the market: the app f
 - Holdings across users: positions exist only as the Python reader's walk over `snapshot_heads`, `source_revisions`, `lineage`, the JSON `mappings` inside `accepted_plans` and `wl_pg.instruments`, under tenant RLS. No table lists the instruments users currently hold. Decisions needed, item 2.
 - Last sign-in: `wl_identity.sessions` has `kind`, `last_activity` and `revoked`; nothing outside the identity gateway reads it.
 - `Boundary` (`web_v2/api.py`) allows 8 requests in flight, requires `application/json` with a JSON object body on every unsafe method, and keeps analysis routes ingestion-only. The error-code enum is part of `tests/fixtures/web_v2/analysis-openapi.json`, so a new error code would change that contract.
+
+### Planning check of 2026-12-21 (`origin/main` at `cd785aa`, plan amendment round 1)
+
+- Merged since `b2482eb`: IMP-007U (#154), ANL-012B (#152), IMP-108 (#159), IMP-007S (#176, `ingestion_activation.py`, `operator activate-ingestion`), #178, ANL-115 (#189), IMP-007T (#192, `0007_account_closures`), ANL-012C (#191), ANL-012D (#197), IMP-115 (#207, `0008_bounded_validators`), #217 and IMP-112 (#216). OPS-021 is not built; there is no V2 compose file.
+- `0008_bounded_validators` is the Alembic head. It re-renders the 31 inherited guards to `'0008_bounded_validators'` from `closure_schema.guard_replacements()` alone (`validator_schema.py:17-27`); neither `closure_schema.function_ddl()` nor `validator_schema.function_ddl()` carries a revision literal. Its structure digests alias 0007's (`validator_migration.py:6-7`) because `_structure_snapshot` hashes no function text, and `verify_functions` scans only the four namespaces and returns 71.
+- The served revision is pinned in `context.py:47`, `accepted.py:9-10`, `auth.py:99-103`, `ingestion_activation.py:11,17`, `ingestion_restore.py:47-72`, `operator.py:126-171` and `__main__.py:29-59`. `activate_ingestion` accepts only the served revision and checks three roles (`ingestion_activation.py:34,46,53`); `--worker-role` is required on it (`__main__.py:43-44`).
+- Restore loads with `--no-acl` and verifies with `quarantined=True`, where the expected grant set is empty (`ingestion_migration.py:370-371`); nothing re-applies grants.
+- `frontend/src/v2/analysis-page.tsx:87` (Crypto, Home, Total) also calls `toolbarState`.
+- `scripts/postgres.py test-environment` creates only the migration, runtime and identity roles; tests create the worker role (`tests/test_postgres_import_routes.py:50`).
 
 ## Requirements
 
@@ -111,29 +120,39 @@ The operator can change each value in configuration. The intervals never go belo
 
 ## Build plan
 
-- Based on: `main` at `b2482eb`. MKT-009A, ANL-012A and ANL-008 are merged. IMP-007T (revision `0007`), ANL-012B (toolbar) and OPS-021 (V2 compose file) are planned but not built.
+- Based on: `main` at `b2482eb`, amended in round 1 against `origin/main` at `cd785aa` (see "Plan amendment (round 1)"). MKT-009A, ANL-012A, ANL-008, IMP-007T, IMP-115 and ANL-012B are merged; OPS-021 (V2 compose file) is not built.
 - Tier: `frontier`, `risk: high`, `review: independent`. The reviewer model's fresh-context QA review and an Architect review are required before the owner's review (tickets/README.md, "Reviews").
 - Status: on 2026-12-04 the owner chose option (a) of each of Decisions needed items 1 to 3, so this plan implements those options as decided rules. `depends_on` gains IMP-007T and ANL-012B, and `resources` gains `migration-order`, `ingestion-schema-sql`, `calculation-contract`, `projection-policy`, `identity-api` and `frontend-analysis`, with the owner's confirmation in the Log. The ticket can be claimed once this plan is on `main` and IMP-007T and ANL-012B have merged.
-- Shape: one pull request in seven parts. Part A adds revision `0008_market_prices` with its own schema `wl_market`, a new login role for the refresh process and the operator command. Part B changes the calculator for the split rule and adds the shared "held listings" function. Part C is the refresh process. Part D adds the two routes. Part E wires stored prices into the analysis service. Part F is documentation, CI and the compose service. Part G wires the ANL-012B toolbar to the new routes.
+- Shape: one pull request in seven parts. Part A adds revision `0009_market_prices` with its own schema `wl_market`, a new login role for the refresh process and the operator command. Part B changes the calculator for the split rule and adds the shared "held listings" function. Part C is the refresh process. Part D adds the two routes. Part E wires stored prices into the analysis service. Part F is documentation, CI and the compose service. Part G wires the ANL-012B toolbar to the new routes.
 
 ### Before you claim
 
 1. `git fetch origin`, then `python3 scripts/tickets.py spec MKT-009B`. It must report `MATCHES` with sha256:53960af1621f336883b66c3411adc1efaa2d1e16fec49360ccce80d7afa78ea9. If it reports `CHANGED`, do not build; tell the owner.
-2. Check that `src/kurafolio/persistence/migrations/versions/0007_account_closures.py` and `src/kurafolio/persistence/closure_migration.py` are on `origin/main` and that ANL-012B's `frontend/src/v2/analysis-toolbar-model.ts` is there (Decisions needed items 1 and 3). If either is missing, do not claim.
+2. Check that `src/kurafolio/persistence/migrations/versions/0007_account_closures.py` and `src/kurafolio/persistence/closure_migration.py`, and `src/kurafolio/persistence/migrations/versions/0008_bounded_validators.py` and `src/kurafolio/persistence/validator_migration.py`, are on `origin/main` and that ANL-012B's `frontend/src/v2/analysis-toolbar-model.ts` is there (Decisions needed items 1 and 3). If either is missing, do not claim.
 3. Check what moved since `b2482eb`: `git log b2482eb..origin/main -- src/kurafolio/persistence src/kurafolio/projection src/kurafolio/market src/kurafolio/web_v2 frontend/src/v2 compose*.yaml`. Line numbers below are from `b2482eb`; re-find them by name.
+
+### Plan amendment (round 1): revision `0009_market_prices`
+
+Where this section and older text differ, this section wins.
+
+- Revision `0009_market_prices` follows `0008_bounded_validators` (IMP-115 Decisions needed item 8 (a), `tickets/IMP-115.md` lines 483 and 490).
+- Activation (`ingestion_activation.py`): `INVENTORIES = {market_schema.REVISION: market_migration.verify_inventory}`, replacing the `0008` entry as IMP-115 replaced `0007`. `activate_ingestion(..., market_role)` passes four roles to `_checked_roles` and `market_role=` to the inventory call. `operator activate-ingestion` requires `--market-role`. An `0008` database is then unserved and refused with `schema_unsupported`.
+- Part G: `ToolbarInput.marketAsOf` and `marketChecked` are optional (`?: string | null`), so `analysis-page.tsx` (Crypto, Home, Total) is unchanged and keeps its refetch-only Refresh.
+- Docs: add "Explicit 0009 market prices" after "Explicit 0008 bounded validators" in `docs/web-v2-imports.md`; update the operator sequence in `docs/web-v2-import-worker.md` (`... migrate-bounded-validators`, `backup-ingestion`, `migrate-market`, then `activate-ingestion --market-role`) and the served revision in `docs/capability-status.md`.
+- Test pins (from e9b2605's list): `tests/test_ingestion_activation.py` (INVENTORIES, served revision), `tests/test_invite_status_schema.py`, `tests/test_preferences_schema.py`, `tests/test_web_v2_imports.py`, `tests/test_web_v2_api.py` (startup revision case) and `tests/test_account_closures_postgres.py` (served restore profile and verifier) move to `0009`. Fixture chains in `tests/test_ingestion_image_identity.py`, `tests/test_invite_status_postgres.py`, `tests/test_postgres_import_routes.py` and `tests/test_web_v2_analysis_postgres.py` extend through `migrate_market` with a market role created like the worker role. `tests/test_postgres_ingestion_activation.py`: `REVISIONS` gains `0009_market_prices`, `STRUCTURE` uses the 0009 digest, the unserved loop covers `0008_bounded_validators`, the unknown label becomes `'0010_unknown'`, and the mislabel case uses the new last revision. `tests/test_postgres_migration.py` and `tests/fixtures/ingestion/oracle.json` `sql-inventory.revisions` add `"0009_market_prices": market_schema.inventory()` without changing 0007 or 0008. `tests/test_validator_schema.py` and `tests/test_bounded_validators_postgres.py` test `0008` itself and stay unchanged unless an assertion names the served revision; list any such change in the PR. CI `--expect-skipped` counts move by the new gated methods.
 
 ### Design choices made in this plan
 
 Planner choices inside the approved text. The reviewer checks them; they need no owner decision.
 
 1. **Refresh runs as its own process.** `python -m kurafolio.web_v2 refresh-market`, not a job in the import worker. The ticket asked for this judgement in the PR. Reasons: it needs a different database role (it writes public market rows and must not hold the worker's import privileges), a different cadence (a timer, not a hand-off queue) and outbound HTTP to market providers, which the import worker should not gain. One runner at a time is enforced by a database lease, not by process count.
-2. **Own schema, own role.** The store lives in a new schema `wl_market`, outside the four namespaces that `_structure_snapshot` hashes, so the `0004` to `0007` structure digests stay byte-identical. The market structure gets its own frozen digest. The refresh process logs in as a new fourth login role (the "market role"), because the Requirements say the store is "writable only by the refresh process role" and the import worker role must not gain that right.
+2. **Own schema, own role.** The store lives in a new schema `wl_market`, outside the four namespaces that `_structure_snapshot` hashes, so the `0004` to `0008` structure digests stay byte-identical. The market structure gets its own frozen digest. The refresh process logs in as a new fourth login role (the "market role"), because the Requirements say the store is "writable only by the refresh process role" and the import worker role must not gain that right.
 3. **Writes only through functions.** No login role has INSERT, UPDATE or DELETE on a `wl_market` table. The market role writes through SECURITY DEFINER functions owned by the operator, as the gateway and worker functions do. The runtime role reads the tables and may call exactly one function, `request_refresh_v1`, which changes only the request fields of the runner row, never a price.
 4. **Only the user's own listings reach the calculation.** The analysis service injects stored quotes only for listings the signed-in user holds. Otherwise a price change on a listing user A holds would change user B's `calculation_id`, which leaks holdings across tenants.
 5. **Analysis contract unchanged.** A stored price uses the existing basis `quote` with the quote's `as_of`; the import fallback keeps `source_reported` with the import time; a split-consistent jump uses the existing gap `corporate_action_unresolved`. `contract_version` stays 1 and `tests/fixtures/web_v2/analysis-openapi.json` does not change. Staleness appears in `/market/status`, not in the analysis documents. No new error code is added, because the error enum is part of that fixture.
 6. **Stored Bitcoin takes precedence; request-time Bitcoin remains the fallback.** When the store has a Bitcoin price, the analysis uses it and `references.btc` shows it. When it has none (no refresh process yet, or `btc` turned off), the existing request-time fetch in `LiveReferences` is used as today. FX stays request-time (MKT-009C).
 7. **Refresh answers at once.** `POST /api/v2/market/refresh` never waits for upstream. It returns the manual round that answers the request and the time that round was accepted; the client polls `/market/status` until that round has completed. A server-side wait would hold one of `Boundary`'s 8 request slots per pressed button.
-8. **`SUPPORTED_REVISIONS` gains `0008_market_prices`.** ANL-008's reader rule 1 says to stop and ask when a revision changes the financial reader's grants. This revision gives the runtime role SELECT on four `wl_market` tables of public data and EXECUTE on one function. It leaves `READ_TABLES`, `wl_pg.accounts`, `wl_pg.instruments` and every grant the reader uses for them unchanged, and the Requirements do not keep this ticket out of `src/kurafolio/projection/`. The planner rules this addition acceptable; the reviewer checks the grants.
+8. **`SUPPORTED_REVISIONS` gains `0009_market_prices`.** ANL-008's reader rule 1 says to stop and ask when a revision changes the financial reader's grants. This revision gives the runtime role SELECT on four `wl_market` tables of public data and EXECUTE on one function. It leaves `READ_TABLES`, `wl_pg.accounts`, `wl_pg.instruments` and every grant the reader uses for them unchanged, and the Requirements do not keep this ticket out of `src/kurafolio/projection/`. The planner rules this addition acceptable; the reviewer checks the grants.
 9. **Licensed-delay floors.** Each provider `DelayClass` has a minimum timer interval: `real_time` 60 s, `delayed` 900 s, `end_of_day` 86400 s. A configured interval below the provider's floor refuses startup; a default below it is raised to it. Manual refresh is limited by `manual_min_seconds` only.
 10. **Last sign-in.** "No user has signed in for 24 hours" is read as the newest `last_activity` of an authenticated, unrevoked session in `wl_identity.sessions`. No session at all counts as idle.
 11. **Evidence hash.** `evidence_sha256` is the provider's own `Quote.evidence_sha256` (the Yahoo adapter hashes its bounded response). The Bitcoin fetch always stores the SHA-256 of the response bytes it parsed. The column is null only when the provider supplies no evidence bytes, as the synthetic fake does.
@@ -144,14 +163,16 @@ Persistence (Part A):
 
 - `src/kurafolio/persistence/market_schema.py` (new): constants, DDL, function renderers, `inventory()`.
 - `src/kurafolio/persistence/market_migration.py` (new): `grants`, frozen digests, `verify_inventory`, `verify_runtime_inventory`, `migrate_market`.
-- `src/kurafolio/persistence/migrations/versions/0008_market_prices.py` (new).
+- `src/kurafolio/persistence/migrations/versions/0009_market_prices.py` (new).
 - `src/kurafolio/persistence/ingestion_migration.py`: `_checked_roles` and `verify_grants` take an optional market role (below). Every existing call keeps its result.
-- `src/kurafolio/persistence/ingestion_restore.py`: `PROFILE_0008`, `_inventory`, `relations(revision)` and the optional market role.
-- `src/kurafolio/persistence/context.py`: the `ingestion` profile revision becomes `"0008_market_prices"`.
-- `src/kurafolio/projection/accepted.py`: only `SUPPORTED_REVISIONS` gains `'0008_market_prices'` (design choice 8).
-- `src/kurafolio/web_v2/auth.py`: import `verify_runtime_inventory` from `market_migration` and pass the market role (below).
-- `src/kurafolio/web_v2/operator.py`, `src/kurafolio/web_v2/__main__.py`: operator operation `migrate-market`; `--market-role` on it, on `backup-ingestion` and `restore-ingestion`, and on `serve`.
-- `scripts/postgres.py`: `test-environment` creates the market login role and its conninfo file when it creates the worker role. Follow whatever creates the worker role at build time.
+- `src/kurafolio/persistence/ingestion_restore.py`: `PROFILE_0009`, `_inventory`, `relations(revision)` and the optional market role.
+- `src/kurafolio/persistence/context.py`: the `ingestion` profile revision becomes `"0009_market_prices"`.
+- `src/kurafolio/projection/accepted.py`: only `SUPPORTED_REVISIONS` gains `'0009_market_prices'` (design choice 8).
+- `src/kurafolio/web_v2/auth.py`: import `verify_runtime_inventory` from `market_migration` (replacing `validator_migration`) and pass the market role (below).
+- `src/kurafolio/web_v2/config.py`: `Settings.market_role`, same pattern as `worker_role`.
+- `src/kurafolio/persistence/ingestion_activation.py`: the served inventory and the market role ("Plan amendment (round 1)").
+- `src/kurafolio/web_v2/operator.py`, `src/kurafolio/web_v2/__main__.py`: operator operation `migrate-market`; `--market-role` on it, on `backup-ingestion`, `restore-ingestion` and `activate-ingestion`, and on `serve`.
+- `scripts/postgres.py`: no change. `test-environment` creates only the migration, runtime and identity roles; tests create the market role the way they create the worker role (`tests/test_postgres_import_routes.py:50`).
 
 Calculator and market (Parts B and C):
 
@@ -180,26 +201,26 @@ Docs and CI (Part F): `docs/market-data.md`, `docs/web-v2-analysis.md`, `docs/po
 
 Tests: listed under "Tests and expected values".
 
-### Part A: revision `0008_market_prices`
+### Part A: revision `0009_market_prices`
 
 Constants in `market_schema.py`:
 
 ```python
-REVISION = "0008_market_prices"
-PREDECESSOR = closure_schema.REVISION          # "0007_account_closures"
+REVISION = "0009_market_prices"
+PREDECESSOR = validator_schema.REVISION        # "0008_bounded_validators"
 SCHEMA = "wl_market"
 TABLES = ("quotes", "checks", "split_flags", "runner")
 MARKET_FUNCTIONS = ("request_refresh_v1", "acquire_lease_v1", "release_lease_v1", "begin_round_v1",
                     "finish_round_v1", "needed_listings_v1", "last_activity_v1")
 RUNTIME_FUNCTIONS = ("request_refresh_v1",)
-GUARDED = closure_schema.GUARDED + len(MARKET_FUNCTIONS)   # 31 + 7 = 38 if 0007 keeps 31
+GUARDED = validator_schema.GUARDED + len(MARKET_FUNCTIONS)   # 31 + 7 = 38
 ```
 
 Guard re-render (`guard_replacements()`):
 
-- Build the text `0007` installs for each function that carries `'0007_account_closures'`: take `closure_schema.guard_replacements()` and then `closure_schema.function_ddl()`, turn each `CREATE FUNCTION` into `CREATE OR REPLACE FUNCTION`, and for each function name keep the last definition in that order (a later `CREATE OR REPLACE` is what `0007` leaves installed).
-- Require exactly `closure_schema.GUARDED` distinct definitions, each containing the old literal exactly once, and no other occurrence in the text. Replace it with `'0008_market_prices'` and check the count again. Raise `ValueError("Inherited guard provider changed")` on any mismatch, as `preferences_schema.guard_replacements` does.
-- Stop and ask if `0007`'s merged code does not give one unique definition per guarded name this way.
+- Take `validator_schema.guard_replacements()`: 31 definitions, each carrying `'0008_bounded_validators'` once. Neither `closure_schema.function_ddl()` nor `validator_schema.function_ddl()` carries a revision literal, so no other text is needed.
+- Apply the same checks as `validator_schema.guard_replacements()` (`validator_schema.py:17-27`): exactly `validator_schema.GUARDED` distinct definitions, each containing the old literal exactly once, and no other occurrence in the text. Replace it with `'0009_market_prices'` and check the count again. Raise `ValueError("Inherited guard provider changed")` on any mismatch.
+- Stop and ask if the count is not 31.
 
 Tables (`table_ddl()`), all `ENABLE` and `FORCE ROW LEVEL SECURITY`, owned by the operator, `REVOKE ALL ... FROM PUBLIC`:
 
@@ -256,7 +277,7 @@ INSERT INTO wl_market.runner(id) VALUES (1);
 - No row holds a user, tenant or portfolio identifier.
 - Policies: `market_read` `FOR SELECT TO <runtime>, <market> USING (true)` on each table; an operator policy in the form the other schemas use. No INSERT, UPDATE or DELETE policy for a login role.
 
-Functions (`function_ddl()`): `LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp`, owned by the operator, `REVOKE ALL ... FROM PUBLIC`. Each starts with the same revision guard as the inherited functions (literal `'0008_market_prices'`) and refuses while `wl_pg.instance_state.ready` is not true, using the existing failure mechanism with code `restore_required`. All times come from the database clock.
+Functions (`function_ddl()`): `LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp`, owned by the operator, `REVOKE ALL ... FROM PUBLIC`. Each starts with the same revision guard as the inherited functions (literal `'0009_market_prices'`) and refuses while `wl_pg.instance_state.ready` is not true, using the existing failure mechanism with code `restore_required`. All times come from the database clock.
 
 | Function | Caller | Behaviour |
 |---|---|---|
@@ -292,7 +313,7 @@ Functions (`function_ddl()`): `LANGUAGE plpgsql SECURITY DEFINER SET search_path
 - Emit `{"kind":"crypto","mic":null,"symbol":"BTC"}` when any `wl_pg.instruments` row has `kind='CRYPTO'` and is Bitcoin-equivalent (`symbol='BTC' AND network='bitcoin'` or `symbol='LBTC' AND network='liquid'`). This is a superset of what the calculator needs, which is harmless for one pair.
 - The parity test in "Tests" is the oracle: the security part must equal the union of `held_listings(...)` over every portfolio of the fixture.
 
-Grants (`market_migration.grants(conn, runtime, gateway, worker, market)`): run `closure_migration.grants(conn, runtime, gateway, worker)`, then:
+Grants (`market_migration.grants(conn, runtime, gateway, worker, market)`): run `validator_migration.grants(conn, runtime, gateway, worker)`, then:
 
 - runtime: `USAGE ON SCHEMA wl_market`, `SELECT` on the four tables, `EXECUTE` on `request_refresh_v1`.
 - market: `USAGE ON SCHEMA wl_market`, `SELECT` on the four tables, `EXECUTE` on the other six functions. Nothing in any other schema.
@@ -303,24 +324,24 @@ Role checks:
 - `ingestion_migration._checked_roles(conn, roles, *, owner=None)` currently requires `len({owner, *roles}) == 4`. Change the rule to "all roles and the owner are distinct" (`len({owner, *roles}) == len(roles) + 1`) with `len(roles)` 3 or 4. Every existing call passes three roles and keeps its result.
 - `verify_grants(..., market_role=None)`: with `None`, unchanged. With a role, also expect the market grants above, and reject any privilege of the market role outside `wl_market`, and any `wl_market` privilege of the gateway or worker.
 
-`market_migration.py`, following `preferences_migration.py` and IMP-007T's `closure_migration.py`:
+`market_migration.py`, following IMP-115's `validator_migration.py`:
 
-- `EXPECTED_STRUCTURE_SHA256_0008` and `EXPECTED_RESTORED_STRUCTURE_SHA256_0008`: the ingestion digest from `ingestion_migration._structure_digest` after `0008`. It should differ from `0007`'s only by the re-rendered function text; freeze both values from a PG18 synthetic installation.
+- `EXPECTED_STRUCTURE_SHA256_0009 = validator_migration.EXPECTED_STRUCTURE_SHA256_0008` and `EXPECTED_RESTORED_STRUCTURE_SHA256_0009 = validator_migration.EXPECTED_RESTORED_STRUCTURE_SHA256_0008`: `wl_market` is outside the hashed namespaces and the digest has no function text (precedent `validator_migration.py:6-7`). Stop and ask if a PG18 synthetic installation gives a different value.
 - `EXPECTED_MARKET_STRUCTURE_SHA256` and its restored twin: a digest of `wl_market` only, from a new helper `market_structure_digest(conn, *, restored=False)` that runs the same catalog queries as `_structure_snapshot` with the namespace list `('wl_market',)`. Add a `namespaces=` keyword to `_structure_snapshot` defaulting to today's four, so no existing digest moves.
-- `_verify_installed(...)`: namespaces must be exactly the four plus `wl_market`, all owned by the operator; then IMP-007T's checks with the `0008` values; then the market digest, the seven market functions (body, owner, `SECURITY DEFINER`, `search_path`, ACL) compared with text rendered from `market_schema`, never from the catalog, and `verify_grants(..., market_role=market)`.
-- `verify_inventory(conn, *, runtime_role, gateway_role, worker_role, market_role, quarantined=False)` and `verify_runtime_inventory(conn, *, runtime_role, gateway_role, worker_role, market_role)` return `{"schema_revision": "0008_market_prices", "functions": <count>}`. The count is `closure_schema.FUNCTIONS` (71) plus the seven new functions if `verify_functions` counts every application namespace; otherwise 71, with the market functions checked separately. Stop and ask if neither fits.
-- `migrate_market(database, runtime, gateway, worker, market, key_digest, catalog, *, fault=None)`: a copy of `migrate_account_closures` under advisory lock `1950174004` (the lock every ingestion migration and backup takes, so a backup cannot run during the migration). It accepts `[PREDECESSOR]` or `[REVISION]`; on `PREDECESSOR` it runs `closure_migration.verify_inventory`, `command.upgrade`, `grants`, then `fault("after_grants")`. Fault points: `after_schema`, `after_tables`, `after_guards`, `after_functions`, `after_policies`, `after_grants`, `before_commit`. A second run only verifies.
-- `0008_market_prices.py`: `down_revision = "0007_account_closures"`; requires `context.config.attributes["market_operator"]`; executes `market_schema.ddl()` with `no_parameters`, calling `fault` after each phase; `downgrade()` raises `RuntimeError("Destructive market prices downgrade is not supported")`.
+- `_verify_installed(...)`: copy `validator_migration._verify_installed` (`validator_migration.py:43-79`) with five namespaces (the four plus `wl_market`, all owned by the operator); `verify_functions(revision='0009_market_prices', extra=<validator `_expected_extra()` with `'0008_bounded_validators'` replaced by `'0009_market_prices'`>, replaced=validator_migration._expected_replaced())` must return 71; `verify_grants(..., extra_gateway=preferences._EXTRA_GATEWAY, extra_read=(("wl_ingestion", "account_closures"),), market_role=market)`. Then the market digest, the seven market functions (body, owner, `SECURITY DEFINER`, `search_path`, ACL) compared with text rendered from `market_schema`, never from the catalog, and the `wl_market` grants (none for any login role when `quarantined`).
+- `verify_inventory(conn, *, runtime_role, gateway_role, worker_role, market_role, quarantined=False)` and `verify_runtime_inventory(conn, *, runtime_role, gateway_role, worker_role, market_role)` return `{"schema_revision": "0009_market_prices", "functions": 71}`. The market functions are checked separately, because `verify_functions` scans only the four namespaces (`ingestion_migration.py:183`). `verify_runtime_inventory` calls `_runtime_owner` with three roles, then `_checked_roles` with the four login roles and that owner.
+- `migrate_market(database, runtime, gateway, worker, market, key_digest, catalog, *, fault=None)`: a copy of `migrate_bounded_validators` (`validator_migration.py:121-168`) under advisory lock `1950174004` (the lock every ingestion migration and backup takes, so a backup cannot run during the migration). It accepts `[PREDECESSOR]` or `[REVISION]`; on `PREDECESSOR` it runs `validator_migration.verify_inventory`, `command.upgrade`, `grants`, then `fault("after_grants")`. `ready` is returned from the stored flag and never changed (IMP-115 round 7). Fault points: `after_schema`, `after_tables`, `after_guards`, `after_functions`, `after_policies`, `after_grants`, `before_commit`. A second run only verifies.
+- `0009_market_prices.py`: `down_revision = "0008_bounded_validators"`; requires `context.config.attributes["market_operator_roles"]` (`(runtime, owner)`) and reads `market_fault`, as `0008_bounded_validators.py:12-20` does; executes `market_schema.ddl()` with `no_parameters`, calling `fault` after each phase; `downgrade()` raises `RuntimeError("Destructive market prices downgrade is not supported")`.
 
 Wiring:
 
-- `persistence/context.py`: the `ingestion` profile revision becomes `"0008_market_prices"`.
+- `persistence/context.py`: the `ingestion` profile revision becomes `"0009_market_prices"`.
 - `web_v2/auth.py`: the runtime inventory check calls `market_migration.verify_runtime_inventory` with the market role. `Settings` gains `market_role: str | None` (same pattern as `worker_role`), required for the `ingestion` profile once this revision ships; `serve --market-role` passes it.
-- `operator migrate-market`: arguments of `migrate-account-closures` plus `--market-role`. `backup-ingestion` and `restore-ingestion` gain `--market-role`; it is required when the database or manifest is at `0008`, refused otherwise.
-- `ingestion_restore.py`: `PROFILE_0008 = dict(PROFILE_0007, revision="0008_market_prices", functions=<count>, structure_sha256=EXPECTED_STRUCTURE_SHA256_0008, market_structure_sha256=EXPECTED_MARKET_STRUCTURE_SHA256)`; `_inventory` dispatches `0008` to `market_migration.verify_inventory`; `relations("0008_market_prices")` adds the four `wl_market` tables to the row evidence. `0004` to `0007` manifests validate unchanged. The `roles` dict carries `market_role` only for `0008`.
-- Restore grants: restore loads with `--no-acl`. Wherever the merged restore path re-applies or checks grants for `0007`, add the market role for `0008`. Stop and ask if that path cannot take a fourth role without changing `0004` to `0007` behaviour.
+- `operator migrate-market`: arguments of `migrate-bounded-validators` plus `--market-role`. `backup-ingestion` and `restore-ingestion` gain `--market-role`; it is required when the database or manifest is at `0009`, refused otherwise. `activate-ingestion` gains a required `--market-role` (it serves only `0009`).
+- `ingestion_restore.py`: `PROFILE_0009 = dict(PROFILE_0008, revision="0009_market_prices", functions="71", structure_sha256=EXPECTED_STRUCTURE_SHA256_0009, market_structure_sha256=EXPECTED_MARKET_STRUCTURE_SHA256)`; `PROFILES` keeps `PROFILE_0008`; `_inventory` dispatches `0009` to `market_migration.verify_inventory`; `relations("0009_market_prices")` returns `RELATIONS + ("wl_ingestion.account_closures",)` plus the four `wl_market` tables. `0004` to `0008` manifests validate unchanged. The `roles` dict carries `market_role` only for `0009`.
+- Restore grants: restore loads with `--no-acl` and verifies with `quarantined=True`, where the expected grant set is empty (`ingestion_migration.py:370-371`); nothing re-applies grants. The market check therefore expects no `wl_market` grants for any login role when quarantined. `_checked_roles(conn, tuple(roles.values()))` (`ingestion_restore.py:742`) takes four roles under the `_checked_roles` change above.
 
-Rollback: `0008` has no downgrade. Before `migrate-market`, the operator takes `backup-ingestion`; to go back, restore that `0007` backup into a new empty database. Market rows written after the backup are lost, which is harmless (they are refetched). A failure inside `migrate_market` rolls back the single operator transaction and leaves `0007` intact (fault-point tests). Reverting the code needs that restore too.
+Rollback: `0009` has no downgrade. Before `migrate-market`, the operator takes `backup-ingestion`; to go back, restore that `0008` backup into a new empty database. Market rows written after the backup are lost, which is harmless (they are refetched). A failure inside `migrate_market` rolls back the single operator transaction and leaves `0008` intact (fault-point tests). Reverting the code needs that restore too.
 
 ### Part B: calculator, held listings and the split rule
 
@@ -449,7 +470,7 @@ python -m kurafolio.web_v2 refresh-market --market-file <private conninfo> --mar
 ```
 
 - `--market-file` is read with `PostgresConfig.from_secret_file`, the same private-file rules as `serve`; any `PG*` environment variable refuses startup, as `Settings` does.
-- Startup checks `market_migration.verify_runtime_inventory`-style readiness for the market role: the revision is `0008_market_prices` and the instance is ready; otherwise exit with `schema_unsupported` or `restore_required`.
+- Startup checks `market_migration.verify_runtime_inventory`-style readiness for the market role: the revision is `0009_market_prices` and the instance is ready; otherwise exit with `schema_unsupported` or `restore_required`.
 - `--once` runs one `tick()`, prints the counts as JSON and exits 0, or 3 when not leader. Without it, `run()` until SIGTERM or SIGINT, then release the lease and exit 0.
 - Errors print only codes from the existing permitted set plus `market_lease_lost`.
 
@@ -572,7 +593,7 @@ export function requestMarketRefresh(): Promise<MarketRefresh>;                 
 ```
 
   Use the existing V2 transport in `frontend/src/v2/api.ts` (CSRF and 401 handling).
-- `analysis-toolbar-model.ts`: `ToolbarInput` gains `marketAsOf: string | null` and `marketChecked: string | null`. `asOf = marketAsOf ?? newestSourceTime(sourceTimes)`; `lastChecked = marketChecked ?? valuationTime`. The `ToolbarState` kinds do not change.
+- `analysis-toolbar-model.ts`: `ToolbarInput` gains the optional `marketAsOf?: string | null` and `marketChecked?: string | null`, so `analysis-page.tsx` (Crypto, Home, Total) is unchanged. `asOf = marketAsOf ?? newestSourceTime(sourceTimes)`; `lastChecked = marketChecked ?? valuationTime`. The `ToolbarState` kinds do not change.
 - `investments.tsx`:
   - A status query with `marketStatusKey`, `staleTime: 60_000`, `retry: false`. Its failure never blocks the page.
   - `onRefresh`: if the status query failed or `refresh_available` is false, call `analysis.refetch()` only (today's behaviour). Otherwise call `requestMarketRefresh()`:
@@ -588,7 +609,7 @@ export function requestMarketRefresh(): Promise<MarketRefresh>;                 
 
 ```python
 # persistence/market_migration.py
-EXPECTED_STRUCTURE_SHA256_0008: str; EXPECTED_RESTORED_STRUCTURE_SHA256_0008: str
+EXPECTED_STRUCTURE_SHA256_0009: str; EXPECTED_RESTORED_STRUCTURE_SHA256_0009: str
 EXPECTED_MARKET_STRUCTURE_SHA256: str; EXPECTED_RESTORED_MARKET_STRUCTURE_SHA256: str
 def grants(conn, runtime_role, gateway_role, worker_role, market_role) -> None: ...
 def verify_inventory(conn, *, runtime_role, gateway_role, worker_role, market_role, quarantined=False) -> dict: ...
@@ -614,7 +635,7 @@ class StoredPrices:
 
 Every test is offline: patch socket connect and DNS as the MKT-009A tests do, and fail if a connection opens. Use the fake provider and a fake `fetch` for Bitcoin, generated UUIDs and synthetic data only. Compare money as `Decimal`; the API keeps full precision, so compare decimal strings with `Decimal(...)` equality, as ANL-012A's literal-keyed rule does.
 
-PostgreSQL fixture M, used by every PostgreSQL case unless a row says otherwise: a synthetic instance migrated `migrate_ingestion` → `migrate_invite_status` → `migrate_preferences` → `migrate_account_closures` → `migrate_market`, with a market login role created by the test setup the way the worker role is. Users are registered and holdings accepted through the real gateway and worker path with `KURAFOLIO_INGESTION_TEST=1`, as `tests/test_web_v2_analysis_postgres.py` does. FX for every analysis case is `FixedReferences` with 1 USD = 1.4 CAD = 32 TWD and no request-time Bitcoin.
+PostgreSQL fixture M, used by every PostgreSQL case unless a row says otherwise: a synthetic instance migrated `migrate_ingestion` → `migrate_invite_status` → `migrate_preferences` → `migrate_account_closures` → `migrate_bounded_validators` → `migrate_market`, with a market login role created by the test setup the way the worker role is. Users are registered and holdings accepted through the real gateway and worker path with `KURAFOLIO_INGESTION_TEST=1`, as `tests/test_web_v2_analysis_postgres.py` does. FX for every analysis case is `FixedReferences` with 1 USD = 1.4 CAD = 32 TWD and no request-time Bitcoin.
 
 | AC | File | Case | Expected |
 |---|---|---|---|
@@ -639,21 +660,21 @@ PostgreSQL fixture M, used by every PostgreSQL case unless a row says otherwise:
 
 More cases, each naming the AC it supports where one applies:
 
-- Migration (`tests/test_market_postgres.py`): `0007` → `0008` returns `{"schema_revision": "0008_market_prices", "functions": <count>, "ready": ...}`; a second run only verifies; `verify_inventory` and `verify_runtime_inventory` pass; each fault point leaves `0007` intact and verifiable. `GRANT INSERT ON wl_market.quotes TO <runtime>`, `GRANT SELECT ON wl_market.quotes TO <worker>`, `GRANT USAGE ON SCHEMA wl_ingestion TO <market>` each make both checks raise `migration_target_invalid`.
+- Migration (`tests/test_market_postgres.py`): `0008` → `0009` returns `{"schema_revision": "0009_market_prices", "functions": 71, "ready": <stored flag>}`; a second run only verifies; `verify_inventory` and `verify_runtime_inventory` pass; each fault point leaves `0008` intact and verifiable. `GRANT INSERT ON wl_market.quotes TO <runtime>`, `GRANT SELECT ON wl_market.quotes TO <worker>`, `GRANT USAGE ON SCHEMA wl_ingestion TO <market>` each make both checks raise `migration_target_invalid`.
 - RLS and privileges: the runtime role cannot INSERT, UPDATE or DELETE any `wl_market` row or call a market-role function; the market role cannot read `wl_ingestion`, `wl_identity` or `wl_pg` tables; gateway and worker cannot read `wl_market`.
 - `needed_listings_v1` parity: three portfolios (one with a funding account holding a SECURITY, one with a partial scope, one with an unlisted ticker); the security part equals the union of `held_listings(read_accepted_state(...)).securities` over the three; BTC present when a portfolio has a Bitcoin instrument.
 - `last_activity_v1`: none → null; an anonymous and a revoked session are ignored.
-- Backup and restore of an `0008` instance with quotes: the manifest has `PROFILE_0008` and row evidence for the four `wl_market` tables; the restore verifies with `market_migration.verify_inventory(quarantined=True)`; an `0007` manifest still validates unchanged.
+- Backup and restore of an `0009` instance with quotes: the manifest has `PROFILE_0009` and row evidence for the four `wl_market` tables; the restore verifies with `market_migration.verify_inventory(quarantined=True)`; an `0008` manifest still validates unchanged.
 - Sessions (`tests/test_market_refresh.py`): `XNYS` at 2026-10-30T13:31Z open (EDT); at 2026-11-02T14:00Z closed and at 14:31Z open (EST); Saturday 2026-10-31 closed; after the 2026-11-02 close (21:00Z) a listing last checked at 20:50Z is due at 21:15Z and not again until the next open; `XTSE` follows `America/Toronto`; an unknown MIC is due every interval at 03:00Z. Idle: last activity 25 h ago gives one check per 24 h.
 - Settings: defaults; `securities_interval_seconds: 600` with a `delayed` provider refused; the default raised to 86400 for `end_of_day`; unknown key refused; `manual_min_seconds: 10` refused.
 - `btc_quote` gives the same `CryptoQuote` as `LiveReferences._btc` did for a recorded synthetic response (existing references tests still pass).
 - `calculation_id` is unchanged for every existing projection and analysis test (empty `split_flags`).
 - HTTP contract (`tests/test_web_v2_market.py`, no DB, in the style of `tests/test_web_v2_api.py`): 404 on `identity` and `sources` profiles; 405 with `Allow`; a query parameter 422; POST without origin 403, without CSRF 403, wrong media type 415, body `{"x":1}` 422; no session 401; response bodies validate against the DTOs; the market OpenAPI equals the fixture.
-- Revision pins: update every test that pins the ingestion revision or the `0007` result, as IMP-007T's plan lists for `0006`.
+- Revision pins: the list in "Plan amendment (round 1)".
 
 ### Do not touch
 
-- The `0004` to `0007` revision modules, their `EXPECTED_*` digests and their rendered text (except through the `0008` re-render).
+- The `0004` to `0008` revision modules, their `EXPECTED_*` digests and their rendered text (except through the `0009` re-render).
 - `MarketSettings`, `QuoteService` and the provider contract (`market/contract.py`, `config.py`, `service.py`, `unofficial_yahoo.py`).
 - The analysis contract, `contract_version` and `tests/fixtures/web_v2/analysis-openapi.json`; the error-code enum.
 - FX sources, the currency list (MKT-009C), history and the daily curve (MKT-009D), the import worker and its hand-off.
@@ -662,8 +683,8 @@ More cases, each naming the AC it supports where one applies:
 
 ### Stop and ask if
 
-- `spec` reports `CHANGED`, or `0007_account_closures` is not on `main` at claim time (Decisions needed item 1).
-- The `0007` guard text does not give exactly `closure_schema.GUARDED` unique definitions with one literal each, or IMP-007Q or another ticket has changed a `0004` renderer since `b2482eb` in a way that moves the guarded text (re-render and re-freeze only if the count check still passes).
+- `spec` reports `CHANGED`, or `0007_account_closures` is not on `main` at claim time (Decisions needed item 1), or `0008_bounded_validators` is not the Alembic head on `main`.
+- The `0008` guard text does not give exactly `validator_schema.GUARDED` (31) unique definitions with one literal each, or IMP-007Q or another ticket has changed a `0004` renderer since `cd785aa` in a way that moves the guarded text (re-render and re-freeze only if the count check still passes).
 - `verify_functions`, `verify_grants` or the restore path cannot take the market role or the `wl_market` namespace through a keyword that defaults to today's behaviour.
 - Part G needs a new catalog string, or ANL-012B's merged toolbar differs from its plan (`ToolbarInput`, `ToolbarState`, `onRefresh`).
 - Any change would add an error code or touch the analysis contract fixture.
@@ -673,7 +694,7 @@ More cases, each naming the AC it supports where one applies:
 
 - `PYTHONPATH=src .venv/bin/python -m unittest tests.test_market_refresh tests.test_market_docs tests.test_web_v2_market tests.test_projection_positions tests.test_web_v2_analysis -v`
 - `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_market_*.py' -v`
-- `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest tests.test_market_postgres tests.test_web_v2_market_postgres tests.test_postgres_migration tests.test_account_closures_postgres -v` on an isolated environment (`scripts/postgres.py test-environment --output work/pg-tests-<isolation_id>`).
+- `KURAFOLIO_INGESTION_TEST=1 PYTHONPATH=src .venv/bin/python -m unittest tests.test_market_postgres tests.test_web_v2_market_postgres tests.test_postgres_migration tests.test_account_closures_postgres tests.test_bounded_validators_postgres tests.test_postgres_ingestion_activation -v` on an isolated environment (`scripts/postgres.py test-environment --output work/pg-tests-<isolation_id>`).
 - `npm --prefix frontend test`, `npm --prefix frontend run check:source`, `npm --prefix frontend run test:e2e` with `KURAFOLIO_E2E_PORT` from the claim.
 - The full suite, `scripts/check_language.py`, `scripts/check_publication.py --worktree`, `scripts/check_pr_image.py`.
 
@@ -682,7 +703,8 @@ More cases, each naming the AC it supports where one applies:
 - [x] Owner Gate A, including the defaults table.
 - [x] Owner answers Decisions needed items 1 to 3 (2026-12-04, option (a) of each).
 - [ ] This Build plan merges.
-- [ ] Part A: revision `0008_market_prices`, `wl_market`, the market role, `migrate-market`, restore profile; migration, grant and RLS tests.
+- [x] Plan amendment (round 1): revision `0009_market_prices` after `0008_bounded_validators`; activation and restore wiring.
+- [ ] Part A: revision `0009_market_prices`, `wl_market`, the market role, `migrate-market`, restore profile; migration, grant and RLS tests.
 - [ ] Part B: `held_listings`, `observed_before`, split detection and the calculator rule; AC-08 unit cases.
 - [ ] Part C: settings, exchange sessions, `MarketStore`, `RefreshRunner` and `refresh-market`; AC-01, 02, 04 and 07.
 - [ ] Part D: the two routes, DTOs and market contract file; AC-06 and 09.
@@ -728,13 +750,15 @@ More cases, each naming the AC it supports where one applies:
 
    Please amend the Build plan (round 1) for `0009_market_prices` after `0008_bounded_validators` and the `activate-ingestion`/restore-profile details; the gated sections are unchanged and `spec` still reports `MATCHES` sha256:53960af1621f336883b66c3411adc1efaa2d1e16fec49360ccce80d7afa78ea9.
 
+   **Resolved 2026-12-21 (Plan amendment round 1).** Revision `0009_market_prices` after `0008_bounded_validators`, with the guard re-render, digests, inventory, migrate, restore, activation (`--market-role` on `activate-ingestion`), test pins and the optional Part G toolbar fields as in Build plan "Plan amendment (round 1)". Basis: precedent: origin/main tickets/IMP-115.md lines 483 and 490; validator_schema.py 5-6 and 17-27; validator_migration.py 6-7, 15-79 and 121-168; ingestion_activation.py 17, 46 and 53; __main__.py 43-44; ingestion_restore.py 47-72 and 742; ingestion_migration.py 183 and 370-371; analysis-page.tsx 87; tickets/MKT-009B.md lines 82 and 319; accepted by the orchestrator.
+
 ## Handoff
 
-- State: Blocked on Decisions needed item 4 (revision `0008` taken by the merged `0008_bounded_validators`; plan names `0008_market_prices` after `0007_account_closures`). Claimed by `opencode/deepseek-flash` on 2026-12-21; worktree `work/worktrees/mkt-009b`, branch `ticket/mkt-009b-store-market-prices-in-postgresql-and-re`. No code written yet.
-- Next step: Planner amends the Build plan for `0009_market_prices` after `0008_bounded_validators` (guard re-render from `validator_schema`, `PROFILE_0009`, `ingestion_activation.py` and `activate-ingestion --market-role`). Then re-read this ticket and build Parts A to G.
+- State: Plan amended (round 1); status `in_progress`. Claimed by `opencode/deepseek-flash` on 2026-12-21; worktree `work/worktrees/mkt-009b`, branch `ticket/mkt-009b-store-market-prices-in-postgresql-and-re`. No code written yet.
+- Next step: Build Parts A to G with the `0009_market_prices` amendment (Build plan, "Plan amendment (round 1)").
 - Verify: the opt-in PostgreSQL test command recorded in [postgres-foundation.md](../docs/postgres-foundation.md), plus the new test modules.
 - Gotchas: Tests stay offline. Do not put user identifiers in the market store. Do not start the refresh process against a real instance. `origin/main` moved from `b2482eb` to `cd785aa`; IMP-007S (`ingestion_activation.py`), IMP-115 (`0008_bounded_validators`) and ANL-012B are merged. OPS-021 compose file is not on `main`.
-- Open questions: Decisions needed item 4 (revision renumber and activation wiring).
+- Open questions: None.
 
 ## Log
 
@@ -745,3 +769,4 @@ More cases, each naming the AC it supports where one applies:
 - 2026-12-03 claude-code/opus-5.5: wrote the Build plan from `main` at `b2482eb` in plan pull request #145 (https://github.com/gh-slee/kurafolio/pull/145), at the owner's request to plan MKT-009B. Added the Context planning check, the Build plan (revision `0008_market_prices`, `wl_market` and a market login role, the `refresh-market` process run as its own process, the two routes, the analysis wiring with the split rule, the toolbar wiring), new Plan steps and Decisions needed items 1 to 3: `depends_on` and `resources` after IMP-007T's `0007`, including `identity-api` and `projection-policy` (needs the owner's confirmation), how the refresh process learns held listings, and the toolbar wiring with ANL-012B (needs the owner's confirmation). The plan is written for the recommended option of each. Gated sections and front matter are unchanged; `spec` still MATCHES sha256:53960af1621f336883b66c3411adc1efaa2d1e16fec49360ccce80d7afa78ea9. A build waits for the owner's answers.
 - 2026-12-04 claude-code/opus-5.5: recorded the owner's answers to Decisions needed items 1 to 3 in plan pull request #145, relayed by the coordinating session of this planning conversation. Item 1: asked "MKT-009B: IMP-007T already reserves migration 0007, and both tickets change the same guarded SQL functions. How should the two be ordered?", the owner answered "(a) After IMP-007T (Recommended)". Item 2: asked "MKT-009B: how should the refresh process find out which listings users hold?", the owner answered "(a) SQL function (Recommended)". Item 3: asked "MKT-009B: who connects the Stock/Bond toolbar to the new refresh and status routes?", the owner answered "(a) This ticket (Recommended)". With the item 1 and item 3 answers the owner confirmed the front-matter change: `depends_on` was `[MKT-009A, ANL-012A]` and is now `[MKT-009A, ANL-012A, IMP-007T, ANL-012B]`; `resources` was `[market-contract, postgres-schema]` and is now `[market-contract, postgres-schema, migration-order, ingestion-schema-sql, calculation-contract, projection-policy, identity-api, frontend-analysis]`. Build plan Status and Plan steps updated. Gated sections, `gate_approval` and `spec_approved` are unchanged; `spec` still MATCHES sha256:53960af1621f336883b66c3411adc1efaa2d1e16fec49360ccce80d7afa78ea9.
 - 2026-12-21 opencode/deepseek-flash: claimed MKT-009B on branch `ticket/mkt-009b-store-market-prices-in-postgresql-and-re`. Spec `MATCHES` sha256:53960af1621f336883b66c3411adc1efaa2d1e16fec49360ccce80d7afa78ea9. Blocked before any code: `origin/main` at `cd785aa` includes `0008_bounded_validators` (IMP-115 PR #207), while the Build plan names `0008_market_prices` after `0007_account_closures`; recorded Decisions needed item 4 with the renumber request and the `ingestion_activation.py`/`activate-ingestion` wiring gap. No gated sections or Build plan changed.
+- 2026-12-21 opencode/opus-5.5: Plan amendment (round 1). Question: Decisions needed item 4 (revision `0008` taken by `0008_bounded_validators`; activation and restore wiring). Answer: renumber to `0009_market_prices` after `0008_bounded_validators`, with the details in Build plan "Plan amendment (round 1)" and the Context planning check of 2026-12-21. Basis: precedent: origin/main tickets/IMP-115.md lines 483 and 490; validator_schema.py 5-6 and 17-27; validator_migration.py 6-7, 15-79 and 121-168; ingestion_activation.py 17, 46 and 53; __main__.py 43-44; ingestion_restore.py 47-72 and 742; ingestion_migration.py 183 and 370-371; analysis-page.tsx 87; tickets/MKT-009B.md lines 82 and 319; accepted by the orchestrator. Gated sections unchanged; `spec` MATCHES sha256:53960af1621f336883b66c3411adc1efaa2d1e16fec49360ccce80d7afa78ea9; status `in_progress`.
