@@ -616,6 +616,8 @@ class UploadHttpTests(unittest.TestCase):
         ca, cert, key, _ = self.peers['worker']
         tls = PeerTLS(ca, cert, key, self.peers['api'][3], INSTANCE, 'api')
         context = tls.context(server=True)
+        # Unread TLS session tickets can turn a client close into a reset.
+        context.num_tickets = 0
         seen = {}
         errors = []
         create_connection = handoff.socket.create_connection
@@ -685,12 +687,12 @@ class UploadHttpTests(unittest.TestCase):
             try:
                 while len(frame) < length:
                     # TLS may return fewer bytes than requested. Pace by bytes read.
-                    count = min(32768 - len(frame) % 32768, length - len(frame))
+                    count = min(16384 - len(frame) % 16384, length - len(frame))
                     if not (part := conn.recv(count)):
                         break
                     frame.extend(part)
-                    if len(frame) % 32768 == 0 and len(frame) < length:
-                        time.sleep(0.05)
+                    if len(frame) % 16384 == 0 and len(frame) < length:
+                        time.sleep(0.01)
             except (ConnectionError, ssl.SSLError):
                 pass
             seen.update(received=len(frame), read_seconds=time.monotonic() - start)
@@ -748,18 +750,18 @@ class UploadHttpTests(unittest.TestCase):
             frame = bytearray()
             try:
                 while len(frame) < length:
-                    count = min(32768 - len(frame) % 32768, length - len(frame))
+                    count = min(16384 - len(frame) % 16384, length - len(frame))
                     if not (part := conn.recv(count)):
                         break
                     frame.extend(part)
-                    if len(frame) % 32768 == 0 and len(frame) < length:
-                        time.sleep(0.05)
+                    if len(frame) % 16384 == 0 and len(frame) < length:
+                        time.sleep(0.01)
             except (ConnectionError, ssl.SSLError):
                 pass
             seen.update(received=len(frame), read_seconds=time.monotonic() - start)
             return bytes(frame)
 
-        body = MARKER * 512
+        body = MARKER * 1024
         with (self.paced_worker(pace, upload_ack) as (settings, seen),
               patch.multiple(handoff, IDLE_SECONDS=0.2, TOTAL_SECONDS=2.0)):
             app = self.app(settings)
