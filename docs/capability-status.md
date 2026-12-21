@@ -34,6 +34,13 @@ historical language are preserved. The generic defaults remain English and
 acquisition costs. See [the manual](user-manual.md) for supported daily operations.
 
 
+## Local V2 deployment
+
+The [V2 MVP deployment](web-v2-deploy.md) builds from source and uses a separate
+Compose project with PostgreSQL, the V2 browser API and the import worker.
+It starts with an empty database, publishes only a loopback port and keeps
+restores quarantined. It does not replace or migrate the SQLite app.
+
 ## Optional V2 source lifecycle
 
 PLG-006, merged through [PR #22](https://github.com/gh-slee/kurafolio/pull/22),
