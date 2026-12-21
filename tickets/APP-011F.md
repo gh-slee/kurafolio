@@ -123,9 +123,9 @@ The lines above predate the merges below; where they differ, this section is cur
 ## Build plan
 
 - Based on: `main` at `cd785aa` (2026-12-20). See Context, "Rechecked on `main`".
-- Written for the recommended option of each item under Decisions needed. Those
-  answers go into this plan before it merges. If an item is still open on `main`,
-  do not build that part: set the ticket `blocked` and ask.
+- Owner decisions: on 2026-12-20, in the orchestrator session, the owner chose
+  option (a) for each of Decisions needed 1-4. This plan follows those answers;
+  they are decided and not open to the builder.
 - Planner choices inside the approved scope (not gated), each following merged code:
   - Profile keeps the APP-011B invitation manager as its last section for the
     instance admin, so `/app/profile` keeps today's admin content
@@ -201,12 +201,12 @@ The lines above predate the merges below; where they differ, this section is cur
      `passwordChanged`: `await forget(); setNotice("passwordChanged");
      setSession({ state: "signed-out" }); navigate("/login", { replace: true });`,
      batched as `signOut` is (`:441-453`).
-   - Decision 3 (a): `ShellLayout` calls `usePreferences(me.user.id)`. The first time
+   - Owner decision 3 (a), 2026-12-20: `ShellLayout` calls `usePreferences(me.user.id)`. The first time
      data arrives in a mounted layout, if `data.locale` differs from the current
      locale, call `setLocale(data.locale)` (this also remembers it in
      `localStorage`). On error or 404 keep the local language and show nothing in
      the shell.
-   - Decision 3 (a): the signed-in sidebar and menu `Language` save the choice:
+   - Owner decision 3 (a), 2026-12-20: the signed-in sidebar and menu `Language` save the choice:
      `Language` gets an optional `onChange?: (locale: Locale) => void`, called after
      `setLocale`. The shell's handler runs `useSavePreferences` with the cached data's
      time zone and currency. On `conflict` it saves once more against `latest` with
@@ -224,7 +224,7 @@ The lines above predate the merges below; where they differ, this section is cur
       (the three native names `language.tsx` uses), time zone (`timeZoneOptions`),
       reporting currency (`DISPLAY_CURRENCIES`, each labelled with the code and
       `Intl.DisplayNames(locale, { type: "currency" })`, falling back to the code).
-      Decision 2 (a): changing the language calls `setLocale` at once and saves at
+      Owner decision 2 (a), 2026-12-20: changing the language calls `setLocale` at once and saves at
       once with the saved time zone and currency (from the query data, not unsaved
       edits). Unsaved time zone and currency edits stay in the form. The Save button
       sends all three with the latest known revision.
@@ -262,7 +262,7 @@ The lines above predate the merges below; where they differ, this section is cur
       unchanged.
 8. `frontend/src/v2/app-settings.tsx` (new): `AppSettingsPage({ me })`. One `h1`
    with `t("wlP0011a.settings")`. Sections:
-   1. Reporting defaults (Decision 1 (a)): a `<dl>` with reporting currency and time
+   1. Reporting defaults (owner decision 1 (a), 2026-12-20): a `<dl>` with reporting currency and time
       zone from `usePreferences`, and a link `wlP0011f.settings.editInProfile` to
       `/app/profile`. Loading shows `wlP0011f.preferences.loading` in each value;
       errors and revision 0 use the same messages and Retry as Profile.
@@ -275,7 +275,7 @@ The lines above predate the merges below; where they differ, this section is cur
       saying these tasks run on the server, not in the browser, and external links
       only, in the `sources.tsx:281-285` style (`target="_blank"`,
       `rel="noreferrer"`, `ExternalLink` icon, `wlP0011c.newTab` screen-reader text).
-      Targets (Decision 4 (a)) are constants built on
+      Targets (owner decision 4 (a), 2026-12-20) are constants built on
       `https://github.com/gh-slee/kurafolio/blob/main/docs/`:
       `web-v2-identity.md#operator-setup` (installation),
       `web-v2-identity.md#backups-restore-and-rollback` (backup and restore) and
@@ -376,7 +376,6 @@ explain it in the PR.
 
 ### Stop and ask if
 
-- Any item under Decisions needed is still open on `main`.
 - A merged interface differs from Context or Interfaces above (route, field name,
   error code or status).
 - The password change must not end the current session, or the server answers
@@ -401,45 +400,45 @@ explain it in the PR.
 
 ## Decisions needed
 
-The Build plan follows each recommendation. The owner's answers go into the plan
-before it merges.
+All four are resolved. On 2026-12-20, in the orchestrator session, the owner chose
+the recommended option (a) for each. The Build plan follows these answers.
 
-1. **What "reporting defaults" on App Settings holds.** The only server-stored
+1. **What "reporting defaults" on App Settings holds.** Resolved 2026-12-20 by the owner in the orchestrator session: (a). The only server-stored
    reporting values are the reporting currency and time zone, which Profile already
    edits. No V2 contract has report language or a Bitcoin cost policy.
    - (a) Show the current reporting currency and time zone read-only, with a link to
-     change them in Profile. One edit place; no new contract. **Recommended.**
+     change them in Profile. One edit place; no new contract. **Recommended; chosen by the owner.**
    - (b) Make the currency and time zone editable on both pages through the same
      request. More convenient, but two forms for one value and two conflict paths.
    - (c) Leave the section out until a V2 contract adds data settings. Smallest, but
      drops a listed item.
    Scope: (a) and (c) as planned; (b) adds a second form and tests.
-2. **When a language change on Profile is saved.** Requirements say the language
+2. **When a language change on Profile is saved.** Resolved 2026-12-20 by the owner in the orchestrator session: (a). Requirements say the language
    "applies at once and is saved"; AC-01 says "change ... and save".
    - (a) The language applies at once and saves at once on its own; the Save button
      saves the time zone and currency. What the user sees is always what is stored.
-     **Recommended.**
+     **Recommended; chosen by the owner.**
    - (b) The language applies at once as a preview and is stored only with the Save
      button. One save action, but leaving the page unsaved leaves this browser in a
      language that is not saved.
    Scope: same size either way.
-3. **How the saved language reaches other screens.** The V2 language is stored in this
+3. **How the saved language reaches other screens.** Resolved 2026-12-20 by the owner in the orchestrator session: (a). The V2 language is stored in this
    browser only (`kurafolio-v2-locale`), and the sidebar switcher changes only that.
    The owner decided on 2026-11-12 (APP-011E) that the server stores the language "so
    a second device behaves the same".
    - (a) After sign-in the shell applies the saved language; the signed-in sidebar
-     switcher also saves it. **Recommended.** It changes APP-011A shell behaviour and
+     switcher also saves it. **Recommended; chosen by the owner.** It changes APP-011A shell behaviour and
      `language.tsx`.
    - (b) Apply the saved language at sign-in; the sidebar stays browser-only, so a
      sidebar change is lost at the next sign-in.
    - (c) Profile shows the saved value but the shell never applies it. Smallest, but a
      second device does not behave the same.
-4. **Where the operator links point.** No single V2 operator guide exists, and the
+4. **Where the operator links point.** Resolved 2026-12-20 by the owner in the orchestrator session: (a). No single V2 operator guide exists, and the
    instance serves no documentation.
    - (a) Three links to the repository's GitHub `main` documents, as the Plugin Store
      already does (`sources.tsx:42-43`): `web-v2-identity.md#operator-setup`,
      `web-v2-identity.md#backups-restore-and-rollback` and
-     `web-v2-imports.md#explicit-0004-installation`. **Recommended.**
+     `web-v2-imports.md#explicit-0004-installation`. **Recommended; chosen by the owner.**
    - (b) One link to a new operator guide page, filed as a docs follow-up first.
      Cleaner for operators, but this ticket waits for it.
    - (c) Plain text naming the documents, no links. Works offline; one more step for
@@ -447,11 +446,11 @@ before it merges.
 
 ## Handoff
 
-- State: Not started. Gate A recorded 2026-11-12. APP-011A and APP-011E are done. Build plan written 2026-12-20 on a planning branch; it waits for the owner's answers to Decisions needed and for the plan PR to merge.
+- State: Not started. Gate A recorded 2026-11-12. APP-011A and APP-011E are done. Build plan written 2026-12-20 on a planning branch; the owner answered Decisions needed 1-4 on 2026-12-20 (option (a) each). It waits for the plan PR to merge.
 - Next step: After the plan merges, start with Build plan steps 1-5 and their unit tests.
 - Verify: `npm --prefix frontend run build`; `npm --prefix frontend test`; `npm --prefix frontend run check:source`; `npm --prefix frontend run test:e2e`
 - Gotchas: The browser suite needs local port binding and a headless browser. If your sandbox has neither (see ENG-102), say so here and leave browser criteria unchecked.
-- Open questions: Decisions needed 1-4 (owner).
+- Open questions: None. The owner resolved Decisions needed 1-4 on 2026-12-20.
 
 ## Log
 
@@ -460,3 +459,4 @@ before it merges.
 - 2026-11-18 claude-code/opus-5.5: ENG-113 migrated this ticket to the spec format without changing any wording: moved "Expected behaviour", "Scope" and "Implementation notes" from Context into Requirements and numbered the acceptance criteria AC-APP-011F-01 to 06. Spec hash sha256:d5ad3972d46a3b9c06b503d92c39cfc5bd5ff9874c528b8a894de73dac3bed7d, awaiting the owner's confirmation.
 - 2026-11-18 claude-code/opus-5.5: the owner confirmed the migrated text of this ticket in conversation with "Confirm all 29", the batch listed in ENG-113 decision 3; `spec_approved` records sha256:d5ad3972d46a3b9c06b503d92c39cfc5bd5ff9874c528b8a894de73dac3bed7d.
 - 2026-12-20 opencode/opus-5.5: wrote the first Build plan from `main` at `cd785aa`, added a rechecked Context section and recorded Decisions needed 1-4 for the owner. Gated sections unchanged.
+- 2026-12-20 opencode/opus-5.5: recorded the owner's answers to Decisions needed 1-4, given in the orchestrator session on 2026-12-20: option (a) for each (read-only reporting defaults with a Profile link; the language applies and saves at once; the shell applies the saved language and the signed-in sidebar saves it; three GitHub `blob/main` operator doc links). Build plan and Handoff updated to match. Gated sections unchanged.
