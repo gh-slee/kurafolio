@@ -59,9 +59,11 @@ the owner asks for, `resume <ID>`, a takeover or a new session is a later reques
 and goes to `kurafolio/flash-builder` unless the owner names Sol again. When the
 owner names Sol without an effort, use the sol-builder's configured effort.
 If the chosen role or model is missing, stop and report. For any other explicit
-owner override use `kurafolio/flash-builder` with the requested model and effort
-for this request only: look the reference up with
-`opencode models`, never guess. Quote the owner's exact request in the packet
+owner override, a build runs on `kurafolio/flash-builder` with the requested model
+and effort, and a planner or reviewer request runs that role's child
+(`kurafolio/planner` or `kurafolio/reviewer`) with the requested model and effort,
+for this request only: look the reference up with `opencode models`, never guess.
+Quote the owner's exact request in the packet
 and check the stored model and variant. Stop if the requested override is not
 available. Do not carry an override to another role or a later request.
 

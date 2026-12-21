@@ -594,6 +594,7 @@ class AgentDefinitionTests(unittest.TestCase):
         f5 = 'until the orchestrator hands the pull request to the owner'
         f6 = "the sol-builder's configured effort"
         f7 = '`kurafolio/flash-builder` with the requested model'
+        f8 = "a planner or reviewer request runs that role's child"
         removed = (
             'chosen by tier, ' + 'risk and how concrete the Build plan is',
             'for routine, ' + 'well-specified builds',
@@ -604,18 +605,18 @@ class AgentDefinitionTests(unittest.TestCase):
         )
         _, body = opencode_markdown(OPENCODE_PREFIX + 'orchestrator.md')
         orchestrator = self.flat(body)
-        for phrase in (f1, f2, f3, f5, f6, f7):
+        for phrase in (f1, f2, f3, f5, f6, f7, f8):
             self.assertIn(phrase, orchestrator)
         for phrase in removed:
             self.assertNotIn(phrase, orchestrator)
         agents = self.flat(self.section((ROOT / 'AGENTS.md').read_text(encoding='utf-8'),
                                         '## Models and roles'))
-        for phrase in (f1, f2, f3, f4, f5, f7):
+        for phrase in (f1, f2, f3, f4, f5, f7, f8):
             self.assertIn(phrase, agents)
         self.assertNotIn('chosen by tier, ' + 'risk and how concrete the Build plan is', agents)
         guide = self.flat(self.section((ROOT / 'docs/agent-development.md').read_text(encoding='utf-8'),
                                        '## OpenCode orchestration'))
-        for phrase in (f1, f2, f3, f5, f6, f7, 'with sol'):
+        for phrase in (f1, f2, f3, f5, f6, f7, f8, 'with sol'):
             self.assertIn(phrase, guide)
         for phrase in removed:
             self.assertNotIn(phrase, guide)

@@ -274,7 +274,7 @@ back over the tracked files.
   request to the owner; a repair you ask for after your review, `resume <ID>`, a
   takeover or a new session goes to `kurafolio/flash-builder` unless you name Sol
   again. For any other owner override, a build runs on `kurafolio/flash-builder`
-  with the requested model, and a planner or reviewer request on that role's
+  with the requested model, and a planner or reviewer request runs that role's
   child, for that request only, as [Owner model override](../AGENTS.md#owner-model-override)
   says.
 - **Quota or provider failure.** The orchestrator never retries on another provider
