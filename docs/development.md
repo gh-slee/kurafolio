@@ -272,6 +272,16 @@ the complete suite. See [core API](core-api.md) and [source adapters](source-ada
 
 ## Web API and container checks
 
+The V2 deployment journey is opt-in and must use a disposable Docker project.
+Use the ticket claim's isolation ID and port base. Do not run the acceptance
+against an existing instance.
+
+```sh
+KURAFOLIO_V2_DEPLOY_TEST=1 KURAFOLIO_V2_TEST_ISOLATION_ID=<claim-id> \
+  KURAFOLIO_V2_TEST_PORT_BASE=<port-base> PYTHONPATH=src \
+  python -m unittest discover -s tests -p 'test_web_v2_deploy_docker.py' -v
+```
+
 Install `requirements-web-test.lock` for optional Web tests. Standard discovery
 runs authentication, CSRF/Host/Origin, expiry/revocation, persistent throttling,
 metadata/settings, artifact ownership/path/hash checks, native HTTP restart and
