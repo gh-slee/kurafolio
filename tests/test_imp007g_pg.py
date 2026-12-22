@@ -3981,6 +3981,8 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 FROM pg_catalog.pg_constraint WHERE conname='roots_portfolio_fk'""").scalar_one()
         operator = self.roles['migration']
         drift_cases = (
+            ('grant', f'GRANT INSERT ON wl_ingestion.receipts TO "{self.roles["worker"]}"',
+             f'REVOKE INSERT ON wl_ingestion.receipts FROM "{self.roles["worker"]}"'),
             ('owner', f'ALTER FUNCTION wl_ingestion._canonical_v1(jsonb) OWNER TO "{self.roles["runtime"]}"',
              f'ALTER FUNCTION wl_ingestion._canonical_v1(jsonb) OWNER TO "{operator}"'),
             ('search_path',
