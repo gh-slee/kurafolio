@@ -25,7 +25,7 @@ _TYPES = {"pg_catalog.uuid": "uuid", "pg_catalog.int4": "integer",
           "pg_catalog.bytea": "bytea"}
 _HELPER = re.compile(
     r"CREATE FUNCTION wl_market\.([a-z_0-9]+)\(([^)]*)\)\s+RETURNS ([a-z_0-9. ]+?) "
-    r"LANGUAGE plpgsql IMMUTABLE SET search_path=pg_catalog,pg_temp AS (\$[a-z_]*\$)(.*?)\4;",
+    r"LANGUAGE plpgsql STABLE SET search_path=pg_catalog,pg_temp AS (\$[a-z_]*\$)(.*?)\4;",
     re.S,
 )
 
@@ -116,7 +116,7 @@ def _expected_market_functions():
         if declared != schema.HELPER_RETURNS[name]:
             raise ValueError("Market function provider changed")
         result[name] = ((parameter,), _TYPES[kind], declared, body, False,
-                        ("search_path=pg_catalog,pg_temp",), "plpgsql", False, "i", "u")
+                        ("search_path=pg_catalog,pg_temp",), "plpgsql", False, "s", "u")
     expected_names = set(schema.MARKET_FUNCTIONS) | set(schema.HELPER_FUNCTIONS)
     if set(result) != expected_names:
         raise ValueError("Market function provider changed")

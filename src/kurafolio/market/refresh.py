@@ -270,12 +270,14 @@ class RefreshRunner:
         now = _parse(acquired["now"])
         manual = self._store.manual_pending()
         abandoned_pending = self._abandoned_round is not None
+        recovery_only = False
         needed = activity = None
         if not manual:
             needed, activity = self._load_needed(now, manual=False)
             idle = (activity is None
                     or now - activity > timedelta(seconds=self._settings.idle_after_seconds))
-            if not abandoned_pending and self._backoff_until is not None and now < self._backoff_until:
+            backoff_active = self._backoff_until is not None and now < self._backoff_until
+            if not abandoned_pending and backoff_active:
                 return {"leader": True, "round": None}
             checks = self._load_checks()
             due_any = False
@@ -289,8 +291,9 @@ class RefreshRunner:
                 if due(target, last_checked, now, self._settings, idle):
                     due_any = True
                     break
-            if not due_any and not abandoned_pending:
+            if not abandoned_pending and not due_any:
                 return {"leader": True, "round": None}
+            recovery_only = abandoned_pending and (backoff_active or not due_any)
         try:
             started = self._store.begin(self._holder, self._token)
         except MarketError as error:
@@ -309,9 +312,20 @@ class RefreshRunner:
             kind = started["kind"]
             started_now = _parse(started["now"])
             if kind == "manual":
+                recovery_only = False
                 needed, activity = self._load_needed(started_now, manual=True)
             elif needed is None:
                 needed, activity = self._load_needed(started_now, manual=False)
+            if recovery_only:
+                try:
+                    counts = self._store.finish(self._holder, self._token, round_value, [])
+                except MarketError as error:
+                    if error.code == "market_lease_lost":
+                        return self._lease_lost(round_value)
+                    raise
+                self._clear_caches(checks_only=True)
+                self._abandoned_round = None
+                return {"leader": True, "round": round_value, "kind": kind, **counts}
             idle = (activity is None
                     or started_now - activity > timedelta(seconds=self._settings.idle_after_seconds))
             results = []

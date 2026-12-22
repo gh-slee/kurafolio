@@ -1084,6 +1084,62 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
                           row['completed_round'], quotes), (None, None, 2, 0))
         self.assertFalse(self.client('U').get('/api/v2/market/status').json()['running'])
 
+    def test_n1_n2_decode_helper_contract_roles_and_tamper_rejection(self):
+        """N1/N2: helper volatility matches convert_from; values, roles and inventory guard."""
+        from kurafolio.persistence import market_migration
+        from kurafolio.persistence.errors import PersistenceError
+        with self.owner.engine.begin() as conn:
+            convert = execute(conn,
+                "SELECT provolatile FROM pg_catalog.pg_proc WHERE proname='convert_from'"
+            ).scalar_one()
+            helper = execute(conn,
+                "SELECT provolatile FROM pg_catalog.pg_proc WHERE proname='_decode_json_v1'"
+            ).scalar_one()
+            self.assertEqual((convert, helper), ('s', 's'))
+            for value, expected in (
+                (None, None),
+                (b'\xff\xfe', None),
+                (b'{not-json', None),
+                (b'\x00', None),
+                (b'{"a":1}', {'a': 1}),
+            ):
+                with self.subTest(value=value):
+                    result = execute(conn,
+                        "SELECT wl_market._decode_json_v1(CAST(:value AS pg_catalog.bytea))",
+                        value=value).scalar_one()
+                    self.assertEqual(result, expected)
+        for role in ('runtime', 'market', 'gateway', 'worker'):
+            with self.subTest(role=role):
+                engine = self.role_engine(role)
+                with self.assertRaises(DBAPIError) as error, engine.begin() as conn:
+                    conn.execute(text(
+                        "SELECT wl_market._decode_json_v1(CAST(:value AS pg_catalog.bytea))"),
+                        {'value': b'{}'})
+                self.assertEqual(error.exception.orig.sqlstate, '42501')
+        roles = dict(runtime_role=self.fixture['runtime_role'],
+                     gateway_role=self.fixture['identity_role'],
+                     worker_role=self.worker_role, market_role=self.market_role)
+        tampers = (
+            'GRANT EXECUTE ON FUNCTION wl_market._decode_json_v1(pg_catalog.bytea) TO "'
+            + self.market_role + '"',
+            'GRANT EXECUTE ON FUNCTION wl_market._decode_json_v1(pg_catalog.bytea) TO PUBLIC',
+            'ALTER FUNCTION wl_market._decode_json_v1(pg_catalog.bytea) SECURITY DEFINER',
+            'ALTER FUNCTION wl_market._decode_json_v1(pg_catalog.bytea) IMMUTABLE',
+            'ALTER FUNCTION wl_market._decode_json_v1(pg_catalog.bytea) RESET search_path',
+            "CREATE FUNCTION wl_market._extra_v1() RETURNS integer LANGUAGE sql AS 'SELECT 1'",
+        )
+        for statement in tampers:
+            with self.subTest(tamper=statement):
+                with self.owner.engine.connect() as conn:
+                    transaction = conn.begin()
+                    try:
+                        execute(conn, statement)
+                        with self.assertRaises(PersistenceError) as caught:
+                            market_migration.verify_inventory(conn, **roles)
+                        self.assertEqual(caught.exception.code, 'migration_target_invalid')
+                    finally:
+                        transaction.rollback()
+
     def _first_plan_member(self, conn, context):
         import json
         raw = execute(conn,

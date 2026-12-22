@@ -476,6 +476,41 @@ class RunnerTests(OfflineTestCase):
         self.assertEqual(store.running_round, None)
         self.assertEqual(store.completed_round, 2)
 
+    def test_m1_recovery_during_backoff_has_no_targets_after_failed_finish(self):
+        listing = Listing("XOFF", "A")
+        needed = [{"kind": "security", "mic": "XOFF", "symbol": "A"}]
+
+        class FailFinishStore(FakeStore):
+            def __init__(self):
+                super().__init__(NOW, needed)
+                self.fail_finish = True
+
+            def finish(self, holder, token, round_value, results):
+                if self.fail_finish:
+                    self.fail_finish = False
+                    raise MarketError("schema_unsupported")
+                return super().finish(holder, token, round_value, results)
+
+        store = FailFinishStore()
+        provider = self.make_provider([listing], batch_size=1)
+        service = QuoteService(provider, cache_seconds=0, max_requests=1, per_seconds=60,
+                               clock=lambda: store.now)
+        self.assertTrue(service.limiter.try_acquire(store.now))
+        runner = RefreshRunner(store, service, RefreshSettings(), btc_fetch=lambda *_: None,
+                               request_budget=1)
+        with self.assertLogs("kurafolio.market", level="WARNING"):
+            with self.assertRaises(MarketError) as raised:
+                runner.tick()
+        self.assertEqual(raised.exception.code, "schema_unsupported")
+        self.assertEqual(provider.latest_calls, [])
+        self.assertEqual(store.running_round, 1)
+        self.assertEqual(store.finish_results, [])
+        result = runner.tick()
+        self.assertEqual(result["quotes"], 0)
+        self.assertEqual(provider.latest_calls, [])
+        self.assertEqual(store.finish_results[-1][1], [])
+        self.assertEqual(store.running_round, None)
+
     def test_r4_manual_reload_follows_begin_kind_not_manual_pending_flag(self):
         listing = {"kind": "security", "mic": "XOFF", "symbol": "A"}
         class ManualRaceStore(FakeStore):

@@ -186,7 +186,7 @@ def _decode_json_v1():
     """Internal immutable JSON decoder returning NULL for invalid bytes/JSON."""
     return (
         "CREATE FUNCTION wl_market._decode_json_v1(p_value pg_catalog.bytea) RETURNS pg_catalog.jsonb "
-        "LANGUAGE plpgsql IMMUTABLE SET search_path=pg_catalog,pg_temp AS $market$\n"
+        "LANGUAGE plpgsql STABLE SET search_path=pg_catalog,pg_temp AS $market$\n"
         "BEGIN\n"
         " IF p_value IS NULL THEN\n"
         "  RETURN NULL;\n"
