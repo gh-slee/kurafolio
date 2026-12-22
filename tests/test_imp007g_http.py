@@ -365,6 +365,19 @@ class Imp007gHttpTests(Imp007gBase):
         self.assertNotIn('700.00', denied.text)
         self.assertNotIn(token, denied.text)
         self.assertEqual(before, self.counts())
+        # One microsecond before expiry is unexpired and confirms.
+        from datetime import timedelta
+        self.provision('parser2')
+        set_result, review, plan = self._ready()
+        with self.owner_db.engine.begin() as conn:
+            expires_at = execute(conn, 'SELECT expires_at FROM wl_ingestion.sets WHERE id=:id',
+                                 id=set_result['id']).scalar_one()
+        with self.clock_at(expires_at - timedelta(microseconds=1)):
+            self.login('syntheticadmin', 'Synthetic import password 123')
+            fresh = self.client.post(
+                f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
+                json={'operation_id': str(uuid.uuid4()), 'preview_digest': codec.digest(plan)})
+        self.assertEqual(200, fresh.status_code, fresh.text)
         # Expiry equality is expired: DB clock exactly at set.expires_at refuses with no effect.
         self.provision('parser2')
         set_result, review, plan = self._ready()
@@ -550,6 +563,12 @@ class Imp007gHttpTests(Imp007gBase):
         response = self.client.post('/api/v2/import-sets', headers=self.headers, json=bad)
         self.assertEqual(422, response.status_code)
         self.assertNotIn('/etc/passwd', response.text)
+        docker_flags = dict(self.create_body)
+        docker_flags['docker_flags'] = '--privileged --volume /var/run/docker.sock:/var/run/docker.sock'
+        flags_response = self.client.post('/api/v2/import-sets', headers=self.headers,
+                                          json=docker_flags)
+        self.assertEqual(422, flags_response.status_code, flags_response.text)
+        self.assertNotIn('docker.sock', flags_response.text)
         realm = self.client.get('/api/v2/sources').json()['realm']
         evil = self.client.post('/api/v2/source-connections', headers=self.headers, json={
             'operation_id': str(uuid.uuid4()), 'expected_revision': '0', 'expected_realm': realm,
@@ -998,6 +1017,7 @@ class Imp007gHttpTests(Imp007gBase):
         self.assertEqual({'error'}, set(error))
         self.assertEqual({'code', 'message', 'request_id'}, set(error['error']))
         self.assertNotRegex(over.text, r'\d+\.\d+')
+        self.assertNotIn('/api/', over.text)
         # Cleanup after restart releases the storage reservation exactly once.
         self.provision('parser2')
         set_result, review, plan = self._ready()

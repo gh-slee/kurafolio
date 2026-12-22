@@ -48,6 +48,12 @@ class Imp007gCompatTests(unittest.TestCase):
         # The frozen predecessor of the reserve body, before the reviewed IMP-007O insertion.
         self.assertEqual(PRE_IMP_007O_RESERVE_SHA256,
                          digest(ingestion_schema.RESERVE_DDL.replace(IMP_007O_ADDED, '', 1).encode()))
+        # The new ingestion profile is not enabled by default (Settings defaults identity).
+        from dataclasses import fields
+        from kurafolio.web_v2.config import Settings
+        defaults = {field.name: field.default for field in fields(Settings)}
+        self.assertEqual('identity', defaults['schema_profile'])
+        self.assertIsNone(defaults['source_catalog'])
         # The shipped legacy CLI, Web, report and archive suites are the existing
         # repository suites run unchanged by the core verify command; this branch
         # adds no automatic profile enable and no legacy archive cleanup.
