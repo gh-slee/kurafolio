@@ -4549,6 +4549,22 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 WHERE n.nspname='wl_ingestion' AND c.relkind='r'""").scalars().all())
             inventory_tables = {t['name']: t for t in inventory['tables']}
             self.assertEqual(set(inventory_tables) | {'account_closures'}, actual_tables)
+            extra_relations = execute(conn, """SELECT c.relname,c.relkind FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname='wl_ingestion' AND c.relkind IN ('v','m','S','p','f')
+                ORDER BY 1""").all()
+            self.assertEqual([], extra_relations)
+            types = execute(conn, """SELECT t.oid,t.typrelid,t.typelem,t.typcategory
+                FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid=t.typnamespace
+                WHERE n.nspname='wl_ingestion'""").all()
+            relation_oids = set(execute(conn, """SELECT c.oid FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname='wl_ingestion' AND c.relkind='r'""").scalars().all())
+            allowed_types = {oid for oid, relation, element, category in types
+                             if relation in relation_oids}
+            allowed_types.update(oid for oid, relation, element, category in types
+                                 if element in allowed_types and category == 'A')
+            self.assertEqual(set(), {oid for oid, _, _, _ in types} - allowed_types)
             seen_columns = {}
             for name in sorted(actual_tables):
                 oid, rls, forced = execute(conn, """SELECT c.oid,c.relrowsecurity,c.relforcerowsecurity
