@@ -377,12 +377,14 @@ class PinnedExportWorkbookTests(unittest.TestCase):
             replace(projection.BROKER, id=base.id_(402), label='-1+2'),
             replace(projection.BROKER, id=base.id_(403), label=' @SUM(1)'),
             replace(projection.BROKER, id=base.id_(404), label='ctrl\x01label'),
+            replace(projection.BROKER, id=base.id_(405), label=r'Bad $\frac$ acct'),
         ]
         instruments = [
             replace(projection.A, id=base.id_(411), ticker='+DEMO'),
             replace(projection.B, id=base.id_(412), ticker='DEMO2'),
             replace(projection.B, id=base.id_(413), ticker='DEMO3'),
             replace(projection.B, id=base.id_(414), ticker='DEMO4'),
+            replace(projection.B, id=base.id_(415), ticker='DEMO5'),
         ]
         holdings = []
         for index, (account, instrument) in enumerate(zip(accounts, instruments), 1):
@@ -397,6 +399,8 @@ class PinnedExportWorkbookTests(unittest.TestCase):
         documents = self.documents("CAD", state=state)
         ods = render_export(documents, "ods", "en-CA", self.project / "bad" / "ods")
         xlsx = render_export(documents, "xlsx", "en-CA", self.project / "bad" / "xlsx")
+        pdf = render_export(documents, "pdf", "en-CA", self.project / "bad" / "pdf")
+        self.assertTrue((self.project / "bad" / "pdf" / pdf.name).is_file())
         ods_grid, ods_formulas = self.fx.parse_ods(self.project / "bad" / "ods" / ods.name)
         xlsx_grid, xlsx_formulas = self.fx.parse_xlsx(self.project / "bad" / "xlsx" / xlsx.name)
         from kurafolio.analysis_export.ods import verify_export_ods
@@ -410,6 +414,7 @@ class PinnedExportWorkbookTests(unittest.TestCase):
             "' @SUM(1)",
             "ctrl\ufffdlabel",
             "'+DEMO",
+            r"Bad $\frac$ acct",
         }
         for grid in (ods_grid, xlsx_grid):
             texts = {value for sheet in grid.values()
@@ -431,8 +436,13 @@ class PinnedExportWorkbookTests(unittest.TestCase):
         self.assertIn("-1+2", chart_labels)
         self.assertIn(" @SUM(1)", chart_labels)
         self.assertIn("ctrl\x01label", chart_labels)
+        self.assertIn(r"Bad $\frac$ acct", chart_labels)
         self.assertNotIn("'=HYPERLINK(\"http://example.invalid\")", chart_labels)
         self.assertNotIn("ctrl\ufffdlabel", chart_labels)
+        from pypdf import PdfReader
+        pdf_text = "\n".join(page.extract_text() or "" for page in PdfReader(
+            str(self.project / "bad" / "pdf" / pdf.name)).pages)
+        self.assertIn("Bad $\\frac$ acct", pdf_text)
         for sheet in book.sheets:
             formulas = {}
             for (row, column), cell in sheet.cells().items():
@@ -550,6 +560,35 @@ class PinnedExportWorkbookTests(unittest.TestCase):
                             if table.attrib[tag("table:name")] == charts_title)
         self.assertEqual(len(charts_table.findall(".//draw:frame", NS)), 2)
         self.assertEqual(len(charts_table.findall(".//draw:image", NS)), 2)
+        import re
+        column_style_widths = {}
+        for node in content.findall(".//style:style", NS):
+            if node.get(tag("style:family")) == "table-column":
+                props = node.find("style:table-column-properties", NS)
+                if props is not None:
+                    column_style_widths[node.get(tag("style:name"))] = Decimal(
+                        props.get(tag("style:column-width"))[:-2])
+        column_widths_cm = [
+            column_style_widths[col.get(tag("table:style-name"))]
+            for col in charts_table.findall("table:table-column", NS)]
+
+        def column_number(letters):
+            value = 0
+            for letter in letters:
+                value = value * 26 + ord(letter) - 64
+            return value
+
+        for frame in charts_table.findall(".//draw:frame", NS):
+            frame_width = Decimal(frame.get(tag("svg:width"))[:-2])
+            match = re.search(r"\.([A-Z]+)\d+$", frame.get(tag("table:end-cell-address")))
+            self.assertIsNotNone(match)
+            end_column = column_number(match.group(1))
+            end_x = Decimal(frame.get(tag("table:end-x"))[:-2])
+            self.assertEqual(
+                sum(column_widths_cm[:end_column - 1], Decimal(0)) + end_x,
+                frame_width)
+            self.assertGreaterEqual(end_x, 0)
+            self.assertLessEqual(end_x, column_widths_cm[end_column - 1])
         formula_cells = [cell for cell in content.findall(".//table:table-cell", NS)
                          if cell.attrib.get(tag("table:formula"))]
         self.assertTrue(formula_cells)

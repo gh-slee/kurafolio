@@ -36,26 +36,34 @@ def render_charts(book, directory: Path, font_path: Path) -> dict[str, Path]:
     font_name = FontProperties(fname=str(font_path)).get_name()
     plt.rcParams.update({
         'font.family': font_name, 'font.size': 11, 'axes.unicode_minus': False,
-        'axes.labelcolor': INK, 'text.color': INK, 'xtick.color': INK,
-        'ytick.color': INK, 'figure.facecolor': 'white',
+        'axes.labelcolor': INK, 'text.color': INK, 'text.parse_math': False,
+        'xtick.color': INK, 'ytick.color': INK, 'figure.facecolor': 'white',
         'axes.facecolor': 'white', 'savefig.facecolor': 'white',
         'axes.spines.top': False, 'axes.spines.right': False,
         'axes.edgecolor': '#CDD8DD',
     })
     formatter = FuncFormatter(lambda value, _: f'{value:,.0f}')
+
+    def no_math(text):
+        if hasattr(text, 'set_parse_math'):
+            text.set_parse_math(False)
+        return text
+
     paths = {}
     for chart in book.charts:
         values = [float(value) for value in chart.values]
         figure, axis = plt.subplots(figsize=FIGURE_SIZE, constrained_layout=True)
         axis.barh(list(chart.labels), values, color=TEAL, height=0.55)
-        axis.set_title(chart.title, loc='left', fontsize=15, pad=16)
-        axis.set_xlabel(book.currency)
+        no_math(axis.set_title(chart.title, loc='left', fontsize=15, pad=16))
+        no_math(axis.set_xlabel(book.currency))
         axis.set_axisbelow(True)
         axis.grid(axis='x', color='#E7EEF0', linewidth=0.8)
         axis.xaxis.set_major_formatter(formatter)
         axis.invert_yaxis()
         left, right = axis_limits(values)
         axis.set_xlim(left, right)
+        for tick in [*axis.get_xticklabels(), *axis.get_yticklabels()]:
+            no_math(tick)
         path = directory / f'{chart.key}.png'
         figure.savefig(path, dpi=FIGURE_DPI, bbox_inches='tight', pad_inches=0.2)
         plt.close(figure)

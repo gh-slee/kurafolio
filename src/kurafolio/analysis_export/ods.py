@@ -41,11 +41,34 @@ def _sheet_widths_cm(sheet, end_col: int) -> dict[int, str]:
     return widths
 
 
+def _frame_widths(sheet):
+    """Widths that cover the chart frame, extending default columns as needed."""
+    cells = sheet.cells()
+    end_col = max((col for _, col in cells), default=1)
+    while True:
+        widths = _sheet_widths_cm(sheet, end_col)
+        if sum((Decimal(width) for width in widths.values()), Decimal(0)) >= WIDTH_CM:
+            return widths
+        end_col += 1
+
+
+def _frame_end(widths: dict[int, str], width_cm: Decimal):
+    cumulative = Decimal(0)
+    for col in sorted(widths):
+        column_width = Decimal(widths[col])
+        if cumulative + column_width >= width_cm:
+            return col, width_cm - cumulative
+        cumulative += column_width
+    raise ValueError('Chart sheet columns do not cover the frame width')
+
+
 def _frames_for(book, sheet, charts: dict[str, Path]):
     if sheet.key != 'charts' or not book.charts:
         return {}, 0
     cells = sheet.cells()
     end_row = max((row for row, _ in cells), default=1) + 2
+    widths = _frame_widths(sheet)
+    end_col, end_x = _frame_end(widths, WIDTH_CM)
     placements = {}
     last_row = end_row
     for index, chart in enumerate(book.charts, 1):
@@ -60,7 +83,8 @@ def _frames_for(book, sheet, charts: dict[str, Path]):
         placements[(anchor, 1)] = {
             'chart': chart, 'data': data, 'width_cm': WIDTH_CM, 'height_cm': height_cm,
             'whole': whole, 'remainder': remainder, 'index': index,
-            'end_cell': address(sheet.title, anchor + whole, 12),
+            'end_column': end_col, 'end_x': end_x,
+            'end_cell': address(sheet.title, anchor + whole, end_col),
         }
         bottom = anchor + math.ceil(height_cm / ROW_HEIGHT_CM)
         last_row = max(last_row, bottom)
@@ -94,7 +118,7 @@ def _cell_xml(parent, cell, frames):
             'svg:height': f"{frame['height_cm']}cm",
             'svg:x': '0cm', 'svg:y': '0cm',
             'table:end-cell-address': frame['end_cell'],
-            'table:end-x': '0cm', 'table:end-y': f"{frame['remainder']}cm",
+            'table:end-x': f"{frame['end_x']}cm", 'table:end-y': f"{frame['remainder']}cm",
         })
         element(drawing, 'draw:image', {
             'xlink:href': f"Pictures/{chart.key}.png", 'xlink:type': 'simple',
@@ -129,7 +153,8 @@ def write_ods(book, charts: dict[str, Path], path: Path) -> None:
             end_row = max(max((row for row, _ in cells), default=1), frame_rows[sheet.key])
             end_col = max((col for _, col in cells), default=1)
             if placements[sheet.key]:
-                end_col = max(end_col, 12)
+                end_col = max(end_col, max(frame['end_column']
+                                          for frame in placements[sheet.key].values()))
             extents[sheet.key] = (end_row, end_col)
             widths = _sheet_widths_cm(sheet, end_col)
             for col in range(1, end_col + 1):
