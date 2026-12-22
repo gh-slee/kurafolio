@@ -514,6 +514,99 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
         self.assertEqual(expected_rows['audit'], delta['ACCEPT_audit'])
         self.assertEqual(expected_rows['outbox'], delta['outbox'])
 
+    def product_member(self, index):
+        """Create a separate user/portfolio and connection through product routes."""
+        from fastapi.testclient import TestClient
+        from kurafolio.persistence.identity import IdentityStore
+        from kurafolio.web_v2.auth import digest as auth_digest
+        invite = secrets.token_urlsafe(32)
+        operator = IdentityStore(self.configs['migration'], schema_mode='ingestion')
+        try:
+            operator.call('issue_invite_v1', auth_digest(invite))
+        finally:
+            operator.close()
+        username = f'SyntheticMember{index}'
+        passphrase = 'Synthetic import password 123'
+        with TestClient(self.app, base_url='http://localhost',
+                        client=(f'127.0.1.{index + 1}', 1234)) as member:
+            status = member.get('/api/v2/auth/csrf')
+            self.assertEqual(200, status.status_code, status.text)
+            csrf = status.json()['csrf_token']
+            registered = member.post(
+                '/api/v2/auth/register',
+                headers={'Origin': 'http://localhost', 'X-CSRF-Token': csrf},
+                json={'invite_token': invite, 'username': username, 'password': passphrase})
+            self.assertEqual(201, registered.status_code, registered.text)
+            csrf = member.get('/api/v2/auth/csrf').json()['csrf_token']
+            login = member.post(
+                '/api/v2/auth/login',
+                headers={'Origin': 'http://localhost', 'X-CSRF-Token': csrf},
+                json={'username': username, 'password': passphrase})
+            self.assertEqual(200, login.status_code, login.text)
+            cookie = login.headers.get('set-cookie', '').split(';', 1)[0]
+            self.assertTrue(cookie.startswith(self.settings.cookie_name + '='), cookie)
+            csrf_token = login.json()['csrf_token']
+            headers = {'Origin': 'http://localhost', 'X-CSRF-Token': csrf_token}
+            realm = member.get('/api/v2/sources', headers=headers).json()['realm']
+            common = dict(operation_id=str(uuid.uuid4()), expected_revision='0', expected_realm=realm)
+            enabled = member.put(
+                f'/api/v2/sources/{self.plugin_id}/capabilities/FILE_IMPORT',
+                headers=headers,
+                json=common | dict(enabled=True, installation_id=self.installation))
+            self.assertEqual(200, enabled.status_code, enabled.text)
+            created = member.post(
+                '/api/v2/source-connections', headers=headers,
+                json=common | dict(operation_id=str(uuid.uuid4()), plugin_id=self.plugin_id,
+                                   capability='FILE_IMPORT', installation_id=self.installation,
+                                   display_label=f'Synthetic member {index}',
+                                   parser_source_alias=None))
+            self.assertEqual(201, created.status_code, created.text)
+            return {'username': username, 'cookie': cookie, 'csrf': csrf_token,
+                    'token': cookie.split('=', 1)[1],
+                    'connection': created.json()['resource']['id']}
+
+    def member_client(self, member):
+        from fastapi.testclient import TestClient
+
+        client = self.enterContext(TestClient(
+            self.app, base_url='http://localhost', client=('127.0.1.2', 1234)))
+        client.cookies.set(self.settings.cookie_name, member['token'])
+        headers = {'Origin': self.settings.origin, 'X-CSRF-Token': member['csrf']}
+        return client, headers
+
+    def accept_member_fixture(self, member, client, headers, minimal, raw, discovery):
+        created = client.post(
+            '/api/v2/import-sets', headers=headers,
+            json={'operation_id': str(uuid.uuid4()),
+                  'members': self.new_set_body(member['connection'])})
+        self.assertEqual(201, created.status_code, created.text)
+        set_result = created.json()
+        principal = self.app.state.auth.resolve(member['token'])
+        self.stage_member(set_result, set_result['members'][0], minimal, raw, discovery,
+                          principal=principal)
+        worker = self.worker()
+        with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+            self.assertEqual('prepared', worker._prepare_once())
+        _, review, plan = self.preview(set_result['id'])
+        decisions = None
+        if review['state'] == 'NEEDS_MAPPING':
+            decisions = self.proposed_decisions(review)
+            decided = client.put(
+                f"/api/v2/import-sets/{set_result['id']}/decisions", headers=headers,
+                json={'set_id': set_result['id'], 'decisions': decisions})
+            self.assertEqual(202, decided.status_code, decided.text)
+            worker = self.worker()
+            with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+                self.assertEqual('prepared', worker._prepare_once())
+            _, review, plan = self.preview(set_result['id'])
+        self.assertEqual('READY', review['state'], review)
+        self.assertIsNotNone(plan)
+        confirmed = client.post(
+            f"/api/v2/import-previews/{review['id']}/confirm", headers=headers,
+            json={'operation_id': str(uuid.uuid4()), 'preview_digest': codec.digest(plan)})
+        self.assertEqual(200, confirmed.status_code, confirmed.text)
+        return set_result, review, plan, confirmed, decisions, principal
+
     def open_client(self, password):
         from fastapi.testclient import TestClient
 
@@ -820,13 +913,13 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
         self.assertEqual(response.status_code, expect, response.text)
         return response.json() if response.status_code == 201 else response
 
-    def stage_member(self, result, member, minimal, raw, discovery):
+    def stage_member(self, result, member, minimal, raw, discovery, *, principal=None):
         """Admit one already-normalized Minimal through the real gateway and worker functions."""
         from kurafolio.ingestion.codec import encode, validate
 
         ids = {'set_id': result['id'], 'member_id': member['id']}
         gateway = self.gateway
-        principal = self.principal
+        principal = self.principal if principal is None else principal
 
         def gate(body):
             return gateway.call('reserve_member_v1', principal, ids | body,
@@ -968,8 +1061,8 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
         review = json.loads(bytes(row[1]))
         return row[0], review, (None if row[2] is None else json.loads(bytes(row[2])))
 
-    def decide_proposed(self, set_id, review, *, operation=None, omit=(), existing=None,
-                        prefer='existing', authorities=(), parents=()):
+    def proposed_decisions(self, review, *, operation=None, omit=(), existing=None,
+                           prefer='existing', authorities=(), parents=()):
         chosen = {}
         for row in review['content']['rows']:
             if row['type'] != 'target_candidate':
@@ -991,7 +1084,7 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
                     and candidate['target']['mode'] == 'proposed':
                 chosen[key] = candidate
         candidates = list(chosen.values())
-        decisions = {
+        return {
             'version': 1, 'operation_id': operation or str(uuid.uuid4()),
             'expected_set_revision': review['set_revision'],
             'mappings': [{k: c[k] for k in ('member_id', 'entity_kind', 'local_id', 'target')}
@@ -1002,7 +1095,14 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
                              for c in candidates if c['target']['mode'] == 'proposed'],
             'authorities': list(authorities), 'parents': list(parents),
         }
-        self.gateway.call('decide_set_v1', self.principal, {'set_id': set_id, 'decisions': decisions},
+
+    def decide_proposed(self, set_id, review, *, operation=None, omit=(), existing=None,
+                        prefer='existing', authorities=(), parents=(), principal=None):
+        decisions = self.proposed_decisions(
+            review, operation=operation, omit=omit, existing=existing, prefer=prefer,
+            authorities=authorities, parents=parents)
+        self.gateway.call('decide_set_v1', self.principal if principal is None else principal,
+                          {'set_id': set_id, 'decisions': decisions},
                           deadline=time.monotonic() + 30)
         return decisions
 
@@ -1925,9 +2025,15 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 JOIN wl_ingestion.source_revisions sr
                   ON (sr.tenant_id,sr.portfolio_id,sr.id)=(h.tenant_id,h.portfolio_id,h.revision_id)
                 WHERE h.active""").scalars().all()
+            record_rows = execute(conn, """SELECT pg_catalog.convert_from(typed_bytes,'UTF8')
+                FROM wl_ingestion.source_revisions WHERE collection='records'""").scalars().all()
         head_identities = [json.loads(bytes(row))['identity'] for row in rows]
         self.assertEqual(['x-r1', 'y-r1'],
                          sorted(item['source_id'] + '-' + item['revision'] for item in head_identities))
+        self.assertEqual(2, len(record_rows))
+        self.assertEqual(['x-r1', 'y-r1'], sorted(
+            json.loads(row)['identity']['source_id'] + '-' +
+            json.loads(row)['identity']['revision'] for row in record_rows))
         total = sum((Decimal(json.loads(bytes(row))['legs'][1]['quantity']) for row in rows), Decimal(0))
         self.assertEqual(Decimal('0.02000000'), total)
         before = self.counts()
@@ -2821,12 +2927,14 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         from unittest.mock import patch
         from kurafolio.ingestion.worker import ImportWorker
         self.provision('parser2')
-        base_row = dict(id='base-x', created_at='2026-01-01T10:00:00+00:00',
-                        completed_at='2026-01-01T11:00:00+00:00',
-                        payin_cad='700.00', payout_btc='0.01000000')
-        fbase = self._trade_fixture([base_row])
+        baseline = deepcopy(ORACLE['minimal-parser2.json'])
+        baseline['records'] = []
+        baseline['coverage'] = []
+        baseline['snapshots'] = []
+        baseline['membership'] = None
         _, _, base_plan, base_response, base_decisions = self.accept_set(
-            minimal=fbase[0], raw=fbase[1], discovery=fbase[2])
+            minimal=baseline, raw=ORACLE['trade.csv'].encode(),
+            discovery=ORACLE['parser2.json'])
         self.assertEqual(200, base_response.status_code, base_response.text)
         existing = self.existing_targets(base_decisions)
         remap_row = dict(id='remap-y', created_at='2026-01-02T10:00:00+00:00',
@@ -2857,8 +2965,10 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         with self.owner_db.engine.begin() as conn:
             before_digest = execute(conn, """SELECT review_digest FROM wl_ingestion.previews
                 WHERE id=:id""", id=review_before['id']).scalar_one()
-        # New mapping decision on the same retained stage; no parser child or launcher call.
-        self.decide_proposed(set_result['id'], review_before, existing=existing)
+        # Two mapping decisions on the same retained stage after raw release:
+        # first proposed targets -> READY Plan P1, then existing baseline targets
+        # -> READY Plan P2. Both use zero child/launcher/recover calls and do not
+        # change the retained stage.
         class NoChild:
             def __init__(self):
                 self.calls = 0
@@ -2886,18 +2996,55 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                           side_effect=AssertionError('recover_legacy_v1 called for new input')), \
              patch.object(ImportWorker, 'handoff', side_effect=AssertionError('parser handoff called')), \
              patch.object(ImportWorker, '_run_child', side_effect=AssertionError('child called')):
+            decisions1 = self.decide_proposed(
+                set_result['id'], review_before, prefer='proposed')
             with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
                 self.assertEqual('prepared', worker._prepare_once())
+            _, review1, plan1 = self.preview(set_result['id'])
+            self.assertEqual('READY', review1['state'], review1)
+            self.assertIsNotNone(plan1)
+            self.assertNotEqual(review_before['id'], review1['id'])
+            with self.owner_db.engine.begin() as conn:
+                preview1 = execute(conn, """SELECT id::text,review_digest,plan_digest,plan_bytes
+                    FROM wl_ingestion.previews WHERE id=:id""", id=review1['id']).one()
+                stage1 = execute(conn, """SELECT count(*),min(digest) FROM wl_ingestion.stages
+                    WHERE set_id=:id""", id=set_result['id']).one()
+            self.assertTrue(any(mapping['target']['mode'] == 'proposed'
+                                for mapping in plan1['mappings']), plan1['mappings'])
+            self.assertEqual(stage_rows, stage1)
+            self.assertIsNotNone(preview1[2])
+            self.assertEqual(preview1[2], hashlib.sha256(bytes(preview1[3])).hexdigest())
+            decisions2 = self.decide_proposed(
+                set_result['id'], review1, existing=existing)
+            with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+                self.assertEqual('prepared', worker._prepare_once())
+            _, review2, plan2 = self.preview(set_result['id'])
+            self.assertEqual('READY', review2['state'], review2)
+            self.assertIsNotNone(plan2)
+            self.assertNotEqual(review1['id'], review2['id'])
+            with self.owner_db.engine.begin() as conn:
+                preview2 = execute(conn, """SELECT id::text,review_digest,plan_digest,plan_bytes
+                    FROM wl_ingestion.previews WHERE id=:id""", id=review2['id']).one()
+                stage2 = execute(conn, """SELECT count(*),min(digest) FROM wl_ingestion.stages
+                    WHERE set_id=:id""", id=set_result['id']).one()
+            self.assertNotEqual(preview1[2], preview2[2])
+            self.assertNotEqual(preview1[3], preview2[3])
+            self.assertNotEqual(codec.digest(plan1), codec.digest(plan2))
+            self.assertEqual((1, stage_rows[1]), (int(stage2[0]), stage2[1]))
+            self.assertEqual(stage_rows, stage1)
+            self.assertTrue(all(mapping['target']['mode'] == 'existing'
+                                for mapping in plan2['mappings']), plan2['mappings'])
         self.assertEqual(0, no_child.calls)
-        _, review_after, plan_after = self.preview(set_result['id'])
-        self.assertEqual('READY', review_after['state'], review_after)
-        self.assertIsNotNone(plan_after)
-        self.assertNotEqual(review_before['id'], review_after['id'])
+        review_after, plan_after = review2, plan2
+        review_before_id = review_before['id']
         with self.owner_db.engine.begin() as conn:
             after_digest = execute(conn, """SELECT review_digest,plan_digest,plan_bytes FROM wl_ingestion.previews
                 WHERE id=:id""", id=review_after['id']).one()
             stage_rows_after = execute(conn, """SELECT count(*),min(digest) FROM wl_ingestion.stages
                 WHERE set_id=:id""", id=set_result['id']).one()
+        self.assertEqual('READY', review_after['state'], review_after)
+        self.assertIsNotNone(plan_after)
+        self.assertNotEqual(review_before_id, review_after['id'])
         self.assertNotEqual(before_digest, after_digest[0])
         self.assertIsNotNone(after_digest[1])
         self.assertEqual(after_digest[1], hashlib.sha256(bytes(after_digest[2])).hexdigest())
@@ -3399,82 +3546,355 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             if waiter_thread is not None and waiter_thread.is_alive():
                 waiter_thread.join(timeout=5)
 
-    def test_a07_19_two_users_same_ids_isolated(self):
-        """A07-19; AC-IMP-007G-01, AC-IMP-007G-06: two users never see each other's data."""
+    def _a07_19_prepare_users(self):
         from fastapi.testclient import TestClient
+
         self.provision('parser2')
-        from pwdlib import PasswordHash
-        encoded = PasswordHash.recommended().hash('Synthetic import password 123')
-        user, portfolio = str(uuid.uuid4()), str(uuid.uuid4())
-        with self.owner_db.engine.begin() as conn:
-            execute(conn, 'INSERT INTO wl_pg.tenant_roots VALUES(:t,:p)', t=user, p=portfolio)
-            execute(conn, 'INSERT INTO wl_pg.portfolios(tenant_id,portfolio_id) VALUES(:t,:p)',
-                    t=user, p=portfolio)
-            execute(conn, """INSERT INTO wl_identity.users(id,portfolio_id,username,username_key,argon_hash,
-                credential_incarnation,credential_epoch,created_at) SELECT :t,:p,'SyntheticOther','syntheticother',
-                :h,incarnation,restore_epoch,clock_timestamp() FROM wl_pg.instance_state WHERE id=1""",
-                    t=user, p=portfolio, h=encoded)
-        set_result, review, plan = self._ready()
-        receipt = self.accept(review, plan)
-        self.assertEqual(200, receipt.status_code, receipt.text)
-        before = self.counts()
+        minimal = deepcopy(ORACLE['minimal-parser2.json'])
+        raw = ORACLE['trade.csv'].encode()
+        discovery = ORACLE['parser2.json']
+        a_set, a_review, a_plan, a_response, a_decisions = self.accept_set(
+            minimal=minimal, raw=raw, discovery=discovery)
+        self.assertIsNotNone(a_response, a_review)
+        self.assertEqual(200, a_response.status_code, a_response.text)
+        member = self.product_member(1)
+        client = self.enterContext(TestClient(
+            self.app, base_url='http://localhost', client=('127.0.1.2', 1234)))
+        client.cookies.set(self.settings.cookie_name, member['token'])
+        headers = {'Origin': self.settings.origin, 'X-CSRF-Token': member['csrf']}
+        principal = self.app.state.auth.resolve(member['token'])
+        created = client.post(
+            '/api/v2/import-sets', headers=headers,
+            json={'operation_id': str(uuid.uuid4()),
+                  'members': self.new_set_body(member['connection'])})
+        self.assertEqual(201, created.status_code, created.text)
+        b_set = created.json()
+        self.stage_member(b_set, b_set['members'][0], minimal, raw, discovery,
+                          principal=principal)
+        worker = self.worker()
+        with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+            self.assertEqual('prepared', worker._prepare_once())
+        b_preview, b_review, b_plan = self.preview(b_set['id'])
+        self.assertEqual('NEEDS_MAPPING', b_review['state'], b_review)
+        self.assertIsNone(b_plan)
+        return {
+            'minimal': minimal, 'raw': raw, 'discovery': discovery,
+            'a_set': a_set, 'a_review': a_review, 'a_plan': a_plan,
+            'a_receipt': a_response, 'a_decisions': a_decisions,
+            'member': member, 'client': client, 'headers': headers,
+            'principal': principal, 'b_set': b_set, 'b_review': b_review,
+            'b_preview': b_preview,
+        }
+
+    def _a07_19_mapping_attempt(self, kind, use_foreign):
+        pair = self._a07_19_prepare_users()
+        a_target = next(m for m in pair['a_decisions']['mappings']
+                        if m['entity_kind'] == kind)
+        target = {'mode': 'existing', 'id': a_target['target']['id'],
+                  'version': a_target['target']['version']}
+        if not use_foreign:
+            target = dict(target, id=str(uuid.uuid4()))
+        decisions = self.proposed_decisions(
+            pair['b_review'], existing={(kind, a_target['local_id']): target})
+        tenant, portfolio = pair['principal'].user_id, pair['principal'].portfolio_id
+
+        def operation_counts():
+            with self.owner_db.engine.begin() as conn:
+                receipts = int(execute(conn, """SELECT count(*) FROM wl_ingestion.receipts
+                    WHERE tenant_id=:t AND portfolio_id=:p AND operation_kind='DECISIONS'""",
+                    t=tenant, p=portfolio).scalar_one())
+                audits = int(execute(conn, """SELECT count(*) FROM wl_ingestion.audit
+                    WHERE tenant_id=:t AND portfolio_id=:p AND action='DECIDED'""",
+                    t=tenant, p=portfolio).scalar_one())
+                control = int(execute(conn, """SELECT control_generation FROM wl_ingestion.roots
+                    WHERE tenant_id=:t AND portfolio_id=:p""",
+                    t=tenant, p=portfolio).scalar_one())
+            return receipts, audits, control
+
         before_rows = self.financial_rows()
-        with TestClient(self.app, base_url='http://localhost') as other:
-            auth = self.app.state.auth
-            anonymous, token = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-            auth.store.call('issue_anonymous_v1', auth_digest(anonymous))
-            target = auth.store.call('login_target_v1', 'syntheticother')
-            auth.store.call('login_commit_v1', target['user_id'], target['credential_version'],
-                            auth_digest(anonymous), auth_digest(token))
-            other.cookies.set(self.settings.cookie_name, token)
-            headers = {'Origin': self.settings.origin, 'X-CSRF-Token': auth.csrf(token)}
-            paths = [f"/api/v2/import-sets/{set_result['id']}",
-                     f"/api/v2/import-previews/{review['id']}",
-                     f"/api/v2/import-receipts/{receipt.json()['id']}"]
-            for path in paths:
-                response = other.get(path, headers=headers)
-                self.assertEqual((404, 'not_found'),
-                                 (response.status_code, response.json()['error']['code']))
-            # The ownership-consulted raw comparison runs under the configured
-            # handoff app in test_imp007g_http.test_a07_19_isolation_with_handoff_ownership.
+        before_counts = self.counts()
+        before_ops = operation_counts()
+        response = pair['client'].put(
+            f"/api/v2/import-sets/{pair['b_set']['id']}/decisions",
+            headers=pair['headers'],
+            json={'set_id': pair['b_set']['id'], 'decisions': decisions})
+        status = response.status_code
+        result = response.json()
+        after_decision_rows = self.financial_rows()
+        after_decision_counts = self.counts()
+        after_decision_ops = operation_counts()
         with self.owner_db.engine.begin() as conn:
-            cross_scope = execute(conn, """SELECT
-                (SELECT count(*) FROM wl_ingestion.sets WHERE tenant_id=:u) +
-                (SELECT count(*) FROM wl_ingestion.source_revisions WHERE tenant_id=:u)""",
-                u=user).scalar_one()
-        self.assertEqual(0, int(cross_scope))
-        self.assert_financial_prestate(before_rows, before)
-        # Pooled role connection reuse after a failed transaction and a savepoint leaves no scope.
+            state_after_decision = tuple(execute(conn, """SELECT state,revision
+                FROM wl_ingestion.sets WHERE id=:id""", id=pair['b_set']['id']).one())
+        prep_outcome = None
+        new_preview_state = None
+        state_after_prepare = None
+        if 200 <= status < 300:
+            worker = self.worker()
+            with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+                prep_outcome = worker._prepare_once()
+            _, new_review, new_plan = self.preview(pair['b_set']['id'])
+            new_preview_state = new_review['state']
+            self.assertIsNone(new_plan)
+            with self.owner_db.engine.begin() as conn:
+                state_after_prepare = execute(conn, """SELECT state FROM wl_ingestion.sets
+                    WHERE id=:id""", id=pair['b_set']['id']).scalar_one()
+        after_prepare_rows = self.financial_rows()
+        after_prepare_counts = self.counts()
+        after_prepare_ops = operation_counts()
+        return {
+            'status': status, 'result': result,
+            'after_decision_same': (before_rows == after_decision_rows
+                                    and before_counts == after_decision_counts),
+            'after_prepare_same': (before_rows == after_prepare_rows
+                                   and before_counts == after_prepare_counts),
+            'prestate_unchanged': (before_rows == after_decision_rows
+                                   and before_counts == after_decision_counts
+                                   and before_rows == after_prepare_rows
+                                   and before_counts == after_prepare_counts),
+            'state_after_decision': state_after_decision,
+            'state_after_prepare': state_after_prepare,
+            'prep_outcome': prep_outcome, 'new_preview_state': new_preview_state,
+            'control_generation_delta': after_decision_ops[2] - before_ops[2],
+            'decision_receipts_delta': after_decision_ops[0] - before_ops[0],
+            'decided_audit_delta': after_decision_ops[1] - before_ops[1],
+            'prepare_extra_control_delta': after_prepare_ops[2] - after_decision_ops[2],
+            'prepare_extra_receipts_delta': after_prepare_ops[0] - after_decision_ops[0],
+            'prepare_extra_audit_delta': after_prepare_ops[1] - after_decision_ops[1],
+            'target_id': target['id'],
+        }
+
+    def _a07_19_runtime_view(self, tenant, portfolio):
+        import psycopg
+        with psycopg.connect(self.conninfo('runtime', self.dbname), autocommit=False) as conn:
+            try:
+                conn.execute("SELECT set_config('ledger.tenant_id',%s,true),"
+                             "set_config('ledger.portfolio_id',%s,true)",
+                             (tenant, portfolio))
+                return {
+                    'revisions': {row[0] for row in conn.execute(
+                        'SELECT id::text FROM wl_ingestion.source_revisions').fetchall()},
+                    'heads': {row[0] for row in conn.execute(
+                        'SELECT revision_id::text FROM wl_ingestion.activity_heads').fetchall()},
+                    'mappings': {tuple(row) for row in conn.execute("""SELECT entity_kind,
+                        entity_id::text,entity_version FROM wl_ingestion.mappings""").fetchall()},
+                    'receipts': {row[0] for row in conn.execute(
+                        'SELECT id::text FROM wl_ingestion.receipts').fetchall()},
+                }
+            finally:
+                conn.rollback()
+
+    def test_a07_19_two_users_same_ids_isolated(self):
+        """A07-19; AC-IMP-007G-01, AC-IMP-007G-06: two importing users never share scoped data."""
+        from fastapi.testclient import TestClient
         from sqlalchemy import text
         from sqlalchemy.exc import DBAPIError
+        self.provision('parser2')
+        minimal = deepcopy(ORACLE['minimal-parser2.json'])
+        raw = ORACLE['trade.csv'].encode()
+        discovery = ORACLE['parser2.json']
+        a_set, a_review, a_plan, a_response, a_decisions = self.accept_set(
+            minimal=minimal, raw=raw, discovery=discovery)
+        self.assertEqual(200, a_response.status_code, a_response.text)
+        member = self.product_member(1)
+        b_client, b_headers = self.member_client(member)
+        b_set, b_review, b_plan, b_confirm, b_decisions, b_principal = \
+            self.accept_member_fixture(member, b_client, b_headers, minimal, raw, discovery)
+        self.assertIsNotNone(b_decisions)
+        a_receipt = a_response.json()['id']
+        b_receipt = b_confirm.json()['id']
+        b_tenant, b_portfolio = b_principal.user_id, b_principal.portfolio_id
+        with self.owner_db.engine.begin() as conn:
+            def scoped(tenant, portfolio):
+                rows = execute(conn, """SELECT id::text,pg_catalog.convert_from(typed_bytes,'UTF8')
+                    FROM wl_ingestion.source_revisions
+                    WHERE tenant_id=:t AND portfolio_id=:p AND collection='records'""",
+                    t=tenant, p=portfolio).all()
+                revisions = set(execute(conn, """SELECT id::text FROM wl_ingestion.source_revisions
+                    WHERE tenant_id=:t AND portfolio_id=:p""", t=tenant, p=portfolio).scalars().all())
+                heads = execute(conn, """SELECT h.economic_group_id::text,h.revision_id::text,
+                    pg_catalog.convert_from(sr.typed_bytes,'UTF8')
+                    FROM wl_ingestion.activity_heads h JOIN wl_ingestion.source_revisions sr
+                      ON (sr.tenant_id,sr.portfolio_id,sr.id)=(h.tenant_id,h.portfolio_id,h.revision_id)
+                    WHERE h.tenant_id=:t AND h.portfolio_id=:p""", t=tenant, p=portfolio).all()
+                mappings = execute(conn, """SELECT entity_kind,entity_id::text,entity_version
+                    FROM wl_ingestion.mappings WHERE tenant_id=:t AND portfolio_id=:p""",
+                    t=tenant, p=portfolio).all()
+                sets = set(execute(conn, 'SELECT id::text FROM wl_ingestion.sets WHERE tenant_id=:t AND portfolio_id=:p',
+                                   t=tenant, p=portfolio).scalars().all())
+                receipts = set(execute(conn, 'SELECT id::text FROM wl_ingestion.receipts WHERE tenant_id=:t AND portfolio_id=:p',
+                                       t=tenant, p=portfolio).scalars().all())
+                return {'records': rows, 'revisions': revisions, 'heads': heads,
+                        'mappings': {tuple(row) for row in mappings},
+                        'mapping_target_ids': {row[1] for row in mappings},
+                        'sets': sets, 'receipts': receipts}
+            a_rows = scoped(self.tenant, self.portfolio)
+            b_rows = scoped(b_tenant, b_portfolio)
+        for rows in (a_rows, b_rows):
+            self.assertEqual(1, len(rows['records']))
+            record = json.loads(rows['records'][0][1])
+            self.assertEqual(('trade-x', 'r1'),
+                             (record['identity']['source_id'], record['identity']['revision']))
+            self.assertEqual(1, len(rows['heads']))
+            head = json.loads(rows['heads'][0][2])
+            self.assertEqual(('trade-x', 'r1'),
+                             (head['identity']['source_id'], head['identity']['revision']))
+            self.assertEqual(4, len(rows['mappings']))
+            self.assertIn('account', {m[0] for m in rows['mappings']})
+            self.assertIn('instrument', {m[0] for m in rows['mappings']})
+        self.assertTrue(a_rows['mapping_target_ids'])
+        self.assertTrue(b_rows['mapping_target_ids'])
+        self.assertTrue(a_rows['mapping_target_ids'].isdisjoint(b_rows['mapping_target_ids']))
+        self.assertTrue({row[0] for row in a_rows['records']}.isdisjoint(
+            {row[0] for row in b_rows['records']}))
+        self.assertTrue({row[1] for row in a_rows['heads']}.isdisjoint(
+            {row[1] for row in b_rows['heads']}))
+        self.assertTrue(a_rows['sets'].isdisjoint(b_rows['sets']))
+        self.assertEqual(4, len(a_rows['mapping_target_ids']))
+        self.assertEqual(4, len(b_rows['mapping_target_ids']))
+        self.assertTrue({m[2] for m in a_rows['mappings']}.isdisjoint(
+            {m[2] for m in b_rows['mappings']}))
+        self.assertIn(a_receipt, a_rows['receipts'])
+        self.assertIn(b_receipt, b_rows['receipts'])
+        self.assertTrue(a_rows['receipts'].isdisjoint(b_rows['receipts']))
+        a_view = self._a07_19_runtime_view(self.tenant, self.portfolio)
+        b_view = self._a07_19_runtime_view(b_tenant, b_portfolio)
+        # Exact scoped view: own IDs present, other tenant IDs absent.
+        self.assertEqual({
+            'revisions': a_rows['revisions'],
+            'heads': {row[1] for row in a_rows['heads']},
+            'mappings': a_rows['mappings'], 'receipts': a_rows['receipts'],
+        }, a_view)
+        self.assertEqual({
+            'revisions': b_rows['revisions'],
+            'heads': {row[1] for row in b_rows['heads']},
+            'mappings': b_rows['mappings'], 'receipts': b_rows['receipts'],
+        }, b_view)
+        self.assertTrue(a_view['revisions'].isdisjoint(b_view['revisions']))
+        self.assertTrue(a_view['heads'].isdisjoint(b_view['heads']))
+        self.assertTrue(a_view['mappings'].isdisjoint(b_view['mappings']))
+        self.assertTrue(a_view['receipts'].isdisjoint(b_view['receipts']))
+        before = self.counts()
+        before_rows = self.financial_rows()
+
+        def check_foreign_handles():
+            pairs = (
+                (b_client, b_headers, (a_set['id'], a_review['id'], a_receipt)),
+                (self.client, self.headers, (b_set['id'], b_review['id'], b_receipt)),
+            )
+            for client, headers, ids in pairs:
+                paths = (f'/api/v2/import-sets/{ids[0]}',
+                         f'/api/v2/import-previews/{ids[1]}',
+                         f'/api/v2/import-receipts/{ids[2]}')
+                random_paths = (f'/api/v2/import-sets/{uuid.uuid4()}',
+                                f'/api/v2/import-previews/{uuid.uuid4()}',
+                                f'/api/v2/import-receipts/{uuid.uuid4()}')
+                for path, random_path in zip(paths, random_paths, strict=True):
+                    real = client.get(path, headers=headers)
+                    missing = client.get(random_path, headers=headers)
+                    self.assertEqual((404, 'not_found'),
+                                     (real.status_code, real.json()['error']['code']),
+                                     real.text)
+                    self.assertEqual((404, 'not_found'),
+                                     (missing.status_code, missing.json()['error']['code']),
+                                     missing.text)
+                    for ident in ids:
+                        self.assertNotIn(ident, real.text)
+            self.assert_financial_prestate(before_rows, before)
+
+        check_foreign_handles()
         pooled = Database(self.configs['runtime'], schema_mode='ingestion')
         try:
+            # Savepoint rollback in a scoped transaction, then pooled no-scope refusal.
             with pooled.engine.connect() as conn:
                 trans = conn.begin()
                 execute(conn, """SELECT set_config('ledger.tenant_id',:t,true),
-                    set_config('ledger.portfolio_id',:p,true)""", t=self.tenant, p=self.portfolio)
+                    set_config('ledger.portfolio_id',:p,true)""",
+                    t=self.tenant, p=self.portfolio)
                 savepoint = conn.begin_nested()
-                with self.assertRaises(DBAPIError):
+                with self.assertRaises(DBAPIError) as caught:
                     conn.execute(text('SELECT 1/0'))
+                self.assertEqual('22012', caught.exception.orig.sqlstate)
                 savepoint.rollback()
                 trans.commit()
+            check_foreign_handles()
             with pooled.engine.connect() as conn:
-                with self.assertRaises(DBAPIError):
+                with self.assertRaises(DBAPIError) as caught:
                     conn.execute(text('SELECT count(*) FROM wl_ingestion.sets')).scalar_one()
+                self.assertEqual('42501', caught.exception.orig.sqlstate)
                 conn.rollback()
+            # Failed transaction rollback, then pooled no-scope refusal.
             with pooled.engine.connect() as conn:
                 trans = conn.begin()
                 execute(conn, """SELECT set_config('ledger.tenant_id',:t,true),
-                    set_config('ledger.portfolio_id',:p,true)""", t=self.tenant, p=self.portfolio)
-                with self.assertRaises(DBAPIError):
+                    set_config('ledger.portfolio_id',:p,true)""",
+                    t=b_tenant, p=b_portfolio)
+                with self.assertRaises(DBAPIError) as caught:
                     conn.execute(text('SELECT 1/0'))
+                self.assertEqual('22012', caught.exception.orig.sqlstate)
                 trans.rollback()
+            check_foreign_handles()
             with pooled.engine.connect() as conn:
-                with self.assertRaises(DBAPIError):
+                with self.assertRaises(DBAPIError) as caught:
                     conn.execute(text('SELECT count(*) FROM wl_ingestion.sets')).scalar_one()
+                self.assertEqual('42501', caught.exception.orig.sqlstate)
                 conn.rollback()
         finally:
             pooled.close()
+        check_foreign_handles()
+
+    @unittest.expectedFailure
+    def test_a07_19_foreign_mapping_target_refused(self):
+        """A07-19; AC-IMP-007G-01, AC-IMP-007G-06; IMP-139: foreign mapping target refused nondisclosingly."""
+        for kind in ('account', 'instrument'):
+            with self.subTest(kind=kind):
+                foreign = self._a07_19_mapping_attempt(kind, True)
+                missing = self._a07_19_mapping_attempt(kind, False)
+                self.assertGreaterEqual(foreign['status'], 400, foreign)
+                self.assertGreaterEqual(missing['status'], 400, missing)
+                self.assertEqual(
+                    (foreign['status'], foreign['result'].get('error', {}).get('code'),
+                     foreign['result'].get('error', {}).get('message')),
+                    (missing['status'], missing['result'].get('error', {}).get('code'),
+                     missing['result'].get('error', {}).get('message')))
+                self.assertTrue(foreign['prestate_unchanged'])
+                self.assertTrue(missing['prestate_unchanged'])
+                for outcome in (foreign, missing):
+                    self.assertEqual(0, outcome['decision_receipts_delta'])
+                    self.assertEqual(0, outcome['decided_audit_delta'])
+                    self.assertEqual(0, outcome['control_generation_delta'])
+                    self.assertNotIn(outcome['target_id'], json.dumps(outcome['result']))
+
+    def test_defect_a07_19_foreign_mapping_target_observed_imp_139(self):
+        """IMP-139 defect signature (delete when foreign mapping targets refuse with zero effect)."""
+        for kind in ('account', 'instrument'):
+            with self.subTest(kind=kind):
+                foreign = self._a07_19_mapping_attempt(kind, True)
+                missing = self._a07_19_mapping_attempt(kind, False)
+                signature = lambda o: (
+                    o['status'], 'error' in o['result'], o['state_after_decision'],
+                    o['state_after_prepare'], o['prep_outcome'], o['new_preview_state'],
+                    o['control_generation_delta'], o['decision_receipts_delta'],
+                    o['decided_audit_delta'], o['prepare_extra_control_delta'],
+                    o['prepare_extra_receipts_delta'], o['prepare_extra_audit_delta'])
+                self.assertEqual(signature(foreign), signature(missing))
+                for outcome in (foreign, missing):
+                    self.assertEqual(202, outcome['status'], outcome['result'])
+                    self.assertNotIn('error', outcome['result'])
+                    self.assertEqual(('RECONCILING', 2), outcome['state_after_decision'])
+                    self.assertEqual('NEEDS_MAPPING', outcome['state_after_prepare'])
+                    self.assertEqual('prepared', outcome['prep_outcome'])
+                    self.assertEqual('NEEDS_MAPPING', outcome['new_preview_state'])
+                    self.assertFalse(outcome['after_decision_same'])
+                    self.assertFalse(outcome['after_prepare_same'])
+                    self.assertEqual(1, outcome['control_generation_delta'])
+                    self.assertEqual(1, outcome['decision_receipts_delta'])
+                    self.assertEqual(1, outcome['decided_audit_delta'])
+                    self.assertEqual((0, 0, 0), (
+                        outcome['prepare_extra_control_delta'],
+                        outcome['prepare_extra_receipts_delta'],
+                        outcome['prepare_extra_audit_delta']))
+                    self.assertNotIn(outcome['target_id'], json.dumps(outcome['result']))
 
     def test_a07_21_lost_commit_ack_retry_returns_original_bytes(self):
         """A07-21; AC-IMP-007G-01, AC-IMP-007G-06: same-realm retry recovers receipt only once."""
@@ -3925,7 +4345,8 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         roles = dict(runtime_role=self.roles['runtime'], gateway_role=self.roles['gateway'],
                      worker_role=self.roles['worker'])
         foreign_tenant = str(uuid.uuid4())
-        # Real DML, column, DDL and EXECUTE attempts as each role are refused 42501.
+        # Sampled real DML, column, DDL and EXECUTE attempts as each role are refused 42501
+        # (not an exhaustive iteration of sql-inventory tables/functions).
         statements = (
             ('insert_receipt', """INSERT INTO wl_ingestion.receipts(tenant_id,portfolio_id,id,
                 incarnation,restore_epoch,operation_id,operation_kind,request_digest,preview_id,
@@ -6004,6 +6425,41 @@ finally:
             self.assertGreaterEqual(
                 int(execute(conn, 'SELECT count(*) FROM wl_ingestion.authority_links').scalar_one()), 1)
 
+        # An issuer acceptance writes wl_pg.issuers and rolls back the same way.
+        self.provision('parser2')
+        issuer_min = deepcopy(ORACLE['minimal-parser2.json'])
+        issuer_min['records'] = []
+        issuer_min['coverage'] = []
+        issuer_min['snapshots'] = []
+        issuer_min['membership'] = None
+        issuer_min['issuers'] = [{'local_id': '0', 'label': 'Synthetic issuer fault'}]
+        set_result, review, plan, response, decisions = self.accept_set(
+            minimal=issuer_min, raw=ORACLE['trade.csv'].encode(),
+            discovery=ORACLE['parser2.json'], accept=False)
+        self.assertIsNone(response, review)
+        self.assertEqual('READY', review['state'], review)
+        before = self.financial_rows()
+        before_counts = self.counts()
+        digest = self.snapshot_structure_digest()
+        try:
+            self.install_fault_trigger('wl_pg.issuers', remaining=1)
+            fired = self.fault_sequence()
+            result = self.gateway_call_direct('accept_preview_v1', {
+                'operation_id': str(uuid.uuid4()),
+                'preview_digest': codec.digest(plan), 'preview_id': review['id']})
+            self.assertIs(False, result.get('ok'), result)
+            self.assertEqual('import_invalid', result.get('code'), result)
+            self.assertEqual(fired + 1, self.fault_sequence())
+            self.assert_financial_prestate(before, before_counts)
+        finally:
+            self.remove_fault_triggers(('wl_pg.issuers',))
+        self.assertEqual(digest, self.snapshot_structure_digest())
+        accepted = self.accept_direct(review, plan)
+        self.assertIsNotNone(accepted)
+        with self.owner_db.engine.begin() as conn:
+            self.assertEqual(1, int(execute(conn,
+                'SELECT count(*) FROM wl_pg.issuers').scalar_one()))
+
     def test_a07_23_retry_deadline_and_counter_overflow(self):
         """A07-23; AC-IMP-007G-01, AC-IMP-007G-06: three retries within deadline, no wrap."""
         from kurafolio.persistence.identity import IdentityError
@@ -6794,14 +7250,17 @@ finally:
                 'minimal-parser2.json', 'trade.csv', 'parser2.json')
         self.assertEqual(200, response.status_code, response.text)
         self.assertEqual(1, self.counts()['receipts'])
-        # Unsupported PULL_API capability is unavailable on this instance.
         realm = self.client.get('/api/v2/sources').json()['realm']
+        before = self.counts()
+        before_rows = self.financial_rows()
+        # Unsupported PULL_API capability is unavailable on this instance.
         pulled = self.client.put(
             '/api/v2/sources/synthetic.qa/capabilities/PULL_API', headers=self.headers,
             json=dict(operation_id=str(uuid.uuid4()), expected_revision='0', expected_realm=realm,
                       enabled=True, installation_id=self.installation))
         self.assertEqual((409, 'source_capability_unavailable'),
                          (pulled.status_code, pulled.json()['error']['code']), pulled.text)
+        self.assert_financial_prestate(before_rows, before)
         # Unknown source plugin is not available.
         missing = self.client.post('/api/v2/source-connections', headers=self.headers, json={
             'operation_id': str(uuid.uuid4()), 'expected_revision': '0', 'expected_realm': realm,
@@ -6810,9 +7269,8 @@ finally:
             'parser_source_alias': None})
         self.assertEqual((404, 'not_found'),
                          (missing.status_code, missing.json()['error']['code']), missing.text)
+        self.assert_financial_prestate(before_rows, before)
         # Unsupported format version is rejected before any set/accept effect.
-        before = self.counts()
-        before_rows = self.financial_rows()
         bad_format = self.client.post('/api/v2/import-sets', headers=self.headers, json={
             'operation_id': str(uuid.uuid4()), 'members': [
                 dict(self.create_body['members'][0], format_version='unknown-format-v9')]})

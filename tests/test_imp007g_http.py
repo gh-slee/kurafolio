@@ -644,74 +644,109 @@ class Imp007gHttpTests(Imp007gBase):
     def test_a07_19_isolation_with_handoff_ownership(self):
         """A07-19; AC-IMP-007G-01, AC-IMP-007G-06: handoff ownership isolates foreign handles."""
         from fastapi.testclient import TestClient
-        from pwdlib import PasswordHash
-        from kurafolio.web_v2.auth import digest as auth_digest
+        from sqlalchemy import text
+        from sqlalchemy.exc import DBAPIError
+        from kurafolio.persistence.context import Database
         self.provision('parser2')
+        minimal = deepcopy(ORACLE['minimal-parser2.json'])
+        raw = ORACLE['trade.csv'].encode()
+        discovery = ORACLE['parser2.json']
         set_result, review, plan = self._ready()
         receipt = self.accept(review, plan)
         self.assertEqual(200, receipt.status_code, receipt.text)
-        encoded = PasswordHash.recommended().hash('Synthetic import password 123')
-        user, portfolio = str(uuid.uuid4()), str(uuid.uuid4())
-        with self.owner_db.engine.begin() as conn:
-            execute(conn, 'INSERT INTO wl_pg.tenant_roots VALUES(:t,:p)', t=user, p=portfolio)
-            execute(conn, 'INSERT INTO wl_pg.portfolios(tenant_id,portfolio_id) VALUES(:t,:p)',
-                    t=user, p=portfolio)
-            execute(conn, """INSERT INTO wl_identity.users(id,portfolio_id,username,username_key,
-                argon_hash,credential_incarnation,credential_epoch,created_at)
-                SELECT :t,:p,'SyntheticOther','syntheticother',:h,incarnation,restore_epoch,
-                clock_timestamp() FROM wl_pg.instance_state WHERE id=1""",
-                t=user, p=portfolio, h=encoded)
+        member = self.product_member(1)
+        b_client, b_headers = self.member_client(member)
+        b_set, b_review, b_plan, b_confirm, b_decisions, b_principal = \
+            self.accept_member_fixture(member, b_client, b_headers, minimal, raw, discovery)
+        self.assertIsNotNone(b_decisions)
         before = self.counts()
         before_rows = self.financial_rows()
         with self.handoff_app() as (app, seen):
-            auth = app.state.auth
-            anonymous, token = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-            auth.store.call('issue_anonymous_v1', auth_digest(anonymous))
-            target = auth.store.call('login_target_v1', 'syntheticother')
-            auth.store.call('login_commit_v1', target['user_id'], target['credential_version'],
-                            auth_digest(anonymous), auth_digest(token))
-            with TestClient(app, base_url='http://localhost') as other:
+            with TestClient(app, base_url='http://localhost',
+                            client=('127.0.1.2', 1234)) as other:
+                token = member['token']
                 other.cookies.set(self.settings.cookie_name, token)
-                headers = {'Origin': self.settings.origin, 'X-CSRF-Token': auth.csrf(token)}
+                headers = {'Origin': self.settings.origin,
+                           'X-CSRF-Token': app.state.auth.csrf(token)}
+                own = other.get(f"/api/v2/import-sets/{b_set['id']}", headers=headers)
+                self.assertEqual(200, own.status_code, own.text)
                 real_paths = [f"/api/v2/import-sets/{set_result['id']}",
                               f"/api/v2/import-previews/{review['id']}",
                               f"/api/v2/import-receipts/{receipt.json()['id']}"]
                 random_paths = [f"/api/v2/import-sets/{uuid.uuid4()}",
                                 f"/api/v2/import-previews/{uuid.uuid4()}",
                                 f"/api/v2/import-receipts/{uuid.uuid4()}"]
-                for real_path, random_path in zip(real_paths, random_paths, strict=True):
-                    real_response = other.get(real_path, headers=headers)
-                    random_response = other.get(random_path, headers=headers)
-                    self.assertEqual((404, 'not_found'),
-                                     (real_response.status_code,
-                                      real_response.json()['error']['code']),
-                                     real_response.text)
-                    self.assertEqual((404, 'not_found'),
-                                     (random_response.status_code,
-                                      random_response.json()['error']['code']),
-                                     random_response.text)
-                    self.assertNotIn(set_result['id'], real_response.text)
-                    self.assertNotIn(review['id'], real_response.text)
-                    self.assertNotIn(receipt.json()['id'], real_response.text)
                 real_raw = RAW.format(set=set_result['id'],
                                       member=set_result['members'][0]['id'])
                 random_raw = RAW.format(set=uuid.uuid4(), member=uuid.uuid4())
-                for label, path in (('foreign', real_raw), ('random', random_raw)):
-                    with self.subTest(raw_handle=label):
-                        status, _, body, reads = asyncio.run(raw_asgi(
-                            app, path, self.upload_headers(app, length=1, token=token),
-                            chunks=None))
-                        self.assertEqual((404, 'not_found', 0),
-                                         (status, body['error']['code'], reads), body)
-                        self.assertNotIn(set_result['id'], json.dumps(body))
-                        self.assertNotIn('/etc/passwd', json.dumps(body))
+
+                def foreign_handle_checks():
+                    for real_path, random_path in zip(real_paths, random_paths, strict=True):
+                        real_response = other.get(real_path, headers=headers)
+                        random_response = other.get(random_path, headers=headers)
+                        self.assertEqual((404, 'not_found'),
+                                         (real_response.status_code,
+                                          real_response.json()['error']['code']),
+                                         real_response.text)
+                        self.assertEqual((404, 'not_found'),
+                                         (random_response.status_code,
+                                          random_response.json()['error']['code']),
+                                         random_response.text)
+                        self.assertNotIn(set_result['id'], real_response.text)
+                        self.assertNotIn(review['id'], real_response.text)
+                        self.assertNotIn(receipt.json()['id'], real_response.text)
+                    for label, path in (('foreign', real_raw), ('random', random_raw)):
+                        with self.subTest(raw_handle=label):
+                            status, _, body, reads = asyncio.run(raw_asgi(
+                                app, path, self.upload_headers(app, length=1, token=token),
+                                chunks=None))
+                            self.assertEqual((404, 'not_found', 0),
+                                             (status, body['error']['code'], reads), body)
+                            self.assertNotIn(set_result['id'], json.dumps(body))
+                            self.assertNotIn('/etc/passwd', json.dumps(body))
+
+                foreign_handle_checks()
+                pooled = Database(self.configs['runtime'], schema_mode='ingestion')
+                try:
+                    # Savepoint rollback in a scoped transaction; repeat foreign checks.
+                    with pooled.engine.connect() as conn:
+                        trans = conn.begin()
+                        execute(conn, """SELECT set_config('ledger.tenant_id',:t,true),
+                            set_config('ledger.portfolio_id',:p,true)""",
+                            t=self.tenant, p=self.portfolio)
+                        savepoint = conn.begin_nested()
+                        with self.assertRaises(DBAPIError) as caught:
+                            conn.execute(text('SELECT 1/0'))
+                        self.assertEqual('22012', caught.exception.orig.sqlstate)
+                        savepoint.rollback()
+                        trans.commit()
+                    foreign_handle_checks()
+                    with pooled.engine.connect() as conn:
+                        with self.assertRaises(DBAPIError) as caught:
+                            conn.execute(text(
+                                'SELECT count(*) FROM wl_ingestion.sets')).scalar_one()
+                        self.assertEqual('42501', caught.exception.orig.sqlstate)
+                        conn.rollback()
+                    # Failed transaction rollback; repeat foreign checks.
+                    with pooled.engine.connect() as conn:
+                        trans = conn.begin()
+                        execute(conn, """SELECT set_config('ledger.tenant_id',:t,true),
+                            set_config('ledger.portfolio_id',:p,true)""",
+                            t=b_principal.user_id, p=b_principal.portfolio_id)
+                        with self.assertRaises(DBAPIError) as caught:
+                            conn.execute(text('SELECT 1/0'))
+                        self.assertEqual('22012', caught.exception.orig.sqlstate)
+                        trans.rollback()
+                    foreign_handle_checks()
+                    with pooled.engine.connect() as conn:
+                        with self.assertRaises(DBAPIError) as caught:
+                            conn.execute(text(
+                                'SELECT count(*) FROM wl_ingestion.sets')).scalar_one()
+                        self.assertEqual('42501', caught.exception.orig.sqlstate)
+                        conn.rollback()
+                finally:
+                    pooled.close()
             self.assertEqual([], seen)
-        with self.owner_db.engine.begin() as conn:
-            cross_scope = execute(conn, """SELECT
-                (SELECT count(*) FROM wl_ingestion.sets WHERE tenant_id=:u) +
-                (SELECT count(*) FROM wl_ingestion.source_revisions WHERE tenant_id=:u)""",
-                u=user).scalar_one()
-        self.assertEqual(0, int(cross_scope))
         self.assert_financial_prestate(before_rows, before)
 
     def test_a07_27_guessed_handles_and_paths_do_not_leak(self):
