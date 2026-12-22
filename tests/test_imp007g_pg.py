@@ -732,10 +732,17 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
         return self._trade_minimal(rows), raw, self._trade_parser2(rows, raw)
 
     def accept_set(self, *, minimal, raw, discovery, connection=None, existing=None,
-                   decide=True, expect_state=None, authorities=(), parents=(), accept=True):
+                   decide=True, expect_state=None, authorities=(), parents=(), accept=True,
+                   prestate=None):
+        def snapshot():
+            if prestate is not None:
+                prestate['rows'] = self.financial_rows()
+                prestate['counts'] = self.counts()
         members = self.new_set_body(connection or self.connection['id'])
         set_result = self.create_set(members=members)
+        snapshot()
         self.stage_member(set_result, set_result['members'][0], minimal, raw, discovery)
+        snapshot()
         worker = self.worker()
         with self.assertLogs('kurafolio.ingestion.worker', level='INFO') as logs:
             outcome = worker._prepare_once()
@@ -764,6 +771,7 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
                 'reason': reason} for collection, local_id, parent_revision_id, reason in parents]
             decisions = self.decide_proposed(set_result['id'], review, existing=existing,
                                             authorities=authority_rows, parents=parent_rows)
+            snapshot()
             with self.assertLogs('kurafolio.ingestion.worker', level='INFO') as logs:
                 outcome = worker._prepare_once()
             if outcome != 'prepared':
@@ -1103,9 +1111,10 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
         with self.owner_db.engine.begin() as conn:
             return _structure_digest(conn, self.roles['runtime'])
 
-    def _admit_unvalidated(self, minimal_stage, *, raw, discovery):
+    def _admit_unvalidated(self, minimal_stage, *, raw, discovery, set_result=None):
         """Drive a canonical Minimal through product admit_stage_v1 without client validation."""
-        set_result = self.create_set()
+        if set_result is None:
+            set_result = self.create_set()
         member = set_result['members'][0]
         ids = {'set_id': set_result['id'], 'member_id': member['id']}
         current = self.gateway.call('reserve_member_v1', self.principal, ids | {
@@ -1525,11 +1534,12 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.provision('parser2')
         member = dict(self.create_body['members'][0])
         before = self.counts()
+        before_rows = self.financial_rows()
         refused = self.client.post('/api/v2/import-sets', headers=self.headers,
                                    json={'operation_id': str(uuid.uuid4()), 'members': [member] * 5})
         self.assertEqual(422, refused.status_code, refused.text)
         self.assertEqual('import_invalid', refused.json()['error']['code'])
-        self.assert_delta_zero(before, self.counts())
+        self.assert_financial_prestate(before_rows, before)
 
     def test_a07_01_catalog_file_worker_admits_public_example(self):
         """A07-01; AC-IMP-007G-01, AC-IMP-007G-06: worker loads descriptors from a catalog file."""
@@ -1577,15 +1587,20 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         with self.owner_db.engine.begin() as conn:
             receipt_row = execute(conn, """SELECT operation_id::text, request_digest FROM wl_ingestion.receipts
                 WHERE operation_kind='ACCEPT' ORDER BY created_at LIMIT 1""").one()
+        accepted_rows = self.financial_rows()
         from unittest.mock import patch
-        from kurafolio.ingestion.worker import ImportWorker
         parser_reruns = []
         def rerun_guard(name):
             def guarded(*args, **kwargs):
                 parser_reruns.append(name)
                 raise AssertionError('parser rerun during exact replay: ' + name)
             return guarded
-        with patch.object(ImportWorker, 'handoff', rerun_guard('handoff')):
+        # Confirm reaches only the SQL accept function; patch every parser/worker
+        # entry that could reparse stored bytes if the replay path regressed.
+        with patch('kurafolio.ingestion.discovery.admit_parser2', rerun_guard('discovery')), \
+             patch('kurafolio.source_v2.decode_batch', rerun_guard('source_v2')), \
+             patch('kurafolio.ingestion.worker.ImportWorker.handoff', rerun_guard('handoff')), \
+             patch('kurafolio.ingestion.worker.ImportWorker._run_child', rerun_guard('child')):
             replay = self.client.post(
                 f"/api/v2/import-previews/{review['id']}/confirm",
                 json={'operation_id': receipt_row[0], 'preview_digest': codec.digest(plan)},
@@ -1593,7 +1608,11 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.assertEqual(200, replay.status_code, replay.text)
         self.assertEqual(response.content, replay.content)
         self.assertEqual(0, len(parser_reruns), parser_reruns)
-        self.assert_delta_zero(accepted, self.counts())
+        with self.owner_db.engine.begin() as conn:
+            self.assertEqual('COMMITTED', execute(
+                conn, 'SELECT state FROM wl_ingestion.sets WHERE id=:id',
+                id=set_result['id']).scalar_one())
+        self.assert_financial_prestate(accepted_rows, accepted)
 
     def test_a07_06_complete_scope_t1_then_t2_and_empty(self):
         """A07-06; AC-IMP-007G-01, AC-IMP-007G-06: complete snapshots and empty complete scope."""
@@ -1711,6 +1730,10 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                   ON (sr.tenant_id,sr.portfolio_id,sr.id)=(h.tenant_id,h.portfolio_id,h.revision_id)
                 WHERE h.active""").scalar_one()))['identity']
         self.assertEqual('trade-x-r1', head_identity['source_id'] + '-' + head_identity['revision'])
+        with self.owner_db.engine.begin() as conn:
+            self.assertEqual('COMMITTED', execute(
+                conn, 'SELECT state FROM wl_ingestion.sets WHERE id=:id',
+                id=set_result['id']).scalar_one())
 
     def test_a07_03_overlap_books_x_y_z_once(self):
         """A07-03; AC-IMP-007G-01, AC-IMP-007G-06: [x,y] then [y,z] has three heads, y once."""
@@ -1757,6 +1780,129 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 WHERE h.active""").scalars().all()
         future = sum((Decimal(json.loads(bytes(row))['legs'][1]['quantity']) for row in head_rows), Decimal(0))
         self.assertEqual(Decimal('0.03500000'), future)
+
+    @unittest.expectedFailure
+    def test_a07_03_single_two_member_overlap_imp_137(self):
+        """A07-03; AC-IMP-007G-01; IMP-137: O07-01 single two-member set confirms once."""
+        self.provision('parser2')
+        x = dict(id='x', created_at='2026-01-01T11:00:00+00:00',
+                 completed_at='2026-01-01T12:00:00+00:00', payin_cad='700.00', payout_btc='0.01000000')
+        y = dict(id='y', created_at='2026-01-02T11:00:00+00:00',
+                 completed_at='2026-01-02T12:00:00+00:00', payin_cad='1400.00', payout_btc='0.02000000')
+        z = dict(id='z', created_at='2026-01-03T11:00:00+00:00',
+                 completed_at='2026-01-03T12:00:00+00:00', payin_cad='350.00', payout_btc='0.00500000')
+        first = self._trade_fixture([x, y])
+        second = self._trade_fixture([y, z])
+        set_result = self.create_set(members=[dict(self.create_body['members'][0]),
+                                              dict(self.create_body['members'][0])])
+        self.stage_member(set_result, set_result['members'][0], first[0], first[1], first[2])
+        self.stage_member(set_result, set_result['members'][1], second[0], second[1], second[2])
+        worker = self.worker()
+        with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+            self.assertEqual('prepared', worker._prepare_once())
+        _, review, plan = self.preview(set_result['id'])
+        if review['state'] == 'NEEDS_MAPPING':
+            decisions = self.decide_proposed(set_result['id'], review)
+            self.assertEqual(8, len(decisions['mappings']))
+            with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+                self.assertEqual('prepared', worker._prepare_once())
+            _, review, plan = self.preview(set_result['id'])
+        self.assertEqual('READY', review['state'], review)
+        self.assertIsNotNone(plan)
+        before_counts = self.counts()
+        response = self.accept(review, plan)
+        self.assertEqual(200, response.status_code, response.text)
+        delta = self.deltas(before_counts, self.counts())
+        self.assertEqual((1, 1, 1, 1, 0),
+                         (delta['ACCEPT_receipts'], delta['ACCEPT_audit'],
+                          delta['accepted_generation_delta'], delta['outbox'],
+                          delta['mapping_generation_delta']), delta)
+        with self.owner_db.engine.begin() as conn:
+            self.assertEqual('COMMITTED', execute(
+                conn, 'SELECT state FROM wl_ingestion.sets WHERE id=:id',
+                id=set_result['id']).scalar_one())
+            heads = execute(conn, """SELECT sr.typed_bytes FROM wl_ingestion.activity_heads h
+                JOIN wl_ingestion.source_revisions sr
+                  ON (sr.tenant_id,sr.portfolio_id,sr.id)=(h.tenant_id,h.portfolio_id,h.revision_id)
+                WHERE h.active""").scalars().all()
+        targets = sorted(json.loads(bytes(row))['identity']['source_id'] + '-' +
+                         json.loads(bytes(row))['identity']['revision'] for row in heads)
+        self.assertEqual(['x-r1', 'y-r1', 'z-r1'], targets)
+
+    def test_defect_a07_03_single_two_member_overlap_observed_imp_137(self):
+        """IMP-137 defect signature (delete when O07-01 single-set overlap books once)."""
+        x = dict(id='x', created_at='2026-01-01T11:00:00+00:00',
+                 completed_at='2026-01-01T12:00:00+00:00', payin_cad='700.00', payout_btc='0.01000000')
+        y = dict(id='y', created_at='2026-01-02T11:00:00+00:00',
+                 completed_at='2026-01-02T12:00:00+00:00', payin_cad='1400.00', payout_btc='0.02000000')
+        z = dict(id='z', created_at='2026-01-03T11:00:00+00:00',
+                 completed_at='2026-01-03T12:00:00+00:00', payin_cad='350.00', payout_btc='0.00500000')
+        first = self._trade_fixture([x, y])
+        second = self._trade_fixture([y, z])
+        # Same connection: the second member's overlapping y conflicts inside one set.
+        self.provision('parser2')
+        set_result = self.create_set(members=[dict(self.create_body['members'][0]),
+                                              dict(self.create_body['members'][0])])
+        self.stage_member(set_result, set_result['members'][0], first[0], first[1], first[2])
+        self.stage_member(set_result, set_result['members'][1], second[0], second[1], second[2])
+        worker = self.worker()
+        with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+            self.assertEqual('prepared', worker._prepare_once())
+        _, review, plan = self.preview(set_result['id'])
+        self.assertEqual('NEEDS_MAPPING', review['state'])
+        self.decide_proposed(set_result['id'], review)
+        with self.assertLogs('kurafolio.ingestion.worker', level='INFO') as logs:
+            self.assertEqual('prepared', worker._prepare_once())
+        self.assertTrue(any('code=conflict' in line for line in logs.output), logs.output)
+        _, review2, plan2 = self.preview(set_result['id'])
+        self.assertEqual('CONFLICT', review2['state'], review2)
+        self.assertIsNone(plan2)
+        with self.owner_db.engine.begin() as conn:
+            self.assertEqual(0, int(execute(conn, """SELECT count(*) FROM wl_ingestion.receipts
+                WHERE operation_kind='ACCEPT'""").scalar_one()))
+            self.assertEqual(0, int(execute(conn, 'SELECT count(*) FROM wl_ingestion.outbox').scalar_one()))
+            self.assertEqual('CONFLICT', execute(
+                conn, 'SELECT state FROM wl_ingestion.sets WHERE id=:id',
+                id=set_result['id']).scalar_one())
+        # Two connections reach READY/COMMITTED, but y becomes a second head and a
+        # mapping change is recorded (4 heads, 8 mappings, mapping_generation +1).
+        self.provision('parser2')
+        connection2 = self.new_connection('Synthetic member two')
+        set_result = self.create_set(members=[
+            dict(self.create_body['members'][0]),
+            dict(self.create_body['members'][0], connection_id=connection2)])
+        self.stage_member(set_result, set_result['members'][0], first[0], first[1], first[2])
+        self.stage_member(set_result, set_result['members'][1], second[0], second[1], second[2])
+        worker = self.worker()
+        with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+            self.assertEqual('prepared', worker._prepare_once())
+        _, review, plan = self.preview(set_result['id'])
+        if review['state'] == 'NEEDS_MAPPING':
+            self.decide_proposed(set_result['id'], review)
+            with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+                self.assertEqual('prepared', worker._prepare_once())
+            _, review, plan = self.preview(set_result['id'])
+        self.assertEqual('READY', review['state'])
+        before_counts = self.counts()
+        response = self.accept(review, plan)
+        self.assertEqual(200, response.status_code, response.text)
+        delta = self.deltas(before_counts, self.counts())
+        with self.owner_db.engine.begin() as conn:
+            heads = execute(conn, """SELECT sr.typed_bytes FROM wl_ingestion.activity_heads h
+                JOIN wl_ingestion.source_revisions sr
+                  ON (sr.tenant_id,sr.portfolio_id,sr.id)=(h.tenant_id,h.portfolio_id,h.revision_id)
+                WHERE h.active""").scalars().all()
+            mappings = int(execute(conn, 'SELECT count(*) FROM wl_ingestion.mappings').scalar_one())
+        targets = [json.loads(bytes(row))['identity']['source_id'] + '-' +
+                   json.loads(bytes(row))['identity']['revision'] for row in heads]
+        self.assertEqual(4, len(targets))
+        self.assertEqual(2, targets.count('y-r1'))
+        self.assertEqual(8, mappings)
+        self.assertEqual(1, delta['mapping_generation_delta'])
+        with self.owner_db.engine.begin() as conn:
+            self.assertEqual('COMMITTED', execute(
+                conn, 'SELECT state FROM wl_ingestion.sets WHERE id=:id',
+                id=set_result['id']).scalar_one())
 
     def test_a07_04_equal_time_quantity_distinct_ids_books_two(self):
         """A07-04; AC-IMP-007G-01, AC-IMP-007G-06: same time and quantity with distinct IDs books twice."""
@@ -1933,7 +2079,6 @@ class Imp007gBookingPostgresTests(Imp007gBase):
     def test_a07_05_missing_id_twins_conflict_with_zero_effect(self):
         """A07-05; AC-IMP-007G-01, AC-IMP-007G-06: indistinguishable missing-ID twins conflict."""
         self.provision('parser2')
-        before = self.counts()
         rows = [
             dict(id='', created_at='2026-01-01T11:00:00+00:00',
                  completed_at='2026-01-01T12:00:00+00:00', payin_cad='700.00', payout_btc='0.01000000'),
@@ -1943,16 +2088,28 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         minimal = self._trade_minimal(rows)
         minimal['provenance']['id_policy'] = 'ambiguous'
         raw = b'synthetic-ambiguous\n'
-        set_result, review, plan, response, _ = self.accept_set(
-            minimal=minimal, raw=raw, discovery=ORACLE['parser2.json'])
-        self.assertIsNone(response, review)
+        set_result = self.create_set()
+        self.stage_member(set_result, set_result['members'][0], minimal, raw,
+                          ORACLE['parser2.json'])
+        worker = self.worker()
+        with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+            self.assertEqual('prepared', worker._prepare_once())
+        _, initial_review, initial_plan = self.preview(set_result['id'])
+        self.assertEqual('NEEDS_MAPPING', initial_review['state'])
+        self.decide_proposed(set_result['id'], initial_review)
+        before = self.counts()
+        before_rows = self.financial_rows()
+        with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+            self.assertEqual('prepared', worker._prepare_once())
+        _, review, plan = self.preview(set_result['id'])
+        self.assertIsNone(plan)
         self.assertEqual('CONFLICT', review['state'], review)
         conflicts = [row for row in review['content']['rows']
                      if row['type'] == 'fact' and row['collection'] == 'records'
                      and row['action'] == 'conflict']
         self.assertEqual(2, len(conflicts))
         self.assertTrue(all(row['required_decision'] == 'identity' for row in conflicts))
-        self.assert_delta_zero(before, self.counts())
+        self.assert_financial_prestate(before_rows, before)
 
     def test_a07_08_ordering_older_equal_time_and_correction(self):
         """A07-08; AC-IMP-007G-01, AC-IMP-007G-06: older history, equal-time conflict and correction."""
@@ -2027,15 +2184,15 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             coverage_revision='coverage-T3-r3', change='correction',
             parent_snapshot=prior_snapshot, parent_coverage=prior_coverage)
         fork['records'][0]['identity']['parent'] = prior_position
-        before_fork = self.counts()
+        fork_prestate = {}
         _, review_fork, plan_fork, response_fork, _ = self.accept_set(
             minimal=fork, raw=ORACLE['snapshot-t2-complete.csv'].encode(),
             discovery=ORACLE['snapshot-t2-complete-discovery.json'], existing=existing,
-            parents=parent_decisions)
+            parents=parent_decisions, prestate=fork_prestate)
         self.assertIsNone(response_fork, review_fork)
         self.assertEqual('CONFLICT', review_fork.get('state'), review_fork)
         self.assertIsNone(plan_fork)
-        self.assert_delta_zero(before_fork, self.counts())
+        self.assert_financial_prestate(fork_prestate['rows'], fork_prestate['counts'])
         # Source-claim cycles: mutual and self claims are refused; a non-cyclic
         # coverage parent-claim control with accepted basis corrections is accepted.
         from kurafolio.ingestion.contracts import IngestionError
@@ -2065,10 +2222,10 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             with self.subTest(parent=label):
                 self.provision('parser2')
                 minimal_cycle = self._trade_fixture(rows)[0]
-                before_cycle = self.counts()
+                cycle_prestate = {}
                 _, review_cycle, plan_cycle, response_cycle, _ = self.accept_set(
                     minimal=minimal_cycle, raw=ORACLE['trade.csv'].encode(),
-                    discovery=ORACLE['parser2.json'])
+                    discovery=ORACLE['parser2.json'], prestate=cycle_prestate)
                 self.assertIsNone(response_cycle, review_cycle)
                 self.assertEqual('CONFLICT', review_cycle.get('state'), review_cycle)
                 self.assertIsNone(plan_cycle)
@@ -2077,7 +2234,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 self.assertTrue(facts)
                 self.assertTrue(all(row['required_decision'] == 'parent' for row in facts),
                                 [(row['collection'], row['required_decision']) for row in facts])
-                self.assert_delta_zero(before_cycle, self.counts())
+                self.assert_financial_prestate(cycle_prestate['rows'], cycle_prestate['counts'])
 
         # coverage-parent-cases.json literals: two distinct record_kind chains.
         def coverage_minimal(coverage):
@@ -2117,13 +2274,13 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.provision('parser2')
         missing = deepcopy(fixture_cov)
         missing[0]['parent']['record_kind'] = None
-        before_missing = self.counts()
+        missing_prestate = {}
         with self.assertRaises(IngestionError) as caught_missing:
             self.accept_set(minimal=coverage_minimal(missing),
                             raw=ORACLE['trade.csv'].encode(),
-                            discovery=ORACLE['parser2.json'])
+                            discovery=ORACLE['parser2.json'], prestate=missing_prestate)
         self.assertEqual('import_invalid', caught_missing.exception.code)
-        self.assert_delta_zero(before_missing, self.counts())
+        self.assert_financial_prestate(missing_prestate['rows'], missing_prestate['counts'])
         # Wrong record_kind parent against the accepted basis is refused CONFLICT.
         self.provision('parser2')
         _, _, plan_basis, resp_basis, dec_basis = self.accept_set(
@@ -2135,16 +2292,17 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                        for f in plan_basis['facts']}
         wrong = deepcopy(fixture_cov)
         wrong[0]['parent']['record_kind'] = 'cash_flows'
-        before_wrong = self.counts()
+        wrong_prestate = {}
         _, review_wrong, plan_wrong, resp_wrong, _ = self.accept_set(
             minimal=coverage_minimal(wrong), raw=ORACLE['trade.csv'].encode(),
             discovery=ORACLE['parser2.json'], existing=basis_existing,
             parents=[('coverage', '0', basis_facts[('coverage', '0')], 'explicit correction'),
-                     ('coverage', '1', basis_facts[('coverage', '1')], 'explicit correction')])
+                     ('coverage', '1', basis_facts[('coverage', '1')], 'explicit correction')],
+            prestate=wrong_prestate)
         self.assertIsNone(resp_wrong, review_wrong)
         self.assertEqual('CONFLICT', review_wrong.get('state'), review_wrong)
         self.assertIsNone(plan_wrong)
-        self.assert_delta_zero(before_wrong, self.counts())
+        self.assert_financial_prestate(wrong_prestate['rows'], wrong_prestate['counts'])
 
         # snapshot-seed-t2-plan.json and snapshot-historical-t1-plan.json literals via
         # snapshot-history-effects.json sequence and frozen plan fact/head actions.
@@ -2315,10 +2473,11 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                     id=duplicate_id, source=new_revision)
         self.assertIn('source_revision_uq', str(duplicate.exception.orig))
         before = self.counts()
+        before_rows = self.financial_rows()
         response = self.accept(second_review, second_plan)
         self.assertEqual(409, response.status_code, response.text)
         self.assertEqual('import_conflict', response.json()['error']['code'], response.text)
-        self.assert_delta_zero(before, self.counts())
+        self.assert_financial_prestate(before_rows, before)
 
     def test_a07_10_distinct_instruments_by_market_currency_and_network(self):
         """A07-10; AC-IMP-007G-01, AC-IMP-007G-06: no ticker-only or network merge."""
@@ -2394,27 +2553,28 @@ class Imp007gBookingPostgresTests(Imp007gBase):
     def _unresolved_two_connections(self):
         row, existing, _ = self._two_connection_first()
         connection2 = self.new_connection('Synthetic c2')
-        before = self.counts()
+        prestate = {}
         result, review_conflict, plan_conflict, response_conflict, _ = self.accept_set(
             minimal=self._tfsa_rrsp_minimal([row]), raw=ORACLE['trade.csv'].encode(),
-            discovery=ORACLE['parser2.json'], connection=connection2, existing=existing)
-        return before, result, review_conflict, plan_conflict, response_conflict
+            discovery=ORACLE['parser2.json'], connection=connection2, existing=existing,
+            prestate=prestate)
+        return prestate, result, review_conflict, plan_conflict, response_conflict
 
     def test_defect_a07_09_unresolved_observed_imp_129(self):
         """IMP-129 defect signature (delete when CONFLICT review is offered)."""
-        before, result, review_conflict, plan_conflict, response_conflict = self._unresolved_two_connections()
+        prestate, result, review_conflict, plan_conflict, response_conflict = self._unresolved_two_connections()
         self.assertEqual('RECONCILING', review_conflict['state'])
         self.assertTrue(any('code=import_conflict' in line for line in review_conflict['refused']))
         self.assertIsNone(response_conflict, review_conflict)
-        self.assert_delta_zero(before, self.counts())
+        self.assert_financial_prestate(prestate['rows'], prestate['counts'])
 
     @unittest.expectedFailure
     def test_a07_09_unresolved_two_connections_imp_007x(self):
         """A07-09; AC-IMP-007G-01; IMP-129 (IMP-007X): unresolved streams CONFLICT review."""
-        before, result, review_conflict, plan_conflict, response_conflict = self._unresolved_two_connections()
+        prestate, result, review_conflict, plan_conflict, response_conflict = self._unresolved_two_connections()
         self.assertIsNone(response_conflict, review_conflict)
         self.assertEqual('CONFLICT', review_conflict['state'], review_conflict)
-        self.assert_delta_zero(before, self.counts())
+        self.assert_financial_prestate(prestate['rows'], prestate['counts'])
 
     def test_a07_09_independent_two_connections(self):
         """A07-09; AC-IMP-007G-01, AC-IMP-007G-06: independent authority keeps two groups."""
@@ -2572,15 +2732,18 @@ class Imp007gBookingPostgresTests(Imp007gBase):
 
         # Sub-sat: same raw input and identical unvalidated path reject product-side.
         self.provision('parser2')
+        sub_set = self.create_set()
         before = self.counts()
+        before_rows = self.financial_rows()
         sub = dict(id='subsat', created_at='2026-01-01T11:00:00+00:00',
                    completed_at='2026-01-01T12:00:00+00:00', payin_cad='700.00',
                    payout_btc='0.000000001')
         minimal_sub, _, _ = self._trade_fixture([sub])
         with self.assertRaises(WorkerCallError) as caught:
-            self._admit_unvalidated(minimal_sub, raw=control_raw, discovery=control_discovery)
+            self._admit_unvalidated(minimal_sub, raw=control_raw, discovery=control_discovery,
+                                    set_result=sub_set)
         self.assertEqual('import_invalid', caught.exception.code)
-        self.assert_delta_zero(before, self.counts())
+        self.assert_financial_prestate(before_rows, before)
         with self.owner_db.engine.begin() as conn:
             self.assertEqual(0, int(execute(conn, 'SELECT count(*) FROM wl_ingestion.stages').scalar_one()))
 
@@ -2677,9 +2840,11 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 WHERE set_id=:id""", id=set_result['id']).one()
             raw_columns = execute(conn, """SELECT raw_digest,raw_bytes FROM wl_ingestion.members
                 WHERE set_id=:id""", id=set_result['id']).one()
+            raw_lease = execute(conn, """SELECT raw_slot FROM wl_ingestion.leases
+                WHERE set_id=:id AND work_kind='normalize'""", id=set_result['id']).scalar_one()
         self.assertEqual(1, int(stage_rows[0]))
-        if raw_columns[1] is not None:
-            self.assertGreater(int(raw_columns[1]), 0)
+        self.assertEqual(len(remap_raw), int(raw_columns[1]))
+        self.assertEqual('released', raw_lease)
         worker = self.worker()
         with self.assertLogs('kurafolio.ingestion.worker', level='INFO') as logs:
             self.assertEqual('prepared', worker._prepare_once())
@@ -2704,7 +2869,20 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         no_child = NoChild()
         worker = self.worker()
         worker.launcher = no_child
-        with patch.object(ImportWorker, 'handoff', side_effect=AssertionError('parser handoff called')), \
+        # The frozen legacy bridge is intact and still used by transport_v1; new
+        # ingestion input has no recover_legacy_v1 path and no archived raw.
+        from kurafolio.domain import legacy_bridge_v1
+        self.assertEqual(
+            '4959be875aaac4787783463e16a0e907af3ba1f1923793c749147a32fb999fae',
+            hashlib.sha256((ROOT / 'src/kurafolio/domain/legacy_bridge_v1.py').read_bytes()).hexdigest())
+        self.assertIn('bridge.bridge_parser_v2',
+                      (ROOT / 'src/kurafolio/data_sources/transport_v1.py').read_text(encoding='utf-8'))
+        for path in list((ROOT / 'src/kurafolio/ingestion').glob('*.py')) + [
+                ROOT / 'src/kurafolio/persistence/ingestion_store.py']:
+            self.assertNotIn('recover_legacy_v1', path.read_text(encoding='utf-8'), path.name)
+        with patch.object(legacy_bridge_v1, 'recover_legacy_v1',
+                          side_effect=AssertionError('recover_legacy_v1 called for new input')), \
+             patch.object(ImportWorker, 'handoff', side_effect=AssertionError('parser handoff called')), \
              patch.object(ImportWorker, '_run_child', side_effect=AssertionError('child called')):
             with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
                 self.assertEqual('prepared', worker._prepare_once())
@@ -2714,13 +2892,13 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.assertIsNotNone(plan_after)
         self.assertNotEqual(review_before['id'], review_after['id'])
         with self.owner_db.engine.begin() as conn:
-            after_digest = execute(conn, """SELECT review_digest,plan_digest FROM wl_ingestion.previews
+            after_digest = execute(conn, """SELECT review_digest,plan_digest,plan_bytes FROM wl_ingestion.previews
                 WHERE id=:id""", id=review_after['id']).one()
             stage_rows_after = execute(conn, """SELECT count(*),min(digest) FROM wl_ingestion.stages
                 WHERE set_id=:id""", id=set_result['id']).one()
         self.assertNotEqual(before_digest, after_digest[0])
         self.assertIsNotNone(after_digest[1])
-        self.assertNotEqual(before_digest, after_digest[1])
+        self.assertEqual(after_digest[1], hashlib.sha256(bytes(after_digest[2])).hexdigest())
         self.assertNotEqual(codec.digest(base_plan), codec.digest(plan_after))
         self.assertEqual((1, stage_rows[1]), (int(stage_rows_after[0]), stage_rows_after[1]))
         self.assertTrue(plan_after['mappings'])
@@ -2776,6 +2954,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 FROM wl_ingestion.previews WHERE set_id=:id ORDER BY created_at DESC LIMIT 1""",
                 id=set_result['id']).one()
         before = self.counts()
+        before_rows = self.financial_rows()
         # Alias/parser fields are closed on connection update.
         alias = self.client.put(
             f"/api/v2/source-connections/{self.connection['id']}", headers=self.headers,
@@ -2783,7 +2962,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                       expected_realm=self.realm, enabled=True, installation_id=self.installation,
                       display_label='Synthetic', parser_source_alias='changed'))
         self.assertEqual(422, alias.status_code, alias.text)
-        self.assert_delta_zero(before, self.counts())
+        self.assert_financial_prestate(before_rows, before)
         # Same-set re-upload after stage admission is refused import_stale.
         member = set_result['members'][0]
         with self.assertRaises(RequestError) as reupload:
@@ -2792,7 +2971,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 'action': 'reserve', 'expected_set_revision': set_result['revision']},
                 deadline=time.monotonic() + 30)
         self.assertEqual(('import_stale', 409), (reupload.exception.code, reupload.exception.status))
-        self.assert_delta_zero(before, self.counts())
+        self.assert_financial_prestate(before_rows, before)
         # A parser/version change through product activation is refused on a ready instance.
         changed_profile = deepcopy(self.profile)
         changed_profile['format_versions'] = ['synthetic-csv-v2']
@@ -2810,29 +2989,77 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 worker_id=WORKER, peer_identity=PEER, credential_epoch=1,
                 readiness=receipt(datetime.now(UTC), image_digests=['a' * 64]))
         self.assertEqual('invalid_config', version_change.exception.code)
-        self.assert_delta_zero(before, self.counts())
+        self.assert_financial_prestate(before_rows, before)
         # Creating a new set with an unknown/changed format version is refused.
         bad_body = [dict(self.create_body['members'][0], format_version='synthetic-csv-v2')]
         rejected = self.client.post('/api/v2/import-sets', headers=self.headers,
                                     json={'operation_id': str(uuid.uuid4()), 'members': bad_body})
         self.assertEqual((409, 'source_unavailable'),
                          (rejected.status_code, rejected.json()['error']['code']), rejected.text)
-        self.assert_delta_zero(before, self.counts())
+        self.assert_financial_prestate(before_rows, before)
+        # A context-time substitution (one second different from the bound context)
+        # is refused by product admit_stage_v1 with no stage and no accepted effect.
+        from kurafolio.ingestion.worker_sql import WorkerCallError
+        time_set = self.create_set()
+        time_member = time_set['members'][0]
+        time_ids = {'set_id': time_set['id'], 'member_id': time_member['id']}
+        current = self.gateway.call('reserve_member_v1', self.principal, time_ids | {
+            'action': 'reserve', 'expected_set_revision': time_set['revision']},
+            deadline=time.monotonic() + 30)
+        time_token = secrets.token_hex(32)
+        time_bound = self.gateway.call('reserve_member_v1', self.principal, time_ids | {
+            'action': 'bind', 'fence': current['fence'], 'raw_sha256': sha(ORACLE['trade.csv'].encode()),
+            'raw_bytes': len(ORACLE['trade.csv'].encode()),
+            'handoff_token_digest': sha(bytes.fromhex(time_token))},
+            deadline=time.monotonic() + 30)
+        time_context = base64.b64decode(time_bound['context_unpadded_base64'] + '===')
+        child = json.loads(time_context)
+        pins = child['parser_context']
+        tampered = deepcopy(ORACLE['minimal-parser2.json'])
+        wrong_time = _instant_dict(
+            (datetime.fromisoformat(pins['evidence_at']) + timedelta(seconds=1)).isoformat())
+        tampered['provenance'].update(
+            evidence_reference=pins['source_reference'], evidence_at=wrong_time,
+            installation_id=child['installation_id'], image_digest=child['image_digest'],
+            raw_sha256=sha(ORACLE['trade.csv'].encode()),
+            discovery_sha256=sha(cjson(ORACLE['parser2.json'])),
+            wrapper_profile_digest=child['wrapper_profile_digest'],
+            format_selection=child['format_version'],
+            export_version=child['format_version'])
+        tampered_bytes = codec.encode(codec.validate(tampered, 'Minimal'))
+        time_request = {**time_ids, 'version': 1, 'realm_digest': time_bound['realm_digest'],
+                        'credential_epoch': '1', 'job_id': time_bound['job_id'],
+                        'fence': time_bound['fence'], 'work_kind': 'normalize'}
+        time_before = self.counts()
+        time_before_rows = self.financial_rows()
+        self.worker_sql().call('claim_member_v1', dict(
+            time_request, request_id=str(uuid.uuid4()),
+            raw_digest=sha(ORACLE['trade.csv'].encode()),
+            context_digest=sha(time_context)), token=time_token)
+        with self.assertRaises(WorkerCallError) as time_refused:
+            self.worker_sql().call('admit_stage_v1', dict(
+                time_request, request_id=str(uuid.uuid4()),
+                raw_digest=sha(ORACLE['trade.csv'].encode()),
+                discovery_digest=sha(cjson(ORACLE['parser2.json'])),
+                stage_digest=sha(tampered_bytes), payload_bytes=len(tampered_bytes)),
+                tampered_bytes, token=time_token)
+        self.assertEqual('import_invalid', time_refused.exception.code)
+        self.assert_financial_prestate(time_before_rows, time_before)
+        with self.owner_db.engine.begin() as conn:
+            self.assertEqual(0, int(execute(conn, """SELECT count(*) FROM wl_ingestion.stages
+                WHERE set_id=:id""", id=time_set['id']).scalar_one()))
         # The retained preview remains the immutable old-context preview; no raw archive exists.
         with self.owner_db.engine.begin() as conn:
             preview_after = execute(conn, """SELECT id::text,review_digest,plan_digest
                 FROM wl_ingestion.previews WHERE set_id=:id ORDER BY created_at DESC LIMIT 1""",
                 id=set_result['id']).one()
-            raw_canary = int(execute(conn, """SELECT count(*) FROM wl_ingestion.stages
-                WHERE minimal_bytes = :raw""",
-                raw=ORACLE['trade.csv'].encode()).scalar_one())
             member_raw = execute(conn, """SELECT raw_bytes FROM wl_ingestion.members
                 WHERE set_id=:id""", id=set_result['id']).scalar_one()
+            raw_slots = execute(conn, """SELECT work_kind,raw_slot FROM wl_ingestion.leases
+                WHERE set_id=:id ORDER BY work_kind""", id=set_result['id']).all()
         self.assertEqual(tuple(preview_before), tuple(preview_after))
-        self.assertEqual(0, raw_canary)
-        if member_raw is not None:
-            self.assertEqual(len(ORACLE['trade.csv'].encode()), int(member_raw))
-        # The old preview remains the immutable old-context preview; no raw archive exists.
+        self.assertEqual(len(ORACLE['trade.csv'].encode()), int(member_raw))
+        self.assertIn(('normalize', 'released'), [tuple(row) for row in raw_slots])
 
     def _ready(self, fixture=None):
         if fixture is None:
@@ -2861,8 +3088,9 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         """A07-15; AC-IMP-007G-01, AC-IMP-007G-06: tampered context and plan are rejected."""
         from kurafolio.ingestion.worker_sql import WorkerCallError
         self.provision('parser2')
-        before = self.counts()
         set_result = self.create_set()
+        before = self.counts()
+        before_rows = self.financial_rows()
         member = set_result['members'][0]
         ids = {'set_id': set_result['id'], 'member_id': member['id']}
         current = self.gateway.call('reserve_member_v1', self.principal, ids | {
@@ -2884,16 +3112,17 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         with self.assertRaises(WorkerCallError) as caught:
             self.worker_sql().call('claim_member_v1', request, token=token)
         self.assertEqual('import_stale', caught.exception.code)
-        self.assert_delta_zero(before, self.counts())
+        self.assert_financial_prestate(before_rows, before)
         self.provision('parser2')
         _, review, plan = self._ready()
         before = self.counts()
+        before_rows = self.financial_rows()
         tampered = self.client.post(
             f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
             json={'operation_id': str(uuid.uuid4()), 'preview_digest': '0' * 64})
         self.assertEqual(409, tampered.status_code, tampered.text)
         self.assertEqual('import_stale', tampered.json()['error']['code'], tampered.text)
-        self.assert_delta_zero(before, self.counts())
+        self.assert_financial_prestate(before_rows, before)
         self.assertNotIn('customer', tampered.text.lower())
         bad_finance = self.client.post(
             f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
@@ -2902,7 +3131,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.assertEqual(422, bad_finance.status_code, bad_finance.text)
         self.assertEqual('import_invalid', bad_finance.json()['error']['code'], bad_finance.text)
         self.assertNotIn('700.00', bad_finance.text)
-        self.assert_delta_zero(before, self.counts())
+        self.assert_financial_prestate(before_rows, before)
 
     def _ready_after_tamper(self):
         self.provision('parser2')
@@ -2913,24 +3142,25 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         set_result, review, plan = self._ready()
         self.set_connection_enabled(False)
         before = self.counts()
+        before_rows = self.financial_rows()
         response = self.accept(review, plan)
-        return before, response
+        return before, before_rows, response
 
     def test_defect_a07_16_disabled_source_observed_imp_130(self):
         """IMP-130 defect signature (delete when disabled source returns import_stale)."""
-        before, response = self._disabled_source_accept()
+        before, before_rows, response = self._disabled_source_accept()
         self.assertEqual((409, 'source_unavailable'),
                          (response.status_code, response.json()['error']['code']), response.text)
-        self.assert_delta_zero(before, self.counts())
+        self.assert_financial_prestate(before_rows, before)
 
     @unittest.expectedFailure
     def test_a07_16_disabled_source_makes_preview_stale_imp_130(self):
         """A07-16; AC-IMP-007G-01; IMP-130: disabled source must report import_stale."""
-        before, response = self._disabled_source_accept()
+        before, before_rows, response = self._disabled_source_accept()
         # r7 permits the closed 409/422 refusal union; pin single observed status.
         self.assertEqual(409, response.status_code, response.text)
         self.assertEqual('import_stale', response.json()['error']['code'])
-        self.assert_delta_zero(before, self.counts())
+        self.assert_financial_prestate(before_rows, before)
 
     def test_a07_16_re_enable_accept_and_historical_replay(self):
         """A07-16; AC-IMP-007G-01, AC-IMP-007G-06: old matching receipt replays after disable."""
@@ -2942,16 +3172,18 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             operation = execute(conn, """SELECT operation_id::text FROM wl_ingestion.receipts
                 WHERE operation_kind='ACCEPT' ORDER BY created_at LIMIT 1""").scalar_one()
         accepted_counts = self.counts()
+        accepted_rows = self.financial_rows()
         self.set_connection_enabled(False)
         replay = self.client.post(
             f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
             json={'operation_id': operation, 'preview_digest': codec.digest(plan)})
         self.assertEqual(accepted.content, replay.content)
-        self.assertEqual(accepted_counts, self.counts())
+        self.assert_financial_prestate(accepted_rows, accepted_counts)
 
     def test_a07_17_generation_change_between_preview_and_lock_is_stale(self):
-        """A07-17; AC-IMP-007G-01, AC-IMP-007G-06: product generation changes make preview stale."""
-        for change in ('accepted_generation', 'mapping_generation', 'authority'):
+        """A07-17; AC-IMP-007G-01, AC-IMP-007G-06: product generation and decision changes make preview stale."""
+        for change in ('accepted_generation', 'mapping_generation', 'control_generation',
+                       'decision_revision', 'authority'):
             with self.subTest(change=change):
                 self.provision('parser2')
                 base_row = dict(id='base', created_at='2026-01-01T11:00:00+00:00',
@@ -2974,9 +3206,13 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 self.assertIsNone(pending_response, pending_review)
                 self.assertEqual('READY', pending_review['state'], pending_review)
                 with self.owner_db.engine.begin() as conn:
-                    accepted_before, mapping_before = execute(conn, """SELECT accepted_generation,
-                        mapping_generation FROM wl_ingestion.roots""").one()
+                    accepted_before, mapping_before, control_before = execute(conn, """SELECT
+                        accepted_generation,mapping_generation,control_generation
+                        FROM wl_ingestion.roots""").one()
                     links_before = int(execute(conn, 'SELECT count(*) FROM wl_ingestion.authority_links').scalar_one())
+                    decision_before = int(execute(conn, """SELECT coalesce(max(revision),0)
+                        FROM wl_ingestion.decisions WHERE set_id=:id""",
+                        id=pending_set['id']).scalar_one())
                 if change == 'accepted_generation':
                     other_row = dict(id='other', created_at='2026-01-02T11:00:00+00:00',
                                      completed_at='2026-01-02T12:00:00+00:00',
@@ -2985,6 +3221,22 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                     _, _, _, other_response, _ = self.accept_set(
                         minimal=o_minimal, raw=o_raw, discovery=o_discovery, existing=existing)
                     self.assertEqual(200, other_response.status_code, other_response.text)
+                elif change == 'mapping_generation':
+                    map_row = dict(id='mapped', created_at='2026-01-03T11:00:00+00:00',
+                                   completed_at='2026-01-03T12:00:00+00:00',
+                                   payin_cad='730.00', payout_btc='0.01030000')
+                    m_minimal, m_raw, m_discovery = self._trade_fixture([map_row])
+                    m_minimal['accounts'][0]['source_account_key'] = 'crypto-new'
+                    m_minimal['accounts'][0]['label'] = 'Synthetic crypto new'
+                    _, _, _, other_response, _ = self.accept_set(
+                        minimal=m_minimal, raw=m_raw, discovery=m_discovery, existing=existing)
+                    self.assertEqual(200, other_response.status_code, other_response.text)
+                elif change == 'control_generation':
+                    other_set = self.create_set()
+                    cancelled = self.cancel_direct(other_set)
+                    self.assertEqual('CANCELLED', cancelled.get('state'))
+                elif change == 'decision_revision':
+                    self.decide_proposed(pending_set['id'], pending_review, existing=existing)
                 else:
                     connection2 = self.new_connection('Synthetic c2')
                     b_minimal, b_raw, b_discovery = self._trade_fixture([base_row])
@@ -2994,44 +3246,49 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                         authorities=[('independent', 'records', '0', accepted_record)])
                     self.assertEqual(200, other_response.status_code, other_response.text)
                 with self.owner_db.engine.begin() as conn:
-                    accepted_after, mapping_after = execute(conn, """SELECT accepted_generation,
-                        mapping_generation FROM wl_ingestion.roots""").one()
+                    accepted_after, mapping_after, control_after = execute(conn, """SELECT
+                        accepted_generation,mapping_generation,control_generation
+                        FROM wl_ingestion.roots""").one()
                     links_after = int(execute(conn, 'SELECT count(*) FROM wl_ingestion.authority_links').scalar_one())
+                    decision_after = int(execute(conn, """SELECT coalesce(max(revision),0)
+                        FROM wl_ingestion.decisions WHERE set_id=:id""",
+                        id=pending_set['id']).scalar_one())
                 if change == 'accepted_generation':
                     self.assertGreater(accepted_after, accepted_before)
+                    self.assertEqual(mapping_before, mapping_after)
                 elif change == 'mapping_generation':
                     self.assertGreater(mapping_after, mapping_before)
+                elif change == 'control_generation':
+                    self.assertGreater(control_after, control_before)
+                    self.assertEqual((accepted_before, mapping_before), (accepted_after, mapping_after))
+                elif change == 'decision_revision':
+                    self.assertGreater(decision_after, decision_before)
+                    self.assertGreater(control_after, control_before)
                 else:
                     self.assertGreater(links_after, links_before)
-                before = self.counts()
+                before_confirm = self.counts()
+                before_confirm_rows = self.financial_rows()
                 response = self.accept(pending_review, pending_plan)
                 self.assertEqual(409, response.status_code, response.text)
                 self.assertEqual('import_stale', response.json()['error']['code'])
-                self.assert_delta_zero(before, self.counts())
+                self.assert_financial_prestate(before_confirm_rows, before_confirm)
 
-        # Hold the set lock, make a product generation change, start confirm so it
-        # waits on the set lock, then release: post-wait recheck refuses import_stale.
+        # Held-lock branch: start confirm first, observe its lock wait, then run a
+        # product acceptance bump in the blocker transaction, release, and prove
+        # post-wait recheck refuses import_stale with no added financial row.
         import psycopg
         import threading
         from kurafolio.persistence.identity import REALM_KEYS
         self.provision('parser2')
         set_pending, review_pending, plan_pending = self._ready()
+        set_bump, review_bump, plan_bump = self._ready()
         operation = str(uuid.uuid4())
         realm = dict(zip(REALM_KEYS, self.principal.realm))
         blocker = psycopg.connect(**dict(self.admin, dbname=self.dbname), autocommit=False)
-        worker_thread = None
+        second = psycopg.connect(**dict(self.admin, dbname=self.dbname), autocommit=False)
+        waiter_thread = None
         try:
-            blocker.execute('SELECT 1 FROM wl_ingestion.sets WHERE id=%s FOR UPDATE',
-                            (set_pending['id'],))
-            bump_row = dict(id='bump-y', created_at='2026-01-02T11:00:00+00:00',
-                            completed_at='2026-01-02T12:00:00+00:00',
-                            payin_cad='1400.00', payout_btc='0.02000000')
-            fbump = self._trade_fixture([bump_row])
-            _, _, _, bump_response, _ = self.accept_set(
-                minimal=fbump[0], raw=fbump[1], discovery=fbump[2],
-                connection=self.new_connection('Synthetic bump'))
-            self.assertEqual(200, bump_response.status_code, bump_response.text)
-            before_release = self.counts()
+            blocker.execute('SELECT 1 FROM wl_identity.instance_auth_state WHERE id=1 FOR UPDATE')
             outcome = {}
             def confirm_waiter():
                 try:
@@ -3049,35 +3306,66 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                                             sort_keys=True, separators=(',', ':')))).fetchone()[0],)
                 except Exception as error:
                     outcome['error'] = error
-            worker_thread = threading.Thread(target=confirm_waiter, daemon=True)
-            worker_thread.start()
+            waiter_thread = threading.Thread(target=confirm_waiter, daemon=True)
+            waiter_thread.start()
             deadline = time.monotonic() + 10
-            while worker_thread.is_alive():
+            while waiter_thread.is_alive():
                 with psycopg.connect(**dict(self.admin, dbname=self.dbname), autocommit=True) as admin:
                     waiting = admin.execute("""SELECT count(*) FROM pg_catalog.pg_stat_activity
                         WHERE datname=current_database() AND pid<>pg_backend_pid()
-                          AND wait_event_type='Lock' AND query ILIKE '%wl_ingestion.%'""").fetchone()[0]
+                          AND wait_event_type='Lock' AND query ILIKE '%accept_preview_v1%'""").fetchone()[0]
                 if waiting >= 1:
                     break
-                self.assertLess(time.monotonic(), deadline, 'confirm did not wait on set lock')
+                self.assertLess(time.monotonic(), deadline, 'confirm did not wait before bump')
                 time.sleep(0.02)
-            blocker.rollback()
+            # Bump product acceptance executes after the waiter was observed waiting.
+            bump_payload = json.dumps({'operation_id': str(uuid.uuid4()),
+                                       'preview_digest': codec.digest(plan_bump),
+                                       'preview_id': review_bump['id']},
+                                      sort_keys=True, separators=(',', ':'))
+            bump_result = blocker.execute(
+                "SELECT wl_ingestion.accept_preview_v1(%s::text,%s::uuid,%s::bigint,"
+                "%s::jsonb,%s::text,%s::jsonb)",
+                (self.principal.session_digest, self.principal.user_id,
+                 self.principal.credential_version, json.dumps(realm),
+                 self.app.state.auth.imports.catalog_digest, bump_payload)).fetchone()[0]
+            self.assertIs(True, bump_result.get('ok'), bump_result)
+            # A second blocker holds the target set so the committed post-bump
+            # financial baseline can be read while confirm is still waiting.
+            second.execute('SELECT 1 FROM wl_ingestion.sets WHERE id=%s FOR UPDATE',
+                           (set_pending['id'],))
+            blocker.commit()
             blocker.close()
-            worker_thread.join(timeout=30)
-            self.assertFalse(worker_thread.is_alive())
+            deadline = time.monotonic() + 10
+            while waiter_thread.is_alive():
+                with psycopg.connect(**dict(self.admin, dbname=self.dbname), autocommit=True) as admin:
+                    waiting = admin.execute("""SELECT count(*) FROM pg_catalog.pg_stat_activity
+                        WHERE datname=current_database() AND pid<>pg_backend_pid()
+                          AND wait_event_type='Lock' AND query ILIKE '%accept_preview_v1%'""").fetchone()[0]
+                if waiting >= 1:
+                    break
+                self.assertLess(time.monotonic(), deadline, 'confirm did not wait after bump')
+                time.sleep(0.02)
+            baseline_rows = self.financial_rows()
+            baseline_counts = self.counts()
+            second.rollback()
+            second.close()
+            waiter_thread.join(timeout=30)
+            self.assertFalse(waiter_thread.is_alive())
             if 'error' in outcome:
                 raise outcome['error']
             result = outcome['row'][0]
             self.assertIs(False, result['ok'], result)
             self.assertEqual('import_stale', result['code'], result)
-            self.assert_delta_zero(before_release, self.counts())
+            self.assert_financial_prestate(baseline_rows, baseline_counts)
         finally:
-            try:
-                blocker.close()
-            except Exception:
-                pass
-            if worker_thread is not None and worker_thread.is_alive():
-                worker_thread.join(timeout=5)
+            for conn in (blocker, second):
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            if waiter_thread is not None and waiter_thread.is_alive():
+                waiter_thread.join(timeout=5)
 
     def test_a07_19_two_users_same_ids_isolated(self):
         """A07-19; AC-IMP-007G-01, AC-IMP-007G-06: two users never see each other's data."""
@@ -3098,6 +3386,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         receipt = self.accept(review, plan)
         self.assertEqual(200, receipt.status_code, receipt.text)
         before = self.counts()
+        before_rows = self.financial_rows()
         with TestClient(self.app, base_url='http://localhost') as other:
             auth = self.app.state.auth
             anonymous, token = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
@@ -3115,11 +3404,15 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 self.assertEqual((404, 'not_found'),
                                  (response.status_code, response.json()['error']['code']))
             raw_path = f"/api/v2/import-sets/{set_result['id']}/members/{set_result['members'][0]['id']}/raw"
+            random_path = f"/api/v2/import-sets/{uuid.uuid4()}/members/{uuid.uuid4()}/raw"
             raw_foreign = other.put(raw_path, headers={**headers, 'Content-Type': 'application/octet-stream'}, content=b'foreign-raw')
-            raw_own = self.client.put(raw_path, headers={**self.headers, 'Content-Type': 'application/octet-stream'}, content=b'foreign-raw')
-            self.assertEqual((raw_own.status_code, raw_own.json()['error']['code']),
+            raw_random = other.put(random_path, headers={**headers, 'Content-Type': 'application/octet-stream'}, content=b'foreign-raw')
+            self.assertEqual((503, 'import_runner_unavailable'),
                              (raw_foreign.status_code, raw_foreign.json()['error']['code']),
-                             (raw_own.text, raw_foreign.text))
+                             raw_foreign.text)
+            self.assertEqual((raw_random.status_code, raw_random.json()['error']['code']),
+                             (raw_foreign.status_code, raw_foreign.json()['error']['code']),
+                             (raw_random.text, raw_foreign.text))
             self.assertNotIn(set_result['id'], raw_foreign.text)
         with self.owner_db.engine.begin() as conn:
             cross_scope = execute(conn, """SELECT
@@ -3127,7 +3420,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 (SELECT count(*) FROM wl_ingestion.source_revisions WHERE tenant_id=:u)""",
                 u=user).scalar_one()
         self.assertEqual(0, int(cross_scope))
-        self.assertEqual(before, self.counts())
+        self.assert_financial_prestate(before_rows, before)
         # Pooled role connection reuse after a failed transaction and a savepoint leaves no scope.
         from sqlalchemy import text
         from sqlalchemy.exc import DBAPIError
@@ -3180,6 +3473,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                      json.dumps({'operation_id': operation, 'preview_digest': codec.digest(plan),
                                  'preview_id': review['id']}, sort_keys=True, separators=(',', ':'))))
         accepted = self.counts()
+        accepted_rows = self.financial_rows()
         with self.owner_db.engine.begin() as conn:
             stored = execute(conn, """SELECT id::text,result_bytes FROM wl_ingestion.receipts
                 WHERE operation_kind='ACCEPT' ORDER BY created_at LIMIT 1""").one()
@@ -3200,7 +3494,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             self.assertEqual(200, retry.status_code, retry.text)
             self.assertEqual(stored[0], retry.json()['id'])
             self.assertEqual(stored[1], retry.content)
-            self.assertEqual(accepted, self.counts())
+            self.assert_financial_prestate(accepted_rows, accepted)
             changed = fresh_client.post(
                 f"/api/v2/import-previews/{review['id']}/confirm", headers=fresh_headers,
                 json={'operation_id': operation, 'preview_digest': '0' * 64})
@@ -3229,22 +3523,24 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 mapping_after = int(execute(conn, 'SELECT mapping_generation FROM wl_ingestion.roots').scalar_one())
             self.assertGreater(mapping_after, mapping_before)
             before_retry = self.counts()
+            before_retry_rows = self.financial_rows()
             retry_mapping = fresh_client.post(
                 f"/api/v2/import-previews/{review['id']}/confirm", headers=fresh_headers,
                 json={'operation_id': operation, 'preview_digest': codec.digest(plan)})
             self.assertEqual(stored[1], retry_mapping.content)
-            self.assertEqual(before_retry, self.counts())
+            self.assert_financial_prestate(before_retry_rows, before_retry)
         self.set_connection_enabled(False)
         retry_disabled = self.client.post(
             f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
             json={'operation_id': operation, 'preview_digest': codec.digest(plan)})
         self.assertEqual(stored[1], retry_disabled.content)
-        self.assertEqual(before_retry, self.counts())
+        self.assert_financial_prestate(before_retry_rows, before_retry)
         with self.owner_db.engine.begin() as conn:
             preview_expires = execute(conn, 'SELECT expires_at FROM wl_ingestion.previews WHERE id=:id',
                                       id=review['id']).scalar_one()
         self.set_connection_enabled(True)
         before_expired_retry = self.counts()
+        before_expired_retry_rows = self.financial_rows()
         with self.clock_at(preview_expires):
             self.login('syntheticadmin', 'Synthetic import password 123')
             retry_expired = self.client.post(
@@ -3252,7 +3548,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 json={'operation_id': operation, 'preview_digest': codec.digest(plan)})
             self.assertEqual(200, retry_expired.status_code, retry_expired.text)
             self.assertEqual(stored[1], retry_expired.content)
-            self.assertEqual(before_expired_retry, self.counts())
+            self.assert_financial_prestate(before_expired_retry_rows, before_expired_retry)
         # The fresh-session GET above already proved historical receipt access after recovery.
 
     def test_defect_imp_126_quarantined_restore_observed(self):
@@ -3316,15 +3612,30 @@ class Imp007gBookingPostgresTests(Imp007gBase):
     def test_a07_24_atomic_set_last_member_failure_books_nothing(self):
         """A07-24; AC-IMP-007G-01, AC-IMP-007G-06: failed/changed last member blocks the whole set."""
         from kurafolio.web_v2.auth import RequestError
+        from kurafolio.ingestion.worker_sql import WorkerCallError
+        from kurafolio.persistence.identity import REALM_KEYS
+        import psycopg
+        import threading
         good = ORACLE['minimal-parser2.json']
         raw = ORACLE['trade.csv'].encode()
         discovery = ORACLE['parser2.json']
-        # Unresolved last member: identity ambiguity blocks the two-member set in CONFLICT.
+        # O07-16 prestate: accepted_generation 4 and active head x-r1. An unresolved
+        # last member reaches NEEDS_MAPPING then CONFLICT and leaves that prestate exact.
         self.provision('parser2')
+        seed_row = dict(id='x', created_at='2026-01-01T10:00:00+00:00',
+                        completed_at='2026-01-01T11:00:00+00:00',
+                        payin_cad='700.00', payout_btc='0.01000000')
+        fseed = self._trade_fixture([seed_row])
+        _, _, _, seed_response, _ = self.accept_set(
+            minimal=fseed[0], raw=fseed[1], discovery=fseed[2])
+        self.assertEqual(200, seed_response.status_code, seed_response.text)
+        with psycopg.connect(**dict(self.admin, dbname=self.dbname), autocommit=False) as conn:
+            with conn.transaction():
+                conn.execute('SET LOCAL session_replication_role=replica')
+                conn.execute('UPDATE wl_ingestion.roots SET accepted_generation=4')
         conn_two = self.new_connection('Synthetic member two')
         body = [dict(self.create_body['members'][0]),
                 dict(self.create_body['members'][0], connection_id=conn_two)]
-        before = self.counts()
         set_result = self.create_set(members=body)
         self.assertEqual(2, len(set_result['members']))
         bad = deepcopy(good)
@@ -3342,6 +3653,9 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.assertEqual('NEEDS_MAPPING', review_needs['state'])
         self.assertIsNone(plan_needs)
         self.decide_proposed(set_result['id'], review_needs)
+        before = self.counts()
+        before_rows = self.financial_rows()
+        self.assertEqual(4, before['accepted_generation'])
         with self.assertLogs('kurafolio.ingestion.worker', level='INFO') as logs:
             self.assertEqual('prepared', worker._prepare_once())
         self.assertTrue(any('code=conflict' in line for line in logs.output), logs.output)
@@ -3352,9 +3666,63 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             self.assertEqual('CONFLICT', execute(
                 conn, 'SELECT state FROM wl_ingestion.sets WHERE id=:id',
                 id=set_result['id']).scalar_one())
-        self.assert_delta_zero(before, self.counts())
-        # Stale last member before prepare: changing the connection context between members
-        # refuses the last member import_stale and leaves the set RECEIVING with no preview.
+            self.assertEqual(4, int(execute(
+                conn, 'SELECT accepted_generation FROM wl_ingestion.roots').scalar_one()))
+            head = execute(conn, """SELECT pg_catalog.convert_from(sr.typed_bytes,'UTF8')
+                FROM wl_ingestion.activity_heads h JOIN wl_ingestion.source_revisions sr
+                  ON (sr.tenant_id,sr.portfolio_id,sr.id)=(h.tenant_id,h.portfolio_id,h.revision_id)
+                WHERE h.active""").scalar_one()
+        identity = json.loads(head)['identity']
+        self.assertEqual('x-r1', identity['source_id'] + '-' + identity['revision'])
+        self.assert_financial_prestate(before_rows, before)
+
+        # A rejected last member rejects the whole selected unit; no preview or
+        # ACCEPT effect exists and a new set is required.
+        self.provision('parser2')
+        conn_two = self.new_connection('Synthetic member two')
+        set_result = self.create_set(members=[
+            dict(self.create_body['members'][0]),
+            dict(self.create_body['members'][0], connection_id=conn_two)])
+        self.stage_member(set_result, set_result['members'][0], good, raw, discovery)
+        before = self.counts()
+        before_rows = self.financial_rows()
+        member = set_result['members'][1]
+        ids = {'set_id': set_result['id'], 'member_id': member['id']}
+        current = self.gateway.call('reserve_member_v1', self.principal, ids | {
+            'action': 'reserve', 'expected_set_revision': set_result['revision']},
+            deadline=time.monotonic() + 30)
+        token = secrets.token_hex(32)
+        bound = self.gateway.call('reserve_member_v1', self.principal, ids | {
+            'action': 'bind', 'fence': current['fence'], 'raw_sha256': sha(raw),
+            'raw_bytes': len(raw), 'handoff_token_digest': sha(bytes.fromhex(token))},
+            deadline=time.monotonic() + 30)
+        context = base64.b64decode(bound['context_unpadded_base64'] + '===')
+        request = {**ids, 'version': 1, 'realm_digest': bound['realm_digest'],
+                   'credential_epoch': '1', 'job_id': bound['job_id'],
+                   'fence': bound['fence'], 'work_kind': 'normalize'}
+        self.worker_sql().call('claim_member_v1', dict(
+            request, request_id=str(uuid.uuid4()), raw_digest=sha(raw),
+            context_digest=sha(context)), token=token)
+        proof = {'job_id': bound['job_id'], 'fence': bound['fence'], 'state': 'not_created',
+                 'launcher_instance_id': str(uuid.uuid4()), 'proof_digest': '1' * 64,
+                 'checked_at': _instant_dict(datetime.now(UTC).replace(microsecond=0).isoformat())}
+        ack = self.worker_sql().call('finish_member_v1', dict(
+            request, request_id=str(uuid.uuid4()), outcome='rejected',
+            cleanup_proofs=[proof], error_code='import_invalid'), token=token)
+        self.assertEqual('rejected', ack['state'])
+        with self.owner_db.engine.begin() as conn:
+            self.assertEqual('REJECTED', execute(
+                conn, 'SELECT state FROM wl_ingestion.sets WHERE id=:id',
+                id=set_result['id']).scalar_one())
+            states = [row[0] for row in execute(conn, """SELECT state FROM wl_ingestion.members
+                WHERE set_id=:id ORDER BY ordinal""", id=set_result['id']).all()]
+            self.assertEqual(['rejected', 'rejected'], states)
+            self.assertEqual(0, int(execute(conn, 'SELECT count(*) FROM wl_ingestion.previews').scalar_one()))
+        self.assertEqual('no_work', self.worker()._prepare_once())
+        self.assert_financial_prestate(before_rows, before)
+
+        # Stale last member before prepare: changing the connection context between
+        # members refuses the last member import_stale and leaves the set RECEIVING.
         self.provision('parser2')
         body = [dict(self.create_body['members'][0]), dict(self.create_body['members'][0])]
         set_stale = self.create_set(members=body)
@@ -3362,6 +3730,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.set_connection_enabled(False)
         self.set_connection_enabled(True)
         before_stale = self.counts()
+        before_stale_rows = self.financial_rows()
         with self.assertRaises(RequestError) as stale_stage:
             self.stage_member(set_stale, set_stale['members'][1], good, raw, discovery)
         self.assertEqual(('import_stale', 409),
@@ -3376,9 +3745,12 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.assertEqual(['admitted', 'waiting'], member_states)
         self.assertEqual('RECEIVING', set_state)
         self.assertEqual(0, previews)
-        self.assert_delta_zero(before_stale, self.counts())
-        # Stale last member at confirm: a READY two-member preview with a plan is refused
-        # import_stale with Δ0 after a product generation change.
+        self.assert_financial_prestate(before_stale_rows, before_stale)
+
+        # Stale last member at confirm with waiter-first ordering: start confirm,
+        # observe its lock wait, change the last member's own source context through
+        # the product source function (disable then enable increments generation),
+        # release, and prove post-wait refusal import_stale with exact prestate.
         self.provision('parser2')
         conn_two = self.new_connection('Synthetic member two')
         body = [dict(self.create_body['members'][0]),
@@ -3405,19 +3777,80 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         _, review_ready, plan_ready = self.preview(set_ready['id'])
         self.assertEqual('READY', review_ready['state'], review_ready)
         self.assertIsNotNone(plan_ready)
-        z_row = dict(id='bump-z', created_at='2026-01-03T11:00:00+00:00',
-                     completed_at='2026-01-03T12:00:00+00:00', payin_cad='350.00',
-                     payout_btc='0.00500000')
-        fz = self._trade_fixture([z_row])
-        _, _, _, bump_response, _ = self.accept_set(
-            minimal=fz[0], raw=fz[1], discovery=fz[2],
-            connection=self.new_connection('Synthetic bump'))
-        self.assertEqual(200, bump_response.status_code, bump_response.text)
         before_confirm = self.counts()
-        stale = self.accept(review_ready, plan_ready)
-        self.assertEqual(409, stale.status_code, stale.text)
-        self.assertEqual('import_stale', stale.json()['error']['code'])
-        self.assert_delta_zero(before_confirm, self.counts())
+        before_confirm_rows = self.financial_rows()
+        last_conn = self.client.get(
+            f'/api/v2/source-connections/{conn_two}', headers=self.headers).json()['resource']
+        source_realm = self.client.get('/api/v2/sources').json()['realm']
+        source_catalog = self.app.state.auth.sources.catalog_digest
+        realm = dict(zip(REALM_KEYS, self.principal.realm))
+        operation = str(uuid.uuid4())
+        blocker = psycopg.connect(self.conninfo('migration', self.dbname), autocommit=False)
+        waiter_thread = None
+        try:
+            blocker.execute('SELECT 1 FROM wl_identity.instance_auth_state WHERE id=1 FOR UPDATE')
+            outcome = {}
+            def confirm_waiter():
+                try:
+                    with psycopg.connect(self.conninfo('gateway', self.dbname), autocommit=False) as conn:
+                        with conn.transaction():
+                            outcome['row'] = (conn.execute(
+                                "SELECT wl_ingestion.accept_preview_v1(%s::text,%s::uuid,%s::bigint,"
+                                "%s::jsonb,%s::text,%s::jsonb)",
+                                (self.principal.session_digest, self.principal.user_id,
+                                 self.principal.credential_version, json.dumps(realm),
+                                 self.app.state.auth.imports.catalog_digest,
+                                 json.dumps({'operation_id': operation,
+                                             'preview_digest': codec.digest(plan_ready),
+                                             'preview_id': review_ready['id']},
+                                            sort_keys=True, separators=(',', ':')))).fetchone()[0],)
+                except Exception as error:
+                    outcome['error'] = error
+            waiter_thread = threading.Thread(target=confirm_waiter, daemon=True)
+            waiter_thread.start()
+            deadline = time.monotonic() + 10
+            while waiter_thread.is_alive():
+                with psycopg.connect(**dict(self.admin, dbname=self.dbname), autocommit=True) as admin:
+                    waiting = admin.execute("""SELECT count(*) FROM pg_catalog.pg_stat_activity
+                        WHERE datname=current_database() AND pid<>pg_backend_pid()
+                          AND wait_event_type='Lock' AND query ILIKE '%accept_preview_v1%'""").fetchone()[0]
+                if waiting >= 1:
+                    break
+                self.assertLess(time.monotonic(), deadline, 'confirm did not wait on guard')
+                time.sleep(0.02)
+            revision = last_conn['revision']
+            for enabled in (False, True):
+                payload = {'operation_id': str(uuid.uuid4()), 'expected_revision': revision,
+                           'expected_realm': source_realm, 'enabled': enabled,
+                           'installation_id': self.installation,
+                           'display_label': last_conn['display_label'],
+                           'connection_id': conn_two}
+                changed = blocker.execute(
+                    "SELECT wl_sources.update_source_connection_v1(%s::text,%s::uuid,%s::bigint,"
+                    "%s::jsonb,%s::text,%s::jsonb)",
+                    (self.principal.session_digest, self.principal.user_id,
+                     self.principal.credential_version, json.dumps(realm), source_catalog,
+                     json.dumps(payload, sort_keys=True, separators=(',', ':')))).fetchone()[0]
+                self.assertIs(True, changed.get('ok'), changed)
+                revision = changed['value']['resource']['revision']
+            blocker.commit()
+            blocker.close()
+            waiter_thread.join(timeout=30)
+            self.assertFalse(waiter_thread.is_alive())
+            if 'error' in outcome:
+                raise outcome['error']
+            result = outcome['row'][0]
+            self.assertIs(False, result['ok'], result)
+            self.assertEqual('import_stale', result['code'], result)
+            self.assert_financial_prestate(before_confirm_rows, before_confirm)
+        finally:
+            try:
+                blocker.close()
+            except Exception:
+                pass
+            if waiter_thread is not None and waiter_thread.is_alive():
+                waiter_thread.join(timeout=5)
+
         # A smaller new mixed duplicate+new set books one ACCEPT receipt/event and +1 generation.
         self.provision('parser2')
         base_row = dict(id='mixed-x', created_at='2026-01-01T11:00:00+00:00',
@@ -3449,48 +3882,164 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.assertEqual(200, mixed_response.status_code, mixed_response.text)
         mixed_delta = self.deltas(before_mixed, self.counts())
         self.assertEqual(1, mixed_delta['ACCEPT_receipts'])
-        self.assertEqual(1, mixed_delta['outbox'])
+        self.assertEqual(1, mixed_delta['ACCEPT_audit'])
         self.assertEqual(1, mixed_delta['accepted_generation_delta'])
         self.assertEqual(1, mixed_delta['source_revisions_delta'])
+        self.assertEqual(1, mixed_delta['outbox'])
 
     def test_a07_33_role_grants_no_direct_financial_write(self):
-        """A07-33; AC-IMP-007G-01, AC-IMP-007G-06: only declared grants and functions are allowed."""
+        """A07-33; AC-IMP-007G-01, AC-IMP-007G-06: real SQL role checks and drift refusal."""
         import psycopg
-        from kurafolio.persistence.ingestion_migration import verify_inventory, verify_grants
-        self.provision('parser2')
-        for table in ('accepted_inputs', 'accepted_plans', 'receipts', 'source_revisions',
-                      'activity_heads', 'snapshot_heads', 'mappings', 'lineage', 'outbox'):
-            for role_kind in ('runtime', 'gateway', 'worker'):
-                role = self.roles['gateway' if role_kind == 'gateway' else role_kind]
-                with self.owner_db.engine.begin() as conn:
-                    privilege = execute(conn, """SELECT pg_catalog.has_table_privilege(:r, :t, 'INSERT,UPDATE,DELETE')""",
-                                        r=role, t='wl_ingestion.' + table).scalar_one()
-                self.assertFalse(privilege, (role_kind, table))
-        with self.owner_db.engine.begin() as conn:
-            for role_kind in ('runtime', 'gateway', 'worker'):
-                role = self.roles['gateway' if role_kind == 'gateway' else role_kind]
-                self.assertFalse(execute(conn, """SELECT pg_catalog.has_schema_privilege(:r, 'wl_ingestion', 'CREATE')""",
-                                         r=role).scalar_one())
-            self.assertFalse(execute(conn, """SELECT pg_catalog.has_function_privilege(:r, :f, 'EXECUTE')""",
-                                     r=self.roles['worker'],
-                                     f=schema.signature('accept_preview_v1')).scalar_one())
+        from kurafolio.ingestion import activation_inputs
         from kurafolio.persistence.errors import PersistenceError
-        from kurafolio.persistence.closure_migration import verify_inventory
+        from kurafolio.persistence.closure_migration import (
+            verify_inventory, verify_runtime_inventory)
+        from kurafolio.persistence.ingestion_activation import activate_ingestion
+        from kurafolio.persistence.identity import IdentityError
+        from test_ingestion_activation import PEER, RUNTIME_DIGEST, WORKER, receipt
+        self.provision('parser2')
+        self.create_set()
         roles = dict(runtime_role=self.roles['runtime'], gateway_role=self.roles['gateway'],
                      worker_role=self.roles['worker'])
+        foreign_tenant = str(uuid.uuid4())
+        # Real DML, column, DDL and EXECUTE attempts as each role are refused 42501.
+        statements = (
+            ('insert_receipt', """INSERT INTO wl_ingestion.receipts(tenant_id,portfolio_id,id,
+                incarnation,restore_epoch,operation_id,operation_kind,request_digest,preview_id,
+                accepted_plan_id,plan_digest,result_bytes,created_at) VALUES
+                (gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),0,
+                 gen_random_uuid(),'ACCEPT','x',NULL,NULL,NULL,'\\x7b7d',now())"""),
+            ('update_receipt', 'UPDATE wl_ingestion.receipts SET operation_kind=operation_kind'),
+            ('delete_receipt', 'DELETE FROM wl_ingestion.receipts'),
+            ('update_column', "UPDATE wl_ingestion.sets SET state='CANCELLED'"),
+            ('ddl_table', 'CREATE TABLE wl_ingestion.role_bypass(id int)'),
+            ('ddl_function', "CREATE FUNCTION public.role_bypass() RETURNS int LANGUAGE sql AS 'SELECT 1'"),
+            ('ddl_schema', 'CREATE SCHEMA role_bypass'),
+        )
+        execute_attempts = {
+            'runtime': ("SELECT wl_ingestion.accept_preview_v1('a'::text,gen_random_uuid(),"
+                        "0::bigint,'{}'::jsonb,'a'::text,'{}'::jsonb)", 42501),
+            'gateway': ("SELECT wl_ingestion._canonical_v1('{}'::jsonb)", 42501),
+            'worker': ("SELECT wl_ingestion.accept_preview_v1('a'::text,gen_random_uuid(),"
+                       "0::bigint,'{}'::jsonb,'a'::text,'{}'::jsonb)", 42501),
+        }
+        for kind in ('runtime', 'gateway', 'worker'):
+            with psycopg.connect(self.conninfo(kind, self.dbname), autocommit=False) as conn:
+                for label, statement in statements:
+                    try:
+                        conn.execute("SELECT set_config('ledger.tenant_id',%s,true),"
+                                     "set_config('ledger.portfolio_id',%s,true)",
+                                     (self.tenant, self.portfolio))
+                        conn.execute(statement)
+                        self.fail((kind, label, 'statement unexpectedly succeeded'))
+                    except psycopg.Error as caught:
+                        self.assertEqual('42501', caught.sqlstate, (kind, label, str(caught)))
+                    finally:
+                        conn.rollback()
+                sql_text, sqlstate = execute_attempts[kind]
+                try:
+                    conn.execute(sql_text)
+                    self.fail((kind, 'execute unexpectedly succeeded'))
+                except psycopg.Error as caught:
+                    self.assertEqual(str(sqlstate), caught.sqlstate, (kind, str(caught)))
+                finally:
+                    conn.rollback()
+                # A foreign tenant context reads nothing for the reader and is
+                # refused on direct table access for gateway/worker.
+                try:
+                    conn.execute("SELECT set_config('ledger.tenant_id',%s,true),"
+                                 "set_config('ledger.portfolio_id',%s,true)",
+                                 (foreign_tenant, foreign_tenant))
+                    if kind == 'runtime':
+                        count = conn.execute(
+                            'SELECT count(*) FROM wl_ingestion.receipts').fetchone()[0]
+                        self.assertEqual(0, int(count))
+                    else:
+                        conn.execute('SELECT count(*) FROM wl_ingestion.receipts').fetchone()
+                        self.fail((kind, 'foreign select unexpectedly succeeded'))
+                except psycopg.Error as caught:
+                    self.assertEqual('42501', caught.sqlstate, (kind, str(caught)))
+                finally:
+                    conn.rollback()
+        # The reader's own scope is visible through the real role connection.
+        with psycopg.connect(self.conninfo('runtime', self.dbname), autocommit=False) as conn:
+            try:
+                conn.execute("SELECT set_config('ledger.tenant_id',%s,true),"
+                             "set_config('ledger.portfolio_id',%s,true)",
+                             (self.tenant, self.portfolio))
+                self.assertGreaterEqual(int(conn.execute(
+                    'SELECT count(*) FROM wl_ingestion.receipts').fetchone()[0]), 1)
+            finally:
+                conn.rollback()
+
+        # Alter one owner, search_path, FK, policy and provider; each drift is
+        # refused by operator/runtime inventory and activation, with no repair,
+        # ready stamp or drift removal, and passes again after reversal.
+        catalog_bytes, wrapper_digest = activation_inputs.wrapper_catalog([self.profile])
         with self.owner_db.engine.begin() as conn:
-            verify_inventory(conn, **roles)
-        self.admin_target_sql(
-            'GRANT INSERT ON wl_ingestion.receipts TO ' + self.roles['worker'])
-        try:
-            with self.assertRaises(PersistenceError):
+            fk_definition = execute(conn, """SELECT pg_catalog.pg_get_constraintdef(oid)
+                FROM pg_catalog.pg_constraint WHERE conname='roots_portfolio_fk'""").scalar_one()
+        operator = self.roles['migration']
+        drift_cases = (
+            ('owner', f'ALTER FUNCTION wl_ingestion._canonical_v1(jsonb) OWNER TO "{self.roles["runtime"]}"',
+             f'ALTER FUNCTION wl_ingestion._canonical_v1(jsonb) OWNER TO "{operator}"'),
+            ('search_path',
+             'ALTER FUNCTION wl_ingestion.read_plan_basis_v1(uuid,text,jsonb,bytea) RESET search_path',
+             'ALTER FUNCTION wl_ingestion.read_plan_basis_v1(uuid,text,jsonb,bytea) SET search_path=pg_catalog,pg_temp'),
+            ('fk', 'ALTER TABLE wl_ingestion.roots DROP CONSTRAINT roots_portfolio_fk',
+             f'ALTER TABLE wl_ingestion.roots ADD CONSTRAINT roots_portfolio_fk {fk_definition}'),
+            ('policy', 'ALTER POLICY runtime_scope ON wl_ingestion.receipts RENAME TO runtime_scope_drift',
+             'ALTER POLICY runtime_scope_drift ON wl_ingestion.receipts RENAME TO runtime_scope'),
+            ('provider', 'ALTER FUNCTION wl_ingestion._canonical_v1(jsonb) STABLE',
+             'ALTER FUNCTION wl_ingestion._canonical_v1(jsonb) VOLATILE'),
+        )
+        for name, change, revert in drift_cases:
+            with self.subTest(drift=name):
+                created = False
+                try:
+                    self.admin_target_sql(change)
+                    created = True
+                    with self.owner_db.engine.begin() as conn:
+                        with self.assertRaises(PersistenceError) as operator_refusal:
+                            verify_inventory(conn, **roles)
+                    self.assertEqual('migration_target_invalid', str(operator_refusal.exception))
+                    runtime_db = self.database('runtime', self.dbname, 'ingestion')
+                    try:
+                        with runtime_db.engine.begin() as conn:
+                            with self.assertRaises(PersistenceError) as runtime_refusal:
+                                verify_runtime_inventory(conn, **roles)
+                        self.assertEqual('migration_target_invalid', str(runtime_refusal.exception))
+                    finally:
+                        runtime_db.close()
+                    migration_db = self.database('migration', self.dbname, 'ingestion')
+                    try:
+                        with self.assertRaises(PersistenceError) as activation_refusal:
+                            activate_ingestion(
+                                migration_db, runtime_role=self.roles['runtime'],
+                                gateway_role=self.roles['gateway'], worker_role=self.roles['worker'],
+                                key_digest=self.key_digest, catalog_bytes=catalog_bytes,
+                                catalog_digest=wrapper_digest, runtime_digest=RUNTIME_DIGEST,
+                                installation_ids={self.installation}, worker_id=WORKER,
+                                peer_identity=PEER, credential_epoch=1,
+                                readiness=receipt(datetime.now(UTC),
+                                                  image_digests=[self.profile['image_digest']]))
+                    finally:
+                        migration_db.close()
+                    expected_activation = ('migration_role_required' if name == 'owner'
+                                           else 'migration_target_invalid')
+                    self.assertEqual(expected_activation, str(activation_refusal.exception))
+                    # No repair or stamp: the drift is still present and readiness fails.
+                    with self.owner_db.engine.begin() as conn:
+                        with self.assertRaises(PersistenceError):
+                            verify_inventory(conn, **roles)
+                    with self.assertRaises(IdentityError):
+                        self.app.state.auth.ready()
+                finally:
+                    if created:
+                        self.admin_target_sql(revert)
                 with self.owner_db.engine.begin() as conn:
                     verify_inventory(conn, **roles)
-        finally:
-            self.admin_target_sql(
-                'REVOKE INSERT ON wl_ingestion.receipts FROM ' + self.roles['worker'])
-        with self.owner_db.engine.begin() as conn:
-            verify_inventory(conn, **roles)
+                self.assertTrue(self.app.state.auth.ready())
 
     def test_a07_33_migration_faults_roll_back_cleanly(self):
         """A07-33; AC-IMP-007G-01, AC-IMP-007G-06: injected migration faults leave predecessor."""
@@ -3574,6 +4123,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             outbox = execute(conn, """SELECT id::text,payload_digest,payload_bytes,dispatched_at
                 FROM wl_ingestion.outbox""").one()
         before = self.counts()
+        before_rows = self.financial_rows()
         self.assertEqual(1, before['outbox'])
         self.assertIsNone(outbox[3])
         # Ordinary financial role reads the event twice; no write authority.
@@ -3605,12 +4155,12 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                     with self.assertRaises(psycopg.Error) as caught:
                         conn.execute(statement)
                     self.assertIn(caught.exception.sqlstate, ('42501', '22023'), statement)
-        self.assertEqual(before, self.counts())
+        self.assert_financial_prestate(before_rows, before)
         replay = self.client.post(
             f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
             json={'operation_id': operation, 'preview_digest': codec.digest(plan)})
         self.assertEqual(accepted.content, replay.content)
-        self.assertEqual(before, self.counts())
+        self.assert_financial_prestate(before_rows, before)
 
     def _accepted_preview_new_operation(self):
         self.provision('parser2')
@@ -3621,26 +4171,27 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             json={'operation_id': operation, 'preview_digest': codec.digest(plan)})
         self.assertEqual(200, accepted.status_code, accepted.text)
         before = self.counts()
+        before_rows = self.financial_rows()
         new_op = self.client.post(
             f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
             json={'operation_id': str(uuid.uuid4()), 'preview_digest': codec.digest(plan)})
-        return accepted, before, new_op
+        return accepted, before, before_rows, new_op
 
     def test_defect_a07_35_b5_observed_imp_132(self):
         """IMP-132 defect signature (delete when new operation is refused)."""
-        accepted, before, new_op = self._accepted_preview_new_operation()
+        accepted, before, before_rows, new_op = self._accepted_preview_new_operation()
         self.assertEqual(200, new_op.status_code)
         self.assertEqual(accepted.content, new_op.content)
-        self.assertEqual(before, self.counts())
+        self.assert_financial_prestate(before_rows, before)
         self.assertEqual(1, self.counts()['outbox'])
 
     @unittest.expectedFailure
     def test_a07_35_b5_new_operation_same_preview_imp_132(self):
         """A07-35; AC-IMP-007G-01; IMP-132: new operation on an accepted preview is refused."""
-        accepted, before, new_op = self._accepted_preview_new_operation()
+        accepted, before, before_rows, new_op = self._accepted_preview_new_operation()
         # r7 permits the closed 409/422 refusal union; pin single expected refusal status.
         self.assertEqual(409, new_op.status_code, 'new operation on accepted preview must be refused')
-        self.assertEqual(before, self.counts())
+        self.assert_financial_prestate(before_rows, before)
         self.assertEqual(1, self.counts()['outbox'])
 
     def test_a07_34_restore_into_two_empty_targets_quarantined(self):
@@ -4422,10 +4973,11 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                                ('snapshots', '0', facts[('snapshots', '0')], 'invalid parent')]
                 if label != 'remove':
                     parent_rows.insert(0, ('records', '0', parent_id, 'invalid parent'))
+                bad_prestate = {}
                 _, review_bad, plan_bad, response_bad, _ = self.accept_set(
                     minimal=bad, raw=ORACLE['snapshot-t2-complete.csv'].encode(),
                     discovery=ORACLE['snapshot-t2-complete-discovery.json'], existing=existing,
-                    parents=parent_rows)
+                    parents=parent_rows, prestate=bad_prestate)
                 self.assertIsNone(response_bad, review_bad)
                 if label in ('missing', 'foreign'):
                     self.assertEqual('RECONCILING', review_bad.get('state'), review_bad)
@@ -4434,7 +4986,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 else:
                     self.assertEqual('CONFLICT', review_bad.get('state'), review_bad)
                     self.assertIsNone(plan_bad)
-                self.assert_delta_zero(before, self.counts())
+                self.assert_financial_prestate(bad_prestate['rows'], bad_prestate['counts'])
         # Snapshot coverage source claims whose parents name each other.
         self.provision('snapshot')
         snap_cycle = self._snapshot_minimal('T3-cycle', '2026-03-01T12:00:00+00:00', {'A': '8'})
@@ -4445,21 +4997,21 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                     parent=self._claim('coverage', 'positions', 'T3-cycle', 'c2'))
         snap_cycle['coverage'] = [cov0, cov1]
         snap_cycle['snapshots'][0]['coverage_local_ids'] = ['0', '1']
-        before_cycle = self.counts()
+        cycle_prestate = {}
         _, review_cycle, plan_cycle, response_cycle, _ = self.accept_set(
             minimal=snap_cycle, raw=ORACLE['snapshot-t2-complete.csv'].encode(),
-            discovery=ORACLE['snapshot-t2-complete-discovery.json'])
+            discovery=ORACLE['snapshot-t2-complete-discovery.json'], prestate=cycle_prestate)
         self.assertIsNone(response_cycle, review_cycle)
         self.assertEqual('RECONCILING', review_cycle.get('state'), review_cycle)
         self.assertTrue(any('code=import_conflict' in line
                             for line in review_cycle.get('refused', ())), review_cycle)
         self.assertIsNone(plan_cycle)
-        self.assert_delta_zero(before_cycle, self.counts())
+        self.assert_financial_prestate(cycle_prestate['rows'], cycle_prestate['counts'])
 
     def test_a07_11_transfer_balance_funding_fees_and_void_chain(self):
         """A07-11; AC-IMP-007G-01, AC-IMP-007G-06: non-BUY diagnostics and lifecycle chain."""
         self.provision('parser2')
-        x = dict(id='x', created_at='2026-01-01T11:00:00+00:00',
+        x = dict(id='purchase-x', created_at='2026-01-01T11:00:00+00:00',
                  completed_at='2026-01-01T12:00:00+00:00', payin_cad='700.00', payout_btc='0.01000000')
         minimal = self._trade_minimal([x])
         trade = minimal['records'][0]
@@ -4492,7 +5044,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         funding['cash_flow'] = {'cash_amount': {'amount': '2200.00', 'currency': 'CAD'},
                                 'direction': 'in', 'boundary': 'internal',
                                 'transfer_reference': None, 'counterpart': None,
-                                'cash_leg_of': self._claim('crypto_transactions', 'x', '', 'r1',
+                                'cash_leg_of': self._claim('crypto_transactions', 'purchase-x', '', 'r1',
                                                            account='crypto')}
         funding['lifecycle']['source_type'] = 'deposit'
         funding['lifecycle']['payin']['quantity'] = '2200.00'
@@ -4551,18 +5103,20 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         eligible_buy = [json.loads(row[2])['identity']['source_id']
                         for row in heads if row[0] and json.loads(row[2])['kind'] == 'BUY']
         self.assertEqual(1, len(eligible_buy))
-        self.assertEqual(['x'], eligible_buy)
+        self.assertEqual(['purchase-x'], eligible_buy)
         self.assertEqual('700.00', records['0']['acquisition_cost_cad']['amount'])
         self.assertNotEqual('702.00', records['0']['acquisition_cost_cad']['amount'])
         self.assertEqual('2.00', records['0']['fees'][0]['quantity'])
         self.assertTrue(records['0']['fees'][0]['included_in_cost'])
         self.assertTrue(records['0']['fees'][0]['included_in_leg'])
+        self.assertEqual('purchase-x', records['0']['identity']['source_id'])
         self.assertEqual('TRANSFER', records['1']['kind'])
         self.assertEqual('FUNDING', records['2']['kind'])
-        self.assertEqual('x', records['2']['cash_flow']['cash_leg_of']['source_id'])
+        self.assertEqual('purchase-x', records['2']['cash_flow']['cash_leg_of']['source_id'])
         self.assertEqual('internal', records['2']['cash_flow']['boundary'])
         self.assertEqual('0.03000000', records['3']['quantity'])
-        self.assertNotIn('inferred_contribution', json.dumps(plan))
+        self.assertEqual(4, len(records))
+        self.assertEqual({'BUY', 'TRANSFER', 'FUNDING'}, {records[key]['kind'] for key in ('0', '1', '2')})
         # Pending -> completed correction -> void retains all three revisions and active false.
         self.provision('parser2')
         pending = dict(id='chain', created_at='2026-01-01T10:00:00+00:00',
@@ -4662,10 +5216,10 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         for label, mutate in (
                 ('unclassified', lambda doc: doc['records'][2]['cash_flow'].update(
                     boundary='unclassified',
-                    cash_leg_of=self._claim('crypto_transactions', 'x', '', 'r1', account='crypto'))),
+                    cash_leg_of=self._claim('crypto_transactions', 'purchase-x', '', 'r1', account='crypto'))),
                 ('external_with_leg', lambda doc: doc['records'][2]['cash_flow'].update(
                     boundary='external',
-                    cash_leg_of=self._claim('crypto_transactions', 'x', '', 'r1', account='crypto'))),
+                    cash_leg_of=self._claim('crypto_transactions', 'purchase-x', '', 'r1', account='crypto'))),
                 ('internal_wrong_kind', lambda doc: doc['records'][2]['cash_flow'].update(
                     boundary='internal',
                     cash_leg_of=self._claim('holdings', 'x', '', 'r1', account='crypto',
@@ -4674,12 +5228,15 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 self.provision('parser2')
                 doc = deepcopy(minimal)
                 mutate(doc)
+                neg_set = self.create_set()
                 before_neg = self.counts()
+                before_neg_rows = self.financial_rows()
                 with self.assertRaises(WorkerCallError) as caught_neg:
                     self._admit_unvalidated(doc, raw=ORACLE['trade.csv'].encode(),
-                                            discovery=ORACLE['parser2.json'])
+                                            discovery=ORACLE['parser2.json'],
+                                            set_result=neg_set)
                 self.assertEqual('import_invalid', caught_neg.exception.code)
-                self.assert_delta_zero(before_neg, self.counts())
+                self.assert_financial_prestate(before_neg_rows, before_neg)
                 with self.owner_db.engine.begin() as conn:
                     self.assertEqual(0, int(execute(conn, 'SELECT count(*) FROM wl_ingestion.stages').scalar_one()))
         with self.subTest(negative='internal_foreign_scope'):
@@ -4688,14 +5245,14 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             foreign_doc['records'][2]['cash_flow'].update(
                 boundary='internal',
                 cash_leg_of=self._claim('crypto_transactions', 'foreign', '', 'r1', account='foreign'))
-            before_neg = self.counts()
+            foreign_prestate = {}
             _, review_neg, plan_neg, response_neg, _ = self.accept_set(
                 minimal=foreign_doc, raw=ORACLE['trade.csv'].encode(),
-                discovery=ORACLE['parser2.json'])
+                discovery=ORACLE['parser2.json'], prestate=foreign_prestate)
             self.assertIsNone(response_neg, review_neg)
             self.assertEqual('CONFLICT', review_neg['state'], review_neg)
             self.assertIsNone(plan_neg)
-            self.assert_delta_zero(before_neg, self.counts())
+            self.assert_financial_prestate(foreign_prestate['rows'], foreign_prestate['counts'])
 
 
 
@@ -4738,6 +5295,18 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.assertEqual(date, record['event_time'])
         self.assertEqual(date, record['lifecycle']['created_at'])
         self.assertEqual(date, record['lifecycle']['completed_at'])
+        # O07-10: equal-instant offsets agree; date-only versus instant has no
+        # policy-free ordering and no midnight is invented.
+        equal_a = {'tag': 'instant', 'token': '2026-01-01T12:00:00Z', 'zone': None,
+                   'fractional_digits': 0}
+        equal_b = {'tag': 'instant', 'token': '2026-01-01T07:00:00-05:00', 'zone': None,
+                   'fractional_digits': 0}
+        self.assertEqual(0, codec.compare_time(equal_a, equal_b))
+        from kurafolio.ingestion.contracts import IngestionError
+        with self.assertRaises(IngestionError) as incomparable:
+            codec.compare_time(date, equal_a)
+        self.assertEqual('import_conflict', incomparable.exception.code)
+        self.assertEqual('2026-01-01', record['lifecycle']['created_at']['token'])
         # Legacy-unspecified time keeps its original token and never invents UTC.
         self.provision('parser2')
         legacy_row = dict(id='legacy', created_at='2026-01-01T11:00:00+00:00',
@@ -4767,8 +5336,9 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         """A07-15; AC-IMP-007G-01, AC-IMP-007G-06: raw/discovery/minimal/ordinal/ref tampering."""
         from kurafolio.ingestion.worker_sql import WorkerCallError
         self.provision('parser2')
-        before = self.counts()
         set_result = self.create_set()
+        before = self.counts()
+        before_rows = self.financial_rows()
         member = set_result['members'][0]
         ids = {'set_id': set_result['id'], 'member_id': member['id']}
         current = self.gateway.call('reserve_member_v1', self.principal, ids | {
@@ -4817,7 +5387,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 stage_digest=sha(stage_bytes), payload_bytes=len(stage_bytes)), stage_bytes,
                 token=token)
         self.assertEqual('import_invalid', caught.exception.code)
-        self.assert_delta_zero(before, self.counts())
+        self.assert_financial_prestate(before_rows, before)
         # Ordinal, local-reference and external-reference tampering are refused by
         # product admit_stage_v1 with import_invalid, no stage row and zero effect.
         for label, mutate in (
@@ -4831,22 +5401,26 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 self.provision('parser2')
                 doc = deepcopy(ORACLE['minimal-parser2.json'])
                 mutate(doc)
+                mutation_set = self.create_set()
                 before_mutation = self.counts()
+                before_mutation_rows = self.financial_rows()
                 with self.assertRaises(WorkerCallError) as invalid:
                     self._admit_unvalidated(doc, raw=ORACLE['trade.csv'].encode(),
-                                            discovery=ORACLE['parser2.json'])
+                                            discovery=ORACLE['parser2.json'],
+                                            set_result=mutation_set)
                 self.assertEqual('import_invalid', invalid.exception.code)
-                self.assert_delta_zero(before_mutation, self.counts())
+                self.assert_financial_prestate(before_mutation_rows, before_mutation)
                 with self.owner_db.engine.begin() as conn:
                     self.assertEqual(0, int(execute(conn, 'SELECT count(*) FROM wl_ingestion.stages').scalar_one()))
         # Closed API body rejects unknown fields with no private content.
         before_closed = self.counts()
+        before_closed_rows = self.financial_rows()
         bad_body = deepcopy(self.create_body)
         bad_body['unknown'] = 'payload-123'
         response = self.client.post('/api/v2/import-sets', headers=self.headers, json=bad_body)
         self.assertEqual(422, response.status_code)
         self.assertNotIn('payload-123', response.text)
-        self.assert_delta_zero(before_closed, self.counts())
+        self.assert_financial_prestate(before_closed_rows, before_closed)
 
 
     def _race_worker_script(self):
@@ -5571,14 +6145,91 @@ finally:
         self.assertEqual((maximum, maximum), fences_after)
 
 
-    def test_a07_25_lifecycle_faults_and_terminal_fences(self):
-        """A07-25; AC-IMP-007G-01, AC-IMP-007G-06: expired raw, proven stage recovery, terminal fence."""
+    def _precreate_start_fault(self):
         from types import SimpleNamespace
         from test_postgres_worker import _Inline, _metadata
-        from test_ingestion_worker import FakeLauncher
+        from test_ingestion_worker import FakeLauncher, INSTANCE
+        from kurafolio.ingestion.worker import ImportWorker
+        self.provision('parser2')
+        set_result = self.create_set()
+        member = set_result['members'][0]
+        ids = {'set_id': set_result['id'], 'member_id': member['id']}
+        current = self.gateway.call('reserve_member_v1', self.principal, ids | {
+            'action': 'reserve', 'expected_set_revision': set_result['revision']},
+            deadline=time.monotonic() + 30)
+        token = secrets.token_hex(32)
+        raw = ORACLE['trade.csv'].encode()
+        bound = self.gateway.call('reserve_member_v1', self.principal, ids | {
+            'action': 'bind', 'fence': current['fence'], 'raw_sha256': sha(raw),
+            'raw_bytes': len(raw), 'handoff_token_digest': sha(bytes.fromhex(token))},
+            deadline=time.monotonic() + 30)
+        context = base64.b64decode(bound['context_unpadded_base64'] + '===')
+        meta = _metadata(context, raw, token, bound['realm_digest'], set_result['id'],
+                         member['id'], fence=bound['fence'])
+        class FailStart(FakeLauncher):
+            def start(self, metadata, context, raw):
+                raise RuntimeError('crash before child create')
+        launcher = FailStart(meta)
+        instance = ImportWorker(
+            SimpleNamespace(realm_digest=bound['realm_digest'], journal_directory=self.journal,
+                            credential_epoch='1', instance_id=INSTANCE),
+            sql=self.worker_sql(), launcher=launcher, profiles=[self.profile],
+            descriptors=[(self.installation, primitive(self.descriptor))])
+        instance._executor = _Inline()
+        before = self.counts()
+        before_rows = self.financial_rows()
+        ack = instance.handoff(meta, context, raw)
+        self.assertEqual('owned', ack['outcome'])
+        instance._executor.run()
+        self.assertEqual([], launcher.starts)
+        with self.owner_db.engine.begin() as conn:
+            member_state, member_error = execute(conn, """SELECT state,error_code
+                FROM wl_ingestion.members WHERE id=:id""", id=member['id']).one()
+            self.assertEqual(0, int(execute(conn, 'SELECT count(*) FROM wl_ingestion.stages').scalar_one()))
+        self.assertEqual(('reupload_required', 'import_runner_unavailable'),
+                         (member_state, member_error))
+        self.assert_financial_prestate(before_rows, before)
+        return set_result, member, ids
+
+    @unittest.expectedFailure
+    def test_a07_25_precreate_retry_with_raw_imp_138(self):
+        """A07-25; AC-IMP-007G-01; IMP-138: retry after pre-create fault needs raw."""
+        set_result, member, ids = self._precreate_start_fault()
+        retry = self.gateway.call('reserve_member_v1', self.principal, ids | {
+            'action': 'reserve', 'expected_set_revision': set_result['revision']},
+            deadline=time.monotonic() + 20)
+        self.assertEqual('2', retry['fence'])
+        raw2 = b'synthetic new raw after pre-create fault'
+        token2 = secrets.token_hex(32)
+        rebound = self.gateway.call('reserve_member_v1', self.principal, ids | {
+            'action': 'bind', 'fence': retry['fence'], 'raw_sha256': sha(raw2),
+            'raw_bytes': len(raw2), 'handoff_token_digest': sha(bytes.fromhex(token2))},
+            deadline=time.monotonic() + 20)
+        self.assertEqual('2', rebound['fence'])
+
+    def test_defect_a07_25_precreate_retry_observed_imp_138(self):
+        """IMP-138 defect signature (delete when pre-create retry can upload new raw)."""
+        from kurafolio.web_v2.auth import RequestError
+        set_result, member, ids = self._precreate_start_fault()
+        with self.assertRaises(RequestError) as caught:
+            self.gateway.call('reserve_member_v1', self.principal, ids | {
+                'action': 'reserve', 'expected_set_revision': set_result['revision']},
+                deadline=time.monotonic() + 20)
+        self.assertEqual(('import_busy', 429), (caught.exception.code, caught.exception.status))
+        with self.owner_db.engine.begin() as conn:
+            raw_slot = execute(conn, """SELECT raw_slot FROM wl_ingestion.leases
+                WHERE set_id=:id AND work_kind='normalize'""", id=set_result['id']).scalar_one()
+        self.assertEqual('held', raw_slot)
+
+    def test_a07_25_lifecycle_faults_and_terminal_fences(self):
+        """A07-25; AC-IMP-007G-01, AC-IMP-007G-06: fault table, recovery and terminal fences."""
+        from types import SimpleNamespace
+        from test_postgres_worker import _Inline, _metadata
+        from test_ingestion_worker import FakeLauncher, INSTANCE
         from kurafolio.ingestion.worker import ImportWorker
         from kurafolio.ingestion.worker_sql import WorkerCallError
-        # Expired unproven raw returns reupload_required and stores no stage.
+        from kurafolio.web_v2.auth import RequestError
+        # Row 1: expired unproven raw returns reupload_required and stores no stage.
         self.provision('parser2')
         set_result = self.create_set()
         member = set_result['members'][0]
@@ -5597,11 +6248,12 @@ finally:
                          member['id'], fence=bound['fence'])
         expired_meta = deepcopy(meta)
         expired_meta['raw_deadline'] = _instant_dict(
-            (datetime.now(UTC) - __import__('datetime').timedelta(seconds=1))
-            .isoformat(timespec='seconds'))
+            (datetime.now(UTC) - timedelta(seconds=1)).isoformat(timespec='seconds'))
         with self.owner_db.engine.begin() as conn:
             raw_deadline = execute(conn, 'SELECT raw_deadline FROM wl_ingestion.members WHERE set_id=:s',
                                    s=set_result['id']).scalar_one()
+        before = self.counts()
+        before_rows = self.financial_rows()
         launcher = FakeLauncher(meta)
         instance = ImportWorker(
             SimpleNamespace(realm_digest=bound['realm_digest'], journal_directory=self.journal,
@@ -5618,22 +6270,245 @@ finally:
         with self.owner_db.engine.begin() as conn:
             stages = execute(conn, 'SELECT count(*) FROM wl_ingestion.stages').scalar_one()
         self.assertEqual(0, stages)
-        # Proven stage recovers by digest within TTL after a worker restart, with no raw bytes.
+        self.assert_financial_prestate(before_rows, before)
+
+        # Row 2: after raw but before child create/start; no child start, no accepted
+        # effect. Observed retry with raw is blocked by the held raw slot (IMP-138).
+        set_fault, member_fault, ids_fault = self._precreate_start_fault()
+        with self.assertRaises(RequestError) as blocked_retry:
+            self.gateway.call('reserve_member_v1', self.principal, ids_fault | {
+                'action': 'reserve', 'expected_set_revision': set_fault['revision']},
+                deadline=time.monotonic() + 20)
+        self.assertEqual(('import_busy', 429),
+                         (blocked_retry.exception.code, blocked_retry.exception.status))
+
+        # Row 3: after create before ownership journal, reconcile only the exact
+        # launcher-instance nonce labels; never adopt or touch an unrelated child.
+        from test_ingestion_launcher import (
+            FakeEngine, Config as LauncherConfig, wrapper as launcher_wrapper,
+            context as launcher_context, metadata as launcher_metadata, ENGINE_ID,
+            LauncherJournal, Record as LauncherRecord, INSTANCE as LAUNCHER_INSTANCE)
+        from kurafolio.ingestion.launcher import Launcher
+        from kurafolio.ingestion.codec import sha256 as codec_sha256
+        d = self.path / ('row3-' + uuid.uuid4().hex[:8])
+        d.mkdir(mode=0o700)
+        journal_dir = d / 'journal'
+        journal_dir.mkdir(mode=0o700)
+        profiles_file = d / 'profiles.json'
+        profiles_file.write_text(json.dumps([launcher_wrapper()]))
+        config = LauncherConfig()
+        config.journal_directory = journal_dir
+        config.profiles_file = profiles_file
+        value = launcher_context()
+        raw_row3 = b'synthetic,raw\n'
+        meta_exact = launcher_metadata(value, raw_row3, nonce='a' * 64)
+        meta_other = launcher_metadata(launcher_context(), raw_row3, nonce='b' * 64)
+        def record(meta, nonce_digest):
+            return LauncherRecord(
+                instance_id=LAUNCHER_INSTANCE, peer='worker', credential_epoch='1',
+                realm_digest=meta['realm_digest'], job_id=meta['job_id'],
+                member_id=meta['member_id'], fence=meta['fence'],
+                nonce_digest=nonce_digest, handle_digest='1' * 64, engine_id=None,
+                image_digest=meta['image_digest'], deadline=meta['deadline'],
+                state='created', outcome=None, cleanup_complete=False)
+        journal_store = LauncherJournal(journal_dir)
+        exact_digest = codec_sha256(meta_exact['nonce'].encode())
+        other_digest = codec_sha256(meta_other['nonce'].encode())
+        journal_store.create(record(meta_exact, exact_digest))
+        journal_store.create(record(meta_other, other_digest))
+        class LabelEngine(FakeEngine):
+            def __init__(self, mapping):
+                super().__init__()
+                self.mapping = mapping
+                self.find_calls = []
+            def find(self, instance_id, nonce_digest):
+                self.find_calls.append((instance_id, nonce_digest))
+                return tuple(self.mapping.get(nonce_digest, ()))
+        engine = LabelEngine({exact_digest: (ENGINE_ID,)})
+        Launcher(config, engine)
+        self.assertEqual([(LAUNCHER_INSTANCE, exact_digest), (LAUNCHER_INSTANCE, other_digest)],
+                         sorted(engine.find_calls, key=lambda item: item[1] != exact_digest))
+        self.assertIn(ENGINE_ID, engine.killed)
+        self.assertIn(ENGINE_ID, engine.removed)
+        exact_record = LauncherJournal(journal_dir).get(meta_exact['job_id'], meta_exact['fence'])
+        other_record = LauncherJournal(journal_dir).get(meta_other['job_id'], meta_other['fence'])
+        self.assertEqual(('finished', True, 'cancelled', ENGINE_ID),
+                         (exact_record.state, exact_record.cleanup_complete,
+                          exact_record.outcome, exact_record.engine_id))
+        self.assertIsNone(other_record.engine_id)
+        self.assertNotIn(meta_other['job_id'], json.dumps(sorted(str(x) for x in engine.removed)))
+
+        # Row 4: after result before stage admission; crash leaves no durable
+        # discovery/raw, no stage and no accepted effect; sweep requires re-upload.
+        self.provision('parser2')
+        set_result = self.create_set()
+        member = set_result['members'][0]
+        ids = {'set_id': set_result['id'], 'member_id': member['id']}
+        current = self.gateway.call('reserve_member_v1', self.principal, ids | {
+            'action': 'reserve', 'expected_set_revision': set_result['revision']},
+            deadline=time.monotonic() + 30)
+        token = secrets.token_hex(32)
+        raw = ORACLE['trade.csv'].encode()
+        bound = self.gateway.call('reserve_member_v1', self.principal, ids | {
+            'action': 'bind', 'fence': current['fence'], 'raw_sha256': sha(raw),
+            'raw_bytes': len(raw), 'handoff_token_digest': sha(bytes.fromhex(token))},
+            deadline=time.monotonic() + 30)
+        self._worker_context = bound['realm_digest']
+        context = base64.b64decode(bound['context_unpadded_base64'] + '===')
+        meta = _metadata(context, raw, token, bound['realm_digest'], set_result['id'],
+                         member['id'], fence=bound['fence'])
+        before = self.counts()
+        before_rows = self.financial_rows()
+        launcher = FakeLauncher(meta, payload=b'{"synthetic":true}', payload_kind='parser_v2')
+        instance = ImportWorker(
+            SimpleNamespace(realm_digest=bound['realm_digest'], journal_directory=self.journal,
+                            credential_epoch='1', instance_id=INSTANCE),
+            sql=self.worker_sql(), launcher=launcher, profiles=[self.profile],
+            descriptors=[(self.installation, primitive(self.descriptor))])
+        instance._executor = _Inline()
+        instance._admit = lambda *args, **kwargs: (_ for _ in ()).throw(SystemExit(99))
+        ack = instance.handoff(meta, context, raw)
+        self.assertEqual('owned', ack['outcome'])
+        with self.assertRaises(SystemExit):
+            instance._executor.run()
+        with self.owner_db.engine.begin() as conn:
+            member_state = execute(conn, 'SELECT state FROM wl_ingestion.members WHERE id=:id',
+                                   id=member['id']).scalar_one()
+            self.assertEqual(0, int(execute(conn, 'SELECT count(*) FROM wl_ingestion.stages').scalar_one()))
+            self.assertEqual(0, int(execute(conn, 'SELECT count(*) FROM wl_ingestion.accepted_inputs').scalar_one()))
+            raw_deadline = execute(conn, 'SELECT raw_deadline FROM wl_ingestion.members WHERE id=:id',
+                                   id=member['id']).scalar_one()
+        self.assertEqual('normalizing', member_state)
+        self.assert_financial_prestate(before_rows, before)
+        with self.clock_at(raw_deadline + timedelta(seconds=1)):
+            self.assertIn(self.worker()._prepare_once(), ('no_work', 'prepared'))
+        with self.owner_db.engine.begin() as conn:
+            swept = execute(conn, 'SELECT state,error_code FROM wl_ingestion.members WHERE id=:id',
+                            id=member['id']).one()
+            self.assertEqual(0, int(execute(conn, 'SELECT count(*) FROM wl_ingestion.stages').scalar_one()))
+        self.assertEqual(('reupload_required', 'import_reupload_required'), tuple(swept))
+        self.assert_financial_prestate(before_rows, before)
+        with self.assertRaises(RequestError) as blocked_result_retry:
+            self.gateway.call('reserve_member_v1', self.principal, ids | {
+                'action': 'reserve', 'expected_set_revision': set_result['revision']},
+                deadline=time.monotonic() + 20)
+        self.assertEqual(('import_busy', 429),
+                         (blocked_result_retry.exception.code, blocked_result_retry.exception.status))
+
+        # Row 5: stage COMMIT succeeds and response is lost; repeat admit is
+        # idempotent, stores one stage, and restart recovers it without parsing.
+        self.provision('parser2')
+        set_result = self.create_set()
+        member = set_result['members'][0]
+        ids = {'set_id': set_result['id'], 'member_id': member['id']}
+        current = self.gateway.call('reserve_member_v1', self.principal, ids | {
+            'action': 'reserve', 'expected_set_revision': set_result['revision']},
+            deadline=time.monotonic() + 30)
+        token = secrets.token_hex(32)
+        raw = ORACLE['trade.csv'].encode()
+        bound = self.gateway.call('reserve_member_v1', self.principal, ids | {
+            'action': 'bind', 'fence': current['fence'], 'raw_sha256': sha(raw),
+            'raw_bytes': len(raw), 'handoff_token_digest': sha(bytes.fromhex(token))},
+            deadline=time.monotonic() + 30)
+        context = base64.b64decode(bound['context_unpadded_base64'] + '===')
+        request = {**ids, 'version': 1, 'realm_digest': bound['realm_digest'],
+                   'credential_epoch': '1', 'job_id': bound['job_id'],
+                   'fence': bound['fence'], 'work_kind': 'normalize'}
+        sql = self.worker_sql()
+        sql.call('claim_member_v1', dict(request, request_id=str(uuid.uuid4()),
+                                         raw_digest=sha(raw), context_digest=sha(context)), token=token)
+        child = json.loads(context)
+        pins = child['parser_context']
+        discovery_bytes = cjson(ORACLE['parser2.json'])
+        stage = deepcopy(ORACLE['minimal-parser2.json'])
+        stage['provenance'].update(
+            evidence_reference=pins['source_reference'],
+            evidence_at=_instant_dict(pins['evidence_at']),
+            installation_id=child['installation_id'], image_digest=child['image_digest'],
+            raw_sha256=sha(raw), discovery_sha256=sha(discovery_bytes),
+            wrapper_profile_digest=child['wrapper_profile_digest'],
+            format_selection=child['format_version'], export_version=child['format_version'])
+        stage_bytes = codec.encode(codec.validate(stage, 'Minimal'))
+        admit_request = dict(request, request_id=str(uuid.uuid4()), raw_digest=sha(raw),
+                             stage_digest=sha(stage_bytes), discovery_digest=sha(discovery_bytes),
+                             payload_bytes=len(stage_bytes))
+        first_ack = sql.call('admit_stage_v1', admit_request, stage_bytes, token=token)
+        second_ack = sql.call('admit_stage_v1', admit_request, stage_bytes, token=token)
+        self.assertEqual(('admitted', 'already_admitted'), (first_ack['outcome'], second_ack['outcome']))
+        self.assertEqual(first_ack['stage_digest'], second_ack['stage_digest'])
+        proof = {'job_id': bound['job_id'], 'fence': bound['fence'], 'state': 'not_created',
+                 'launcher_instance_id': str(uuid.uuid4()), 'proof_digest': '1' * 64,
+                 'checked_at': _instant_dict(datetime.now(UTC).replace(microsecond=0).isoformat())}
+        sql.call('finish_member_v1', dict(request, request_id=str(uuid.uuid4()),
+                                          outcome='stage_admitted', cleanup_proofs=[proof],
+                                          error_code=None), token=token)
+        with self.owner_db.engine.begin() as conn:
+            self.assertEqual(1, int(execute(conn, 'SELECT count(*) FROM wl_ingestion.stages').scalar_one()))
+        self._worker_context = bound['realm_digest']
+        restarted = self.worker()
+        with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+            self.assertEqual('prepared', restarted._prepare_once())
+        _, review_row5, plan_row5 = self.preview(set_result['id'])
+        if review_row5['state'] == 'NEEDS_MAPPING':
+            self.decide_proposed(set_result['id'], review_row5)
+            restarted = self.worker()
+            with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+                self.assertEqual('prepared', restarted._prepare_once())
+            _, review_row5, plan_row5 = self.preview(set_result['id'])
+        self.assertIsNotNone(plan_row5)
+        with self.owner_db.engine.begin() as conn:
+            self.assertEqual(1, int(execute(conn, 'SELECT count(*) FROM wl_ingestion.stages').scalar_one()))
+
+        # Row 6: proven stage/raw deletion recovers within TTL without parser; after
+        # TTL the preview expires, cleanup purges it, and a new set/upload is needed.
         self.provision('parser2')
         set_result = self.create_set()
         self.stage_fixture(set_result, set_result['members'][0], 'minimal-parser2.json',
                            'trade.csv', 'parser2.json')
+        with self.owner_db.engine.begin() as conn:
+            normalize_slot = execute(conn, """SELECT raw_slot FROM wl_ingestion.leases
+                WHERE set_id=:id AND work_kind='normalize'""", id=set_result['id']).scalar_one()
+        self.assertEqual('released', normalize_slot)
         restarted = self.worker()
         with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
             self.assertEqual('prepared', restarted._prepare_once())
-        _, review, plan = self.preview(set_result['id'])
-        if review['state'] == 'NEEDS_MAPPING':
-            self.decide_proposed(set_result['id'], review)
+        _, review6, plan6 = self.preview(set_result['id'])
+        if review6['state'] == 'NEEDS_MAPPING':
+            self.decide_proposed(set_result['id'], review6)
             restarted = self.worker()
             with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
                 self.assertEqual('prepared', restarted._prepare_once())
-        self.assertIsNotNone(self.preview(set_result['id'])[2])
-        # Cancelled terminal set cannot revive and old prepare fence cannot publish.
+            _, review6, plan6 = self.preview(set_result['id'])
+        self.assertEqual('READY', review6['state'], review6)
+        self.assertIsNotNone(plan6)
+        with self.owner_db.engine.begin() as conn:
+            expires_at = execute(conn, 'SELECT expires_at FROM wl_ingestion.sets WHERE id=:id',
+                                 id=set_result['id']).scalar_one()
+        before = self.counts()
+        before_rows = self.financial_rows()
+        with self.clock_at(expires_at):
+            self.login('syntheticadmin', 'Synthetic import password 123')
+            self.principal = self.app.state.auth.resolve(
+                self.client.cookies.get(self.settings.cookie_name))
+            expired_response = self.client.post(
+                f"/api/v2/import-previews/{review6['id']}/confirm", headers=self.headers,
+                json={'operation_id': str(uuid.uuid4()), 'preview_digest': codec.digest(plan6)})
+            self.assertEqual(409, expired_response.status_code, expired_response.text)
+            self.assertEqual('import_expired', expired_response.json()['error']['code'],
+                             expired_response.text)
+            self.assert_financial_prestate(before_rows, before)
+            restarted = self.worker()
+            restarted._cleanup_once()
+            with self.owner_db.engine.begin() as conn:
+                self.assertEqual(0, int(execute(conn, 'SELECT count(*) FROM wl_ingestion.stages').scalar_one()))
+                self.assertEqual(0, int(execute(conn, 'SELECT count(*) FROM wl_ingestion.previews').scalar_one()))
+                self.assertEqual(('EXPIRED', 'complete'), tuple(execute(conn, """SELECT state,cleanup_state
+                    FROM wl_ingestion.sets WHERE id=:id""", id=set_result['id']).one()))
+            new_set = self.create_set()
+            self.stage_fixture(new_set, new_set['members'][0], 'minimal-parser2.json',
+                               'trade.csv', 'parser2.json')
+
+        # Terminal cancelled set cannot revive; old prepare fence cannot publish.
         self.provision('parser2')
         set_result = self.create_set()
         self.stage_fixture(set_result, set_result['members'][0], 'minimal-parser2.json',
@@ -5666,7 +6541,7 @@ finally:
         self.assertEqual('CANCELLED', state)
         self.assertEqual('no_work', self.worker()._prepare_once())
         with self.owner_db.engine.begin() as conn:
-            self.assertEqual(0, execute(conn, 'SELECT count(*) FROM wl_ingestion.receipts WHERE operation_kind=\'ACCEPT\'').scalar_one())
+            self.assertEqual(0, execute(conn, "SELECT count(*) FROM wl_ingestion.receipts WHERE operation_kind='ACCEPT'").scalar_one())
 
 
     def test_a07_36_failed_cleanup_keeps_quota(self):
@@ -5762,6 +6637,7 @@ finally:
                          (missing.status_code, missing.json()['error']['code']), missing.text)
         # Unsupported format version is rejected before any set/accept effect.
         before = self.counts()
+        before_rows = self.financial_rows()
         bad_format = self.client.post('/api/v2/import-sets', headers=self.headers, json={
             'operation_id': str(uuid.uuid4()), 'members': [
                 dict(self.create_body['members'][0], format_version='unknown-format-v9')]})
@@ -5773,7 +6649,7 @@ finally:
                 dict(self.create_body['members'][0], installation_id='f' * 64)]})
         self.assertEqual((409, 'source_unavailable'),
                          (bad_profile.status_code, bad_profile.json()['error']['code']), bad_profile.text)
-        self.assert_delta_zero(before, self.counts())
+        self.assert_financial_prestate(before_rows, before)
 
 for _name in dir(pg.IngestionAppendOnlyPostgresTests):
     if _name.startswith('test_'):

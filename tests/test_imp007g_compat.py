@@ -9,6 +9,8 @@ from test_imp007g_support import ROOT, bundle_hashes, digest
 from test_postgres_migration import IMP_007O_ADDED, PRE_IMP_007O_RESERVE_SHA256
 
 # Declared frozen source pins (reviewed legacy bytes, captured from the branch base).
+# Pin provenance: these files last changed in 0c88800 (2026-11-11), before the
+# ingestion branch; the literal SHA-256 map records their reviewed content.
 FROZEN_SOURCE_SHA256 = {
     'src/kurafolio/persistence/migrations/versions/0001_foundation.py':
         '96ab10e7de6fdce092dc891b99b6af5a62739b288985dbf26c08f2d9fc1633fb',

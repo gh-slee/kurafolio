@@ -317,6 +317,7 @@ class Imp007gHttpTests(Imp007gBase):
         finally:
             operator.close()
         before = self.counts()
+        before_rows = self.financial_rows()
         response = self.client.post(
             f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
             json={'operation_id': str(uuid.uuid4()), 'preview_digest': 'a' * 64})
@@ -327,7 +328,7 @@ class Imp007gHttpTests(Imp007gBase):
         self.assertEqual('authentication_required', body['error']['code'], body)
         self.assertNotIn('700.00', response.text)
         self.assertNotIn(token, response.text)
-        self.assertEqual(before, self.counts())
+        self.assert_financial_prestate(before_rows, before)
         # Credential (password) change through the real product route denies a live preview.
         self.provision('parser2')
         set_result, review, plan = self._ready()
@@ -356,6 +357,7 @@ class Imp007gHttpTests(Imp007gBase):
         logout = self.client.post('/api/v2/auth/logout', headers=self.headers, json={})
         self.assertEqual(204, logout.status_code, logout.text)
         before = self.counts()
+        before_rows = self.financial_rows()
         denied = self.client.post(
             f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
             json={'operation_id': str(uuid.uuid4()), 'preview_digest': codec.digest(plan)})
@@ -364,7 +366,7 @@ class Imp007gHttpTests(Imp007gBase):
         self.assertEqual('authentication_required', denied.json()['error']['code'], denied.text)
         self.assertNotIn('700.00', denied.text)
         self.assertNotIn(token, denied.text)
-        self.assertEqual(before, self.counts())
+        self.assert_financial_prestate(before_rows, before)
         # One microsecond before expiry is unexpired and confirms.
         from datetime import timedelta
         self.provision('parser2')
@@ -419,11 +421,13 @@ class Imp007gHttpTests(Imp007gBase):
             result = self.create_set()
             return RAW.format(set=result['id'], member=result['members'][0]['id'])
 
-        def rejected(app, path, headers, chunks, expected):
+        def rejected(app, path, headers, chunks, expected, code=None):
             status, _, body, _ = asyncio.run(raw_asgi(app, path, headers, chunks=chunks))
             self.assertEqual(expected, status, body)
+            if code is not None:
+                self.assertEqual(code, body['error']['code'], body)
 
-        # Missing Content-Length is 411.
+        # Missing Content-Length is 411 length_required.
         self.provision('parser2')
         result = self.create_set()
         path = RAW.format(set=result['id'], member=result['members'][0]['id'])
@@ -434,22 +438,29 @@ class Imp007gHttpTests(Imp007gBase):
             app = create_app(replace(self.settings, handoff=handoff))
             self.addCleanup(app.state.auth.close)
             base_headers = self.upload_headers(app)
-            rejected(app, path, base_headers, [chunk(b'x', more=True)], 411)
-        # A duplicate/conflicting or unsupported framing header is refused before body read.
-        for extra, expected in (
-                ([(b'content-length', b'1'), (b'transfer-encoding', b'chunked')], 400),
-                ([(b'content-length', b'1'), (b'content-encoding', b'gzip')], 415)):
-            with self.subTest(headers=extra[-1][0].decode()):
-                path = fresh_path()
-                with tempfile.TemporaryDirectory(prefix=self.isolation + '-tls-') as directory:
-                    peers = make_peers(directory, ('api', 'worker'))
-                    ca, cert, key, dns = peers['api']
-                    handoff = HandoffSettings('https://127.0.0.1:1', dns, INSTANCE, ca, cert, key)
-                    app = create_app(replace(self.settings, handoff=handoff))
-                    self.addCleanup(app.state.auth.close)
-                    headers = self.upload_headers(app) + extra
-                    rejected(app, path, headers, [chunk(b'x')], expected)
-        # Oversize raw limit +1 is 413 and never reaches the handoff.
+            rejected(app, path, base_headers, None, 411, 'length_required')
+            # Duplicate Content-Length is 400 invalid_length before body read.
+            duplicate = base_headers + [(b'content-length', b'1'), (b'content-length', b'1')]
+            rejected(app, path, duplicate, None, 400, 'invalid_length')
+            # CL+TE, duplicate CL+TE, and gzip encoding are closed header refusals.
+            for extra, expected, code in (
+                    ([(b'content-length', b'1'), (b'transfer-encoding', b'chunked')],
+                     400, 'invalid_length'),
+                    ([(b'content-length', b'1'), (b'content-encoding', b'gzip')],
+                     415, 'unsupported_media_type'),
+                    ([(b'content-length', b'1'), (b'expect', b'100-continue')],
+                     415, 'unsupported_media_type')):
+                with self.subTest(extra=extra):
+                    path = fresh_path()
+                    with tempfile.TemporaryDirectory(prefix=self.isolation + '-tls-') as directory2:
+                        peers = make_peers(directory2, ('api', 'worker'))
+                        ca, cert, key, dns = peers['api']
+                        handoff = HandoffSettings('https://127.0.0.1:1', dns, INSTANCE, ca, cert, key)
+                        app2 = create_app(replace(self.settings, handoff=handoff))
+                        self.addCleanup(app2.state.auth.close)
+                        headers = self.upload_headers(app2) + extra
+                        rejected(app2, path, headers, None, expected, code)
+        # Oversize raw limit +1 is 413 import_limit and never reaches handoff/body.
         path = fresh_path()
         with tempfile.TemporaryDirectory(prefix=self.isolation + '-tls-') as directory:
             peers = make_peers(directory, ('api', 'worker'))
@@ -458,35 +469,86 @@ class Imp007gHttpTests(Imp007gBase):
             app = create_app(replace(self.settings, handoff=handoff))
             self.addCleanup(app.state.auth.close)
             headers = self.upload_headers(app, length=10485761)
-            rejected(app, path, headers, [chunk(b'x' * 10485761)], 413)
-        # Short body is 400.
-        path = fresh_path()
-        with tempfile.TemporaryDirectory(prefix=self.isolation + '-tls-') as directory:
-            peers = make_peers(directory, ('api', 'worker'))
-            ca, cert, key, dns = peers['api']
-            handoff = HandoffSettings('https://127.0.0.1:1', dns, INSTANCE, ca, cert, key)
-            app = create_app(replace(self.settings, handoff=handoff))
-            self.addCleanup(app.state.auth.close)
-            headers = self.upload_headers(app, length=5)
-            rejected(app, path, headers, [chunk(b'12')], 400)
-        # Deadline without enough bytes is 408.
-        path = fresh_path()
-        with tempfile.TemporaryDirectory(prefix=self.isolation + '-tls-') as directory:
-            peers = make_peers(directory, ('api', 'worker'))
-            ca, cert, key, dns = peers['api']
-            handoff = HandoffSettings('https://127.0.0.1:1', dns, INSTANCE, ca, cert, key)
-            app = create_app(replace(self.settings, handoff=handoff))
-            self.addCleanup(app.state.auth.close)
-            headers = self.upload_headers(app, length=5)
-            rejected(app, path, headers, [chunk(b'12', True),
-                    (5.2, {'type': 'http.request', 'body': b'345', 'more_body': False})], 408)
-        # Below and exact 10 MiB raw limit reach the worker once; chunked streaming works.
+            rejected(app, path, headers, None, 413, 'import_limit')
+        # Extra body beyond Content-Length and short body are 400 invalid_length;
+        # timeout is 408 request_timeout. Each case uses a fresh instance because
+        # a failed body read leaves its reservation for that set.
+        for length, chunks, expected, code, delay in (
+                (1, [chunk(b'x', True), chunk(b'y')], 400, 'invalid_length', 0),
+                (5, [chunk(b'12')], 400, 'invalid_length', 0),
+                (5, [chunk(b'12', True),
+                     (5.2, {'type': 'http.request', 'body': b'345', 'more_body': False})],
+                 408, 'request_timeout', 5.2)):
+            with self.subTest(length=length, expected=expected, delay=delay):
+                path = fresh_path()
+                with tempfile.TemporaryDirectory(prefix=self.isolation + '-tls-') as directory:
+                    peers = make_peers(directory, ('api', 'worker'))
+                    ca, cert, key, dns = peers['api']
+                    handoff = HandoffSettings('https://127.0.0.1:1', dns, INSTANCE, ca, cert, key)
+                    app = create_app(replace(self.settings, handoff=handoff))
+                    self.addCleanup(app.state.auth.close)
+                    headers = self.upload_headers(app, length=length)
+                    rejected(app, path, headers, chunks, expected, code)
+        # Invalid UTF-8 JSON and duplicate control keys are 422 invalid_input.
+        token = self.client.cookies.get(self.settings.cookie_name)
+        csrf = self.app.state.auth.csrf(token)
+        control_headers = [
+            (b'host', b'localhost'), (b'origin', b'http://localhost'),
+            (b'cookie', f'{self.settings.cookie_name}={token}'.encode()),
+            (b'x-csrf-token', csrf.encode()),
+            (b'content-type', b'application/json')]
+        for label, raw_body in (
+                ('invalid_utf8', b'\xff'),
+                ('duplicate_keys', b'{"operation_id":"a","operation_id":"b"}')):
+            with self.subTest(control=label):
+                status, _, body, _ = asyncio.run(raw_asgi(
+                    self.app, '/api/v2/import-sets', control_headers +
+                    [(b'content-length', str(len(raw_body)).encode())],
+                    method='POST', chunks=[chunk(raw_body)]))
+                self.assertEqual((422, 'invalid_input'),
+                                 (status, body['error']['code']), body)
+        # Duplicate authority headers are 400 invalid_headers before body read.
+        for header in (b'host', b'origin', b'x-csrf-token', b'cookie'):
+            with self.subTest(duplicate=header.decode()):
+                pair = next((k, v) for k, v in control_headers if k == header)
+                status, _, body, _ = asyncio.run(raw_asgi(
+                    self.app, '/api/v2/import-sets',
+                    control_headers + [(b'content-length', b'2'), pair],
+                    method='POST', chunks=None))
+                self.assertEqual((400, 'invalid_headers'),
+                                 (status, body['error']['code']), body)
+        # Declared-bytes schema header bounds: limit -1/equal accepted, +1 refused 422.
+        declared = []
+        for index, value in enumerate((10485759, 10485760)):
+            body = deepcopy(self.create_body)
+            body['operation_id'] = str(uuid.uuid4())
+            body['members'] = [dict(self.create_body['members'][0], declared_bytes=value)]
+            response = self.client.post('/api/v2/import-sets', headers=self.headers, json=body)
+            self.assertEqual(201, response.status_code, (value, response.text))
+            declared.append(response.json()['id'])
+        over_body = deepcopy(self.create_body)
+        over_body['operation_id'] = str(uuid.uuid4())
+        over_body['members'] = [dict(self.create_body['members'][0], declared_bytes=10485761)]
+        over_declared = self.client.post('/api/v2/import-sets', headers=self.headers,
+                                         json=over_body)
+        self.assertEqual((422, 'import_invalid'),
+                         (over_declared.status_code, over_declared.json()['error']['code']),
+                         over_declared.text)
+        # Below, equal and above 10 MiB raw limits; chunked streaming exact limit.
         path = fresh_path()
         with self.handoff_app() as (app, seen):
             headers = self.upload_headers(app, length=3)
             status, _, body, _ = asyncio.run(raw_asgi(app, path, headers, chunks=[chunk(b'abc')]))
             self.assertEqual(202, status, body)
             self.assertEqual(1, len(seen))
+        path = fresh_path()
+        with self.handoff_app() as (app, seen):
+            body_limit = b'w' * 10485759
+            headers = self.upload_headers(app, length=len(body_limit))
+            status, _, body, _ = asyncio.run(raw_asgi(
+                app, path, headers, chunks=[chunk(body_limit)]))
+            self.assertEqual(202, status, body)
+            self.assertEqual(10485759, len(seen[-1][2]))
         path = fresh_path()
         with self.handoff_app() as (app, seen):
             body_limit = b'v' * 10485760
@@ -531,6 +593,7 @@ class Imp007gHttpTests(Imp007gBase):
         result = self.create_set()
         other = self.create_set()
         before = self.counts()
+        before_rows = self.financial_rows()
         guessed_set, guessed_member = str(uuid.uuid4()), str(uuid.uuid4())
         with self.handoff_app() as (app, seen):
             pairs = ((guessed_set, guessed_member),
@@ -561,13 +624,16 @@ class Imp007gHttpTests(Imp007gBase):
         bad = dict(self.create_body)
         bad['unknown'] = '/etc/passwd'
         response = self.client.post('/api/v2/import-sets', headers=self.headers, json=bad)
-        self.assertEqual(422, response.status_code)
+        self.assertEqual((422, 'import_invalid'),
+                         (response.status_code, response.json()['error']['code']), response.text)
         self.assertNotIn('/etc/passwd', response.text)
         docker_flags = dict(self.create_body)
         docker_flags['docker_flags'] = '--privileged --volume /var/run/docker.sock:/var/run/docker.sock'
         flags_response = self.client.post('/api/v2/import-sets', headers=self.headers,
                                           json=docker_flags)
-        self.assertEqual(422, flags_response.status_code, flags_response.text)
+        self.assertEqual((422, 'import_invalid'),
+                         (flags_response.status_code, flags_response.json()['error']['code']),
+                         flags_response.text)
         self.assertNotIn('docker.sock', flags_response.text)
         realm = self.client.get('/api/v2/sources').json()['realm']
         evil = self.client.post('/api/v2/source-connections', headers=self.headers, json={
@@ -575,7 +641,8 @@ class Imp007gHttpTests(Imp007gBase):
             'plugin_id': self.plugin_id, 'capability': 'FILE_IMPORT',
             'installation_id': self.installation, 'display_label': 'Synthetic',
             'parser_source_alias': '../../etc/passwd'})
-        self.assertEqual(409, evil.status_code, evil.text)
+        self.assertEqual((409, 'source_context_incompatible'),
+                         (evil.status_code, evil.json()['error']['code']), evil.text)
         self.assertNotIn('/etc/passwd', evil.text)
         # Symlink path supplied as display_label: pin the observed outcome instead
         # of skipping or accepting a union; the symlink target is never reflected.
@@ -590,7 +657,7 @@ class Imp007gHttpTests(Imp007gBase):
         self.assertEqual(201, observed.status_code, observed.text)
         self.assertEqual(str(symlink), observed.json()['resource']['display_label'])
         self.assertNotIn('/etc/hostname', observed.text)
-        self.assertEqual(before, self.counts())
+        self.assert_financial_prestate(before_rows, before)
 
     @contextmanager
     def two_api_processes(self, *, with_handoff=False, handler=None):
@@ -995,6 +1062,25 @@ class Imp007gHttpTests(Imp007gBase):
                             WHERE tenant_id=:t AND portfolio_id=:p AND bucket='raw'""",
                             t=self.tenant, p=self.portfolio).scalar_one()))
 
+    def test_a07_36_rate_sharing_two_api_processes(self):
+        """A07-36; AC-IMP-007G-01, AC-IMP-007G-06: user read rate is shared by two API processes."""
+        self.provision('parser2')
+        with self.two_api_processes() as (ports, call, _):
+            sessions = [self.api_login(call, port) for port in ports]
+            for index in range(60):
+                port_index = index % 2
+                port = ports[port_index]
+                origin, cookie, _ = sessions[port_index]
+                status, _, data = call(port, 'GET', '/api/v2/import-sets',
+                                       headers={'Origin': origin, 'Cookie': cookie})
+                self.assertEqual(200, status, data)
+            for port_index, port in enumerate(ports):
+                origin, cookie, _ = sessions[port_index]
+                status, _, data = call(port, 'GET', '/api/v2/import-sets',
+                                       headers={'Origin': origin, 'Cookie': cookie})
+                self.assertEqual(429, status, data)
+                self.assertEqual('import_busy', json.loads(data)['error']['code'])
+
     def test_a07_36_shared_bounds_and_code_only_errors(self):
         """A07-36; AC-IMP-007G-01, AC-IMP-007G-06: quotas, rates, locales and worker restart."""
         self.provision('parser2')
@@ -1009,9 +1095,10 @@ class Imp007gHttpTests(Imp007gBase):
         for _ in range(8):
             self.create_set()
         before = self.counts()
+        before_rows = self.financial_rows()
         over = self.create_set(expect=413)
         self.assertEqual('import_limit', over.json()['error']['code'])
-        self.assertEqual(before, self.counts())
+        self.assert_financial_prestate(before_rows, before)
         # Error DTO carries fixed code/message/request id only; no float finance.
         error = over.json()
         self.assertEqual({'error'}, set(error))
@@ -1042,6 +1129,44 @@ class Imp007gHttpTests(Imp007gBase):
                             t=self.tenant, p=self.portfolio).one()
             self.assertEqual((0, 0), (int(quota[0]), int(quota[1])))
         restarted._cleanup_once()
+        # Preview and receipt DTOs carry financial amounts/counters as strings and no floats.
+        self.provision('parser2')
+        set_result, review, plan = self._ready()
+        preview_dto = self.client.get(
+            f"/api/v2/import-previews/{review['id']}", headers=self.headers)
+        self.assertEqual(200, preview_dto.status_code, preview_dto.text)
+        preview_json = json.loads(
+            preview_dto.text,
+            parse_float=lambda _: (_ for _ in ()).throw(AssertionError('preview float')))
+        accepted = self.client.post(
+            f"/api/v2/import-previews/{review['id']}/confirm", headers=self.headers,
+            json={'operation_id': str(uuid.uuid4()), 'preview_digest': codec.digest(plan)})
+        self.assertEqual(200, accepted.status_code, accepted.text)
+        receipt_json = json.loads(
+            accepted.text,
+            parse_float=lambda _: (_ for _ in ()).throw(AssertionError('receipt float')))
+        receipt_get = self.client.get(
+            f"/api/v2/import-receipts/{accepted.json()['id']}", headers=self.headers)
+        self.assertEqual(200, receipt_get.status_code, receipt_get.text)
+        receipt_get_json = json.loads(
+            receipt_get.text,
+            parse_float=lambda _: (_ for _ in ()).throw(AssertionError('receipt get float')))
+        decimal_keys = {'amount', 'quantity', 'cost', 'price'}
+        counter_keys = {'accepted_generation', 'mapping_generation', 'new_facts',
+                        'historical_facts', 'duplicates'}
+        def check_strings(node):
+            if isinstance(node, dict):
+                for key, child in node.items():
+                    if key in decimal_keys and child is not None:
+                        self.assertIs(type(child), str, (key, child))
+                    if key in counter_keys:
+                        self.assertIs(type(child), str, (key, child))
+                    check_strings(child)
+            elif isinstance(node, list):
+                for child in node:
+                    check_strings(child)
+        for document in (preview_json, receipt_json, receipt_get_json):
+            check_strings(document)
         # Locale catalogs are valid complete contracts for all three locales.
         from kurafolio import i18n
         self.assertEqual({'locales': ['en-CA', 'zh-TW', 'zh-CN'],
