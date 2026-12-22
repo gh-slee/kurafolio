@@ -2,7 +2,7 @@
 id: MKT-009B
 title: Store market prices in PostgreSQL and refresh them on a schedule and on demand
 priority: P0
-status: in_review
+status: done
 type: feature
 parent: MKT-009
 depends_on: [MKT-009A, ANL-012A, IMP-007T, ANL-012B]
@@ -17,7 +17,7 @@ branch: ticket/mkt-009b-store-market-prices-in-postgresql-and-re
 pr: https://github.com/gh-slee/kurafolio/pull/223
 spec:
 spec_approved: sha256:53960af1621f336883b66c3411adc1efaa2d1e16fec49360ccce80d7afa78ea9
-updated: 2026-12-21
+updated: 2026-12-22
 ---
 
 # MKT-009B: Store market prices in PostgreSQL and refresh them on a schedule and on demand
@@ -850,11 +850,11 @@ More cases, each naming the AC it supports where one applies:
 
 ## Handoff
 
-- State: PR open at https://github.com/gh-slee/kurafolio/pull/223 from branch `ticket/mkt-009b-store-market-prices-in-postgresql-and-re`, pushed at `2a12c99f73a59d8f57bdfbb794798e2d57efcda3`. Repair round for CI failures on that head is in progress (`status: in_review`): core-only import of `web_v2/api.py` fails without SQLAlchemy, and the market PostgreSQL step timed out in `postgres-ingestion`; moving it to a separate `postgres-market` job and deferring SQLAlchemy imports.
+- State: PR open at https://github.com/gh-slee/kurafolio/pull/223 from branch `ticket/mkt-009b-store-market-prices-in-postgresql-and-re`, pushed at `2a12c99f73a59d8f57bdfbb794798e2d57efcda3`. Repair round commit `8d130dd` fixes the CI failures on that head: `market/store.py` defers SQLAlchemy imports so core-only installs import `web_v2/api.py`; opt-in PostgreSQL test modules skip when optional extras are absent; the market PostgreSQL suites moved from the timed-out `postgres-ingestion` job to a new `postgres-market` job. This final ticket-only commit restores `status: done` and records the repair. Awaiting push, remote CI and owner review.
 - Why: revision `0009_market_prices` stores public market quotes/checks/split flags in `wl_market` under an operator-owned security-definer boundary and fourth login role; a leased refresh runner performs bounded, rate-limited scheduled and manual rounds; the two market routes and stored prices/splits feed V2 analysis and the Stock/Bond toolbar. Owner decisions O1 (stored BTC cutoff with request-time fallback) and O2 (security-only toolbar times) are implemented and the O1 narrowing of "latest stored price" for Bitcoin is stated in the PR body for Gate B.
-- Verification at implementation head: focused offline suites and gated PostgreSQL suites passed; full default suite 1986 tests OK (443 skipped, opt-in PostgreSQL/image suites); frontend was unchanged in the final repair and prior pass remains; language/publication/spec/ticket guards passed; `check_pr_image.py` passed on `2a12c99` (`sha256:c7e12ae5e0719ba702f6fdf40b905766a267e156914be3233c86578cc41b5671`). This ticket-only delta after that image needs no code rebuild; `check_pr_image.py` is rerun on the final head and reported.
+- Verification at CI repair head (`8d130dd`): fresh core-only venv (`requirements-web-test.lock`, no SQLAlchemy/psycopg) full default suite 1959 tests OK (437 skipped); locked Web venv full default suite 1986 tests OK (443 skipped); gated market suites via `scripts/run_gated_tests.py --expect-skipped 0` passed (test_market_refresh 18, test_market_postgres 22, test_web_v2_market_postgres 7, zero skipped); focused `test_ci_changes` 19 OK; language (666 files), publication --worktree/--staged, spec MATCHES and tickets check (172 tickets, 0 errors) passed. Earlier implementation verification: gated PostgreSQL suites passed and frontend unchanged; `check_pr_image.py` passed on `2a12c99` (`sha256:c7e12ae5e0719ba702f6fdf40b905766a267e156914be3233c86578cc41b5671`). `check_pr_image.py` is rerun on the final head and reported.
 - Follow-up: OPS-021 or a follow-up ticket adds the `refresh-market` service to a V2 compose file; none exists on `main`.
-- Review status: independent QA/PM, Architect and targeted re-check by `opencode/opus-5.5` are logged below. The last repair round M1/N1/N2 (`de363a7`) was verified by builder self-tests and orchestrator code reading only and was not independently re-checked.
+- Review status: independent QA/PM, Architect and targeted re-check by `opencode/opus-5.5` are logged below. The last review repair round M1/N1/N2 (`de363a7`) was verified by builder self-tests and orchestrator code reading only and was not independently re-checked. The CI repair round (`8d130dd`) was verified by builder self-tests only.
 - Gotchas: `_decode_json_v1` is internal/ungranted and separately verified; 71 functions and four-namespace/market structure digests are unchanged. Tests synthetic only; never run refreshes against a real instance. Open questions: none.
 
 ## Log
@@ -883,3 +883,5 @@ More cases, each naming the AC it supports where one applies:
 - 2026-12-21 opencode/opus-5.5: targeted QA/Architect re-check of f0b45b8..cd89418: R1-R5 pass; _decode_json_v1 invoker/owner-only, inventory rejects tampering; Minor M1 recovery round skipped rate-limit backoff; verdict pass.
 - 2026-12-22 outcome: implemented by opencode/deepseek-flash; independently reviewed by opencode/opus-5.5 (QA/PM, Architect and targeted re-check, three review rounds); three repair rounds; the spec/Build plan required the owner-approved O1 narrowing that stored Bitcoin older than 2× btc_interval_seconds falls back to the request-time quote; OPS-021 compose follow-up remains; last repair round M1/N1/N2 was not independently re-checked.
 - 2026-12-22 opencode/deepseek-flash: started CI repair round on PR #223 (head 2a12c99): defer SQLAlchemy imports from `market/store.py` so core-only installs import the Web API and skip opt-in PostgreSQL modules; move the market PostgreSQL suites from the timed-out `postgres-ingestion` job to a new `postgres-market` job following the `postgres-closures` precedent. `status: in_review` during the repair.
+- 2026-12-22 opencode/deepseek-flash: repaired PR #223 CI failures on head `2a12c99` with commit `8d130dd`: deferred SQLAlchemy imports in `market/store.py` so core-only Web installs import `web_v2/api.py`; added optional-dependency module/method skips so opt-in PostgreSQL tests skip without SQLAlchemy/psycopg; moved the market PostgreSQL suites from the timed-out `postgres-ingestion` job to a new `postgres-market` job (same pinned image, `KURAFOLIO_INGESTION_TEST=1`, `requirements-pg-test.lock`, `changes`/ticket-only conditions), added `postgres-market` to `test_ci_changes.py` `GATED`, and updated `docs/development.md`. Verification: fresh core-only venv (`requirements-web-test.lock`) full default suite 1959 tests OK, 437 skipped; locked Web venv full default suite 1986 tests OK, 443 skipped; gated market suites via `scripts/run_gated_tests.py --expect-skipped 0` passed (test_market_refresh 18, test_market_postgres 22, test_web_v2_market_postgres 7, 0 skipped); `test_ci_changes` 19 OK; language/publication/spec/ticket guards passed. Final ticket-only commit restores `status: done` with PR URL; PR body validation and `check_pr_image.py` on the final head are reported; no push/gh action taken.
+- 2026-12-22 outcome: implemented by opencode/deepseek-flash; independently reviewed by opencode/opus-5.5 (QA/PM, Architect and targeted re-check, three review rounds); three review repair rounds; the spec/Build plan required the owner-approved O1 narrowing that stored Bitcoin older than 2× btc_interval_seconds falls back to the request-time quote; OPS-021 compose follow-up remains; last review repair round M1/N1/N2 was not independently re-checked; CI repair round verified by builder self-tests only.
