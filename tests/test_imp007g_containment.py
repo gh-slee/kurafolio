@@ -106,6 +106,10 @@ elif operation in ("stdout", "stderr"):
     stream = sys.stdout.buffer if operation == "stdout" else sys.stderr.buffer
     while True:
         stream.write(b"x" * 8192); stream.flush()
+elif operation == "output_race":
+    sys.stdout.buffer.write(b"x" * (4 + 4096 + 4194304 + 65536))
+    sys.stdout.buffer.flush()
+    os._exit(0)
 elif operation == "descendant":
     if os.fork() == 0:
         time.sleep(30); os._exit(0)
@@ -270,6 +274,13 @@ class Imp007gContainmentTests(unittest.TestCase):
         self.assertIsNone(self.engine.inspect(target))
         self.assertIsNotNone(self.engine.inspect(unrelated))
         self.assertTrue(self.engine.remove(unrelated))
+
+    def test_a07_30_output_limit_races_child_exit(self):
+        """A07-30; AC-IMP-007G-01, AC-IMP-007G-06: output overflow wins over a racing child exit."""
+        _, run = self.run_probe('output_race')
+        self.assertEqual('output_limit', run.outcome)
+        self.assertTrue(run.overflow)
+        self.assertIsNone(run.output)
 
     @staticmethod
     def _marked_bull(marker):

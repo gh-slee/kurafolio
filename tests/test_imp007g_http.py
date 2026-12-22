@@ -586,6 +586,133 @@ class Imp007gHttpTests(Imp007gBase):
             with self.assertRaises(IngestionError) as caught:
                 unpack_result(oversized, {}, child=True)
             self.assertEqual('import_limit', caught.exception.code)
+        # LaunchResult header limit is 4 KiB: a canonical header packs/unpacks,
+        # noncanonical padded 4095/4096-byte headers fail import_invalid at decode,
+        # and a 4097-byte declared header fails import_limit before decode.
+        import struct
+        launch_header = dict(base_header, handle='a' * 64, payload_bytes=1,
+                             payload_sha256=hashlib.sha256(b'x').hexdigest())
+        launch_expected = dict(expected_binding, handle=launch_header['handle'])
+        canonical_header = codec.encode(codec.validate(launch_header, 'LaunchResult'))
+        self.assertLessEqual(len(canonical_header), 4096)
+        unpack_result(pack_result(launch_header, b'x', child=False),
+                      launch_expected, child=False)
+        for size, expected_code in ((4095, 'import_invalid'), (4096, 'import_invalid'),
+                                    (4097, 'import_limit')):
+            with self.subTest(launch_header_bytes=size):
+                padded = canonical_header + b' ' * (size - len(canonical_header))
+                frame = struct.pack('!I', size) + padded + b'x'
+                with self.assertRaises(IngestionError) as caught:
+                    unpack_result(frame, launch_expected, child=False)
+                self.assertEqual(expected_code, caught.exception.code)
+        # Control JSON limit 16384 bytes: -1 and equal accepted, +1 refused before body read.
+        self.provision('parser2')
+        token = self.client.cookies.get(self.settings.cookie_name)
+        csrf = self.app.state.auth.csrf(token)
+        control_limit_headers = [
+            (b'host', b'localhost'), (b'origin', self.settings.origin.encode()),
+            (b'cookie', f'{self.settings.cookie_name}={token}'.encode()),
+            (b'x-csrf-token', csrf.encode()),
+            (b'content-type', b'application/json')]
+        for size in (16383, 16384):
+            with self.subTest(control_bytes=size):
+                body = deepcopy(self.create_body)
+                body['operation_id'] = str(uuid.uuid4())
+                body['members'] = [dict(self.create_body['members'][0])]
+                raw_body = json.dumps(body, sort_keys=True,
+                                      separators=(',', ':')).encode()
+                raw_body = raw_body + b' ' * (size - len(raw_body))
+                self.assertEqual(size, len(raw_body))
+                status, _, response, reads = asyncio.run(raw_asgi(
+                    self.app, '/api/v2/import-sets',
+                    control_limit_headers + [(b'content-length', str(size).encode())],
+                    method='POST', chunks=[chunk(raw_body)]))
+                self.assertEqual(201, status, response)
+                self.assertEqual(1, reads)
+        body = deepcopy(self.create_body)
+        body['operation_id'] = str(uuid.uuid4())
+        body['members'] = [dict(self.create_body['members'][0])]
+        raw_body = json.dumps(body, sort_keys=True, separators=(',', ':')).encode()
+        raw_body = raw_body + b' ' * (16385 - len(raw_body))
+        status, _, response, reads = asyncio.run(raw_asgi(
+            self.app, '/api/v2/import-sets',
+            control_limit_headers + [(b'content-length', b'16385')],
+            method='POST', chunks=None))
+        self.assertEqual((413, 'body_too_large', 0),
+                         (status, response['error']['code'], reads), response)
+
+    def test_a07_19_isolation_with_handoff_ownership(self):
+        """A07-19; AC-IMP-007G-01, AC-IMP-007G-06: handoff ownership isolates foreign handles."""
+        from fastapi.testclient import TestClient
+        from pwdlib import PasswordHash
+        from kurafolio.web_v2.auth import digest as auth_digest
+        self.provision('parser2')
+        set_result, review, plan = self._ready()
+        receipt = self.accept(review, plan)
+        self.assertEqual(200, receipt.status_code, receipt.text)
+        encoded = PasswordHash.recommended().hash('Synthetic import password 123')
+        user, portfolio = str(uuid.uuid4()), str(uuid.uuid4())
+        with self.owner_db.engine.begin() as conn:
+            execute(conn, 'INSERT INTO wl_pg.tenant_roots VALUES(:t,:p)', t=user, p=portfolio)
+            execute(conn, 'INSERT INTO wl_pg.portfolios(tenant_id,portfolio_id) VALUES(:t,:p)',
+                    t=user, p=portfolio)
+            execute(conn, """INSERT INTO wl_identity.users(id,portfolio_id,username,username_key,
+                argon_hash,credential_incarnation,credential_epoch,created_at)
+                SELECT :t,:p,'SyntheticOther','syntheticother',:h,incarnation,restore_epoch,
+                clock_timestamp() FROM wl_pg.instance_state WHERE id=1""",
+                t=user, p=portfolio, h=encoded)
+        before = self.counts()
+        before_rows = self.financial_rows()
+        with self.handoff_app() as (app, seen):
+            auth = app.state.auth
+            anonymous, token = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+            auth.store.call('issue_anonymous_v1', auth_digest(anonymous))
+            target = auth.store.call('login_target_v1', 'syntheticother')
+            auth.store.call('login_commit_v1', target['user_id'], target['credential_version'],
+                            auth_digest(anonymous), auth_digest(token))
+            with TestClient(app, base_url='http://localhost') as other:
+                other.cookies.set(self.settings.cookie_name, token)
+                headers = {'Origin': self.settings.origin, 'X-CSRF-Token': auth.csrf(token)}
+                real_paths = [f"/api/v2/import-sets/{set_result['id']}",
+                              f"/api/v2/import-previews/{review['id']}",
+                              f"/api/v2/import-receipts/{receipt.json()['id']}"]
+                random_paths = [f"/api/v2/import-sets/{uuid.uuid4()}",
+                                f"/api/v2/import-previews/{uuid.uuid4()}",
+                                f"/api/v2/import-receipts/{uuid.uuid4()}"]
+                for real_path, random_path in zip(real_paths, random_paths, strict=True):
+                    real_response = other.get(real_path, headers=headers)
+                    random_response = other.get(random_path, headers=headers)
+                    self.assertEqual((404, 'not_found'),
+                                     (real_response.status_code,
+                                      real_response.json()['error']['code']),
+                                     real_response.text)
+                    self.assertEqual((404, 'not_found'),
+                                     (random_response.status_code,
+                                      random_response.json()['error']['code']),
+                                     random_response.text)
+                    self.assertNotIn(set_result['id'], real_response.text)
+                    self.assertNotIn(review['id'], real_response.text)
+                    self.assertNotIn(receipt.json()['id'], real_response.text)
+                real_raw = RAW.format(set=set_result['id'],
+                                      member=set_result['members'][0]['id'])
+                random_raw = RAW.format(set=uuid.uuid4(), member=uuid.uuid4())
+                for label, path in (('foreign', real_raw), ('random', random_raw)):
+                    with self.subTest(raw_handle=label):
+                        status, _, body, reads = asyncio.run(raw_asgi(
+                            app, path, self.upload_headers(app, length=1, token=token),
+                            chunks=None))
+                        self.assertEqual((404, 'not_found', 0),
+                                         (status, body['error']['code'], reads), body)
+                        self.assertNotIn(set_result['id'], json.dumps(body))
+                        self.assertNotIn('/etc/passwd', json.dumps(body))
+            self.assertEqual([], seen)
+        with self.owner_db.engine.begin() as conn:
+            cross_scope = execute(conn, """SELECT
+                (SELECT count(*) FROM wl_ingestion.sets WHERE tenant_id=:u) +
+                (SELECT count(*) FROM wl_ingestion.source_revisions WHERE tenant_id=:u)""",
+                u=user).scalar_one()
+        self.assertEqual(0, int(cross_scope))
+        self.assert_financial_prestate(before_rows, before)
 
     def test_a07_27_guessed_handles_and_paths_do_not_leak(self):
         """A07-27; AC-IMP-007G-01, AC-IMP-007G-06: guessed handles/paths reveal nothing."""
