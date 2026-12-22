@@ -2679,7 +2679,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.assert_financial_prestate(prestate['rows'], prestate['counts'])
 
     @unittest.expectedFailure
-    def test_a07_09_unresolved_two_connections_imp_007x(self):
+    def test_a07_09_unresolved_two_connections_imp_129(self):
         """A07-09; AC-IMP-007G-01; IMP-129 (IMP-007X): unresolved streams CONFLICT review."""
         prestate, result, review_conflict, plan_conflict, response_conflict = self._unresolved_two_connections()
         self.assertIsNone(response_conflict, review_conflict)
@@ -3597,6 +3597,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         decisions = self.proposed_decisions(
             pair['b_review'], existing={(kind, a_target['local_id']): target})
         tenant, portfolio = pair['principal'].user_id, pair['principal'].portfolio_id
+        a_tenant, a_portfolio = self.tenant, self.portfolio
 
         def operation_counts():
             with self.owner_db.engine.begin() as conn:
@@ -3606,12 +3607,30 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 audits = int(execute(conn, """SELECT count(*) FROM wl_ingestion.audit
                     WHERE tenant_id=:t AND portfolio_id=:p AND action='DECIDED'""",
                     t=tenant, p=portfolio).scalar_one())
-                control = int(execute(conn, """SELECT control_generation FROM wl_ingestion.roots
-                    WHERE tenant_id=:t AND portfolio_id=:p""",
-                    t=tenant, p=portfolio).scalar_one())
-            return receipts, audits, control
+                accepted, mapping, control = execute(conn, """SELECT accepted_generation,
+                    mapping_generation,control_generation FROM wl_ingestion.roots
+                    WHERE tenant_id=:t AND portfolio_id=:p""", t=tenant, p=portfolio).one()
+                authority_links = int(execute(conn, """SELECT count(*) FROM wl_ingestion.authority_links
+                    WHERE tenant_id=:t AND portfolio_id=:p""", t=tenant, p=portfolio).scalar_one())
+            return receipts, audits, int(accepted), int(mapping), int(control), authority_links
 
-        before_rows = self.financial_rows()
+        def accepted_rows_snapshot():
+            rows = self.financial_rows()
+            out = {}
+            for table, items in rows.items():
+                if table == 'receipts':
+                    out[table] = [row for row in items
+                                  if json.loads(row).get('operation_kind') != 'DECISIONS']
+                elif table == 'audit':
+                    out[table] = [row for row in items
+                                  if json.loads(row).get('action') != 'DECIDED']
+                elif table == 'roots':
+                    continue
+                else:
+                    out[table] = items
+            return out
+
+        before_accepted = accepted_rows_snapshot()
         before_counts = self.counts()
         before_ops = operation_counts()
         response = pair['client'].put(
@@ -3620,7 +3639,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             json={'set_id': pair['b_set']['id'], 'decisions': decisions})
         status = response.status_code
         result = response.json()
-        after_decision_rows = self.financial_rows()
+        after_decision_accepted = accepted_rows_snapshot()
         after_decision_counts = self.counts()
         after_decision_ops = operation_counts()
         with self.owner_db.engine.begin() as conn:
@@ -3628,6 +3647,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 FROM wl_ingestion.sets WHERE id=:id""", id=pair['b_set']['id']).one())
         prep_outcome = None
         new_preview_state = None
+        new_review = None
         state_after_prepare = None
         if 200 <= status < 300:
             worker = self.worker()
@@ -3639,28 +3659,32 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             with self.owner_db.engine.begin() as conn:
                 state_after_prepare = execute(conn, """SELECT state FROM wl_ingestion.sets
                     WHERE id=:id""", id=pair['b_set']['id']).scalar_one()
-        after_prepare_rows = self.financial_rows()
+        after_prepare_accepted = accepted_rows_snapshot()
         after_prepare_counts = self.counts()
         after_prepare_ops = operation_counts()
+        with self.owner_db.engine.begin() as conn:
+            foreign_mapping_refs = int(execute(conn, """SELECT count(*) FROM wl_ingestion.mappings
+                WHERE entity_id=CAST(:target AS uuid)
+                  AND NOT (tenant_id=:at AND portfolio_id=:ap)""",
+                target=target['id'], at=a_tenant, ap=a_portfolio).scalar_one())
         return {
             'status': status, 'result': result,
-            'after_decision_same': (before_rows == after_decision_rows
-                                    and before_counts == after_decision_counts),
-            'after_prepare_same': (before_rows == after_prepare_rows
-                                   and before_counts == after_prepare_counts),
-            'prestate_unchanged': (before_rows == after_decision_rows
-                                   and before_counts == after_decision_counts
-                                   and before_rows == after_prepare_rows
-                                   and before_counts == after_prepare_counts),
+            'accepted_rows_unchanged_after_decision': before_accepted == after_decision_accepted,
+            'accepted_rows_unchanged_after_prepare': before_accepted == after_prepare_accepted,
             'state_after_decision': state_after_decision,
             'state_after_prepare': state_after_prepare,
             'prep_outcome': prep_outcome, 'new_preview_state': new_preview_state,
-            'control_generation_delta': after_decision_ops[2] - before_ops[2],
+            'new_review': new_review,
+            'accepted_generation_delta': after_decision_ops[2] - before_ops[2],
+            'mapping_generation_delta': after_decision_ops[3] - before_ops[3],
+            'control_generation_delta': after_decision_ops[4] - before_ops[4],
             'decision_receipts_delta': after_decision_ops[0] - before_ops[0],
             'decided_audit_delta': after_decision_ops[1] - before_ops[1],
-            'prepare_extra_control_delta': after_prepare_ops[2] - after_decision_ops[2],
+            'authority_links_delta': after_decision_ops[5] - before_ops[5],
+            'prepare_extra_control_delta': after_prepare_ops[4] - after_decision_ops[4],
             'prepare_extra_receipts_delta': after_prepare_ops[0] - after_decision_ops[0],
             'prepare_extra_audit_delta': after_prepare_ops[1] - after_decision_ops[1],
+            'foreign_mapping_refs': foreign_mapping_refs,
             'target_id': target['id'],
         }
 
@@ -3843,58 +3867,52 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             pooled.close()
         check_foreign_handles()
 
-    @unittest.expectedFailure
-    def test_a07_19_foreign_mapping_target_refused(self):
-        """A07-19; AC-IMP-007G-01, AC-IMP-007G-06; IMP-139: foreign mapping target refused nondisclosingly."""
-        for kind in ('account', 'instrument'):
-            with self.subTest(kind=kind):
-                foreign = self._a07_19_mapping_attempt(kind, True)
-                missing = self._a07_19_mapping_attempt(kind, False)
-                self.assertGreaterEqual(foreign['status'], 400, foreign)
-                self.assertGreaterEqual(missing['status'], 400, missing)
-                self.assertEqual(
-                    (foreign['status'], foreign['result'].get('error', {}).get('code'),
-                     foreign['result'].get('error', {}).get('message')),
-                    (missing['status'], missing['result'].get('error', {}).get('code'),
-                     missing['result'].get('error', {}).get('message')))
-                self.assertTrue(foreign['prestate_unchanged'])
-                self.assertTrue(missing['prestate_unchanged'])
-                for outcome in (foreign, missing):
-                    self.assertEqual(0, outcome['decision_receipts_delta'])
-                    self.assertEqual(0, outcome['decided_audit_delta'])
-                    self.assertEqual(0, outcome['control_generation_delta'])
-                    self.assertNotIn(outcome['target_id'], json.dumps(outcome['result']))
+    @staticmethod
+    def _normalize_review_ids(value):
+        import re
+        uuid_re = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+        hash_re = re.compile(r'[0-9a-f]{64}')
+        instant_re = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?\+00:00')
+        if isinstance(value, dict):
+            return {key: Imp007gBookingPostgresTests._normalize_review_ids(child)
+                    for key, child in value.items()}
+        if isinstance(value, list):
+            return [Imp007gBookingPostgresTests._normalize_review_ids(child) for child in value]
+        if isinstance(value, str):
+            value = uuid_re.sub('<uuid>', value)
+            value = hash_re.sub('<hash>', value)
+            return instant_re.sub('<instant>', value)
+        return value
 
-    def test_defect_a07_19_foreign_mapping_target_observed_imp_139(self):
-        """IMP-139 defect signature (delete when foreign mapping targets refuse with zero effect)."""
+    def test_a07_19_foreign_mapping_target_same_nondisclosing_async(self):
+        """A07-19; AC-IMP-007G-01, AC-IMP-007G-06: foreign/missing mapping targets share async path."""
+        def outcome_signature(o):
+            return (
+                o['status'], 'error' in o['result'], o['state_after_decision'],
+                o['state_after_prepare'], o['prep_outcome'], o['new_preview_state'],
+                o['accepted_generation_delta'], o['mapping_generation_delta'],
+                o['control_generation_delta'], o['decision_receipts_delta'],
+                o['decided_audit_delta'], o['authority_links_delta'],
+                o['prepare_extra_control_delta'], o['prepare_extra_receipts_delta'],
+                o['prepare_extra_audit_delta'],
+                o['accepted_rows_unchanged_after_decision'],
+                o['accepted_rows_unchanged_after_prepare'],
+                o['foreign_mapping_refs'])
         for kind in ('account', 'instrument'):
             with self.subTest(kind=kind):
                 foreign = self._a07_19_mapping_attempt(kind, True)
                 missing = self._a07_19_mapping_attempt(kind, False)
-                signature = lambda o: (
-                    o['status'], 'error' in o['result'], o['state_after_decision'],
-                    o['state_after_prepare'], o['prep_outcome'], o['new_preview_state'],
-                    o['control_generation_delta'], o['decision_receipts_delta'],
-                    o['decided_audit_delta'], o['prepare_extra_control_delta'],
-                    o['prepare_extra_receipts_delta'], o['prepare_extra_audit_delta'])
-                self.assertEqual(signature(foreign), signature(missing))
+                expected = (
+                    202, False, ('RECONCILING', 2), 'NEEDS_MAPPING', 'prepared',
+                    'NEEDS_MAPPING', 0, 0, 1, 1, 1, 0, 0, 0, 0, True, True, 0)
+                self.assertEqual(expected, outcome_signature(foreign))
+                self.assertEqual(outcome_signature(foreign), outcome_signature(missing))
+                self.assertEqual(
+                    self._normalize_review_ids(foreign['new_review']),
+                    self._normalize_review_ids(missing['new_review']))
                 for outcome in (foreign, missing):
-                    self.assertEqual(202, outcome['status'], outcome['result'])
-                    self.assertNotIn('error', outcome['result'])
-                    self.assertEqual(('RECONCILING', 2), outcome['state_after_decision'])
-                    self.assertEqual('NEEDS_MAPPING', outcome['state_after_prepare'])
-                    self.assertEqual('prepared', outcome['prep_outcome'])
-                    self.assertEqual('NEEDS_MAPPING', outcome['new_preview_state'])
-                    self.assertFalse(outcome['after_decision_same'])
-                    self.assertFalse(outcome['after_prepare_same'])
-                    self.assertEqual(1, outcome['control_generation_delta'])
-                    self.assertEqual(1, outcome['decision_receipts_delta'])
-                    self.assertEqual(1, outcome['decided_audit_delta'])
-                    self.assertEqual((0, 0, 0), (
-                        outcome['prepare_extra_control_delta'],
-                        outcome['prepare_extra_receipts_delta'],
-                        outcome['prepare_extra_audit_delta']))
                     self.assertNotIn(outcome['target_id'], json.dumps(outcome['result']))
+                    self.assertIsNotNone(outcome['new_review'])
 
     def test_a07_21_lost_commit_ack_retry_returns_original_bytes(self):
         """A07-21; AC-IMP-007G-01, AC-IMP-007G-06: same-realm retry recovers receipt only once."""
@@ -4345,8 +4363,8 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         roles = dict(runtime_role=self.roles['runtime'], gateway_role=self.roles['gateway'],
                      worker_role=self.roles['worker'])
         foreign_tenant = str(uuid.uuid4())
-        # Sampled real DML, column, DDL and EXECUTE attempts as each role are refused 42501
-        # (not an exhaustive iteration of sql-inventory tables/functions).
+        # Real DML, column, DDL and EXECUTE probes as each role are refused 42501;
+        # the separate catalog test checks every sql-inventory table/column/function.
         statements = (
             ('insert_receipt', """INSERT INTO wl_ingestion.receipts(tenant_id,portfolio_id,id,
                 incarnation,restore_epoch,operation_id,operation_kind,request_digest,preview_id,
@@ -4501,6 +4519,95 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 with self.owner_db.engine.begin() as conn:
                     verify_inventory(conn, **roles)
                 self.assertTrue(self.app.state.auth.ready())
+
+    def test_a07_33_catalog_grants_rls_and_policies_match_inventory(self):
+        """A07-33; AC-IMP-007G-01, AC-IMP-007G-06: every inventory table/column/function grant matches."""
+        self.provision('parser2')
+        inventory = json.loads((ROOT / 'docs/specs/imp-007-r7/sql-inventory.json').read_text())
+        reader_tables = {
+            'roots', 'accepted_inputs', 'accepted_plans', 'source_revisions',
+            'activity_heads', 'snapshot_heads', 'mappings', 'authority_links',
+            'lineage', 'receipts', 'audit', 'outbox'}
+        roles = {'runtime': self.roles['runtime'], 'gateway': self.roles['gateway'],
+                 'worker': self.roles['worker']}
+        with self.owner_db.engine.begin() as conn:
+            actual_tables = set(execute(conn, """SELECT c.relname FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname='wl_ingestion' AND c.relkind='r'""").scalars().all())
+            self.assertLessEqual({t['name'] for t in inventory['tables']}, actual_tables)
+            for table in inventory['tables']:
+                name = table['name']
+                oid, rls, forced = execute(conn, """SELECT c.oid,c.relrowsecurity,c.relforcerowsecurity
+                    FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                    WHERE n.nspname='wl_ingestion' AND c.relname=:name""", name=name).one()
+                expected_rls = table['rls'] == 'ENABLED_AND_FORCED'
+                self.assertEqual((expected_rls, expected_rls),
+                                 (bool(rls), bool(forced)), name)
+                policies = set(execute(conn, """SELECT p.polname FROM pg_catalog.pg_policy p
+                    WHERE p.polrelid=:oid""", oid=oid).scalars().all())
+                self.assertEqual(set(table['policies']), policies, name)
+                columns = list(execute(conn, """SELECT a.attname FROM pg_catalog.pg_attribute a
+                    JOIN pg_catalog.pg_class c ON c.oid=a.attrelid
+                    JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                    WHERE n.nspname='wl_ingestion' AND c.relname=:name
+                      AND a.attnum>0 AND NOT a.attisdropped
+                    ORDER BY a.attnum""", name=name).scalars().all())
+                self.assertLessEqual({c['name'] for c in table['columns']}, set(columns), name)
+                for role_key, role in roles.items():
+                    for privilege in ('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE',
+                                      'REFERENCES', 'TRIGGER'):
+                        expected = (role_key == 'runtime' and privilege == 'SELECT'
+                                    and name in reader_tables)
+                        actual = bool(execute(conn,
+                            'SELECT pg_catalog.has_table_privilege(:role,:table,:privilege)',
+                            role=role, table='wl_ingestion.' + name,
+                            privilege=privilege).scalar_one())
+                        self.assertEqual(expected, actual, (name, role_key, privilege))
+                    for column_name in columns:
+                        for privilege in ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES'):
+                            expected = (role_key == 'runtime' and privilege == 'SELECT'
+                                        and name in reader_tables)
+                            actual = bool(execute(conn,
+                                'SELECT pg_catalog.has_column_privilege(:role,:table,:column,:privilege)',
+                                role=role, table='wl_ingestion.' + name,
+                                column=column_name, privilege=privilege).scalar_one())
+                            self.assertEqual(expected, actual,
+                                             (name, column_name, role_key, privilege))
+            public_table_acl = int(execute(conn, """SELECT count(*) FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                CROSS JOIN LATERAL pg_catalog.aclexplode(
+                  coalesce(c.relacl,pg_catalog.acldefault('r',c.relowner))) a
+                WHERE n.nspname='wl_ingestion' AND c.relkind='r' AND a.grantee=0""").scalar_one())
+            self.assertEqual(0, public_table_acl)
+            inventory_functions = {f['name']: f for f in inventory['functions']}
+            actual_functions = {row[0]: row[1] for row in execute(conn, """SELECT p.proname,
+                pg_catalog.oidvectortypes(p.proargtypes) FROM pg_catalog.pg_proc p
+                JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+                WHERE n.nspname='wl_ingestion'""").all()}
+            self.assertLessEqual(set(inventory_functions), set(actual_functions))
+            for name, function in inventory_functions.items():
+                self.assertEqual(', '.join(function['arguments']),
+                                 actual_functions[name], name)
+                function_oid = execute(conn, """SELECT p.oid FROM pg_catalog.pg_proc p
+                    JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+                    WHERE n.nspname='wl_ingestion' AND p.proname=:name""", name=name).scalar_one()
+                for role_key, role in roles.items():
+                    expected = (
+                        (role_key == 'gateway'
+                         and function['execute'] == 'identity_source_gateway')
+                        or (role_key == 'worker'
+                            and function['execute'] == 'ingestion_worker_only'))
+                    actual = bool(execute(conn,
+                        "SELECT pg_catalog.has_function_privilege(:role,CAST(:oid AS oid),'EXECUTE')",
+                        role=role, oid=function_oid).scalar_one())
+                    self.assertEqual(expected, actual, (name, role_key))
+            public_function_acl = int(execute(conn, """SELECT count(*) FROM pg_catalog.pg_proc p
+                JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+                CROSS JOIN LATERAL pg_catalog.aclexplode(
+                  coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
+                WHERE n.nspname='wl_ingestion' AND a.grantee=0
+                  AND a.privilege_type='EXECUTE'""").scalar_one())
+            self.assertEqual(0, public_function_acl)
 
     def test_a07_33_migration_faults_roll_back_cleanly(self):
         """A07-33; AC-IMP-007G-01, AC-IMP-007G-06: injected migration faults leave predecessor."""

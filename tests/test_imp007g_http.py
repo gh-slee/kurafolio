@@ -489,6 +489,32 @@ class Imp007gHttpTests(Imp007gBase):
                     self.addCleanup(app.state.auth.close)
                     headers = self.upload_headers(app, length=length)
                     rejected(app, path, headers, chunks, expected, code)
+        # Total 30 s receive deadline: drip chunks under the 5 s idle limit using
+        # product clock injection past 30 s; expect 408 with nothing handed off/booked.
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        path = fresh_path()
+        before = self.counts()
+        before_rows = self.financial_rows()
+        with self.handoff_app() as (app, seen):
+            import time as clock_module
+            clock = {'now': clock_module.monotonic() + 1.0}
+            def drip_chunks():
+                for _ in range(8):
+                    clock['now'] += 4
+                    yield chunk(b'x', True)
+            headers = self.upload_headers(app, length=8)
+            with patch('kurafolio.web_v2.imports.time',
+                       SimpleNamespace(monotonic=lambda: clock['now'])):
+                status, _, body, reads = asyncio.run(raw_asgi(
+                    app, path, headers, chunks=drip_chunks()))
+            self.assertEqual((408, 'request_timeout'),
+                             (status, body['error']['code']), body)
+            self.assertEqual(8, reads)
+            self.assertEqual([], seen)
+        with self.owner_db.engine.begin() as conn:
+            self.assertEqual(0, int(execute(conn, 'SELECT count(*) FROM wl_ingestion.stages').scalar_one()))
+        self.assert_financial_prestate(before_rows, before)
         # Invalid UTF-8 JSON and duplicate control keys are 422 invalid_input.
         token = self.client.cookies.get(self.settings.cookie_name)
         csrf = self.app.state.auth.csrf(token)
@@ -640,6 +666,40 @@ class Imp007gHttpTests(Imp007gBase):
             method='POST', chunks=None))
         self.assertEqual((413, 'body_too_large', 0),
                          (status, response['error']['code'], reads), response)
+
+        # 16 KiB handoff header frame boundary through the product frame parser.
+        from kurafolio.ingestion.runner_client import pack_input, unpack_input
+        from kurafolio.ingestion.contracts import IngestionError as FrameError
+        context = codec.encode(ORACLE['child-context-parser2.json'])
+        child_context = json.loads(context)
+        instant = {'tag': 'instant', 'token': '2026-01-01T00:00:00+00:00',
+                   'zone': None, 'fractional_digits': 0}
+        handoff_metadata = {
+            'version': 1, 'job_id': child_context['job_id'],
+            'set_id': '20000000-0000-4000-8000-000000000002',
+            'member_id': child_context['member_id'], 'fence': child_context['fence'],
+            'raw_sha256': hashlib.sha256(b'x').hexdigest(), 'raw_bytes': 1,
+            'context_sha256': codec.sha256(context), 'context_bytes': len(context),
+            'handoff_token': 'a' * 64, 'realm_digest': 'b' * 64,
+            'expires_at': instant, 'raw_deadline': instant}
+        valid_frame = pack_input(handoff_metadata, context, b'x', schema='Handoff')
+        parsed_metadata, parsed_context, parsed_raw = unpack_input(valid_frame, schema='Handoff')
+        self.assertEqual(handoff_metadata, parsed_metadata)
+        self.assertEqual((context, b'x'), (parsed_context, parsed_raw))
+        canonical_handoff = codec.encode(codec.validate(handoff_metadata, 'Handoff'))
+        self.assertLessEqual(len(canonical_handoff), 16384)
+        for size, expected_code in ((16383, 'import_invalid'),
+                                    (16384, 'import_invalid'),
+                                    (16385, 'import_limit')):
+            with self.subTest(handoff_header_bytes=size):
+                padded = canonical_handoff + b' ' * (size - len(canonical_handoff))
+                frame = struct.pack('!I', size) + padded + context + b'x'
+                with self.assertRaises(FrameError) as caught:
+                    unpack_input(frame, schema='Handoff')
+                self.assertEqual(expected_code, caught.exception.code)
+        with self.assertRaises(FrameError) as caught:
+            unpack_input(struct.pack('!I', 16385), schema='Handoff')
+        self.assertEqual('import_limit', caught.exception.code)
 
     def test_a07_19_isolation_with_handoff_ownership(self):
         """A07-19; AC-IMP-007G-01, AC-IMP-007G-06: handoff ownership isolates foreign handles."""
