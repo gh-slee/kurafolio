@@ -418,8 +418,6 @@ def _main_expected(case_id):
             'transfer_balance_funding_extra_buy': any(
                 records[key]['kind'] == 'BUY' for key in ('t', 'b', 'f')),
             'unlinked_cancel': o['O07-13']['expected_unlinked_cancel']['state'],
-            'unlinked_cancel_deltas': o['O07-13']['expected_unlinked_cancel']['deltas'],
-            'chain_after_each': o['O07-13']['expected_after_each'],
         }
     if case_id == 'A07-12':
         o = {item['id']: item for item in _oracle_by_acceptance()['A07-12']}
@@ -536,6 +534,12 @@ def _main_expected(case_id):
     raise KeyError(case_id)
 
 
+def a07_11_chain():
+    o = {item['id']: item for item in _oracle_by_acceptance()['A07-11']}
+    return {
+        'unlinked_cancel_deltas': o['O07-13']['expected_unlinked_cancel']['deltas'],
+        'chain_after_each': o['O07-13']['expected_after_each'],
+    }
 def expected(case_id, branch='main'):
     """Derive expected outcomes from independent inputs."""
     if branch == 'main':

@@ -43,7 +43,7 @@ from test_ingestion_activation import (
     profile as activation_profile, receipt,
 )
 from test_imp007g_support import (
-    DELTA_ZERO, ROOT, canonical as cjson, digest, expected, load_vectors, materialize,
+    DELTA_ZERO, ROOT, a07_11_chain, canonical as cjson, digest, expected, load_vectors, materialize,
 )
 
 UTC = timezone.utc
@@ -5199,7 +5199,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         _, review_p, plan_p, response_p, decisions_p = self.accept_set(
             minimal=pending_min, raw=pending_raw, discovery=pending_disc)
         self.assertEqual(200, response_p.status_code, response_p.text)
-        chain_expected = expected('A07-11')['chain_after_each']
+        chain_expected = a07_11_chain()['chain_after_each']
         def chain_state():
             with self.owner_db.engine.begin() as conn:
                 head_rows = execute(conn, """SELECT h.active,sr.typed_bytes
@@ -5297,7 +5297,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.assertEqual('CONFLICT', review_u.get('state'), review_u)
         self.assertIsNone(plan_u)
         delta_u = self.deltas(before, self.counts())
-        expected_unlinked = expected('A07-11')['unlinked_cancel_deltas']
+        expected_unlinked = a07_11_chain()['unlinked_cancel_deltas']
         self.assertEqual(expected_unlinked['accept_receipts'], delta_u['ACCEPT_receipts'])
         self.assertEqual(expected_unlinked['accept_audits'], delta_u['ACCEPT_audit'])
         self.assertEqual(expected_unlinked['accepted_generation'], delta_u['accepted_generation_delta'])
