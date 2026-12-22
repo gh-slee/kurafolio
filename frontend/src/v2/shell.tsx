@@ -174,6 +174,9 @@ function ShellLayout({
   }, [locale, preferences.data, setLocale]);
 
   async function changeLanguage(value: Locale) {
+    // A browser choice made before the first read finishes must not be
+    // replaced when the server answer arrives.
+    appliedSavedLanguage.current = true;
     const current = preferences.data;
     if (!current) {
       setLanguageLocalOnly(true);

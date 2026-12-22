@@ -99,11 +99,11 @@ export function AppSettingsPage({ me }: { me: Me }) {
         <h2 id="settings-data-heading">{t("wlP0011f.settings.data.title")}</h2>
         <ul className="v2-settings-links">
           <li>
-            <Link to="/app/sources">{t("wlP0011f.settings.sources")}</Link>
+            <Link to="/app/sources">{t("wlP0011a.sources")}</Link>
             <p className="muted">{t("wlP0011f.settings.sourcesHint")}</p>
           </li>
           <li>
-            <Link to="/app/import">{t("wlP0011f.settings.imports")}</Link>
+            <Link to="/app/import">{t("wlP0011a.import")}</Link>
             <p className="muted">{t("wlP0011f.settings.importsHint")}</p>
           </li>
         </ul>

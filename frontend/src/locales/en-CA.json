@@ -711,7 +711,7 @@
   "wlP0011f.settings.sources": "Source connections",
   "wlP0011f.settings.sourcesHint": "Turn installed sources on or off and manage their connections.",
   "wlP0011f.settings.imports": "Import history",
-  "wlP0011f.settings.importsHint": "See past import requests and their results.",
+  "wlP0011f.settings.importsHint": "Upload statements and follow their import.",
   "wlP0011f.settings.operator.title": "Server administration",
   "wlP0011f.settings.operator.intro": "These tasks run on the server, not in the browser. Follow the guides on the host that runs Kurafolio.",
   "wlP0011f.settings.operator.install": "Installation and operator setup",

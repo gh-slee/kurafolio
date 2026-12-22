@@ -166,6 +166,13 @@ async function mockV2(page: Page, fake: Fake) {
         return route.fulfill({ status: 204 });
       }
     }
+    if (path.startsWith("/admin/")) {
+      if (!fake.signedIn) return error(route, 401, "authentication_required");
+      if (fake.signedIn.role !== "instance_admin")
+        return error(route, 403, "admin_required");
+      if (method === "GET" && path === "/admin/invitations")
+        return route.fulfill({ json: { items: [], next_after: null } });
+    }
     return error(route, 404, "not_found");
   });
 }
@@ -313,6 +320,64 @@ test("AC-APP-011F-01: a language change on Profile applies before the response a
   });
 });
 
+test("AC-APP-011F-01: language select and Save are disabled while a save is pending", async ({
+  page,
+}) => {
+  const hold = gate();
+  const fake = newFake({ signedIn: member, beforePut: () => hold.promise });
+  await mockV2(page, fake);
+  await page.goto("/app/profile");
+  const language = main(page).locator("#profile-language");
+  const save = main(page).locator("form").first().getByRole("button");
+  await expect(language).toBeEnabled();
+  await language.selectOption("zh-TW");
+  try {
+    await expect.poll(() => fake.puts.length).toBe(1);
+    await expect(language).toBeDisabled();
+    await expect(save).toBeDisabled();
+  } finally {
+    hold.resolve();
+  }
+  await expect(main(page).locator(".v2-settings-status")).toHaveText(
+    catalogs["zh-TW"]["wlP0011f.preferences.languageSaved"],
+  );
+  await expect(language).toBeEnabled();
+  await expect(save).toBeEnabled();
+  expect(fake.puts).toHaveLength(1);
+});
+
+test("AC-APP-011F-01: a sidebar language choice made before the first read finishes is kept", async ({
+  page,
+}) => {
+  const hold = gate();
+  let readStarted = false;
+  const fake = newFake({
+    signedIn: member,
+    beforePreferencesRead: () => {
+      readStarted = true;
+      return hold.promise;
+    },
+  });
+  await mockV2(page, fake);
+  const response = page.waitForResponse((result) =>
+    result.url().endsWith("/api/v2/me/preferences"),
+  );
+  await page.goto("/app");
+  await expect.poll(() => readStarted).toBe(true);
+  const sidebar = page.getByRole("complementary");
+  await sidebar.getByRole("combobox").selectOption("zh-TW");
+  await expect(page.locator("html")).toHaveAttribute("lang", "zh-TW");
+  await expect(sidebar.getByRole("status")).toHaveText(
+    catalogs["zh-TW"]["wlP0011f.language.localOnly"],
+  );
+  hold.resolve();
+  await response;
+  await page.waitForTimeout(100);
+  await expect(page.locator("html")).toHaveAttribute("lang", "zh-TW");
+  await expect(sidebar.getByRole("combobox")).toHaveValue("zh-TW");
+  expect(fake.puts).toHaveLength(0);
+});
+
 test("AC-APP-011F-02: differing new passwords block submit on the repeat field", async ({
   page,
 }) => {
@@ -451,11 +516,15 @@ test("AC-APP-011F-04: App Settings hides the server administration block from a 
   ).toHaveAttribute("href", "/app/profile");
   const data = page.getByRole("region", { name: "Your data" });
   await expect(
-    data.getByRole("link", { name: "Source connections" }),
+    data.getByRole("link", { name: "Parser Plugin Store" }),
   ).toHaveAttribute("href", "/app/sources");
-  await expect(
-    data.getByRole("link", { name: "Import history" }),
-  ).toHaveAttribute("href", "/app/import");
+  await expect(data.getByRole("link", { name: "Import Data" })).toHaveAttribute(
+    "href",
+    "/app/import",
+  );
+  await expect(data).toContainText(
+    "Upload statements and follow their import.",
+  );
 });
 
 test("AC-APP-011F-04: the instance admin sees a link-only server administration block", async ({
@@ -632,16 +701,19 @@ test("AC-APP-011F-05: unavailable preferences keep the password form usable and 
   await expect(main(page).locator("#profile-currency")).toHaveValue("CAD");
 });
 
-test("AC-APP-011F-06: both pages work in every locale, theme and viewport", async ({
+test("AC-APP-011F-06: both pages and roles work in every locale, theme and viewport", async ({
   page,
 }) => {
-  test.setTimeout(120000);
-  const fake = newFake({ signedIn: member });
+  test.setTimeout(240000);
+  const fake = newFake();
   await mockV2(page, fake);
-  for (const [path, headingKey] of [
-    ["/app/profile", "wlP0011a.profile"],
-    ["/app/settings", "wlP0011a.settings"],
+  for (const [path, headingKey, account] of [
+    ["/app/profile", "wlP0011a.profile", member],
+    ["/app/settings", "wlP0011a.settings", member],
+    ["/app/profile", "wlP0011a.profile", admin],
+    ["/app/settings", "wlP0011a.settings", admin],
   ] as const) {
+    fake.signedIn = account;
     for (const locale of ["en-CA", "zh-TW", "zh-CN"] as const) {
       fake.preferences = {
         locale,
@@ -666,6 +738,19 @@ test("AC-APP-011F-06: both pages work in every locale, theme and viewport", asyn
           await expect(content.getByRole("heading", { level: 1 })).toHaveText(
             catalogs[locale][headingKey],
           );
+          if (account === admin && path === "/app/settings") {
+            await expect(
+              content.locator(".v2-settings-operator"),
+            ).toBeVisible();
+          }
+          if (account === admin && path === "/app/profile") {
+            await expect(
+              content.getByRole("heading", {
+                level: 2,
+                name: catalogs[locale]["wlP0011b.invite.title"],
+              }),
+            ).toBeVisible();
+          }
           await expect.poll(() => content.getByRole("status").count()).toBe(0);
           await expectAccessible(page);
         }
@@ -674,67 +759,111 @@ test("AC-APP-011F-06: both pages work in every locale, theme and viewport", asyn
   }
 });
 
-test("AC-APP-011F-06: both pages are keyboard reachable with visible focus", async ({
+test("AC-APP-011F-06: error states remain accessible on both pages", async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 1024, height: 900 });
-  await page.emulateMedia({ colorScheme: "light" });
-  const fake = newFake({ signedIn: member });
+  const fake = newFake({
+    signedIn: member,
+    preferencesReadFailure: { status: 500, code: "internal_error" },
+  });
   await mockV2(page, fake);
-  const cases: [string, Locator[]][] = [
-    [
-      "/app/profile",
-      [
-        main(page).locator("#profile-language"),
-        main(page).locator("#profile-time-zone"),
-        main(page).locator("#profile-currency"),
-        main(page).getByRole("button", { name: "Save preferences" }),
-        main(page).locator("#profile-theme"),
-        main(page).locator("#profile-current-password"),
-        main(page).locator("#profile-new-password"),
-        main(page).locator("#profile-repeat-password"),
-        main(page).getByRole("button", { name: "Update password" }),
-      ],
-    ],
-    [
-      "/app/settings",
-      [
-        main(page).getByRole("link", { name: "Edit in Profile" }),
-        main(page).getByRole("link", { name: "Source connections" }),
-        main(page).getByRole("link", { name: "Import history" }),
-      ],
-    ],
-  ];
-  for (const [path, controls] of cases) {
+  for (const [path, heading] of [
+    ["/app/profile", "Profile"],
+    ["/app/settings", "App Settings"],
+  ] as const) {
     await page.goto(path);
     const content = main(page);
+    await expect(content.getByRole("heading", { level: 1 })).toHaveText(
+      heading,
+    );
+    await expect(content.getByRole("alert")).toHaveText(
+      catalogs["en-CA"]["wlP0011f.preferences.loadFailed"],
+    );
     await expect(
-      content.locator("select, input, button, a[href], textarea"),
-    ).toHaveCount(controls.length);
-    const heading = content.getByRole("heading", { level: 1 });
-    await heading.focus();
-    for (const control of controls) {
-      let reached = false;
-      for (
-        let step = 0;
-        step < 80 &&
-        !(await control.evaluate((item) => document.activeElement === item));
-        step++
-      ) {
+      content.getByRole("button", { name: "Try again" }),
+    ).toBeVisible();
+    await expectAccessible(page);
+  }
+});
+
+test("AC-APP-011F-06: both pages and roles are keyboard reachable at 1024 and 375 px", async ({
+  page,
+}) => {
+  test.setTimeout(120000);
+  await page.emulateMedia({ colorScheme: "light" });
+  const fake = newFake();
+  await mockV2(page, fake);
+  const memberProfile = () => [
+    main(page).locator("#profile-language"),
+    main(page).locator("#profile-time-zone"),
+    main(page).locator("#profile-currency"),
+    main(page).locator("form").first().getByRole("button"),
+    main(page).locator("#profile-theme"),
+    main(page).locator("#profile-current-password"),
+    main(page).locator("#profile-new-password"),
+    main(page).locator("#profile-repeat-password"),
+    main(page).getByRole("button", { name: "Update password" }),
+  ];
+  const memberSettings = () => [
+    main(page).getByRole("link", { name: "Edit in Profile" }),
+    main(page).getByRole("link", { name: "Parser Plugin Store" }),
+    main(page).getByRole("link", { name: "Import Data" }),
+  ];
+  for (const width of [1024, 375] as const) {
+    await page.setViewportSize({
+      width,
+      height: width === 375 ? 812 : 900,
+    });
+    for (const [path, account, controls] of [
+      ["/app/profile", member, memberProfile],
+      [
+        "/app/profile",
+        admin,
+        () => [
+          ...memberProfile(),
+          main(page).getByRole("button", { name: "Create invitation" }),
+        ],
+      ],
+      ["/app/settings", member, memberSettings],
+      [
+        "/app/settings",
+        admin,
+        () => [
+          ...memberSettings(),
+          main(page).getByRole("link", {
+            name: /Installation and operator setup/,
+          }),
+          main(page).getByRole("link", {
+            name: /Backup, restore and rollback/,
+          }),
+          main(page).getByRole("link", {
+            name: /Data service upgrades and backups/,
+          }),
+        ],
+      ],
+    ] as const) {
+      fake.signedIn = account;
+      await page.goto(path);
+      const content = main(page);
+      await expect.poll(() => content.getByRole("status").count()).toBe(0);
+      const list = controls();
+      await expect(
+        content.locator("select, input, button, a[href], textarea"),
+      ).toHaveCount(list.length);
+      const heading = content.getByRole("heading", { level: 1 });
+      await heading.focus();
+      for (const control of list) {
         await page.keyboard.press("Tab");
+        await expect(control).toBeFocused();
+        const visible = await control.evaluate((item) => {
+          const style = getComputedStyle(item);
+          return (
+            style.outlineStyle !== "none" ||
+            (style.boxShadow !== "" && style.boxShadow !== "none")
+          );
+        });
+        expect(visible).toBe(true);
       }
-      if (await control.evaluate((item) => document.activeElement === item))
-        reached = true;
-      expect(reached).toBe(true);
-      await expect(control).toBeFocused();
-      const visible = await control.evaluate((item) => {
-        const style = getComputedStyle(item);
-        return (
-          style.outlineStyle !== "none" ||
-          (style.boxShadow !== "" && style.boxShadow !== "none")
-        );
-      });
-      expect(visible).toBe(true);
     }
   }
 });
@@ -784,4 +913,30 @@ test("the signed-in sidebar language save falls back to this browser only on fai
   await sidebar.getByRole("combobox").selectOption("en-CA");
   await expect(page.locator("html")).toHaveAttribute("lang", "en-CA");
   await expect(sidebar.getByRole("status")).toHaveCount(0);
+});
+
+test("AC-APP-011F-01: a signed-in local-only language survives reload when preferences answer 404", async ({
+  page,
+}) => {
+  const fake = newFake({
+    signedIn: member,
+    preferencesReadFailure: { status: 404, code: "not_found" },
+  });
+  await mockV2(page, fake);
+  await page.goto("/app");
+  const sidebar = page.getByRole("complementary");
+  await sidebar.getByRole("combobox").selectOption("zh-TW");
+  await expect(page.locator("html")).toHaveAttribute("lang", "zh-TW");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+    catalogs["zh-TW"]["wlP0011a.home"],
+  );
+  await expect(sidebar.getByRole("status")).toHaveText(
+    catalogs["zh-TW"]["wlP0011f.language.localOnly"],
+  );
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("lang", "zh-TW");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+    catalogs["zh-TW"]["wlP0011a.home"],
+  );
+  await expect(sidebar.getByRole("combobox")).toHaveValue("zh-TW");
 });

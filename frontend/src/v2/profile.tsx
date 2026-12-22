@@ -281,7 +281,7 @@ export function ProfilePage({
                   <select
                     id="profile-language"
                     value={loading ? "" : locale}
-                    disabled={loading}
+                    disabled={loading || savePreferences.isPending}
                     onChange={(event) =>
                       changeLanguage(event.target.value as Locale)
                     }
