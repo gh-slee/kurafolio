@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button } from "../components/ui/button";
 import { useI18n, type Message } from "../lib/i18n";
 import { type Theme, useTheme } from "../lib/theme";
@@ -62,6 +62,18 @@ export function ProfilePage({
   const [alertKey, setAlertKey] = useState<Message | null>(null);
   const [statusKey, setStatusKey] = useState<Message | null>(null);
   const [retry, setRetry] = useState<Retry | null>(null);
+  const languageSelect = useRef<HTMLSelectElement>(null);
+  const returnLanguageFocus = useRef(false);
+
+  useEffect(() => {
+    if (savePreferences.isPending || !returnLanguageFocus.current) return;
+    returnLanguageFocus.current = false;
+    if (
+      document.activeElement === document.body ||
+      document.activeElement === null
+    )
+      languageSelect.current?.focus();
+  }, [savePreferences.isPending]);
 
   const saved = preferences.data;
   const loading = !saved && preferences.isPending;
@@ -127,6 +139,7 @@ export function ProfilePage({
     setRetry(null);
     const current = preferences.data;
     if (!current) return;
+    returnLanguageFocus.current = true;
     void submitPreferences(
       current,
       {
@@ -279,6 +292,7 @@ export function ProfilePage({
                 <label htmlFor="profile-language">
                   {t("language")}
                   <select
+                    ref={languageSelect}
                     id="profile-language"
                     value={loading ? "" : locale}
                     disabled={loading || savePreferences.isPending}

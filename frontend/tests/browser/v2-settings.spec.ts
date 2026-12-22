@@ -346,6 +346,50 @@ test("AC-APP-011F-01: language select and Save are disabled while a save is pend
   expect(fake.puts).toHaveLength(1);
 });
 
+test("AC-APP-011F-06: keyboard language change restores focus after the pending save", async ({
+  page,
+}) => {
+  const hold = gate();
+  const fake = newFake({
+    signedIn: member,
+    preferences: {
+      locale: "zh-TW",
+      time_zone: "UTC",
+      reporting_currency: "CAD",
+      revision: 0,
+    },
+    beforePut: () => hold.promise,
+  });
+  await mockV2(page, fake);
+  await page.goto("/app/profile");
+  const language = main(page).locator("#profile-language");
+  await expect(language).toBeEnabled();
+  await expect(language).toHaveValue("zh-TW");
+  await language.focus();
+  await expect(language).toBeFocused();
+  // "e" selects the English option by native select typeahead.
+  await page.keyboard.press("e");
+  await expect(language).toHaveValue("en-CA");
+  try {
+    await expect.poll(() => fake.puts.length).toBe(1);
+    await expect(language).toBeDisabled();
+    expect(fake.puts[0]).toMatchObject({
+      locale: "en-CA",
+      time_zone: "UTC",
+      reporting_currency: "CAD",
+      expected_revision: 0,
+    });
+  } finally {
+    hold.resolve();
+  }
+  await expect(main(page).locator(".v2-settings-status")).toHaveText(
+    catalogs["en-CA"]["wlP0011f.preferences.languageSaved"],
+  );
+  await expect(language).toBeFocused();
+  await expect(language).toHaveValue("en-CA");
+  expect(fake.puts).toHaveLength(1);
+});
+
 test("AC-APP-011F-01: a sidebar language choice made before the first read finishes is kept", async ({
   page,
 }) => {
