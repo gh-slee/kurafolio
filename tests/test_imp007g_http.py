@@ -515,6 +515,25 @@ class Imp007gHttpTests(Imp007gBase):
         with self.owner_db.engine.begin() as conn:
             self.assertEqual(0, int(execute(conn, 'SELECT count(*) FROM wl_ingestion.stages').scalar_one()))
         self.assert_financial_prestate(before_rows, before)
+        # Below-deadline control under the same fake clock: 7 chunks (+28 s) are
+        # accepted 202 so the patched clock itself does not cause the 408 above.
+        path = fresh_path()
+        with self.handoff_app() as (app, seen):
+            import time as clock_module
+            clock = {'now': clock_module.monotonic() + 1.0}
+            def control_chunks():
+                for index in range(7):
+                    clock['now'] += 4
+                    yield chunk(b'x', index < 6)
+            headers = self.upload_headers(app, length=7)
+            with patch('kurafolio.web_v2.imports.time',
+                       SimpleNamespace(monotonic=lambda: clock['now'])):
+                status, _, body, reads = asyncio.run(raw_asgi(
+                    app, path, headers, chunks=control_chunks()))
+            self.assertEqual(202, status, body)
+            self.assertEqual(7, reads)
+            self.assertEqual(1, len(seen))
+            self.assertEqual(b'x' * 7, seen[0][2])
         # Invalid UTF-8 JSON and duplicate control keys are 422 invalid_input.
         token = self.client.cookies.get(self.settings.cookie_name)
         csrf = self.app.state.auth.csrf(token)

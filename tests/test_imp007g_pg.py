@@ -4521,38 +4521,62 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 self.assertTrue(self.app.state.auth.ready())
 
     def test_a07_33_catalog_grants_rls_and_policies_match_inventory(self):
-        """A07-33; AC-IMP-007G-01, AC-IMP-007G-06: every inventory table/column/function grant matches."""
+        """A07-33; AC-IMP-007G-01, AC-IMP-007G-06: exact r7 inventory plus declared deltas."""
         self.provision('parser2')
         inventory = json.loads((ROOT / 'docs/specs/imp-007-r7/sql-inventory.json').read_text())
         reader_tables = {
             'roots', 'accepted_inputs', 'accepted_plans', 'source_revisions',
             'activity_heads', 'snapshot_heads', 'mappings', 'authority_links',
-            'lineage', 'receipts', 'audit', 'outbox'}
+            'lineage', 'receipts', 'audit', 'outbox', 'account_closures'}
+        declared_extra_columns = {
+            'sets': ('prepare_session_digest', 'prepare_credential_version'),
+            'leases': ('raw_slot', 'cleanup_proof_bytes', 'prepare_set_revision',
+                       'prepare_accepted_generation', 'prepare_mapping_generation',
+                       'prepare_control_generation'),
+        }
+        declared_extra_functions = {
+            'admit_rate_v1': ('text', 'uuid', 'bigint', 'jsonb', 'text', 'text'),
+        }
+        account_closures_columns = (
+            'tenant_id', 'portfolio_id', 'id', 'plan_id', 'connection_id', 'account_id',
+            'account_version', 'heads_bytes', 'heads_digest', 'closing_time_bytes',
+            'closed_at', 'created_at')
         roles = {'runtime': self.roles['runtime'], 'gateway': self.roles['gateway'],
                  'worker': self.roles['worker']}
         with self.owner_db.engine.begin() as conn:
             actual_tables = set(execute(conn, """SELECT c.relname FROM pg_catalog.pg_class c
                 JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
                 WHERE n.nspname='wl_ingestion' AND c.relkind='r'""").scalars().all())
-            self.assertLessEqual({t['name'] for t in inventory['tables']}, actual_tables)
-            for table in inventory['tables']:
-                name = table['name']
+            inventory_tables = {t['name']: t for t in inventory['tables']}
+            self.assertEqual(set(inventory_tables) | {'account_closures'}, actual_tables)
+            seen_columns = {}
+            for name in sorted(actual_tables):
                 oid, rls, forced = execute(conn, """SELECT c.oid,c.relrowsecurity,c.relforcerowsecurity
                     FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
                     WHERE n.nspname='wl_ingestion' AND c.relname=:name""", name=name).one()
-                expected_rls = table['rls'] == 'ENABLED_AND_FORCED'
+                if name in inventory_tables:
+                    table = inventory_tables[name]
+                    expected_rls = table['rls'] == 'ENABLED_AND_FORCED'
+                    expected_policies = set(table['policies'])
+                    expected_columns = ([c['name'] for c in table['columns']]
+                                        + list(declared_extra_columns.get(name, ())))
+                else:
+                    expected_rls = True
+                    expected_policies = {'runtime_scope', 'operator_scope'}
+                    expected_columns = list(account_closures_columns)
                 self.assertEqual((expected_rls, expected_rls),
                                  (bool(rls), bool(forced)), name)
                 policies = set(execute(conn, """SELECT p.polname FROM pg_catalog.pg_policy p
                     WHERE p.polrelid=:oid""", oid=oid).scalars().all())
-                self.assertEqual(set(table['policies']), policies, name)
+                self.assertEqual(expected_policies, policies, name)
                 columns = list(execute(conn, """SELECT a.attname FROM pg_catalog.pg_attribute a
                     JOIN pg_catalog.pg_class c ON c.oid=a.attrelid
                     JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
                     WHERE n.nspname='wl_ingestion' AND c.relname=:name
                       AND a.attnum>0 AND NOT a.attisdropped
                     ORDER BY a.attnum""", name=name).scalars().all())
-                self.assertLessEqual({c['name'] for c in table['columns']}, set(columns), name)
+                self.assertEqual(expected_columns, columns, name)
+                seen_columns[name] = columns
                 for role_key, role in roles.items():
                     for privilege in ('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE',
                                       'REFERENCES', 'TRIGGER'):
@@ -4573,6 +4597,23 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                                 column=column_name, privilege=privilege).scalar_one())
                             self.assertEqual(expected, actual,
                                              (name, column_name, role_key, privilege))
+            for table_name, extra_columns in declared_extra_columns.items():
+                for column_name in extra_columns:
+                    self.assertIn(column_name, seen_columns[table_name], table_name)
+                    for role_key, role in roles.items():
+                        for privilege in ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES'):
+                            actual = bool(execute(conn,
+                                'SELECT pg_catalog.has_column_privilege(:role,:table,:column,:privilege)',
+                                role=role, table='wl_ingestion.' + table_name,
+                                column=column_name, privilege=privilege).scalar_one())
+                            self.assertFalse(actual, (table_name, column_name, role_key, privilege))
+                        for privilege in ('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE',
+                                          'REFERENCES', 'TRIGGER'):
+                            actual = bool(execute(conn,
+                                'SELECT pg_catalog.has_table_privilege(:role,:table,:privilege)',
+                                role=role, table='wl_ingestion.' + table_name,
+                                privilege=privilege).scalar_one())
+                            self.assertFalse(actual, (table_name, column_name, role_key, privilege))
             public_table_acl = int(execute(conn, """SELECT count(*) FROM pg_catalog.pg_class c
                 JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
                 CROSS JOIN LATERAL pg_catalog.aclexplode(
@@ -4584,19 +4625,23 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 pg_catalog.oidvectortypes(p.proargtypes) FROM pg_catalog.pg_proc p
                 JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
                 WHERE n.nspname='wl_ingestion'""").all()}
-            self.assertLessEqual(set(inventory_functions), set(actual_functions))
+            self.assertEqual(set(inventory_functions) | set(declared_extra_functions),
+                             set(actual_functions))
             for name, function in inventory_functions.items():
                 self.assertEqual(', '.join(function['arguments']),
                                  actual_functions[name], name)
+            for name, arguments in declared_extra_functions.items():
+                self.assertEqual(', '.join(arguments), actual_functions[name], name)
+            for name in sorted(actual_functions):
+                execute_kind = (inventory_functions[name]['execute']
+                                if name in inventory_functions else 'identity_source_gateway')
                 function_oid = execute(conn, """SELECT p.oid FROM pg_catalog.pg_proc p
                     JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
                     WHERE n.nspname='wl_ingestion' AND p.proname=:name""", name=name).scalar_one()
                 for role_key, role in roles.items():
                     expected = (
-                        (role_key == 'gateway'
-                         and function['execute'] == 'identity_source_gateway')
-                        or (role_key == 'worker'
-                            and function['execute'] == 'ingestion_worker_only'))
+                        (role_key == 'gateway' and execute_kind == 'identity_source_gateway')
+                        or (role_key == 'worker' and execute_kind == 'ingestion_worker_only'))
                     actual = bool(execute(conn,
                         "SELECT pg_catalog.has_function_privilege(:role,CAST(:oid AS oid),'EXECUTE')",
                         role=role, oid=function_oid).scalar_one())

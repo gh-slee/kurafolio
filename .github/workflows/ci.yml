@@ -360,7 +360,7 @@ jobs:
         env:
           KURAFOLIO_LAUNCHER_TEST: "1"
           KURAFOLIO_TEST_ISOLATION: "wl-imp-007g-ci"
-        run: KURAFOLIO_LAUNCHER_TEST=1 PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_imp007g_containment.py'
+        run: PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_imp007g_containment.py'
 
   postgres-closures:
     needs: changes
