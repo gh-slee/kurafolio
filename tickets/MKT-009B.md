@@ -2,7 +2,7 @@
 id: MKT-009B
 title: Store market prices in PostgreSQL and refresh them on a schedule and on demand
 priority: P0
-status: in_progress
+status: done
 type: feature
 parent: MKT-009
 depends_on: [MKT-009A, ANL-012A, IMP-007T, ANL-012B]
@@ -14,7 +14,7 @@ gate: owner
 gate_approval: "owner 2026-11-11, post-MVP scope as written in this ticket"
 review: independent
 branch: ticket/mkt-009b-store-market-prices-in-postgresql-and-re
-pr:
+pr: https://github.com/gh-slee/kurafolio/pull/223
 spec:
 spec_approved: sha256:53960af1621f336883b66c3411adc1efaa2d1e16fec49360ccce80d7afa78ea9
 updated: 2026-12-21
@@ -850,11 +850,12 @@ More cases, each naming the AC it supports where one applies:
 
 ## Handoff
 
-- State: Ready to push (not pushed, no PR created), status `in_progress`, in `work/worktrees/mkt-009b` on branch `ticket/mkt-009b-store-market-prices-in-postgresql-and-re` (claim `wl-mkt-009b-998b`, port base `56500`). Final targeted re-check items M1, N1 and N2 are implemented and verified. Internal `_decode_json_v1` is STABLE (`provolatile='s'` matching `convert_from`), verified separately from the seven granted `MARKET_FUNCTIONS`; 71 functions and the four-namespace/market structure digests are unchanged.
-- Next step: Orchestrator pushes the branch and opens the PR with `work/pr-body-mkt-009b.md` (validated; states O1's Bitcoin narrowing for Gate B; lists 81f286e findings, f0b45b8 PASS re-reviews with R1-R5, targeted re-check PASS with M1/N1/N2 fixes). After PR creation the last commit before owner review sets `status: done`, `pr:` to the PR URL and the outcome line; this child stopped before push/gh.
-- Verify (this commit): `test_market_refresh` via `scripts/run_gated_tests.py --expect-skipped 0` 18 tests; `test_market_postgres.py` 22 tests; `test_web_v2_market_postgres.py` 7 tests; `test_postgres_migration.py` 175 tests; all gated 0 skipped. Full default suite `PYTHONPATH=src:tests .venv/bin/python -m unittest discover -s tests -q` 1986 tests OK (443 skipped, opt-in suites). Frontend not touched; prior pass remains. `python scripts/check_pr_image.py` runs on this final commit after handoff; its image ID is recorded in the PR body and return report.
-- Gotchas: M1 recovery-only round still allocates/finishes a round to close the abandoned running round but selects no targets and makes no provider calls. N1 changed helper volatility to STABLE and verifier tuple to `"s"`; no re-freeze. N2 tamper tests run each mutation in a rolled-back transaction. Tests synthetic only.
-- Open questions: None.
+- State: PR open at https://github.com/gh-slee/kurafolio/pull/223 from branch `ticket/mkt-009b-store-market-prices-in-postgresql-and-re`, pushed at `2a12c99f73a59d8f57bdfbb794798e2d57efcda3`; this final ticket-only commit records the review log and `status: done`. Awaiting remote CI and owner review.
+- Why: revision `0009_market_prices` stores public market quotes/checks/split flags in `wl_market` under an operator-owned security-definer boundary and fourth login role; a leased refresh runner performs bounded, rate-limited scheduled and manual rounds; the two market routes and stored prices/splits feed V2 analysis and the Stock/Bond toolbar. Owner decisions O1 (stored BTC cutoff with request-time fallback) and O2 (security-only toolbar times) are implemented and the O1 narrowing of "latest stored price" for Bitcoin is stated in the PR body for Gate B.
+- Verification at implementation head: focused offline suites and gated PostgreSQL suites passed; full default suite 1986 tests OK (443 skipped, opt-in PostgreSQL/image suites); frontend was unchanged in the final repair and prior pass remains; language/publication/spec/ticket guards passed; `check_pr_image.py` passed on `2a12c99` (`sha256:c7e12ae5e0719ba702f6fdf40b905766a267e156914be3233c86578cc41b5671`). This ticket-only delta after that image needs no code rebuild; `check_pr_image.py` is rerun on the final head and reported.
+- Follow-up: OPS-021 or a follow-up ticket adds the `refresh-market` service to a V2 compose file; none exists on `main`.
+- Review status: independent QA/PM, Architect and targeted re-check by `opencode/opus-5.5` are logged below. The last repair round M1/N1/N2 (`de363a7`) was verified by builder self-tests and orchestrator code reading only and was not independently re-checked.
+- Gotchas: `_decode_json_v1` is internal/ungranted and separately verified; 71 functions and four-namespace/market structure digests are unchanged. Tests synthetic only; never run refreshes against a real instance. Open questions: none.
 
 ## Log
 
@@ -875,3 +876,9 @@ More cases, each naming the AC it supports where one applies:
 - 2026-12-21 opencode/deepseek-flash: completed R1-R5 verification: focused offline suites 76 tests passed; gated PostgreSQL suites via `scripts/run_gated_tests.py --expect-skipped 0` passed (market 21, web_v2_market 7, analysis PG 2, migration 175, activation 7); full default suite 1984 tests OK, 442 skipped; frontend untouched; language/publication/spec/ticket guards passed. Final PR body validation and `check_pr_image.py` on the final commit complete the ready-to-push handoff; no push/gh action taken.
 - 2026-12-21 opencode/deepseek-flash: fixed targeted re-check items M1, N1 and N2: abandoned recovery during backoff uses empty targets; helper is STABLE matching convert_from; helper contract/permission/tamper tests added. Targeted unit/PG checks pass; affected suites, full suite and final gates next.
 - 2026-12-22 opencode/deepseek-flash: completed targeted re-check fixes M1/N1/N2 and verification: test_market_refresh 18, market PG 22, web_v2_market PG 7, migration 175 gated tests passed; full default suite 1986 tests OK, 443 skipped; frontend untouched. Final PR body validation and check_pr_image on final commit complete the ready-to-push handoff; no push/gh action taken.
+- 2026-12-21 opencode/opus-5.5: independent QA+PM review of 81f286e: AC-MKT-009B-01..10 pass; changes requested: major refresh-runner liveness defect (MarketError after begin left running_round set; reproduced), minor stored-BTC precedence after btc off, Stock/Bond as-of included BTC, needed_listings walk every poll, single lease renewal, two test gaps.
+- 2026-12-21 opencode/opus-5.5: independent Architect review of 81f286e: changes requested; majors F1 stuck runner, F2 per-poll cross-tenant walk under 5 s timeout, F3 rate-limit starvation and single lease renewal; minors m1-m4; schema, grants, RLS, tenant scoping, contract and 0004-0009 compatibility pass.
+- 2026-12-21 opencode/opus-5.5: independent QA/PM re-review of f0b45b8: round-2 items fixed as amended; AC-MKT-009B-01..10 pass; F1 probe no longer reproduces; low running-flag residual and two nits; verdict pass.
+- 2026-12-21 opencode/opus-5.5: Architect re-review of f0b45b8: F1-F3, m1-m3, T1, T2, nits, O1/O2 fixed; minor N1 temp-table TEMPORARY dependency, N2 startup 5 s timeout, nits N3/N4; verdict pass with minor findings.
+- 2026-12-21 opencode/opus-5.5: targeted QA/Architect re-check of f0b45b8..cd89418: R1-R5 pass; _decode_json_v1 invoker/owner-only, inventory rejects tampering; Minor M1 recovery round skipped rate-limit backoff; verdict pass.
+- 2026-12-22 outcome: implemented by opencode/deepseek-flash; independently reviewed by opencode/opus-5.5 (QA/PM, Architect and targeted re-check, three review rounds); three repair rounds; the spec/Build plan required the owner-approved O1 narrowing that stored Bitcoin older than 2× btc_interval_seconds falls back to the request-time quote; OPS-021 compose follow-up remains; last repair round M1/N1/N2 was not independently re-checked.
