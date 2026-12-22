@@ -3,6 +3,7 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,9 @@ import threading
 import unittest
 from unittest.mock import patch
 from uuid import UUID
+
+if not all(importlib.util.find_spec(name) for name in ('sqlalchemy', 'psycopg', 'fastapi', 'pwdlib')):
+    raise unittest.SkipTest('Optional PostgreSQL and Web dependencies required')
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import DBAPIError

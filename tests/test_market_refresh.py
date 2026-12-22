@@ -5,14 +5,13 @@ the network fails.
 """
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, localcontext
+import importlib.util
 import json
 from pathlib import Path
 import socket
 import tempfile
 import unittest
 from unittest.mock import patch
-
-from sqlalchemy.exc import OperationalError
 
 from kurafolio.market.contract import DelayClass, Listing, Quote
 from kurafolio.market.fake import (FakeQuoteProvider, ORACLE_AS_OF,
@@ -372,7 +371,10 @@ class RunnerTests(OfflineTestCase):
         self.assertEqual(store.checks_rows["XOFF:A"]["status"], "fresh")
         self.assertEqual(store.checks_rows["XOFF:A"]["last_checked_at"], store.now)
 
+    @unittest.skipUnless(importlib.util.find_spec('sqlalchemy'),
+                         'Optional SQLAlchemy dependency required')
     def test_run_survives_operational_error_and_ticks_again(self):
+        from sqlalchemy.exc import OperationalError
         listing = {"kind": "security", "mic": "XOFF", "symbol": "A"}
         store = FakeStore(NOW, [listing])
         store.needed_error = OperationalError("synthetic", {}, Exception("db unavailable"))

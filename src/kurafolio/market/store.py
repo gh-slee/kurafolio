@@ -4,9 +4,6 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
 
-from sqlalchemy import bindparam, text
-from sqlalchemy.exc import SQLAlchemyError
-
 from .contract import DelayClass, Listing, Quote
 from .splits import split_factor
 from kurafolio.projection.held import HeldListings, observed_before
@@ -33,8 +30,18 @@ def _check(value):
     return value
 
 
+def _statement(sql):
+    from sqlalchemy import text
+    return text(sql)
+
+
+def _expanding(sql, name):
+    from sqlalchemy import bindparam, text
+    return text(sql).bindparams(bindparam(name, expanding=True))
+
+
 def _rows(connection, sql, params):
-    return connection.execute(text(sql), params).mappings().all()
+    return connection.execute(_statement(sql), params).mappings().all()
 
 
 class MarketStore:
@@ -66,7 +73,7 @@ class MarketStore:
     def acquire(self, holder, settings, *, seconds=None):
         duration = self.lease_seconds if seconds is None else seconds
         with self.engine.begin() as conn:
-            value = conn.execute(text(
+            value = conn.execute(_statement(
                 "SELECT wl_market.acquire_lease_v1(CAST(:holder AS uuid), :seconds, CAST(:settings AS jsonb))"),
                 {"holder": str(holder), "seconds": int(duration),
                  "settings": json.dumps(settings, sort_keys=True, separators=(",", ":"))}).scalar_one()
@@ -77,14 +84,14 @@ class MarketStore:
 
     def release(self, holder, token):
         with self.engine.begin() as conn:
-            value = conn.execute(text(
+            value = conn.execute(_statement(
                 "SELECT wl_market.release_lease_v1(CAST(:holder AS uuid), CAST(:token AS bigint))"),
                 {"holder": str(holder), "token": int(token)}).scalar_one()
         return _check(value)
 
     def begin(self, holder, token):
         with self.engine.begin() as conn:
-            value = conn.execute(text(
+            value = conn.execute(_statement(
                 "SELECT wl_market.begin_round_v1(CAST(:holder AS uuid), CAST(:token AS bigint))"),
                 {"holder": str(holder), "token": int(token)}).scalar_one()
         value = _check(value)
@@ -94,7 +101,7 @@ class MarketStore:
 
     def finish(self, holder, token, round_value, results):
         with self.engine.begin() as conn:
-            value = conn.execute(text(
+            value = conn.execute(_statement(
                 "SELECT wl_market.finish_round_v1(CAST(:holder AS uuid), CAST(:token AS bigint),"
                 " CAST(:round AS bigint), CAST(:results AS jsonb))"),
                 {"holder": str(holder), "token": int(token), "round": int(round_value),
@@ -103,13 +110,13 @@ class MarketStore:
 
     def manual_pending(self):
         with self.engine.begin() as conn:
-            return bool(conn.execute(text(
+            return bool(conn.execute(_statement(
                 "SELECT manual_round IS NOT NULL FROM wl_market.runner WHERE id=1")).scalar_one())
 
     def needed(self):
         with self.engine.begin() as conn:
-            conn.execute(text("SET LOCAL statement_timeout = '30s'"))
-            value = conn.execute(text("SELECT wl_market.needed_listings_v1()")).scalar_one()
+            conn.execute(_statement("SET LOCAL statement_timeout = '30s'"))
+            value = conn.execute(_statement("SELECT wl_market.needed_listings_v1()")).scalar_one()
         value = _check(value)
         if not isinstance(value, list) or any(
                 not isinstance(item, dict) or set(item) != {"kind", "mic", "symbol"} for item in value):
@@ -117,9 +124,10 @@ class MarketStore:
         return value
 
     def last_activity(self):
+        from sqlalchemy.exc import SQLAlchemyError
         try:
             with self.engine.begin() as conn:
-                return conn.execute(text("SELECT wl_market.last_activity_v1()")).scalar_one()
+                return conn.execute(_statement("SELECT wl_market.last_activity_v1()")).scalar_one()
         except SQLAlchemyError as error:
             if "restore_required" in str(error):
                 raise MarketError("restore_required") from None
@@ -136,13 +144,13 @@ class MarketStore:
         keys = sorted(set(keys))
         if not keys:
             return {}
-        statement = text(
+        statement = _expanding(
             "SELECT q.listing_key, q.kind, q.mic, q.symbol, q.price_token, q.currency, q.as_of,"
             " q.fetched_at, q.source, q.delay_class, q.evidence_sha256 FROM wl_market.quotes q"
             " WHERE q.listing_key IN :keys AND q.as_of >= ("
             "   SELECT pg_catalog.max(m.as_of) - interval '10 days' FROM wl_market.quotes m"
             "   WHERE m.listing_key = q.listing_key)"
-            " ORDER BY q.listing_key, q.as_of").bindparams(bindparam("keys", expanding=True))
+            " ORDER BY q.listing_key, q.as_of", "keys")
         with self.engine.begin() as conn:
             rows = conn.execute(statement, {"keys": keys}).mappings().all()
         result = {}
@@ -171,30 +179,27 @@ class MarketReader:
     def _quote_rows(self, connection, keys):
         if not keys:
             return []
-        statement = text(
+        statement = _expanding(
             "SELECT DISTINCT ON (listing_key) listing_key, kind, mic, symbol, price_token, currency,"
             " as_of, fetched_at, source, delay_class, evidence_sha256 FROM wl_market.quotes"
-            " WHERE listing_key IN :keys ORDER BY listing_key, as_of DESC"
-        ).bindparams(bindparam("keys", expanding=True))
+            " WHERE listing_key IN :keys ORDER BY listing_key, as_of DESC", "keys")
         return connection.execute(statement, {"keys": sorted(set(keys))}).mappings().all()
 
     def _check_rows(self, connection, keys):
         if not keys:
             return {}
-        statement = text(
+        statement = _expanding(
             "SELECT listing_key, kind, mic, symbol, status, reason, last_checked_at, stale_since"
-            " FROM wl_market.checks WHERE listing_key IN :keys"
-        ).bindparams(bindparam("keys", expanding=True))
+            " FROM wl_market.checks WHERE listing_key IN :keys", "keys")
         rows = connection.execute(statement, {"keys": sorted(set(keys))}).mappings().all()
         return {row["listing_key"]: dict(row) for row in rows}
 
     def _splits(self, connection, keys):
         if not keys:
             return {}
-        statement = text(
+        statement = _expanding(
             "SELECT DISTINCT ON (listing_key) listing_key, after_as_of FROM wl_market.split_flags"
-            " WHERE listing_key IN :keys ORDER BY listing_key, after_as_of DESC"
-        ).bindparams(bindparam("keys", expanding=True))
+            " WHERE listing_key IN :keys ORDER BY listing_key, after_as_of DESC", "keys")
         rows = connection.execute(statement, {"keys": sorted(set(keys))}).mappings().all()
         return {row["listing_key"]: row["after_as_of"] for row in rows}
 
@@ -219,7 +224,7 @@ class MarketReader:
         split_rows = self._splits(connection, [listing.key() for listing in held.securities])
         splits = {listing: split_rows[listing.key()] for listing in held.securities
                   if listing.key() in split_rows}
-        runner = connection.execute(text(
+        runner = connection.execute(_statement(
             "SELECT settings, pg_catalog.now() AS now FROM wl_market.runner WHERE id=1"
         )).mappings().one()
         btc_interval = 300
@@ -274,7 +279,7 @@ class MarketReader:
             })
         listings.sort(key=lambda item: (item["key"] is None, item["key"] or "",
                                         item["mic"] or "", item["symbol"] or ""))
-        runner = connection.execute(text(
+        runner = connection.execute(_statement(
             "SELECT holder, lease_expires_at, settings, running_round, manual_round, completed_round,"
             " pg_catalog.clock_timestamp() AS now FROM wl_market.runner WHERE id=1"
         )).mappings().one()

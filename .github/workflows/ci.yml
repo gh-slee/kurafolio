@@ -304,10 +304,6 @@ jobs:
         run: PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_postgres_ingestion_activation.py'
       - name: Verify tenant-scoped analysis HTTP on synthetic PostgreSQL
         run: PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_web_v2_analysis_postgres.py'
-      - name: Verify market price storage, refresh and routes on synthetic PostgreSQL
-        run: |
-          PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_market_postgres.py'
-          PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_web_v2_market_postgres.py'
       # The original optional effects fixture still needs source-lifecycle seeding.
       - name: Verify accepted projection reads on synthetic PostgreSQL
         run: PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 1 -- discover -s tests -p 'test_projection_accepted_postgres.py'
@@ -351,6 +347,41 @@ jobs:
         run: PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_account_closures_postgres.py'
       - name: Verify the bounded validators revision and its upgrade
         run: PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_bounded_validators_postgres.py'
+
+  postgres-market:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.ticket_only != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      KURAFOLIO_INGESTION_TEST: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.lock
+            requirements-web.lock
+            requirements-web-test.lock
+            requirements-pg.lock
+            requirements-pg-test.lock
+      - name: Install exact optional operator/test dependencies
+        run: python -m pip install -r requirements-pg-test.lock
+      # The tests run their containers with --pull never; pull the digest pinned
+      # in the test module so the workflow cannot drift from it.
+      - name: Pull the pinned synthetic PostgreSQL18 image
+        run: |
+          image="$(PYTHONPATH=src:tests python -c 'from test_postgres_migration import IngestionAppendOnlyPostgresTests as T; print(T.IMAGE)')"
+          docker pull "$image"
+      - name: Verify market price storage, refresh and routes on synthetic PostgreSQL
+        run: |
+          PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_market_postgres.py'
+          PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_web_v2_market_postgres.py'
 
   launcher-readiness:
     needs: changes
