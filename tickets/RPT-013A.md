@@ -2,7 +2,7 @@
 id: RPT-013A
 title: Render exports on demand from a pinned calculation
 priority: P0
-status: in_progress
+status: done
 type: feature
 parent: RPT-013
 depends_on: [ANL-012A]
@@ -14,7 +14,7 @@ gate: owner
 gate_approval: "owner 2026-11-12, scope as written, with the go-live formats PDF, Excel (.xlsx), ODS and Markdown; CSV, JSON, PNG and ZIP move to RPT-101"
 review: independent
 branch: ticket/rpt-013a-render-exports-on-demand-from-a-pinned-c
-pr:
+pr: https://github.com/gh-slee/kurafolio/pull/224
 spec:
 spec_approved: sha256:97e3e0e50ece6a0568b4b743ef67e5ba9b710522928dc9dfa51ba057b5c49aac
 updated: 2026-12-21
@@ -567,10 +567,10 @@ or change it?
 
 
 ## Handoff
-- State: Owner completed the AC-04 manual open on 2026-12-21 in Microsoft Excel 16.118 and LibreOffice Calc 26.8.0.3 on macOS for the three synthetic `work/ac04/*.xlsx` files (en-CA, zh-TW, zh-CN; generated from `8c608d1` output with the XLSX writer unchanged since); owner reported "all good": no repair prompt, CJK text intact, sheets and subtotal formulas present. Plan items for AC-04 manual open and independent QA are ticked. Independent review rounds at `0270388` and `8c608d1` are closed by the Architect closure retest of repair round 2 (`8c608d1..4b9e08f`) with both findings closed and no new findings (focused tests 69 OK). No open findings. Status remains `in_progress` (not `done` yet; `done`/`pr:` come with the PR URL after the PR opens), claim kept, nothing pushed.
-- Next step: Orchestrator owner-approved push and PR creation using ignored `work/pr-body.md`; then the post-PR handoff commit sets `status: done`, `pr:` and the outcome line.
-- Verify: `PYTHONPATH=src:tests .venv/bin/python -m unittest tests.test_workbook tests.test_source_report tests.test_web_v2_exports tests.test_web_v2_analysis tests.test_web_v2_imports tests.test_web_v2_api -v` (use primary checkout `.venv/bin/python`; 124 tests OK, 19 skipped); schema `--output` cmp for analysis and exports; `python scripts/check_language.py`; `python scripts/check_publication.py --worktree`; `python scripts/check_publication.py --staged`; `python3 scripts/tickets.py check`; `python3 scripts/tickets.py spec RPT-013A --base origin/main`; `python scripts/check_pr_image.py`; `python scripts/check_pr_description.py --body-file work/pr-body.md`.
-- Gotchas: Use the primary checkout `.venv/bin/python` from the worktree (the worktree has no `.venv`). Analysis fixture/types remain byte-identical; only exports fixture/types changed with the export error component. Raw chart labels still trigger Matplotlib's missing-glyph warning for the synthetic control-character label; mathtext is disabled so `$...$` labels render raw. AC-04 owner open is recorded; no open questions or findings.
+- State: Done at PR #224 (https://github.com/gh-slee/kurafolio/pull/224), branch pushed to origin. Owner approved the publication scope on 2026-12-21; PR opened with canonical body; final handoff commit sets `status: done` and `pr:`. Owner AC-04 manual open completed on 2026-12-21 in Microsoft Excel 16.118 and LibreOffice Calc 26.8.0.3 on macOS with "all good" (no repair prompt, CJK text intact, sheets and subtotal formulas present). Independent QA+PM and Architect reviews and closure retest at `4b9e08f` closed all findings with no open findings; the orchestrator posts the independent review comment.
+- Next step: Owner reviews and merges PR #224. Do not push further commits to this branch after merge; run `tickets.py cleanup`/release when merged and nothing remains outstanding.
+- Verify: `PYTHONPATH=src:tests .venv/bin/python -m unittest tests.test_workbook tests.test_source_report tests.test_web_v2_exports tests.test_web_v2_analysis tests.test_web_v2_imports tests.test_web_v2_api -v`; `python scripts/check_language.py`; `python scripts/check_publication.py --staged`; `python scripts/check_publication.py --worktree`; `python3 scripts/tickets.py check`; `python3 scripts/tickets.py spec RPT-013A --base origin/main`; `python scripts/check_pr_image.py`; `python scripts/check_pr_description.py --body-file work/pr-body.md`.
+- Gotchas: Use the primary checkout `.venv/bin/python` from the worktree (the worktree has no `.venv`). Analysis fixture/types remain byte-identical; only exports fixture/types changed with the export error component. Raw chart labels still trigger Matplotlib's missing-glyph warning for the synthetic control-character label; mathtext is disabled. AC-04 owner open is recorded; no open questions or findings.
 - Open questions: None.
 
 ## Log
@@ -597,3 +597,4 @@ or change it?
 - 2026-12-21 opencode/opus-5.5: independent re-review (QA+PM wording) of repair round 1 at 8c608d1: all round-1 findings closed; AC-01..08 pass (AC-04 GUI open pending owner); no blocking findings.
 - 2026-12-21 opencode/opus-5.5: Architect re-review after repair round 1 at 8c608d1: round-1 findings closed except N3 partial; Medium mathtext on raw chart labels (charts.py), Minor ODS chart end cell vs 28 cm frame (ods.py); changes requested.
 - 2026-12-21 opencode/opus-5.5: Architect closure retest of repair round 2 (8c608d1..4b9e08f): both findings closed, no new findings; focused tests 69 OK.
+- 2026-12-21 opencode/deepseek-flash: done at PR https://github.com/gh-slee/kurafolio/pull/224; implementing model DeepSeek V4.1 Flash (`deepseek-v4.1-flash`) via opencode/deepseek-flash, reviewing models Claude Opus 5.5 via kurafolio/reviewer (QA+PM and Architect re-reviews), 2 independent review repair rounds plus plan amendment round 1 (`9af8755`), owner AC-04 manual open "all good" in Microsoft Excel 16.118 and LibreOffice Calc 26.8.0.3; Build plan gaps found in repair round 1: ErrorDetail/ERROR_CODES conflict (Q1), reference FX rate PDF/Markdown precision (Q2), pinned wording (Q3), all answered by owner in plan amendment round 1; nothing unresolved.
