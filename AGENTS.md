@@ -120,22 +120,24 @@ GPT-6.2 Sol on 2026-11-24. On 2026-12-03 (ENG-124) the owner made OpenCode the
 primary interface: one OpenCode routing session runs every role in child sessions,
 and the Claude Code and Codex files remain as fallbacks. On 2026-12-20 (ENG-130)
 the owner sent every OpenCode build to `kurafolio/flash-builder` (DeepSeek Flash)
-and kept `kurafolio/sol-builder` (GPT-6.2 Sol) for requests that name Sol. One
-model plans and reviews every ticket; the builder models write all the code, for
-tickets of every tier. These are the defaults; the owner can name another model
-for one request, as [Owner model override](#owner-model-override) says.
+and kept `kurafolio/sol-builder` (GPT-6.2 Sol) for requests that name Sol. On
+2026-12-21 (ENG-131) the owner moved the planner, reviewer and orchestrator roles
+to Claude Opus 5.6 at medium effort. One model plans and reviews every ticket; the
+builder models write all the code, for tickets of every tier. These are the
+defaults; the owner can name another model for one request, as
+[Owner model override](#owner-model-override) says.
 
 | Role | Tool | Model | Effort | Agent file | Board name |
 |---|---|---|---|---|---|
-| Planner | Claude Code | Claude Opus 5.5 (`claude-opus-5-5`) | medium | `.claude/agents/planner.md` | `claude-code/opus-5.5` |
+| Planner | Claude Code | Claude Opus 5.6 (`claude-opus-5-6`) | medium | `.claude/agents/planner.md` | `claude-code/opus-5.6` |
 | Builder | Claude Code | Claude Sonnet 5.5 (`claude-sonnet-5-5`) | medium | `.claude/agents/builder.md` | `claude-code/sonnet-5.5` |
 | Builder | Codex | GPT-6.2 Sol (`gpt-6.2-sol`) | medium | `.codex/agents/builder.toml` | `codex/gpt-6.2-sol` |
-| Reviewer | Claude Code | Claude Opus 5.5 (`claude-opus-5-5`) | medium | `.claude/agents/reviewer.md` | `claude-code/opus-5.5` |
-| Planner | OpenCode | Claude Opus 5.5 (`claude-opus-5-5`) | medium | `.opencode/agents/kurafolio/planner.md` (`kurafolio/planner`) | `opencode/opus-5.5` |
-| Orchestrator | OpenCode | Claude Opus 5.5 (`claude-opus-5-5`) | medium | `.opencode/agents/kurafolio/orchestrator.md` (`kurafolio/orchestrator`) | none; routes only |
+| Reviewer | Claude Code | Claude Opus 5.6 (`claude-opus-5-6`) | medium | `.claude/agents/reviewer.md` | `claude-code/opus-5.6` |
+| Planner | OpenCode | Claude Opus 5.6 (`claude-opus-5-6`) | medium | `.opencode/agents/kurafolio/planner.md` (`kurafolio/planner`) | `opencode/opus-5.6` |
+| Orchestrator | OpenCode | Claude Opus 5.6 (`claude-opus-5-6`) | medium | `.opencode/agents/kurafolio/orchestrator.md` (`kurafolio/orchestrator`) | none; routes only |
 | Builder | OpenCode | GPT-6.2 Sol (`gpt-6.2-sol`) | medium | `.opencode/opencode.jsonc` (`kurafolio/sol-builder`) | `opencode/gpt-6.2-sol` |
 | Builder | OpenCode | DeepSeek Flash | high | `.opencode/opencode.jsonc` (`kurafolio/flash-builder`) | `opencode/deepseek-flash` |
-| Reviewer | OpenCode | Claude Opus 5.5 (`claude-opus-5-5`) | medium | `.opencode/agents/kurafolio/reviewer.md` (`kurafolio/reviewer`) | `opencode/opus-5.5` |
+| Reviewer | OpenCode | Claude Opus 5.6 (`claude-opus-5-6`) | medium | `.opencode/agents/kurafolio/reviewer.md` (`kurafolio/reviewer`) | `opencode/opus-5.6` |
 
 - The planner role plans and reviews. It never builds: it does not claim a ticket
   for a build or write its code, and it hands the build to a builder. A planner
@@ -168,7 +170,7 @@ then name the model and effort in the request: "build ENG-123 with opus high",
   child session both plans and builds a ticket.
 - The agent's self-check accepts the requested model instead of the default. The
   board name in `claim --agent`, the Log lines and the outcome line is the actual
-  `tool/model`, for example `claude-code/opus-5.5` for an Opus build, and the
+  `tool/model`, for example `claude-code/opus-5.6` for an Opus build, and the
   claim's Log line quotes the owner's request with its model and effort.
 - If the tool cannot run the requested model or effort, the session stops and says
   so. It never falls back to the default silently.
@@ -207,7 +209,7 @@ Routing in each tool:
   `python3 scripts/setup_opencode.py --check` and stops routing if it fails.
   It routes as the Claude Code session does and
   does none of a role's work: `kurafolio/planner` and `kurafolio/reviewer` run as
-  child sessions on Claude Opus 5.5, and a build goes in one child session to
+  child sessions on Claude Opus 5.6, and a build goes in one child session to
   `kurafolio/flash-builder` whatever the ticket's `agent_tier`, risk or Build plan.
   It goes to `kurafolio/sol-builder` only when the owner names Sol in that request;
   that choice never carries to a later request, takeover, resume or repair round

@@ -12,13 +12,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import setup_opencode as setup  # noqa: E402
 
-OPUS = 'synth/claude-opus-5-5'
+OPUS = 'synth/claude-opus-5-6'
 SOL = 'synth/gpt-6.2-sol'
 D = 'deep' + 'seek'
 FLASH = f'alt/{D}-v4.1-flash'
 LITE = f'alt/{D}-flash-lite'
 CATALOG = sorted((OPUS, SOL, SOL + '-mini', FLASH, LITE, 'local/opus'))
-HOSTED_OPUS = 'opencode/claude-opus-5-5'
+HOSTED_OPUS = 'opencode/claude-opus-5-6'
 HOSTED_SOL = 'opencode/gpt-6.2-sol-mini'
 HOSTED_LINE = '  hosted by OpenCode (prompts leave this machine), not proposed: '
 ROLES = {'planner': (OPUS, 'medium'), 'orchestrator': (OPUS, 'medium'),
@@ -214,7 +214,7 @@ else:
             self.write_confirmations()
             self.assertIn('unconfirmed-model kurafolio/flash-builder', self.cli('--check', expected=1))
         self.confirmations = {'kurafolio/flash-builder': {'model': FLASH, 'table_model': D + '-flash'},
-                              'kurafolio/planner': {'model': 'local/opus', 'table_model': 'claude-opus-5-5'}}
+                              'kurafolio/planner': {'model': 'local/opus', 'table_model': 'claude-opus-5-6'}}
         self.write_confirmations()
         self.agents['planner']['model'] = self.model('local/opus', 'medium')
         self.cli('--check')

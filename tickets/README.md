@@ -386,4 +386,4 @@ Agent names use `tool/model`. Use the board names in
 `codex/gpt-6.2-sol` or `opencode/deepseek-flash`. The board uses them to show who is working.
 When the owner names another model for a request
 ([Owner model override](../AGENTS.md#owner-model-override)), use the actual
-`tool/model`, for example `claude-code/opus-5.5`, and quote the request in the Log.
+`tool/model`, for example `claude-code/opus-5.6`, and quote the request in the Log.
