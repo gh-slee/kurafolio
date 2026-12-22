@@ -93,7 +93,9 @@ Values and times:
 - Spreadsheet cells hold the exact decimal string from the API, unrounded.
   Number styles display amounts to two places, quantities to four places, BTC
   quantities to eight places, rates to four places and weights as percentages.
-  Rounding happens only in the PDF and Markdown display strings.
+  Rounding happens only in the PDF and Markdown display strings: money and
+  subtotal cells use two places (including the BTC reference price and purchase
+  rate), while rate cells (FX rates per USD) use four places.
 - A weight is the exact fraction `value_converted / value.known_subtotal` for its
   document, matching the page's share rule.
 - A null amount is an "Unavailable" warning cell and never zero or blank. Costs
@@ -134,6 +136,9 @@ ODS package rules, sheet order, styles, formulas, PNG charts, font and license.
 | 503 `instance_not_ready`, `analysis_unavailable` | Storage or consistent accepted facts are unavailable. |
 | 500 `internal_error` | The request could not produce a valid response. A render failure is reported on the job as `export_render_failed`. |
 
-See the [generated OpenAPI contract](../tests/fixtures/web_v2/exports-openapi.json)
-and the generated TypeScript types in `frontend/src/v2/exports-schema.d.ts`.
-The analysis contract remains in [web-v2-analysis.md](web-v2-analysis.md).
+Export routes document their errors with `ExportError` and `ExportErrorDetail`,
+whose code enum includes the full runtime code set including the three export
+codes; the analysis contract keeps its previous error enum. See the
+[generated OpenAPI contract](../tests/fixtures/web_v2/exports-openapi.json) and
+the generated TypeScript types in `frontend/src/v2/exports-schema.d.ts`. The
+analysis contract remains in [web-v2-analysis.md](web-v2-analysis.md).

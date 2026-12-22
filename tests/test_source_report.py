@@ -394,7 +394,7 @@ class PinnedAnalysisExportTests(unittest.TestCase):
             self.assertIn(s1_id, text)
             self.assertIn("2026-01-15 12:00 UTC", text)
             for value in ("4,720.00", "2,520.00", "2,200.00", "3,920.00", "800.00",
-                          "46.61%", "53.39%", "73,333.33"):
+                          "46.61%", "53.39%", "73,333.33", "60,000.00", "1.4000", "32.0000"):
                 self.assertIn(value, text)
             for forbidden in ("5,140.00", "2,940.00"):
                 self.assertNotIn(forbidden, text)

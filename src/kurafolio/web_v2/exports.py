@@ -271,20 +271,23 @@ def install_export_routes(app, service_of, errors) -> None:
 
     binary = {'type': 'string', 'format': 'binary'}
     file_content = {media_type: {'schema': binary} for media_type, _ in FORMATS.values()}
+    export_errors = {status: {**payload, 'model': schemas.ExportError}
+                     for status, payload in errors.items()}
 
     @app.post('/api/v2/exports', status_code=202, response_model=schemas.ExportJob,
-              responses=errors)
+              responses=export_errors)
     def create(body: schemas.ExportRequest, request: Request):
         return service_of(request).submit(request.state.principal, body.model_dump())
 
-    @app.get('/api/v2/exports/{export_id}', response_model=schemas.ExportJob, responses=errors)
+    @app.get('/api/v2/exports/{export_id}', response_model=schemas.ExportJob,
+             responses=export_errors)
     def read(export_id: str, request: Request):
         from .api import checked_uuid
         return service_of(request).status(request.state.principal, checked_uuid(export_id))
 
     @app.get('/api/v2/exports/{export_id}/file', response_class=Response,
-             responses={**errors, 200: {'description': 'Successful Response',
-                                        'content': file_content}})
+             responses={**export_errors, 200: {'description': 'Successful Response',
+                                               'content': file_content}})
     def file(export_id: str, request: Request):
         from .api import checked_uuid
         rendered = service_of(request).download(request.state.principal, checked_uuid(export_id))

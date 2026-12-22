@@ -13,7 +13,7 @@ def export_schema(contract='analysis'):
     from fastapi import FastAPI
     from kurafolio.web_v2.analysis import install_routes
     from kurafolio.web_v2.api import ERROR_STATUSES
-    from kurafolio.web_v2.schemas import Error
+    from kurafolio.web_v2.schemas import Error, ExportError
 
     def no_service(_request):
         raise RuntimeError('The schema export does not handle requests')
@@ -24,6 +24,7 @@ def export_schema(contract='analysis'):
         install_routes(app, no_service, errors)
     elif contract == 'exports':
         from kurafolio.web_v2.exports import install_export_routes
+        errors = {status: {'model': ExportError} for status in ERROR_STATUSES}
         install_export_routes(app, no_service, errors)
     else:
         raise ValueError('Unknown contract: ' + str(contract))

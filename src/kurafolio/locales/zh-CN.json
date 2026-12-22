@@ -1322,7 +1322,7 @@
     "source_report.valuation_preview_note": "未保存预览：当前截止时间的数据行为待保存估值，尚无估值 ID。先前已保存数据保留原值。",
     "source_report.valuation_saved_note": "已保存的衍生估值版本；发布状态另行追踪。",
     "v2_export.title": "Kurafolio 分析导出",
-    "v2_export.pinned": "由已固定的计算 {calculation_id} 生成。",
+    "v2_export.pinned": "这些数字与计算 {calculation_id} 所显示的分析一致。",
     "v2_export.valuation_time": "估值时间：{time}",
     "v2_export.unavailable": "无法获取",
     "v2_export.not_applicable": "不适用",

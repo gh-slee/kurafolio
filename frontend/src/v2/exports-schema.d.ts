@@ -59,17 +59,17 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        /** Error */
-        Error: {
-            error: components["schemas"]["ErrorDetail"];
+        /** ExportError */
+        ExportError: {
+            error: components["schemas"]["ExportErrorDetail"];
         };
-        /** ErrorDetail */
-        ErrorDetail: {
+        /** ExportErrorDetail */
+        ExportErrorDetail: {
             /**
              * Code
              * @enum {string}
              */
-            code: "invalid_headers" | "invalid_host" | "invalid_length" | "not_found" | "method_not_allowed" | "origin_rejected" | "authentication_required" | "invalid_credentials" | "csrf_rejected" | "anonymous_session_required" | "unsupported_media_type" | "body_too_large" | "request_timeout" | "invalid_input" | "rate_limited" | "authentication_busy" | "credentials_changed" | "session_changed" | "registration_rejected" | "instance_not_ready" | "internal_error" | "setup_rejected" | "setup_closed" | "setup_required" | "admin_required" | "invite_already_issued" | "invite_not_active" | "source_catalog_unavailable" | "source_unavailable" | "source_capability_unavailable" | "source_context_incompatible" | "source_connection_conflict" | "source_revision_conflict" | "source_idempotency_conflict" | "source_repreview_required" | "source_capacity_reached" | "source_counter_exhausted" | "source_commit_uncertain" | "revision_conflict" | "import_busy" | "import_cleanup_pending" | "import_commit_uncertain" | "import_conflict" | "import_evidence_unsupported" | "import_expired" | "import_invalid" | "import_limit" | "import_mapping_required" | "import_operation_conflict" | "import_reupload_required" | "import_runner_unavailable" | "import_stale" | "length_required" | "analysis_unavailable";
+            code: "invalid_headers" | "invalid_host" | "invalid_length" | "not_found" | "method_not_allowed" | "origin_rejected" | "authentication_required" | "invalid_credentials" | "csrf_rejected" | "anonymous_session_required" | "unsupported_media_type" | "body_too_large" | "request_timeout" | "invalid_input" | "rate_limited" | "authentication_busy" | "credentials_changed" | "session_changed" | "registration_rejected" | "instance_not_ready" | "internal_error" | "setup_rejected" | "setup_closed" | "setup_required" | "admin_required" | "invite_already_issued" | "invite_not_active" | "source_catalog_unavailable" | "source_unavailable" | "source_capability_unavailable" | "source_context_incompatible" | "source_connection_conflict" | "source_revision_conflict" | "source_idempotency_conflict" | "source_repreview_required" | "source_capacity_reached" | "source_counter_exhausted" | "source_commit_uncertain" | "revision_conflict" | "import_busy" | "import_cleanup_pending" | "import_commit_uncertain" | "import_conflict" | "import_evidence_unsupported" | "import_expired" | "import_invalid" | "import_limit" | "import_mapping_required" | "import_operation_conflict" | "import_reupload_required" | "import_runner_unavailable" | "import_stale" | "length_required" | "analysis_unavailable" | "export_busy" | "export_calculation_expired" | "export_not_ready";
             /** Message */
             message: string;
             /** Request Id */
@@ -186,7 +186,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Unauthorized */
@@ -195,7 +195,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Forbidden */
@@ -204,7 +204,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Not Found */
@@ -213,7 +213,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Method Not Allowed */
@@ -222,7 +222,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Request Timeout */
@@ -231,7 +231,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Conflict */
@@ -240,7 +240,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Request Entity Too Large */
@@ -249,7 +249,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Unsupported Media Type */
@@ -258,7 +258,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Unprocessable Entity */
@@ -267,7 +267,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Too Many Requests */
@@ -276,7 +276,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Internal Server Error */
@@ -285,7 +285,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Service Unavailable */
@@ -294,7 +294,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
         };
@@ -325,7 +325,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Unauthorized */
@@ -334,7 +334,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Forbidden */
@@ -343,7 +343,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Not Found */
@@ -352,7 +352,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Method Not Allowed */
@@ -361,7 +361,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Request Timeout */
@@ -370,7 +370,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Conflict */
@@ -379,7 +379,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Request Entity Too Large */
@@ -388,7 +388,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Unsupported Media Type */
@@ -397,7 +397,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Unprocessable Entity */
@@ -406,7 +406,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Too Many Requests */
@@ -415,7 +415,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Internal Server Error */
@@ -424,7 +424,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Service Unavailable */
@@ -433,7 +433,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
         };
@@ -467,7 +467,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Unauthorized */
@@ -476,7 +476,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Forbidden */
@@ -485,7 +485,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Not Found */
@@ -494,7 +494,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Method Not Allowed */
@@ -503,7 +503,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Request Timeout */
@@ -512,7 +512,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Conflict */
@@ -521,7 +521,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Request Entity Too Large */
@@ -530,7 +530,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Unsupported Media Type */
@@ -539,7 +539,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Unprocessable Entity */
@@ -548,7 +548,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Too Many Requests */
@@ -557,7 +557,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Internal Server Error */
@@ -566,7 +566,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
             /** @description Service Unavailable */
@@ -575,7 +575,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ExportError"];
                 };
             };
         };

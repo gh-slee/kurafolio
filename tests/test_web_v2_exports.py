@@ -269,6 +269,37 @@ class ExportServiceTests(unittest.TestCase):
         body.update(changes)
         return body
 
+    def test_ac_01_every_export_error_code_is_in_exports_fixture_enum(self):
+        """AC-RPT-013A-01: export error codes and boundary propagation are in the exports fixture."""
+        from kurafolio.web_v2 import schemas
+        frozen = json.loads(EXPORTS_FIXTURE.read_text(encoding='utf-8'))
+        components = frozen['components']['schemas']
+        self.assertIn('ExportError', components)
+        self.assertIn('ExportErrorDetail', components)
+        enum = components['ExportErrorDetail']['properties']['code']['enum']
+        self.assertEqual(enum, list(schemas.ERROR_CODES))
+        for code in ('export_busy', 'export_calculation_expired', 'export_not_ready'):
+            self.assertIn(code, enum)
+        raised = set()
+        source_root = ROOT / 'src/kurafolio/web_v2'
+        for name in ('exports.py', 'analysis.py', 'api.py'):
+            text = (source_root / name).read_text(encoding='utf-8')
+            raised.update(re.findall(r"RequestError\(\s*'([a-z_]+)'", text))
+            raised.update(re.findall(r'RequestError\(\s*"([a-z_]+)"', text))
+        self.assertIn('analysis_unavailable', raised)
+        self.assertIn('export_busy', raised)
+        self.assertIn('export_calculation_expired', raised)
+        self.assertIn('export_not_ready', raised)
+        self.assertLessEqual(raised, set(enum))
+        for operations in frozen['paths'].values():
+            for operation in operations.values():
+                for status, response in operation['responses'].items():
+                    if status in ('200', '202'):
+                        continue
+                    schema = response.get('content', {}).get('application/json', {}).get('schema')
+                    if schema:
+                        self.assertEqual(schema, {'$ref': '#/components/schemas/ExportError'})
+
     def test_ac_01_no_job_on_analysis_reads_and_static_import_boundary(self):
         """AC-RPT-013A-01: static import boundary keeps rendering out of ingestion paths."""
         root = ROOT / 'src/kurafolio'
@@ -760,7 +791,8 @@ class ExportHttpTests(unittest.TestCase):
         self.assertTrue(set(frozen['paths']) <= set(live['paths']))
         for path, operations in frozen['paths'].items():
             self.assertEqual(live['paths'][path], operations)
-        for name in ('ExportRequest', 'ExportJob', 'ExportFile'):
+        for name in ('ExportRequest', 'ExportJob', 'ExportFile', 'ExportError',
+                     'ExportErrorDetail'):
             self.assertEqual(live['components']['schemas'][name],
                              frozen['components']['schemas'][name])
         with tempfile.TemporaryDirectory() as directory:

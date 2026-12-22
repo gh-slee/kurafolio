@@ -373,7 +373,7 @@ def _crypto_detail_table(document: dict) -> tuple[tuple[str, ...], list[tuple]]:
          _number(detail['spending']['known_subtotal'], 'money')
          if detail['spending']['known_subtotal'] is not None else _warning()),
         (_text(tr('v2_export.field.purchase_rate')),
-         _number(rate['rate']['amount'], 'rate') if rate_available else _warning()),
+         _number(rate['rate']['amount'], 'money') if rate_available else _warning()),
         (_text(tr('v2_export.field.purchase_rate_currency')),
          _text(rate['rate']['currency']) if rate_available else _warning()),
         (_text(tr('v2_export.field.purchase_rate_reasons')),
@@ -472,7 +472,7 @@ def _references_table(total: dict) -> tuple[tuple[str, ...], list[tuple]]:
     if btc['status'] == 'available' and btc['price'] is not None:
         rows.append((
             _text('BTC / USD'),
-            _number(btc['price']['amount'], 'rate'),
+            _number(btc['price']['amount'], 'money'),
             _text(btc['as_of']) if btc['as_of'] is not None else _warning(),
             _text(btc['source']) if btc['source'] is not None else _warning(),
         ))

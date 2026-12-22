@@ -172,7 +172,7 @@ class Job(Closed):
     error_code: Literal[tuple(sorted(CODES | {'internal_error'}))] | None
 
 
-CONTRACT_ERROR_CODES = ('invalid_headers','invalid_host','invalid_length','not_found','method_not_allowed',
+ANALYSIS_ERROR_CODES = ('invalid_headers','invalid_host','invalid_length','not_found','method_not_allowed',
  'origin_rejected','authentication_required','invalid_credentials','csrf_rejected','anonymous_session_required',
  'unsupported_media_type','body_too_large','request_timeout','invalid_input','rate_limited','authentication_busy',
  'credentials_changed','session_changed','registration_rejected','instance_not_ready','internal_error',
@@ -181,19 +181,27 @@ CONTRACT_ERROR_CODES = ('invalid_headers','invalid_host','invalid_length','not_f
  'source_connection_conflict','source_revision_conflict','source_idempotency_conflict','source_repreview_required',
  'source_capacity_reached','source_counter_exhausted','source_commit_uncertain',
  'revision_conflict','import_busy','import_cleanup_pending','import_commit_uncertain','import_conflict','import_evidence_unsupported','import_expired','import_invalid','import_limit','import_mapping_required','import_operation_conflict','import_reupload_required','import_runner_unavailable','import_stale','length_required','analysis_unavailable')
-ERROR_CODES = CONTRACT_ERROR_CODES + ('export_busy', 'export_calculation_expired', 'export_not_ready')
+ERROR_CODES = ANALYSIS_ERROR_CODES + ('export_busy', 'export_calculation_expired', 'export_not_ready')
 
 
 class ErrorDetail(Closed):
-    # The frozen ANL-012A OpenAPI fixture documents the pre-export enum; the
-    # runtime code set above also accepts the three export codes.
-    code: Literal[CONTRACT_ERROR_CODES]
+    code: Literal[ANALYSIS_ERROR_CODES]
     message: str
     request_id: Annotated[str,Field(pattern=r'^[0-9a-f]{32}$')]
 
 
 class Error(Closed):
     error: ErrorDetail
+
+
+class ExportErrorDetail(Closed):
+    code: Literal[ERROR_CODES]
+    message: str
+    request_id: Annotated[str,Field(pattern=r'^[0-9a-f]{32}$')]
+
+
+class ExportError(Closed):
+    error: ExportErrorDetail
 
 
 # Sources are available only in the explicit0003 backend profile. These models

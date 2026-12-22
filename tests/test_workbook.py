@@ -336,7 +336,18 @@ class PinnedExportWorkbookTests(unittest.TestCase):
         self.assertEqual(Decimal(xlsx_grid["Securities"][subtotal_position][1]), Decimal("2200"))
         self.assertEqual(xlsx_formulas["Securities"][subtotal_position], formula)
         from kurafolio.analysis_export.book import column_widths
+        from kurafolio.i18n import presentation_context, tr
         book = self.book(documents)
+        notes_sheet = next(sheet for sheet in book.sheets if sheet.key == "notes")
+        references = next(table for table in notes_sheet.tables if table.key == "references")
+        self.assertEqual(references.rows[0][1].style, "money")
+        self.assertTrue(all(row[1].style == "rate" for row in references.rows[1:]))
+        crypto_sheet = next(sheet for sheet in book.sheets if sheet.key == "crypto")
+        detail = next(table for table in crypto_sheet.tables if table.key == "crypto_detail")
+        with presentation_context("en-CA"):
+            purchase_label = tr("v2_export.field.purchase_rate")
+        purchase_rate = next(row for row in detail.rows if row[0].value == purchase_label)
+        self.assertEqual(purchase_rate[1].style, "money")
         with zipfile.ZipFile(self.project / "cad-check" / "ods" / ods.name) as package:
             content = ET.fromstring(package.read("content.xml"))
         column_styles = {}
@@ -589,6 +600,14 @@ class PinnedExportWorkbookTests(unittest.TestCase):
                     self.assertIn(catalog[f"v2_export.meta.{key}"] + ":", markdown)
                 if locale != "en-CA":
                     self.assertNotIn("Calculation ID:", markdown)
+                pinned_expected = {
+                    "en-CA": "These figures match the analysis shown for calculation {calculation_id}.",
+                    "zh-TW": "這些數字與計算 {calculation_id} 所顯示的分析一致。",
+                    "zh-CN": "这些数字与计算 {calculation_id} 所显示的分析一致。",
+                }[locale]
+                self.assertEqual(catalog["v2_export.pinned"], pinned_expected)
+                self.assertIn(pinned_expected.replace(
+                    "{calculation_id}", documents["total"]["calculation_id"]), markdown)
                 verify_xlsx(books["xlsx"][1])
                 with zipfile.ZipFile(books["xlsx"][1]) as package:
                     shared = package.read("xl/sharedStrings.xml")

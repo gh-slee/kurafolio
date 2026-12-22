@@ -16,8 +16,10 @@ def _display(cell) -> str:
     if cell.kind == 'text':
         return cell.value
     style = cell.style
-    if style in ('money', 'subtotal', 'rate'):
+    if style in ('money', 'subtotal'):
         return display_money(cell.value)
+    if style == 'rate':
+        return display_money(cell.value, 4)
     if style == 'quantity':
         return display_quantity(cell.value)
     if style == 'btc_quantity':
