@@ -1,9 +1,10 @@
+import { useRef } from "react";
 import { ExternalLink } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Button } from "../components/ui/button";
 import { useI18n, type Message } from "../lib/i18n";
 import { V2Error, type Me } from "./api";
-import { usePreferences } from "./use-preferences";
+import { useFocusReturn, usePreferences } from "./use-preferences";
 import "./settings.css";
 
 const DOCS_BASE = "https://github.com/gh-slee/kurafolio/blob/main/docs/";
@@ -25,6 +26,9 @@ const operatorLinks: { href: string; label: Message }[] = [
 export function AppSettingsPage({ me }: { me: Me }) {
   const { t } = useI18n();
   const preferences = usePreferences(me.user.id);
+  const reportingHeading = useRef<HTMLHeadingElement>(null);
+  const readRetry = useRef<HTMLButtonElement>(null);
+  const rememberReadFocus = useFocusReturn(preferences.isFetching);
   const saved = preferences.data;
   const loading = !saved && preferences.isPending;
   const readError = !saved && preferences.isError;
@@ -39,7 +43,11 @@ export function AppSettingsPage({ me }: { me: Me }) {
         className="v2-settings-section"
         aria-labelledby="settings-reporting-heading"
       >
-        <h2 id="settings-reporting-heading">
+        <h2
+          id="settings-reporting-heading"
+          ref={reportingHeading}
+          tabIndex={-1}
+        >
           {t("wlP0011f.settings.reporting.title")}
         </h2>
         {readError ? (
@@ -52,9 +60,13 @@ export function AppSettingsPage({ me }: { me: Me }) {
               )}
             </p>
             <Button
+              ref={readRetry}
               variant="secondary"
               type="button"
-              onClick={() => void preferences.refetch()}
+              onClick={() => {
+                rememberReadFocus(readRetry.current, reportingHeading.current);
+                void preferences.refetch();
+              }}
             >
               {t("retry")}
             </Button>

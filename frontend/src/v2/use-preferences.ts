@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   preferencesKey,
@@ -35,4 +36,45 @@ export function useSavePreferences(userId: string) {
       );
     },
   });
+}
+
+/**
+ * Restore keyboard focus after a pending operation settles when focus dropped
+ * to the body. The source control is preferred; a disconnected source falls
+ * back to a stable target such as the section heading.
+ */
+export function useFocusReturn(busy: boolean) {
+  const intent = useRef<{
+    source: HTMLElement | null;
+    fallback: HTMLElement | null;
+  } | null>(null);
+  const wasBusy = useRef(false);
+
+  useEffect(() => {
+    if (busy) {
+      wasBusy.current = true;
+      return;
+    }
+    if (!wasBusy.current) return;
+    wasBusy.current = false;
+    const pending = intent.current;
+    intent.current = null;
+    if (!pending) return;
+    const active = document.activeElement;
+    if (active !== document.body && active !== null) return;
+    const source = pending.source;
+    if (
+      source &&
+      source.isConnected &&
+      !("disabled" in source && (source as HTMLButtonElement).disabled)
+    ) {
+      source.focus();
+    } else if (pending.fallback?.isConnected) {
+      pending.fallback.focus();
+    }
+  }, [busy]);
+
+  return (source: HTMLElement | null, fallback: HTMLElement | null) => {
+    intent.current = { source, fallback };
+  };
 }

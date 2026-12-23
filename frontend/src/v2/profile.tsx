@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { Button } from "../components/ui/button";
 import { useI18n, type Message } from "../lib/i18n";
 import { type Theme, useTheme } from "../lib/theme";
@@ -17,7 +17,11 @@ import {
   type PreferenceValues,
   type Preferences,
 } from "./preferences";
-import { usePreferences, useSavePreferences } from "./use-preferences";
+import {
+  useFocusReturn,
+  usePreferences,
+  useSavePreferences,
+} from "./use-preferences";
 import "./identity.css";
 import "./settings.css";
 
@@ -62,18 +66,13 @@ export function ProfilePage({
   const [alertKey, setAlertKey] = useState<Message | null>(null);
   const [statusKey, setStatusKey] = useState<Message | null>(null);
   const [retry, setRetry] = useState<Retry | null>(null);
+  const preferencesHeading = useRef<HTMLHeadingElement>(null);
   const languageSelect = useRef<HTMLSelectElement>(null);
-  const returnLanguageFocus = useRef(false);
-
-  useEffect(() => {
-    if (savePreferences.isPending || !returnLanguageFocus.current) return;
-    returnLanguageFocus.current = false;
-    if (
-      document.activeElement === document.body ||
-      document.activeElement === null
-    )
-      languageSelect.current?.focus();
-  }, [savePreferences.isPending]);
+  const saveButton = useRef<HTMLButtonElement>(null);
+  const readRetry = useRef<HTMLButtonElement>(null);
+  const saveRetry = useRef<HTMLButtonElement>(null);
+  const rememberSaveFocus = useFocusReturn(savePreferences.isPending);
+  const rememberReadFocus = useFocusReturn(preferences.isFetching);
 
   const saved = preferences.data;
   const loading = !saved && preferences.isPending;
@@ -139,7 +138,7 @@ export function ProfilePage({
     setRetry(null);
     const current = preferences.data;
     if (!current) return;
-    returnLanguageFocus.current = true;
+    rememberSaveFocus(languageSelect.current, preferencesHeading.current);
     void submitPreferences(
       current,
       {
@@ -154,6 +153,7 @@ export function ProfilePage({
   function saveForm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!preferences.data || !values) return;
+    rememberSaveFocus(saveButton.current, preferencesHeading.current);
     void submitPreferences(
       preferences.data,
       {
@@ -260,7 +260,11 @@ export function ProfilePage({
         className="v2-settings-section"
         aria-labelledby="profile-preferences-heading"
       >
-        <h2 id="profile-preferences-heading">
+        <h2
+          id="profile-preferences-heading"
+          ref={preferencesHeading}
+          tabIndex={-1}
+        >
           {t("wlP0011f.preferences.title")}
         </h2>
         {readError ? (
@@ -273,9 +277,16 @@ export function ProfilePage({
               )}
             </p>
             <Button
+              ref={readRetry}
               variant="secondary"
               type="button"
-              onClick={() => void preferences.refetch()}
+              onClick={() => {
+                rememberReadFocus(
+                  readRetry.current,
+                  preferencesHeading.current,
+                );
+                void preferences.refetch();
+              }}
             >
               {t("retry")}
             </Button>
@@ -353,6 +364,7 @@ export function ProfilePage({
                 </label>
               </div>
               <Button
+                ref={saveButton}
                 type="submit"
                 disabled={loading || savePreferences.isPending}
               >
@@ -367,15 +379,20 @@ export function ProfilePage({
                 <Alert message={t(alertKey)} />
                 {retry && (
                   <Button
+                    ref={saveRetry}
                     variant="secondary"
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      rememberSaveFocus(
+                        saveRetry.current,
+                        preferencesHeading.current,
+                      );
                       void submitPreferences(
                         retry.current,
                         retry.values,
                         retry.kind,
-                      )
-                    }
+                      );
+                    }}
                   >
                     {t("retry")}
                   </Button>

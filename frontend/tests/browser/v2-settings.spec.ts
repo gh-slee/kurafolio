@@ -390,6 +390,111 @@ test("AC-APP-011F-06: keyboard language change restores focus after the pending 
   expect(fake.puts).toHaveLength(1);
 });
 
+test("AC-APP-011F-06: keyboard Save restores focus after a successful save", async ({
+  page,
+}) => {
+  const hold = gate();
+  const fake = newFake({ signedIn: member, beforePut: () => hold.promise });
+  await mockV2(page, fake);
+  await page.goto("/app/profile");
+  const save = main(page).locator("form").first().getByRole("button");
+  await expect(save).toBeEnabled();
+  await save.focus();
+  await expect(save).toBeFocused();
+  await page.keyboard.press("Enter");
+  try {
+    await expect.poll(() => fake.puts.length).toBe(1);
+    await expect(save).toBeDisabled();
+    expect(fake.puts[0]).toMatchObject({
+      locale: "en-CA",
+      time_zone: "UTC",
+      reporting_currency: "CAD",
+      expected_revision: 0,
+    });
+  } finally {
+    hold.resolve();
+  }
+  await expect(main(page).locator(".v2-settings-status")).toHaveText(
+    catalogs["en-CA"]["wlP0011f.preferences.saved"],
+  );
+  await expect(save).toBeFocused();
+  expect(fake.puts).toHaveLength(1);
+});
+
+test("AC-APP-011F-06: keyboard Save failure keeps focus and Try again moves to the heading", async ({
+  page,
+}) => {
+  const fake = newFake({
+    signedIn: member,
+    putFailures: [{ status: 500, code: "internal_error" }],
+  });
+  await mockV2(page, fake);
+  await page.goto("/app/profile");
+  const save = main(page).locator("form").first().getByRole("button");
+  await save.focus();
+  await page.keyboard.press("Enter");
+  await expect(main(page).getByRole("alert")).toHaveText(
+    catalogs["en-CA"]["wlP0011f.preferences.saveFailed"],
+  );
+  await expect(save).toBeFocused();
+  const retry = main(page).getByRole("button", { name: "Try again" });
+  await retry.focus();
+  await page.keyboard.press("Enter");
+  await expect(main(page).locator(".v2-settings-status")).toHaveText(
+    catalogs["en-CA"]["wlP0011f.preferences.saved"],
+  );
+  await expect(page.locator("#profile-preferences-heading")).toBeFocused();
+  expect(fake.puts).toHaveLength(2);
+});
+
+test("AC-APP-011F-06: keyboard Save conflict restores focus to Save", async ({
+  page,
+}) => {
+  const fake = newFake({ signedIn: member });
+  await mockV2(page, fake);
+  await page.goto("/app/profile");
+  const save = main(page).locator("form").first().getByRole("button");
+  await expect(save).toBeEnabled();
+  fake.preferences = {
+    locale: "zh-CN",
+    time_zone: "Asia/Tokyo",
+    reporting_currency: "JPY",
+    revision: 3,
+  };
+  await save.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
+  await expect(main(page).getByRole("alert")).toHaveText(
+    catalogs["zh-CN"]["wlP0011f.preferences.conflict"],
+  );
+  await expect(save).toBeFocused();
+  expect(fake.puts).toHaveLength(1);
+});
+
+test("AC-APP-011F-06: keyboard Retry moves focus to the section heading on recovery", async ({
+  page,
+}) => {
+  for (const [path, headingId] of [
+    ["/app/profile", "profile-preferences-heading"],
+    ["/app/settings", "settings-reporting-heading"],
+  ] as const) {
+    const fake = newFake({
+      signedIn: member,
+      preferencesReadFailure: { status: 500, code: "internal_error" },
+    });
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await mockV2(page, fake);
+    await page.goto(path);
+    const retry = main(page).getByRole("button", { name: "Try again" });
+    await expect(retry).toBeVisible();
+    fake.preferencesReadFailure = undefined;
+    await retry.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator(`#${headingId}`)).toBeFocused();
+    await expect(main(page).getByRole("alert")).toHaveCount(0);
+  }
+});
+
 test("AC-APP-011F-01: a sidebar language choice made before the first read finishes is kept", async ({
   page,
 }) => {
