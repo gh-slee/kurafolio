@@ -12,9 +12,12 @@ one preview. The launcher takes no part in it.
 
 ## Start and stop
 
-Use the source-only image and the compose fragment
-[`compose.ingestion.yaml`](../compose.ingestion.yaml) with OPS-021. Both services
-run on the internal network with no published port.
+For a new self-hosted instance, use the [V2 deployment guide](web-v2-deploy.md).
+Its `start` and `stop` commands manage the worker and launcher together with
+the API and database. Neither import service publishes a host port.
+
+Operators exercising the standalone [`compose.ingestion.yaml`](../compose.ingestion.yaml)
+fragment still provide its explicit configuration and source-only images:
 
 ```bash
 docker compose -f compose.ingestion.yaml up -d import-launcher import-worker

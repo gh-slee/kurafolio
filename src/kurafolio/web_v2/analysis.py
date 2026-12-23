@@ -15,9 +15,9 @@ from kurafolio.persistence.identity import IdentityError
 from kurafolio.projection.accepted import ProjectionUnavailable, read_accepted_state
 from kurafolio.projection.entities import read_current_entities
 from kurafolio.projection.held import held_listings
-from kurafolio.projection.model import Money, calculation_id
+from kurafolio.projection.model import Money, ValuationInputs, calculation_id
 from kurafolio.projection.positions import ARITHMETIC, calculate, convert_money, counted_activities
-from kurafolio.projection.references import NoReferences
+from kurafolio.projection.references import NoReferences, ReferenceSnapshot
 
 from . import schemas
 from .auth import RequestError
@@ -323,10 +323,22 @@ def build_document(calculation, state, snapshot, scope, currency, entities, coun
         return document
 
 
+@dataclass(frozen=True, slots=True)
+class Pin:
+    calculation_id: str
+    currency: str
+    snapshot: ReferenceSnapshot
+    inputs: ValuationInputs
+    accepted_generation: int
+    mapping_generation: int
+    incarnation: str
+    restore_epoch: int
+
+
 class AnalysisService:
     """Read one scoped snapshot and cache only validated response documents."""
 
-    def __init__(self, database_of, references, *, market=None, cache_entries=64):
+    def __init__(self, database_of, references, *, market=None, cache_entries=64, pin_entries=256):
         self._database_of = database_of
         self._references = references
         self._market = market
@@ -334,6 +346,44 @@ class AnalysisService:
         self._cache_entries = cache_entries
         self._cache = OrderedDict()
         self._cache_lock = Lock()
+        self._pin_entries = pin_entries
+        self._pins = OrderedDict()
+        self._pin_lock = Lock()
+
+    @staticmethod
+    def _owner_key(principal):
+        context = principal.context
+        return (principal.user_id, context.tenant_id, context.portfolio_id)
+
+    def _record_pin(self, owner, identifier, currency, snapshot, inputs, state, incarnation, restore_epoch):
+        pin = Pin(identifier, currency, snapshot, inputs, state.accepted_generation,
+                  state.mapping_generation, incarnation, restore_epoch)
+        key = (*owner, identifier)
+        with self._pin_lock:
+            self._pins[key] = pin
+            self._pins.move_to_end(key)
+            if len(self._pins) > self._pin_entries:
+                self._pins.popitem(last=False)
+
+    def pin(self, principal, calculation_id: str) -> Pin | None:
+        key = (*self._owner_key(principal), calculation_id)
+        with self._pin_lock:
+            pin = self._pins.get(key)
+            if pin is not None:
+                self._pins.move_to_end(key)
+            return pin
+
+    @staticmethod
+    def _read_error(error):
+        if isinstance(error, ProjectionUnavailable):
+            if error.code in ('restore_required', 'projection_schema_unsupported'):
+                return IdentityError()
+            if error.code in ('projection_reference_missing', 'projection_head_inconsistent'):
+                return RequestError('analysis_unavailable', 503)
+            return RequestError('internal_error', 500)
+        if isinstance(error, PersistenceError):
+            return IdentityError()
+        return RequestError('internal_error', 500)
 
     def read(self, principal, scope: str, currency: str) -> dict:
         try:
@@ -342,16 +392,8 @@ class AnalysisService:
             snapshot = self._no_references.snapshot()
         try:
             return self._read(principal, scope, currency, snapshot)
-        except ProjectionUnavailable as error:
-            if error.code in ('restore_required', 'projection_schema_unsupported'):
-                raise IdentityError() from None
-            if error.code in ('projection_reference_missing', 'projection_head_inconsistent'):
-                raise RequestError('analysis_unavailable', 503) from None
-            raise RequestError('internal_error', 500) from None
-        except PersistenceError:
-            raise IdentityError() from None
-        except ValidationError:
-            raise RequestError('internal_error', 500) from None
+        except (ProjectionUnavailable, PersistenceError, ValidationError) as error:
+            raise self._read_error(error) from None
 
     def _read(self, principal, scope, currency, snapshot):
         context = principal.context
@@ -377,10 +419,16 @@ class AnalysisService:
         key = (principal.user_id, context.tenant_id, context.portfolio_id,
                incarnation, restore_epoch, scope, currency, state.accepted_generation,
                state.mapping_generation, identifier)
+        owner = self._owner_key(principal)
         with self._cache_lock:
             if key in self._cache:
                 self._cache.move_to_end(key)
-                return self._cache[key]
+                validated = self._cache[key]
+            else:
+                validated = None
+        if validated is not None:
+            self._record_pin(owner, identifier, currency, snapshot, inputs, state, incarnation, restore_epoch)
+            return validated
         calculation = calculate(state, inputs)
         document = build_document(calculation, state, snapshot, scope, currency, entities,
                                   counted_activities(state))
@@ -390,7 +438,38 @@ class AnalysisService:
             self._cache.move_to_end(key)
             if len(self._cache) > self._cache_entries:
                 self._cache.popitem(last=False)
+        self._record_pin(owner, identifier, currency, snapshot, inputs, state, incarnation, restore_epoch)
         return validated
+
+    def pinned_documents(self, principal, pin: Pin) -> dict[str, dict]:
+        """Rebuild all scoped documents from the facts and inputs behind one pin."""
+        context = principal.context
+        try:
+            database = RequestDatabase(self._database_of(), principal)
+            with database.transaction(context, readonly=True) as unit:
+                state = read_accepted_state(unit.connection, context)
+                entities = read_current_entities(unit.connection, context)
+                incarnation, restore_epoch = unit.incarnation, unit.epoch
+            if ((state.accepted_generation, state.mapping_generation,
+                 incarnation, restore_epoch)
+                    != (pin.accepted_generation, pin.mapping_generation,
+                        pin.incarnation, pin.restore_epoch)):
+                raise RequestError('export_calculation_expired', 409)
+            inputs = pin.inputs
+            if calculation_id(state, inputs) != pin.calculation_id:
+                raise RequestError('export_calculation_expired', 409)
+            calculation = calculate(state, inputs)
+            counted = counted_activities(state)
+            documents = {}
+            for scope in SCOPES:
+                document = build_document(calculation, state, pin.snapshot, scope,
+                                          pin.currency, entities, counted)
+                documents[scope] = ROUTE_MODELS[scope].model_validate(document).model_dump()
+            return documents
+        except RequestError:
+            raise
+        except (ProjectionUnavailable, PersistenceError, ValidationError) as error:
+            raise self._read_error(error) from None
 
 
 def install_routes(app, service_of, errors) -> None:
