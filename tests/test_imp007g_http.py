@@ -12,10 +12,9 @@ import unittest
 import uuid
 
 from contextlib import contextmanager
-from test_imp007g_pg import Imp007gBase, ORACLE
+from test_imp007g_pg import Imp007gBase, OPTIONAL_IMPORTS_AVAILABLE as PG_OPTIONAL, ORACLE
 from test_imp007g_support import ROOT, expected
 from kurafolio.ingestion import codec
-from kurafolio.web_v2.api import create_app
 from kurafolio.web_v2.config import HandoffSettings
 from kurafolio.ingestion.handoff_server import HandoffServer
 from kurafolio.ingestion.runner_client import PeerTLS
@@ -23,9 +22,15 @@ from kurafolio.persistence.context import execute
 from test_ingestion_worker import INSTANCE, make_peers
 from test_web_v2_import_upload import RAW, chunk, raw_asgi, upload_ack
 
+try:
+    from kurafolio.web_v2.api import create_app
+except ModuleNotFoundError:
+    create_app = None
+OPTIONAL_IMPORTS_AVAILABLE = PG_OPTIONAL and create_app is not None
 
-@unittest.skipUnless(os.environ.get('KURAFOLIO_INGESTION_TEST') == '1',
-                     'Opt-in isolated ingestion HTTP acceptance')
+
+@unittest.skipUnless(OPTIONAL_IMPORTS_AVAILABLE and os.environ.get('KURAFOLIO_INGESTION_TEST') == '1',
+                     'Opt-in isolated ingestion HTTP acceptance with optional dependencies')
 class Imp007gHttpTests(Imp007gBase):
     def _ready(self):
         set_result = self.create_set()

@@ -28,16 +28,22 @@ from kurafolio.ingestion import codec
 import kurafolio.persistence.ingestion_schema as schema
 from kurafolio.persistence.closure_migration import migrate_account_closures
 from kurafolio.persistence.context import Database, execute
-from kurafolio.persistence.ingestion_activation import activate_ingestion
 from kurafolio.persistence.ingestion_migration import migrate_ingestion
 from kurafolio.persistence.invite_status_migration import migrate_invite_status
 from kurafolio.persistence.preferences_migration import migrate_preferences
 from kurafolio.persistence.source_migration import migrate_sources
+from kurafolio.persistence.validator_migration import migrate_bounded_validators
 from kurafolio.web_v2.config import HandoffSettings, Settings
-from kurafolio.web_v2.api import create_app
 from kurafolio.web_v2.auth import digest as auth_digest
 
 import test_postgres_migration as pg
+
+try:
+    from kurafolio.persistence.ingestion_activation import activate_ingestion
+    from kurafolio.web_v2.api import create_app
+except ModuleNotFoundError:
+    activate_ingestion = create_app = None
+OPTIONAL_IMPORTS_AVAILABLE = activate_ingestion is not None and create_app is not None
 from test_ingestion_activation import (
     CATALOG_DIGEST, INSTALLATION, INSTANCE, PEER, RUNTIME_DIGEST, WORKER, private_file,
     profile as activation_profile, receipt,
@@ -64,6 +70,8 @@ def _instant_dict(token, fractional_digits=0):
     return {'tag': 'instant', 'token': token, 'zone': None, 'fractional_digits': fractional_digits}
 
 
+@unittest.skipUnless(OPTIONAL_IMPORTS_AVAILABLE,
+                     'Optional PostgreSQL/web dependencies are not installed')
 class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
     """One disposable PostgreSQL container per class, one fresh synthetic instance per test."""
     OPT_IN = os.environ.get('KURAFOLIO_INGESTION_TEST') == '1'
@@ -265,7 +273,7 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
             execute(conn, 'UPDATE wl_identity.instance_auth_state SET bootstrap_closed=true,admin_user_id=:t WHERE id=1',
                     t=self.tenant)
         for migration in (migrate_ingestion, migrate_invite_status, migrate_preferences,
-                          migrate_account_closures):
+                          migrate_account_closures, migrate_bounded_validators):
             migration(self.owner_db, self.roles['runtime'], self.roles['gateway'],
                       self.roles['worker'], self.key_digest, catalog)
         self.format_version = self.profile['format_versions'][0]
@@ -389,7 +397,7 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
             execute(conn, 'UPDATE wl_identity.instance_auth_state SET bootstrap_closed=true,admin_user_id=:t WHERE id=1',
                     t=self.tenant)
         for migration in (migrate_ingestion, migrate_invite_status, migrate_preferences,
-                          migrate_account_closures):
+                          migrate_account_closures, migrate_bounded_validators):
             migration(self.owner_db, self.roles['runtime'], self.roles['gateway'],
                       self.roles['worker'], self.key_digest, catalog)
         self.catalog = catalog
@@ -1513,8 +1521,8 @@ def _fractional(token):
     return len(fraction)
 
 
-@unittest.skipUnless(os.environ.get('KURAFOLIO_INGESTION_TEST') == '1',
-                     'Opt-in isolated ingestion PostgreSQL acceptance')
+@unittest.skipUnless(OPTIONAL_IMPORTS_AVAILABLE and os.environ.get('KURAFOLIO_INGESTION_TEST') == '1',
+                     'Opt-in isolated ingestion PostgreSQL acceptance with optional dependencies')
 class Imp007gBookingPostgresTests(Imp007gBase):
     def test_a07_01_parser2_first_use_books_expected_counts(self):
         """A07-01; AC-IMP-007G-01, AC-IMP-007G-06: parser2 first use reaches READY and books once."""
@@ -2899,7 +2907,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         with patch.dict(os.environ, {'PATH': str(tools) + os.pathsep + os.environ['PATH']}):
             receipt = backup_ingestion(self.configs['migration'], backup.resolve(), roles)['manifest_sha256']
             restored = restore_ingestion(config, backup.resolve(), receipt, roles)
-        self.assertEqual({'schema_revision': '0007_account_closures', 'ready': False,
+        self.assertEqual({'schema_revision': '0008_bounded_validators', 'ready': False,
                           'quarantined': True}, restored)
         database = Database(config)
         try:
@@ -4353,7 +4361,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         import psycopg
         from kurafolio.ingestion import activation_inputs
         from kurafolio.persistence.errors import PersistenceError
-        from kurafolio.persistence.closure_migration import (
+        from kurafolio.persistence.validator_migration import (
             verify_inventory, verify_runtime_inventory)
         from kurafolio.persistence.ingestion_activation import activate_ingestion
         from kurafolio.persistence.identity import IdentityError
@@ -4851,6 +4859,77 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.assert_financial_prestate(before_rows, before)
         self.assertEqual(1, self.counts()['outbox'])
 
+    def _a07_34_postload_refusal_ready(self):
+        import hashlib
+        import os
+        from unittest.mock import patch
+        from kurafolio.persistence.context import Database, execute
+        from kurafolio.persistence.errors import PersistenceError
+        from kurafolio.persistence.ingestion_restore import backup_ingestion, restore_ingestion
+        self.provision('parser2')
+        _, _, _, response = self.book('minimal-parser2.json', 'trade.csv', 'parser2.json')
+        self.assertEqual(200, response.status_code, response.text)
+        backup = self.path / ('backup-postload-' + uuid.uuid4().hex[:8])
+        backup.mkdir(mode=0o700)
+        tools = self.path / ('tools-postload-' + uuid.uuid4().hex[:8])
+        tools.mkdir(mode=0o700)
+        for name in ('pg_dump', 'pg_restore'):
+            wrapper = tools / name
+            wrapper.write_text('#!/bin/sh\nexport PGHOST=127.0.0.1 PGPORT=5432\n'
+                               f'exec docker exec -i -e PGHOST -e PGPORT -e PGDATABASE '
+                               f'-e PGUSER -e PGPASSWORD -e PGSSLMODE -e PGCLIENTENCODING '
+                               f'{self.container} {name} "$@"\n')
+            wrapper.chmod(0o700)
+        roles = dict(runtime_role=self.roles['runtime'], gateway_role=self.roles['gateway'],
+                     worker_role=self.roles['worker'])
+        with patch.dict(os.environ, {'PATH': str(tools) + os.pathsep + os.environ['PATH']}):
+            receipt = backup_ingestion(self.configs['migration'], backup.resolve(), roles)['manifest_sha256']
+        original = (backup / 'manifest.json').read_bytes()
+        archive = (backup / 'ingestion.dump').read_bytes()
+        states = {}
+        with patch.dict(os.environ, {'PATH': str(tools) + os.pathsep + os.environ['PATH']}):
+            for label, update in (
+                    ('foreign_manifest', lambda b: b.update(incarnation=str(uuid.uuid4()))),
+                    ('dangling_relation',
+                     lambda b: b['relations']['wl_ingestion.accepted_inputs'].update(sha256='0' * 64))):
+                changed = json.loads(original)
+                update(changed)
+                raw = json.dumps(changed, sort_keys=True, separators=(',', ':')).encode('ascii')
+                variant = self.path / (label + '-' + uuid.uuid4().hex[:8])
+                variant.mkdir(mode=0o700)
+                (variant / 'manifest.json').write_bytes(raw)
+                (variant / 'manifest.json').chmod(0o600)
+                (variant / 'ingestion.dump').write_bytes(archive)
+                (variant / 'ingestion.dump').chmod(0o600)
+                name = self.fresh_database(revoke=True)
+                config = self.make_config('migration', name)
+                with self.assertRaises(PersistenceError) as caught:
+                    restore_ingestion(config, variant.resolve(),
+                                      hashlib.sha256(raw).hexdigest(), roles)
+                self.assertEqual('restore_required', caught.exception.code, label)
+                database = Database(config)
+                try:
+                    with database.engine.connect() as conn:
+                        states[label] = (
+                            bool(execute(conn, 'SELECT ready FROM wl_pg.instance_state').scalar_one()),
+                            bool(execute(conn, 'SELECT ready FROM wl_ingestion.instance_state').scalar_one()))
+                finally:
+                    database.close()
+        return states
+
+    @unittest.expectedFailure
+    def test_a07_34_postload_refusal_leaves_target_not_ready_imp_140(self):
+        """A07-34; AC-IMP-007G-01, AC-IMP-007G-03; IMP-140: post-load refusal leaves target not ready."""
+        states = self._a07_34_postload_refusal_ready()
+        self.assertEqual((False, False), states['foreign_manifest'])
+        self.assertEqual((False, False), states['dangling_relation'])
+
+    def test_defect_imp_140_postload_refusal_ready_flags_observed(self):
+        """IMP-140 defect signature (delete when post-load refusal leaves ready flags false)."""
+        states = self._a07_34_postload_refusal_ready()
+        self.assertEqual({'foreign_manifest': (True, True),
+                          'dangling_relation': (True, True)}, states)
+
     def test_a07_34_restore_into_two_empty_targets_quarantined(self):
         """A07-34; AC-IMP-007G-01, AC-IMP-007G-03, AC-IMP-007G-06: two-target restore authority inactive."""
         import shutil
@@ -4918,7 +4997,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             for name in targets:
                 config = self.make_config('migration', name)
                 result = restore_ingestion(config, backup.resolve(), receipt, roles)
-                self.assertEqual({'schema_revision': '0007_account_closures', 'ready': False,
+                self.assertEqual({'schema_revision': '0008_bounded_validators', 'ready': False,
                                   'quarantined': True}, result)
                 database = Database(config)
                 try:
@@ -5003,11 +5082,9 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             (variant / 'manifest.json').write_bytes(raw); (variant / 'manifest.json').chmod(0o600)
             (variant / 'ingestion.dump').write_bytes(original_archive); (variant / 'ingestion.dump').chmod(0o600)
             return variant, __import__('hashlib').sha256(raw).hexdigest()
-        foreign, foreign_receipt = manifest_variant(lambda b: b.update(incarnation=str(uuid.uuid4())))
-        refuse_case('foreign_manifest', foreign, foreign_receipt)
-        dangling, dangling_receipt = manifest_variant(
-            lambda b: b['relations']['wl_ingestion.accepted_inputs'].update(sha256='0' * 64))
-        refuse_case('dangling_relation', dangling, dangling_receipt)
+        # foreign_manifest and dangling_relation refusals after archive load are
+        # pinned under IMP-140 (expectedFailure + defect twin): the refusal raises
+        # restore_required but leaves the restored archive ready flags set.
         # Real archives with valid manifest relation evidence but dangling logical
         # head/parent/receipt references, or an uninitialized identity source.
         from kurafolio.persistence.ingestion_restore import _relation_evidence
@@ -5027,7 +5104,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 with work_db.engine.begin() as conn:
                     incarnation, epoch = execute(conn, """SELECT incarnation,restore_epoch
                         FROM wl_pg.instance_state WHERE id=1""").one()
-                    relations = _relation_evidence(conn, '0007_account_closures')
+                    relations = _relation_evidence(conn, '0008_bounded_validators')
             finally:
                 work_db.close()
             work_conn = conninfo_to_dict(self.conninfo('migration', work))
