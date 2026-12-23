@@ -176,6 +176,15 @@ ticket from plan to finished build.
    yourself on each device. Credentials and provider configuration do not belong
    in the project or the binding files.
 
+When the role table's model changes, for example when the owner moves a role to
+a new model, existing bindings and confirmations no longer match it and
+`--check` fails until you rebind. Once your provider's catalog lists the new
+model, run `python3 scripts/setup_opencode.py --init`, confirm the proposal for
+each affected role, run `--init --apply` with the models you confirmed, reload or
+restart OpenCode and run `--check`. The orchestrator routes nothing until
+`--check` passes, and an agent whose model differs from the table stops at its
+self-check.
+
 Project-wide rules in `.opencode/opencode.jsonc` ask the owner before the literal
 `git push`, `gh pr create`, `gh pr edit`, `gh pr comment` and `gh api` commands, and
 deny the literal forms of force-pushes, ref deletion, rebases, `gh pr merge` and
