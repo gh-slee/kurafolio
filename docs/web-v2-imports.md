@@ -1111,8 +1111,8 @@ account labels.
 
 ### Environment and commands
 
-- `origin/main` base: `0c4228847c75b92faab67f7e1ad96d6a9243d8b3` (repair branch).
-- Branch HEAD before this record: `6fce4b3`; final branch head is the commit containing this record.
+- `origin/main` base at repair evidence: `0c4228847c75b92faab67f7e1ad96d6a9243d8b3` (repair branch); merged `origin/main` `7d12dbd45574a149591c2f20c4e56998a15574d4` on 2026-12-24 (tickets/agent definitions only).
+- Branch HEAD before this record: `3cc5357` (repair tests at `6fce4b3`, evidence commit `3cc5357`, merge of current `origin/main` `bd01ad4`); final branch head is the commit containing this record.
 - Local evidence host: macOS `arm64` (Darwin), Python `3.12.2`, Docker engine `29.6.1` (`linux/arm64`, Docker Desktop Apple Silicon).
 - PostgreSQL image: `postgres@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6`.
 - Container child candidate image (Docker Desktop row): `sha256:ef4965a1ebd819d0c5d4d354ec64b3a5caae6134bff3e78a720313a773aebd94` (built from the earlier source context digest `6644bfa578d3acf3bd41a7a5eba11facdcebfdd2050c186d1f1f0208b38f9534`; no child image rebuild was needed for this repair branch, which changes tests/docs/tickets only).
@@ -1126,6 +1126,7 @@ account labels.
 - Containment on Docker Desktop Apple Silicon (`KURAFOLIO_LAUNCHER_TEST=1 KURAFOLIO_LAUNCHER_CHILD_IMAGE=sha256:ef4965a1ebd819d0c5d4d354ec64b3a5caae6134bff3e78a720313a773aebd94 KURAFOLIO_TEST_ISOLATION=wl-imp-007g-c919 PYTHONPATH=src .venv/bin/python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_imp007g_containment.py'`): 5 run, 0 skipped, 0 failed, 0 errors (OK; 37.103 s).
 - Repair notes: current main serves `0008_bounded_validators`; test provisioning now runs `migrate_bounded_validators` after `migrate_account_closures` and restore expectations use `0008_bounded_validators`; A07-33 exact inventory delta re-checked against 0008 (no new inventory objects) and remains unchanged; A07-34 post-load refusal branch is FAIL IMP-140 as recorded below; `postgres-closures` push-only `RssAnon` failure and pre-existing `parser-sdk-packages` red were not changed (not this ticket).
 - Checks: `check_language.py`, `check_publication.py --worktree`, `tickets.py check` and `check_pr_image.py`: check_language.py passed (violations empty), check_publication.py --worktree passed, tickets.py check 187 tickets 0 errors, spec MATCHES approved with gated sections unchanged; check_pr_image.py passed on the final clean commit (image ID, context and receipt recorded in the PR description).
+- Resume re-check (2026-12-24, after merging `origin/main` `7d12dbd`): core-only `.venv-core` (`requirements.lock`, no fastapi/sqlalchemy/psycopg) imported `test_imp007g_pg`/`test_imp007g_http` and ran the IMP-007G subset (102 tests, 93 skipped, 9 passed); web-venv oracle 8/8 and compat 1/1 passed; focused gated A07-33 catalog/roles/faults and A07-34 IMP-140 expectedFailure + defect twin passed (5 tests, 1 expected failure; 38.744 s); `check_language.py`, `check_publication.py --worktree`, `tickets.py check` (188 tickets, 0 errors) and spec MATCHES approved with gated sections unchanged.
 
 ### Product results
 
