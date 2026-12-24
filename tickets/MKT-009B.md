@@ -2,7 +2,7 @@
 id: MKT-009B
 title: Store market prices in PostgreSQL and refresh them on a schedule and on demand
 priority: P0
-status: done
+status: in_review
 type: feature
 parent: MKT-009
 depends_on: [MKT-009A, ANL-012A, IMP-007T, ANL-012B]
@@ -17,7 +17,7 @@ branch: ticket/mkt-009b-store-market-prices-in-postgresql-and-re
 pr: https://github.com/gh-slee/kurafolio/pull/223
 spec:
 spec_approved: sha256:53960af1621f336883b66c3411adc1efaa2d1e16fec49360ccce80d7afa78ea9
-updated: 2026-12-23
+updated: 2026-12-24
 ---
 
 # MKT-009B: Store market prices in PostgreSQL and refresh them on a schedule and on demand
@@ -896,3 +896,4 @@ More cases, each naming the AC it supports where one applies:
 - 2026-12-23 opencode/opus-5.5: Plan amendment (round 3). Question: Decisions needed item 6 (merged OPS-021 deployment files `scripts/v2_mvp.py` and `compose.v2.yaml` stop at `0007_account_closures` and pass no `--market-role`, while this branch serves only `0009_market_prices`). Answer: change no OPS-021 file on this branch; the Part F "at claim time" compose rule stands; a separate OPS follow-up ticket, filed on its own planning branch with Gate A, updates the deployment; the PR body states the deploy limitation. Basis: owner: "Open a follow-up ticket (Recommended)" (English rendering of the owner's selected option, translated). Gated sections unchanged; `spec` MATCHES sha256:53960af1621f336883b66c3411adc1efaa2d1e16fec49360ccce80d7afa78ea9; status `in_progress` (the plan-gap rule sets `in_progress`; the builder's last commit restores `done`).
 - 2026-12-23 opencode/deepseek-flash: completed merge verification on 7a950eb (with Plan amendment 26a399d): core-only exact CI 2009 OK/440 skipped; Web full 2036 OK/446 skipped; frontend 90 unit and 123 e2e with check:source/format/build; gated PostgreSQL suites 18+22+7+2+175+7+17+20+3+2 all 0 skipped; merge targeted suites 67 OK (1 opt-in skip); OpenAPI generators byte-identical. PR body updated with merge 6f3a3a8 evidence, RPT-013A ValuationInputs integration and Part F round-3 deployment limitation; status done, pr unchanged; final image/guards reported; no push/gh.
 - 2026-12-23 outcome: implemented by opencode/deepseek-flash; independently reviewed by opencode/opus-5.5 (QA/PM, Architect and targeted re-check, three review rounds) with prior repairs; merged origin/main 6f3a3a8 resolving RPT-013A and MKT-009B shared web_v2 conflicts while preserving both contracts; OPS-021 deployment compatibility deferred to a separate follow-up ticket by owner decision (Plan amendment round 3), so the one-command V2 deployment cannot activate ingestion until that ticket merges (already true on main since 0008); status done and PR URL unchanged; no push/gh.
+- 2026-12-24 opencode/deepseek-flash: took over stale claim (previous heartbeat 2026-12-22T05:40:30Z, no process in worktree) for an `origin/main` merge repair; `spec` MATCHES sha256:53960af1621f336883b66c3411adc1efaa2d1e16fec49360ccce80d7afa78ea9 and gated sections equal `origin/main` (`7d12dbd`). Set `status: in_review` while merging `origin/main` and adapting the IMP-007G test harness to the served `0009_market_prices` profile (market role, `migrate_market`, `market_role` arguments). No push or `gh` action.
