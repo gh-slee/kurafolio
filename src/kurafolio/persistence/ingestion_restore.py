@@ -11,7 +11,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import closure_migration, closure_schema, ingestion_schema, invite_status_schema, preferences_migration, preferences_schema, source_schema, validator_migration, validator_schema
+from . import closure_migration, closure_schema, ingestion_schema, invite_status_schema, market_migration, market_schema, preferences_migration, preferences_schema, source_schema, validator_migration, validator_schema
 from .context import COUNTER_MAX, execute
 from .errors import PersistenceError
 from .ingestion_migration import EXPECTED_STRUCTURE_SHA256
@@ -46,7 +46,11 @@ PROFILE_0007 = dict(PROFILE_0006, revision=closure_schema.REVISION, functions=st
                     structure_sha256=closure_migration.EXPECTED_STRUCTURE_SHA256_0007)
 PROFILE_0008 = dict(PROFILE_0007, revision=validator_schema.REVISION, functions=str(validator_schema.FUNCTIONS),
                     structure_sha256=validator_migration.EXPECTED_STRUCTURE_SHA256_0008)
-PROFILES = {profile["revision"]: profile for profile in (PROFILE, PROFILE_0005, PROFILE_0006, PROFILE_0007, PROFILE_0008)}
+PROFILE_0009 = dict(PROFILE_0008, revision=market_schema.REVISION, functions=str(validator_schema.FUNCTIONS),
+                    structure_sha256=market_migration.EXPECTED_STRUCTURE_SHA256_0009,
+                    market_structure_sha256=market_migration.EXPECTED_MARKET_STRUCTURE_SHA256)
+PROFILES = {profile["revision"]: profile for profile in (PROFILE, PROFILE_0005, PROFILE_0006, PROFILE_0007,
+                                                         PROFILE_0008, PROFILE_0009)}
 
 
 def relations(revision):
@@ -55,6 +59,9 @@ def relations(revision):
         raise PersistenceError("restore_required")
     if revision in (closure_schema.REVISION, validator_schema.REVISION):
         return RELATIONS + ("wl_ingestion.account_closures",)
+    if revision == market_schema.REVISION:
+        return RELATIONS + ("wl_ingestion.account_closures",
+                            *("wl_market." + table for table in market_schema.TABLES))
     return RELATIONS
 
 
@@ -70,9 +77,24 @@ def _inventory(revision):
         from .closure_migration import verify_inventory
     elif revision == PROFILE_0008["revision"]:
         from .validator_migration import verify_inventory
+    elif revision == PROFILE_0009["revision"]:
+        from .market_migration import verify_inventory
     else:
         raise PersistenceError("restore_required")
     return verify_inventory
+
+
+def _roles_for_revision(revision, roles):
+    """Require the market role only for the market revision; refuse it otherwise."""
+    active = dict(roles)
+    market = active.pop("market_role", None)
+    if revision == market_schema.REVISION:
+        if not isinstance(market, str) or not market:
+            raise PersistenceError("migration_role_required")
+        active["market_role"] = market
+    elif market is not None:
+        raise PersistenceError("invalid_input")
+    return active
 
 
 def _digest_token(value):
@@ -345,7 +367,8 @@ def backup_ingestion(config, path, roles):
                 revisions = execute(conn, "SELECT version_num FROM wl_pg.alembic_version").scalars().all()
                 if len(revisions) != 1:
                     raise PersistenceError("restore_required")
-                _inventory(revisions[0])(conn, **roles)
+                active_roles = _roles_for_revision(revisions[0], roles)
+                _inventory(revisions[0])(conn, **active_roles)
                 state = _initialized_realm(conn)
                 _verify_history(conn)
                 snapshot = execute(conn, "SELECT pg_catalog.pg_export_snapshot()").scalar_one()
@@ -732,6 +755,7 @@ def restore_ingestion(config, path, receipt, roles, *, resume=False, fault=None)
     try:
         with verified_archive(path, receipt) as (manifest, archive), database.engine.connect() as conn:
             revision = manifest["revision"]
+            roles = _roles_for_revision(revision, roles)
             verify_inventory = _inventory(revision)
             # Session locks span the separate pg_restore connection and both
             # database transactions. Release explicitly before pooling the session.

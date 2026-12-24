@@ -1,7 +1,7 @@
 # V2 CSV ingestion
 
 The explicit `ingestion` profile serves authenticated import control and history
-routes on PostgreSQL `0008_bounded_validators`. Completing an import also needs
+routes on PostgreSQL `0009_market_prices`. Completing an import also needs
 instance activation, the upload handoff and the dedicated worker. This profile
 does not provide a new browser import workflow. Use
 the existing [daily source workflow](source-projections.md#default-daily-workflow)
@@ -509,9 +509,9 @@ Revision `0005_invite_status` adds one gateway function, `wl_identity.invite_sta
 check the revision. `0005` adds no table, column, constraint, index, policy, type or
 trigger, so the structure digests of `0004` still apply. Run the operator order for
 an ingestion instance as follows: `migrate-ingestion`, then `migrate-invite-status`,
-then `migrate-preferences`, `migrate-account-closures`, `migrate-bounded-validators`
-and `serve --schema-profile ingestion`.
-The `ingestion` runtime profile serves only `0008_bounded_validators`. An older
+then `migrate-preferences`, `migrate-account-closures`, `migrate-bounded-validators`,
+`migrate-market` and `serve --schema-profile ingestion --market-role <market role>`.
+The `ingestion` runtime profile serves only `0009_market_prices`. An older
 database is refused at startup, and so are the operator `setup`, `invite`,
 `account` and `identity status` commands with `--schema-profile ingestion`.
 
@@ -531,10 +531,11 @@ and answers `schema_unsupported` on a `0005` database. `0005` is not applied to
 `identity` or `sources` instances. Take `backup-ingestion` first; to go back, restore
 that `0004` backup into a new empty database.
 
-`backup-ingestion` and `restore-ingestion` accept `0004` through `0008`.
-The manifest `revision` selects the profile (`functions` is `68`, `69`, `71`, `71` and `71`,
-respectively). Other revisions return `restore_required`. Earlier manifests verify
-unchanged, and a restore returns the revision the backup recorded.
+`backup-ingestion` and `restore-ingestion` accept `0004` through `0009`.
+The manifest `revision` selects the profile (`functions` is `68`, `69`, `71`, `71`, `71`
+and `71` for `0004` through `0009`, respectively). Other revisions return
+`restore_required`. Earlier manifests verify unchanged, and a restore returns the
+revision the backup recorded.
 
 ## Explicit 0006 user preferences
 
@@ -544,12 +545,12 @@ to any role), and two gateway functions, `read_preferences_v1(text, bigint)` and
 `write_preferences_v1(text, bigint, bigint, text, text, text)`. Both find the user from
 the session digest only; no argument names a user. `0006` re-guards the 29 functions
 that check the revision (the 28 of `0005` and `invite_status_v1`). The profile checks the
-installed revision and inventory at startup and refuses databases older than `0008`; a
+installed revision and inventory at startup and refuses databases older than `0009`; a
 catalog whose revision row disagrees with the function bodies answers
 `instance_not_ready`. The
 operator order for an ingestion instance is `migrate-ingestion`, `migrate-invite-status`,
 `migrate-preferences`, `migrate-account-closures`, `migrate-bounded-validators`,
-then `serve --schema-profile ingestion`.
+`migrate-market`, then `serve --schema-profile ingestion --market-role <market role>`.
 
 ```sh
 python -m kurafolio.web_v2 operator migrate-preferences \
@@ -676,9 +677,41 @@ bodies and moves 31 revision checks to `0008` in one transaction. It returns
 Active ingestion stays ready; the command does not activate an inactive instance.
 A second run verifies the installed catalog.
 
-Backup and restore accept `0008` and continue to verify `0007` backups. There is
-no downgrade. Take a `0007` backup before upgrading; to roll back, restore that
-backup to a new empty database.
+Backup and restore accept `0008` and `0009` and continue to verify `0007` backups.
+There is no downgrade. Take a `0007` backup before upgrading; to roll back,
+restore that backup to a new empty database.
+
+## Explicit 0009 market prices
+
+Run `migrate-market` after `migrate-bounded-validators` and before starting the
+`ingestion` profile:
+
+```sh
+python -m kurafolio.web_v2 operator migrate-market \
+  --secret-file operator.conninfo --key-file identity.key \
+  --source-catalog-file source-catalog.json \
+  --runtime-role financial_reader --identity-role identity_gateway \
+  --worker-role ingestion_worker --market-role market_refresher
+```
+
+The command requires a distinct market login role: LOGIN, no superuser, no
+BYPASSRLS, no CREATEDB/CREATEROLE, no role membership. On a verified, initialized
+`0008` database it adds schema `wl_market` with `quotes`, `checks`, `split_flags`
+and `runner`, seven market functions, the public market read policy and grants,
+moves the 31 inherited revision checks to `0009`, and returns
+`{"schema_revision": "0009_market_prices", "functions": 71, "ready": ...}` in one
+transaction. The runtime role reads the four tables and calls `request_refresh_v1`;
+the market role reads them and calls the other six functions; the gateway and
+worker have no access to `wl_market`. No login role can insert, update or delete a
+market row directly.
+
+`backup-ingestion` and `restore-ingestion` take `--market-role` only for `0009`;
+they require it at `0009` and refuse it for earlier revisions. The manifest carries
+the `wl_market` relation evidence and the frozen market structure digest; restore
+verifies them and returns the revision the backup recorded. `activate-ingestion`
+and `serve` require `--market-role`. There is no downgrade: take a `0008` backup
+first; to roll back, restore it into a new empty database and lose market quotes
+written after the backup (they are refetched).
 
 ## Verify a synthetic 0004 backup and restore
 
@@ -732,10 +765,11 @@ remain separate.
 ## Authenticated import control and history
 
 Start the API with the existing explicit connection, key, catalog and origin files,
-plus `--schema-profile ingestion --worker-role <worker role>`. The worker role is
+plus `--schema-profile ingestion --worker-role <worker role> --market-role <market role>`. The worker and market roles are
 required for this profile and refused on `identity` or `sources`. The gateway and
 runtime roles come from their separate connection logins. Startup verifies the
-exact installed inventory and all three roles without operator privileges.
+exact installed inventory and all four roles (gateway, runtime, worker and market)
+without operator privileges.
 
 An unactivated `ingestion` instance can pass `/readyz`: readiness checks the schema,
 grants, identity realm and catalog. Import routes return `instance_not_ready` (503)

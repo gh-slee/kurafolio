@@ -1011,15 +1011,15 @@ class ClosureImportPostgresTests(unittest.TestCase):
         from psycopg import sql
         from psycopg.conninfo import conninfo_to_dict, make_conninfo
         from kurafolio.persistence.config import PostgresConfig
-        from kurafolio.persistence.validator_migration import verify_inventory
+        from kurafolio.persistence.market_migration import verify_inventory
         from kurafolio.persistence.context import Database, execute
-        from kurafolio.persistence.ingestion_restore import PROFILE_0008, backup_ingestion, restore_ingestion
+        from kurafolio.persistence.ingestion_restore import PROFILE_0009, backup_ingestion, restore_ingestion
         from test_invite_status_postgres import InviteStatusPostgresTests
 
         f = self.fixture
         before = f.scalar('SELECT to_jsonb(c)::text FROM wl_ingestion.account_closures c')
         roles = dict(runtime_role=f.fixture['runtime_role'], gateway_role=f.fixture['identity_role'],
-                     worker_role=f.worker_role)
+                     worker_role=f.worker_role, market_role=f.market_role)
         target = 'wl_closure_restore_' + uuid.uuid4().hex[:12]
         with psycopg.connect(**f.admin, autocommit=True) as conn:
             conn.execute(sql.SQL('CREATE DATABASE {} OWNER {}').format(
@@ -1033,15 +1033,15 @@ class ClosureImportPostgresTests(unittest.TestCase):
         with patch.dict(os.environ, {'PATH': str(tools) + os.pathsep + os.environ['PATH']}):
             receipt = backup_ingestion(f.configs['migration'], backup.resolve(), roles)['manifest_sha256']
             manifest = json.loads((backup / 'manifest.json').read_text())
-            self.assertEqual({key: manifest[key] for key in PROFILE_0008}, PROFILE_0008)
+            self.assertEqual({key: manifest[key] for key in PROFILE_0009}, PROFILE_0009)
             self.assertEqual(manifest['relations']['wl_ingestion.account_closures']['rows'], '1')
             result = restore_ingestion(target_config, backup.resolve(), receipt, roles)
-        self.assertEqual(result, {'schema_revision': '0008_bounded_validators', 'ready': False, 'quarantined': True})
+        self.assertEqual(result, {'schema_revision': '0009_market_prices', 'ready': False, 'quarantined': True})
         target_db = Database(target_config)
         self.addCleanup(target_db.close)
         with target_db.engine.begin() as conn:
             self.assertEqual(verify_inventory(conn, **roles, quarantined=True),
-                             {'schema_revision': '0008_bounded_validators', 'functions': 71})
+                             {'schema_revision': '0009_market_prices', 'functions': 71})
             self.assertEqual(execute(conn, 'SELECT to_jsonb(c)::text FROM wl_ingestion.account_closures c').scalar_one(),
                              before)
 

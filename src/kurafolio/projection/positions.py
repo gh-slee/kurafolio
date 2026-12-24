@@ -4,6 +4,7 @@ from decimal import (Context, Decimal, DivisionByZero, InvalidOperation, Overflo
                      ROUND_HALF_EVEN, localcontext)
 
 from kurafolio.market.contract import Listing
+from .held import observed_before
 from .model import (AcceptedState, ActivityFact, Calculation, ClassResult,
                     CountedActivity, CryptoSummary, EXCLUDED_CODES, FxTable, Gap,
                     Leg, Money, ObservationResult, PositionResult, calculation_id)
@@ -18,9 +19,12 @@ def _time_token(value):
     return value['token']
 
 
-def _btc_equivalent(instrument):
+def btc_equivalent(instrument):
     return (instrument.symbol == 'BTC' and instrument.network == 'bitcoin'
             or instrument.symbol == 'LBTC' and instrument.network == 'liquid')
+
+
+_btc_equivalent = btc_equivalent
 
 
 def convert_money(money: Money, currency: str, fx: FxTable | None) -> Decimal | None:
@@ -181,10 +185,13 @@ def _calculate(state, inputs):
                         listing = Listing.of(instrument.mic, instrument.ticker)
                     except ValueError:
                         # Admission accepts broader source tickers than the quote contract.
-                        quote = None
+                        listing, quote = None, None
                     else:
                         quote = inputs.security_quotes.get(listing)
-                    if quote is not None:
+                    flag = inputs.split_flags.get(listing) if listing is not None else None
+                    if flag is not None and observed_before(fact.observed_at, flag):
+                        gap('corporate_action_unresolved', account.id, instrument.id)
+                    elif quote is not None:
                         if quote.currency != instrument.currency:
                             gap('quote_currency_mismatch', account.id, instrument.id)
                         else:

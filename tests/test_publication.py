@@ -137,11 +137,13 @@ class PublicationPolicyTests(unittest.TestCase):
 
     def test_analysis_contract_allows_only_the_two_reviewed_artifacts(self):
         """AC-ANL-012A-05: exact public schema and docs do not admit private neighbors."""
-        for path in ('docs/web-v2-analysis.md', 'tests/fixtures/web_v2/analysis-openapi.json'):
+        for path in ('docs/web-v2-analysis.md', 'tests/fixtures/web_v2/analysis-openapi.json',
+                     'tests/fixtures/web_v2/market-openapi.json'):
             self.assertTrue(guard.path_allowed(path), path)
             self.assertTrue(guard.content_issues(b'PRIVATE_' + b'FINANCIAL_FIXTURE', path))
         for path in ('docs/web-v2-analysis.local.md', 'tests/fixtures/web_v2/orders.csv',
-                     'tests/fixtures/web_v2/analysis-openapi.local.json'):
+                     'tests/fixtures/web_v2/analysis-openapi.local.json',
+                     'tests/fixtures/web_v2/market-openapi.local.json'):
             self.assertFalse(guard.path_allowed(path), path)
 
     def test_synthetic_secret_patterns(self):

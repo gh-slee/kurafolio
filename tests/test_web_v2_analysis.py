@@ -490,6 +490,28 @@ class AnalysisServiceTests(unittest.TestCase):
             self.service.read(self.principal, 'total', 'CAD')
         self.assertEqual((caught.exception.status, caught.exception.code), status)
 
+    def test_ac_mkt_009b_03_unheld_stored_price_does_not_change_calculation(self):
+        """AC-MKT-009B-03: stored prices for listings the user does not hold are ignored."""
+        from datetime import datetime, timezone
+        from kurafolio.market.contract import DelayClass, Listing, Quote
+        from kurafolio.market.store import StoredPrices
+        from kurafolio.projection.model import CryptoQuote
+        self.accepted.return_value = fixture.state((), securities())
+        listing = Listing.of('ARCX', 'VTI')
+        moment = datetime(2026, 11, 6, 21, tzinfo=timezone.utc)
+        stored = StoredPrices(
+            securities={listing: Quote(listing, D(999), 'USD', moment, 'Synthetic stored',
+                                       DelayClass.DELAYED, moment)},
+            btc=CryptoQuote('BTC', D(61000), 'USD', moment, 'Synthetic stored'),
+            splits={listing: moment}, btc_current=True)
+        service = AnalysisService(lambda: object(), FixedReferences(snapshot()),
+                                  market=SimpleNamespace(read=lambda connection, held: stored))
+        baseline = self.service.read(self.principal, 'total', 'CAD')
+        candidate = service.read(self.principal, 'total', 'CAD')
+        self.assertEqual(candidate, baseline)
+        self.assertEqual(candidate['calculation_id'], baseline['calculation_id'])
+        self.assertEqual(candidate['references']['btc']['price']['amount'], '60000')
+
     def test_ac_03_failed_references_degrade_to_availability_gaps(self):
         """AC-ANL-012A-03: a failed provider still permits a read of accepted facts."""
         class BrokenReferences:

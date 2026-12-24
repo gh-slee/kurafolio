@@ -6,6 +6,7 @@ import {
   share,
 } from "../src/v2/analysis-format";
 import { toolbarState } from "../src/v2/analysis-toolbar-model";
+import { marketStatusKey, marketToolbarTimes } from "../src/v2/market";
 import { V2Error } from "../src/v2/api";
 import {
   allocation,
@@ -131,6 +132,117 @@ describe("toolbar", () => {
   ])("toolbar: %s keeps the previous check time", (kind, fetching, failed) => {
     expect(toolbarState({ ...input, fetching, failed })).toEqual({
       kind,
+      asOf: "2026-11-28",
+      lastChecked: valuationTime,
+    });
+  });
+  it("toolbar: market status times override analysis times when present", () => {
+    expect(
+      toolbarState({
+        ...input,
+        marketAsOf: "2026-12-02T15:00:00Z",
+        marketChecked: "2026-12-02T15:05:00Z",
+      }),
+    ).toEqual({
+      kind: "ready",
+      asOf: "2026-12-02T15:00:00Z",
+      lastChecked: "2026-12-02T15:05:00Z",
+    });
+    expect(
+      toolbarState({ ...input, marketAsOf: null, marketChecked: null }),
+    ).toEqual({
+      kind: "ready",
+      asOf: "2026-11-28",
+      lastChecked: valuationTime,
+    });
+  });
+  it("market status query key is scoped by user", () => {
+    expect(marketStatusKey("synthetic-user")).toEqual([
+      "v2",
+      "synthetic-user",
+      "market",
+      "status",
+    ]);
+  });
+});
+
+describe("market toolbar times", () => {
+  const input = {
+    hasData: true,
+    fetching: false,
+    failed: false,
+    valuationTime,
+    sourceTimes,
+  };
+  const listing = (
+    kind: "security" | "crypto",
+    as_of: string | null,
+    checked_at: string | null,
+  ) => ({
+    key: kind === "crypto" ? "CRYPTO:BTC-USD" : "XTSE:VEQT",
+    kind,
+    mic: kind === "crypto" ? null : "XTSE",
+    symbol: kind === "crypto" ? "BTC" : "VEQT",
+    status: "fresh" as const,
+    price: { amount: "10", currency: "CAD" },
+    as_of,
+    checked_at,
+    reason: null,
+    needs_newer_import: false,
+  });
+
+  it("excludes newer Bitcoin times from the Stock/Bond toolbar", () => {
+    const status = {
+      listings: [
+        listing(
+          "security",
+          "2026-12-02T15:00:00.000000Z",
+          "2026-12-02T15:05:00.000000Z",
+        ),
+        listing(
+          "crypto",
+          "2026-12-02T16:00:00.000000Z",
+          "2026-12-02T16:05:00.000000Z",
+        ),
+      ],
+    };
+    expect(marketToolbarTimes(status)).toEqual({
+      asOf: "2026-12-02T15:00:00.000000Z",
+      checkedAt: "2026-12-02T15:05:00.000000Z",
+    });
+    expect(
+      toolbarState({
+        ...input,
+        marketAsOf: marketToolbarTimes(status).asOf,
+        marketChecked: marketToolbarTimes(status).checkedAt,
+      }),
+    ).toEqual({
+      kind: "ready",
+      asOf: "2026-12-02T15:00:00.000000Z",
+      lastChecked: "2026-12-02T15:05:00.000000Z",
+    });
+  });
+
+  it("falls back to analysis times when only Bitcoin is listed", () => {
+    const status = {
+      listings: [
+        listing(
+          "crypto",
+          "2026-12-02T16:00:00.000000Z",
+          "2026-12-02T16:05:00.000000Z",
+        ),
+      ],
+    };
+    const times = marketToolbarTimes(status);
+    expect(times).toEqual({ asOf: null, checkedAt: null });
+    expect(
+      toolbarState({
+        ...input,
+        marketAsOf: times.asOf,
+        marketChecked: times.checkedAt,
+      }),
+    ).toEqual({
+      kind: "ready",
       asOf: "2026-11-28",
       lastChecked: valuationTime,
     });

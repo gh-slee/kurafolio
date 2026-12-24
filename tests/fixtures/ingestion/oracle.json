@@ -36818,6 +36818,28 @@
         "indexes_and_unique_constraints": [],
         "tables": [],
         "triggers": []
+      },
+      "0009_market_prices": {
+        "functions": [
+          "request_refresh_v1",
+          "acquire_lease_v1",
+          "release_lease_v1",
+          "begin_round_v1",
+          "finish_round_v1",
+          "needed_listings_v1",
+          "last_activity_v1"
+        ],
+        "guarded_functions": 38,
+        "runtime_functions": [
+          "request_refresh_v1"
+        ],
+        "schema": "wl_market",
+        "tables": [
+          "quotes",
+          "checks",
+          "split_flags",
+          "runner"
+        ]
       }
     },
     "foreign_keys": [

@@ -1,6 +1,6 @@
 """Build scoped V2 analysis responses from accepted positions."""
 from collections import OrderedDict, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timezone
 from decimal import Decimal, localcontext
 from threading import Lock
@@ -14,7 +14,8 @@ from kurafolio.persistence.identity import IdentityError
 
 from kurafolio.projection.accepted import ProjectionUnavailable, read_accepted_state
 from kurafolio.projection.entities import read_current_entities
-from kurafolio.projection.model import Money, calculation_id
+from kurafolio.projection.held import held_listings
+from kurafolio.projection.model import Money, ValuationInputs, calculation_id
 from kurafolio.projection.positions import ARITHMETIC, calculate, convert_money, counted_activities
 from kurafolio.projection.references import NoReferences, ReferenceSnapshot
 
@@ -327,6 +328,7 @@ class Pin:
     calculation_id: str
     currency: str
     snapshot: ReferenceSnapshot
+    inputs: ValuationInputs
     accepted_generation: int
     mapping_generation: int
     incarnation: str
@@ -336,9 +338,10 @@ class Pin:
 class AnalysisService:
     """Read one scoped snapshot and cache only validated response documents."""
 
-    def __init__(self, database_of, references, *, cache_entries=64, pin_entries=256):
+    def __init__(self, database_of, references, *, market=None, cache_entries=64, pin_entries=256):
         self._database_of = database_of
         self._references = references
+        self._market = market
         self._no_references = NoReferences()
         self._cache_entries = cache_entries
         self._cache = OrderedDict()
@@ -352,8 +355,8 @@ class AnalysisService:
         context = principal.context
         return (principal.user_id, context.tenant_id, context.portfolio_id)
 
-    def _record_pin(self, owner, identifier, currency, snapshot, state, incarnation, restore_epoch):
-        pin = Pin(identifier, currency, snapshot, state.accepted_generation,
+    def _record_pin(self, owner, identifier, currency, snapshot, inputs, state, incarnation, restore_epoch):
+        pin = Pin(identifier, currency, snapshot, inputs, state.accepted_generation,
                   state.mapping_generation, incarnation, restore_epoch)
         key = (*owner, identifier)
         with self._pin_lock:
@@ -398,8 +401,20 @@ class AnalysisService:
         with database.transaction(context, readonly=True) as unit:
             state = read_accepted_state(unit.connection, context)
             entities = read_current_entities(unit.connection, context)
+            held = held_listings(state)
+            stored = self._market.read(unit.connection, held) if self._market is not None else None
             incarnation, restore_epoch = unit.incarnation, unit.epoch
+        live = snapshot.btc
+        if stored is not None and held.btc and stored.btc is not None:
+            if stored.btc_current or live is None:
+                snapshot = replace(snapshot, btc=stored.btc)
         inputs = snapshot.inputs(currency)
+        if stored is not None:
+            securities = {listing: quote for listing, quote in stored.securities.items()
+                          if listing in held.securities}
+            splits = {listing: instant for listing, instant in stored.splits.items()
+                      if listing in held.securities}
+            inputs = replace(inputs, security_quotes=securities, split_flags=splits)
         identifier = calculation_id(state, inputs)
         key = (principal.user_id, context.tenant_id, context.portfolio_id,
                incarnation, restore_epoch, scope, currency, state.accepted_generation,
@@ -412,7 +427,7 @@ class AnalysisService:
             else:
                 validated = None
         if validated is not None:
-            self._record_pin(owner, identifier, currency, snapshot, state, incarnation, restore_epoch)
+            self._record_pin(owner, identifier, currency, snapshot, inputs, state, incarnation, restore_epoch)
             return validated
         calculation = calculate(state, inputs)
         document = build_document(calculation, state, snapshot, scope, currency, entities,
@@ -423,7 +438,7 @@ class AnalysisService:
             self._cache.move_to_end(key)
             if len(self._cache) > self._cache_entries:
                 self._cache.popitem(last=False)
-        self._record_pin(owner, identifier, currency, snapshot, state, incarnation, restore_epoch)
+        self._record_pin(owner, identifier, currency, snapshot, inputs, state, incarnation, restore_epoch)
         return validated
 
     def pinned_documents(self, principal, pin: Pin) -> dict[str, dict]:
@@ -440,7 +455,7 @@ class AnalysisService:
                     != (pin.accepted_generation, pin.mapping_generation,
                         pin.incarnation, pin.restore_epoch)):
                 raise RequestError('export_calculation_expired', 409)
-            inputs = pin.snapshot.inputs(pin.currency)
+            inputs = pin.inputs
             if calculation_id(state, inputs) != pin.calculation_id:
                 raise RequestError('export_calculation_expired', 409)
             calculation = calculate(state, inputs)

@@ -9,9 +9,9 @@ Market data is off by default. With the shipped configuration the instance
 sends no market-data request, and every quote reports `no_provider`. Pages then
 value holdings from the market values inside the imported file.
 
-The refresh schedule, the stored price table and the Refresh route belong to
-MKT-009B. That process is the component that reads the configuration below.
-Until it is merged, the contract can be used only from code and tests.
+The scheduled and on-demand refresh process (MKT-009B) is the component that
+reads the configuration below. The rest of this guide covers that process, its
+stored PostgreSQL prices, the two market routes and the toolbar behavior.
 
 ## How quotes work
 
@@ -86,6 +86,112 @@ refresh process. It holds no credentials. Unknown keys are rejected.
 A provider that needs an API key reads it from its own private file, never from
 this file or from the repository. The official keyed provider is chosen in
 MKT-009E.
+
+## Scheduled and on-demand refresh (V2)
+
+The refresh process runs as its own service, separate from the API and the import
+worker, with its own PostgreSQL login role:
+
+```bash
+python -m kurafolio.web_v2 refresh-market \
+  --market-file <private market conninfo> \
+  --market-config <MarketSettings JSON> \
+  [--refresh-config <RefreshSettings JSON>] [--once]
+```
+
+`--market-file` uses the same private regular-file rules as `serve`; any set `PG*`
+environment variable refuses startup. `--once` runs one round, prints its counts as
+JSON and exits 0, or 3 when another process holds the lease. Without `--once` the
+process polls until SIGTERM or SIGINT, releases its lease and exits 0.
+
+The refresh process logs in as a fourth login role, the market role. Provision it
+like the other application roles (LOGIN, no superuser, no BYPASSRLS, no
+CREATEDB/CREATEROLE, no role membership, distinct from the owner and the runtime,
+gateway and worker roles). It can read the public `wl_market` tables and call the
+refresh functions, and has no access to any other schema. Before `migrate-market`,
+take `backup-ingestion`. Run `migrate-market` after `migrate-bounded-validators`
+with `--market-role`, then run `backup-ingestion`, `restore-ingestion`,
+`serve` and `activate-ingestion` with the same `--market-role`.
+
+The configuration file is a small JSON object of at most 4096 bytes. Unknown keys,
+wrong types and out-of-range values are refused. The four defaults approved by the
+owner on 2026-11-11 are the initial values: the Bitcoin interval, the securities
+interval while an exchange is open, the minimum time between manual refreshes per
+instance and one check a day on an idle instance.
+
+| Key | Default | Bounds | Meaning |
+|---|---|---|---|
+| `btc` | `true` | `true` or `false` | Fetch the Bitcoin price on its interval |
+| `btc_interval_seconds` | `300` | 60 to 86400 | Bitcoin interval (owner default: 5 minutes) |
+| `securities_interval_seconds` | `900` | provider floor to 86400 | Securities interval while the exchange is open, and the one fetch after the close (owner default: 15 minutes) |
+| `manual_min_seconds` | `60` | 30 to 3600 | Minimum time between manual refresh rounds per instance (owner default: 60 seconds) |
+| `idle_after_seconds` | `86400` | 3600 to 604800 | No authenticated user signed in for this long means the instance is idle (owner default: 24 hours) |
+| `idle_interval_seconds` | `86400` | 3600 to 604800 | Interval for every listing while idle (owner default: once a day) |
+| `max_listings` | `500` | 1 to 5000 | Most listings fetched in one round; others record `listing_limit` |
+| `lease_seconds` | `60` | 30 to 300 | Runner lease duration; one provider request can take up to 15 seconds |
+| `poll_seconds` | `2` | 1 to 30 | Poll interval for the timer loop |
+
+Each provider delay class has a licensed-delay floor for the timer: `real_time`
+60 seconds, `delayed` 900 seconds and `end_of_day` 86400 seconds. An explicit
+`securities_interval_seconds` below the provider's floor refuses startup; an
+omitted default below the floor is raised to it. Manual refresh is limited only
+by `manual_min_seconds`. With `provider: none`, securities are never fetched and
+their checks record `no_provider`.
+
+Exchange sessions keep the trading hours of the exchanges the built-in sources
+produce: `XTSE` and `XTSX` use `America/Toronto`; `XNYS`, `XNAS`, `ARCX`, `BATS`
+and `XASE` use `America/New_York`. Each trades Monday to Friday from 09:30 to 16:00
+local time. Holidays are not modelled: on a holiday the listing is fetched on the
+interval and the provider returns the last close. A known exchange is fetched on
+the securities interval while open, and once after the close; an unknown MIC is
+fetched on the interval at any time. Idle means no authenticated, unrevoked session
+in `wl_identity.sessions` exists or the newest activity is older than
+`idle_after_seconds`; every listing is then due once per `idle_interval_seconds`.
+
+A unit of listing identity is the exchange plus symbol (for example `XTSE:VEQT`)
+or the crypto pair (`CRYPTO:BTC-USD`). The needed set is derived from what users
+currently hold, across all portfolios, through an operator-owned function that
+returns only listing identities. One call is linear in accepted plans, holdings
+heads, positions and mappings, and runs at most once a minute plus once per
+accepted manual round. One upstream request is made per listing per round,
+whatever the number of users holding it. A failure or empty answer keeps
+the last valid price, marks the check `stale` with a reason and its time, and
+never stores zero. Split detection compares each new security quote with the
+previous stored close from an earlier local trading date: a price ratio within 3%
+of an integer factor 2 to 10, or its reciprocal, is a split flag. Split detection
+needs a stored quote from an earlier local trading date; without one, no flag is
+recorded and a post-split price can value an old quantity with no gap shown. The
+holding is marked `needs_newer_import` and excluded from `complete_total` as
+`corporate_action_unresolved` when its source time is before the first quote that
+detected the newest jump, until a newer import arrives; the source's price is
+never adjusted. A source that gives only a date must be dated after the UTC date
+of the first quote that detected the jump; a date-only import from that same day
+stays withheld. Every flag row stays as evidence, and a later quote that belongs
+to the same jump does not move that instant. If the first post-split quotes fall
+outside the 3% tolerance and a later quote is flagged, the jump starts at the
+first quote that was flagged, so a correct import made before that quote stays
+withheld until a newer import. If no quote on the first post-split trading day is
+within tolerance, no flag is recorded, and the old quantity is valued at the new
+price with no gap shown. An import made after the first detected jump is taken to
+hold post-split quantities. If the broker's file still holds the old quantity
+then, the page shows a value that is too low (old quantity times new price) until
+a corrected import.
+
+The two routes are available only on the `ingestion` profile:
+
+| Route | Result |
+|---|---|
+| `POST /api/v2/market/refresh` | 202 for `queued` or `joined`, 200 for `recent` or `unavailable`; answers at once with the manual round, its acceptance time and whether a round is running |
+| `GET /api/v2/market/status` | For the signed-in user's holdings: newest `as_of`, newest check time, `running`, `refresh_available`, `completed_round` and each listing with its status, last valid price, reason and `needs_newer_import` |
+
+A user cannot trigger more than one manual round per `manual_min_seconds`; an
+earlier request answers with the last check time. In a `POST /api/v2/market/refresh`
+answer, `checked_at` is the time the answering manual round was accepted (for
+`recent`, the last manual round), while each listing's check times are in
+`/market/status`. Several requests while a round is running join it. Out of scope
+for this store: FX rates and the currency list
+(MKT-009C), historical prices and the daily curve (MKT-009D), an official keyed
+provider (MKT-101) and ETF holdings (ETF-010A).
 
 ## The optional unofficial adapter
 
@@ -167,8 +273,9 @@ Tests use the deterministic fake provider in `src/kurafolio/market/fake.py`
 and recorded synthetic responses for the unofficial adapter. They never call
 the network. Every test in the market test modules blocks socket connections
 and DNS lookups and records each attempt. A test that tries to connect fails,
-even when the code under test catches the error. The guard covers these two
-modules only, not the whole test suite.
+even when the code under test catches the error. The guard covers the guarded
+modules `test_market_quotes`, `test_market_yahoo` and `test_market_refresh`
+only, not the whole test suite.
 
 ```bash
 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_market_*.py' -v

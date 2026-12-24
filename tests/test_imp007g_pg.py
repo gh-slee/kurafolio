@@ -7,6 +7,7 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,9 @@ import time
 import unittest
 import uuid
 
+if not all(importlib.util.find_spec(name) for name in ('sqlalchemy', 'psycopg', 'fastapi', 'pwdlib')):
+    raise unittest.SkipTest('Optional PostgreSQL and Web dependencies required')
+
 from kurafolio.data_sources.contract_v1 import (
     Availability, CatalogSnapshot, Definition, Descriptor, canonical, decode as decode_contract,
     installation_id, primitive,
@@ -31,8 +35,10 @@ from kurafolio.persistence.context import Database, execute
 from kurafolio.persistence.ingestion_activation import activate_ingestion
 from kurafolio.persistence.ingestion_migration import migrate_ingestion
 from kurafolio.persistence.invite_status_migration import migrate_invite_status
+from kurafolio.persistence.market_migration import migrate_market
 from kurafolio.persistence.preferences_migration import migrate_preferences
 from kurafolio.persistence.source_migration import migrate_sources
+from kurafolio.persistence.validator_migration import migrate_bounded_validators
 from kurafolio.web_v2.config import HandoffSettings, Settings
 from kurafolio.web_v2.api import create_app
 from kurafolio.web_v2.auth import digest as auth_digest
@@ -129,6 +135,7 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
             'runtime': role_prefix + '_runtime',
             'gateway': role_prefix + '_identity',
             'worker': role_prefix + '_worker',
+            'market': role_prefix + '_market',
         }
         cls.passwords = {kind: secrets.token_urlsafe(24) for kind in cls.roles}
         with psycopg.connect(**cls.admin, autocommit=True) as conn:
@@ -265,9 +272,11 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
             execute(conn, 'UPDATE wl_identity.instance_auth_state SET bootstrap_closed=true,admin_user_id=:t WHERE id=1',
                     t=self.tenant)
         for migration in (migrate_ingestion, migrate_invite_status, migrate_preferences,
-                          migrate_account_closures):
+                          migrate_account_closures, migrate_bounded_validators):
             migration(self.owner_db, self.roles['runtime'], self.roles['gateway'],
                       self.roles['worker'], self.key_digest, catalog)
+        migrate_market(self.owner_db, self.roles['runtime'], self.roles['gateway'],
+                       self.roles['worker'], self.roles['market'], self.key_digest, catalog)
         self.format_version = self.profile['format_versions'][0]
         self.catalog_digest = sha(wire_canonical(primitive(catalog)))
         if activate:
@@ -278,7 +287,8 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
             activate_ingestion(
                 self.database('migration', name, 'ingestion'),
                 runtime_role=self.roles['runtime'], gateway_role=self.roles['gateway'],
-                worker_role=self.roles['worker'], key_digest=self.key_digest,
+                worker_role=self.roles['worker'], market_role=self.roles['market'],
+                key_digest=self.key_digest,
                 catalog_bytes=catalog_bytes, catalog_digest=wrapper_digest,
                 runtime_digest=RUNTIME_DIGEST,
                 installation_ids={self.installation}, worker_id=WORKER, peer_identity=PEER,
@@ -389,9 +399,11 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
             execute(conn, 'UPDATE wl_identity.instance_auth_state SET bootstrap_closed=true,admin_user_id=:t WHERE id=1',
                     t=self.tenant)
         for migration in (migrate_ingestion, migrate_invite_status, migrate_preferences,
-                          migrate_account_closures):
+                          migrate_account_closures, migrate_bounded_validators):
             migration(self.owner_db, self.roles['runtime'], self.roles['gateway'],
                       self.roles['worker'], self.key_digest, catalog)
+        migrate_market(self.owner_db, self.roles['runtime'], self.roles['gateway'],
+                       self.roles['worker'], self.roles['market'], self.key_digest, catalog)
         self.catalog = catalog
         self.catalog_digest = sha(wire_canonical(primitive(catalog)))
         profiles = [profile for _, _, profile in members]
@@ -400,7 +412,8 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
         activate_ingestion(
             self.database('migration', name, 'ingestion'),
             runtime_role=self.roles['runtime'], gateway_role=self.roles['gateway'],
-            worker_role=self.roles['worker'], key_digest=self.key_digest,
+            worker_role=self.roles['worker'], market_role=self.roles['market'],
+            key_digest=self.key_digest,
             catalog_bytes=catalog_bytes, catalog_digest=wrapper_digest,
             runtime_digest=RUNTIME_DIGEST,
             installation_ids={installation_id(descriptor) for _, descriptor, _ in members},
@@ -408,7 +421,7 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
         self.settings = Settings(
             self.configs['identity'], self.configs['runtime'], self.key, 'http://localhost',
             schema_profile='ingestion', source_catalog=self.catalog,
-            worker_role=self.roles['worker'])
+            worker_role=self.roles['worker'], market_role=self.roles['market'])
         self.app = create_app(self.settings)
         self.client = self.enterContext(TestClient(self.app, base_url='http://localhost'))
         self.login('syntheticadmin', passphrase)
@@ -613,7 +626,7 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
         self.settings = Settings(
             self.configs['identity'], self.configs['runtime'], self.key, 'http://localhost',
             schema_profile='ingestion', source_catalog=self.catalog,
-            worker_role=self.roles['worker'])
+            worker_role=self.roles['worker'], market_role=self.roles['market'])
         self.app = create_app(self.settings)
         self.client = self.enterContext(TestClient(self.app, base_url='http://localhost'))
         self.login('syntheticadmin', password)
@@ -1434,7 +1447,8 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
         return activate_ingestion(
             self.database('migration', target_db, 'ingestion'),
             runtime_role=self.roles['runtime'], gateway_role=self.roles['gateway'],
-            worker_role=self.roles['worker'], key_digest=self.key_digest,
+            worker_role=self.roles['worker'], market_role=self.roles['market'],
+            key_digest=self.key_digest,
             catalog_bytes=catalog_bytes, catalog_digest=wrapper_digest,
             runtime_digest=RUNTIME_DIGEST, installation_ids={self.installation},
             worker_id=WORKER, peer_identity=PEER, credential_epoch=1, readiness=ready)
@@ -1446,7 +1460,8 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
         settings = Settings(
             self.make_config('identity', target_db), self.make_config('runtime', target_db),
             self.key, 'http://localhost', schema_profile='ingestion',
-            source_catalog=self.catalog, worker_role=self.roles['worker'])
+            source_catalog=self.catalog, worker_role=self.roles['worker'],
+            market_role=self.roles['market'])
         app = create_app(settings)
         client = TestClient(app, base_url='http://localhost', raise_server_exceptions=False)
         try:
@@ -1473,7 +1488,8 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
         settings = Settings(
             self.make_config('identity', target_db), self.make_config('runtime', target_db),
             self.key, 'http://localhost', schema_profile='ingestion',
-            source_catalog=self.catalog, worker_role=self.roles['worker'])
+            source_catalog=self.catalog, worker_role=self.roles['worker'],
+            market_role=self.roles['market'])
         try:
             app = create_app(settings)
         except Exception as error:
@@ -2893,13 +2909,13 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                                f'{self.container} {name} "$@"\n')
             wrapper.chmod(0o700)
         roles = dict(runtime_role=self.roles['runtime'], gateway_role=self.roles['gateway'],
-                     worker_role=self.roles['worker'])
+                     worker_role=self.roles['worker'], market_role=self.roles['market'])
         target = self.fresh_database(revoke=True)
         config = self.make_config('migration', target)
         with patch.dict(os.environ, {'PATH': str(tools) + os.pathsep + os.environ['PATH']}):
             receipt = backup_ingestion(self.configs['migration'], backup.resolve(), roles)['manifest_sha256']
             restored = restore_ingestion(config, backup.resolve(), receipt, roles)
-        self.assertEqual({'schema_revision': '0007_account_closures', 'ready': False,
+        self.assertEqual({'schema_revision': '0009_market_prices', 'ready': False,
                           'quarantined': True}, restored)
         database = Database(config)
         try:
@@ -3132,7 +3148,8 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             activate_ingestion(
                 self.database('migration', self.dbname, 'ingestion'),
                 runtime_role=self.roles['runtime'], gateway_role=self.roles['gateway'],
-                worker_role=self.roles['worker'], key_digest=self.key_digest,
+                worker_role=self.roles['worker'], market_role=self.roles['market'],
+                key_digest=self.key_digest,
                 catalog_bytes=changed_catalog, catalog_digest=changed_digest,
                 runtime_digest=RUNTIME_DIGEST, installation_ids={self.installation},
                 worker_id=WORKER, peer_identity=PEER, credential_epoch=1,
@@ -4353,7 +4370,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         import psycopg
         from kurafolio.ingestion import activation_inputs
         from kurafolio.persistence.errors import PersistenceError
-        from kurafolio.persistence.closure_migration import (
+        from kurafolio.persistence.market_migration import (
             verify_inventory, verify_runtime_inventory)
         from kurafolio.persistence.ingestion_activation import activate_ingestion
         from kurafolio.persistence.identity import IdentityError
@@ -4361,7 +4378,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.provision('parser2')
         self.create_set()
         roles = dict(runtime_role=self.roles['runtime'], gateway_role=self.roles['gateway'],
-                     worker_role=self.roles['worker'])
+                     worker_role=self.roles['worker'], market_role=self.roles['market'])
         foreign_tenant = str(uuid.uuid4())
         # Real DML, column, DDL and EXECUTE probes as each role are refused 42501;
         # the separate catalog test checks every sql-inventory table/column/function.
@@ -4384,8 +4401,10 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             'gateway': ("SELECT wl_ingestion._canonical_v1('{}'::jsonb)", 42501),
             'worker': ("SELECT wl_ingestion.accept_preview_v1('a'::text,gen_random_uuid(),"
                        "0::bigint,'{}'::jsonb,'a'::text,'{}'::jsonb)", 42501),
+            'market': ("SELECT wl_ingestion.accept_preview_v1('a'::text,gen_random_uuid(),"
+                       "0::bigint,'{}'::jsonb,'a'::text,'{}'::jsonb)", 42501),
         }
-        for kind in ('runtime', 'gateway', 'worker'):
+        for kind in ('runtime', 'gateway', 'worker', 'market'):
             with psycopg.connect(self.conninfo(kind, self.dbname), autocommit=False) as conn:
                 for label, statement in statements:
                     try:
@@ -4498,6 +4517,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                             activate_ingestion(
                                 migration_db, runtime_role=self.roles['runtime'],
                                 gateway_role=self.roles['gateway'], worker_role=self.roles['worker'],
+                                market_role=self.roles['market'],
                                 key_digest=self.key_digest, catalog_bytes=catalog_bytes,
                                 catalog_digest=wrapper_digest, runtime_digest=RUNTIME_DIGEST,
                                 installation_ids={self.installation}, worker_id=WORKER,
@@ -4542,7 +4562,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             'account_version', 'heads_bytes', 'heads_digest', 'closing_time_bytes',
             'closed_at', 'created_at')
         roles = {'runtime': self.roles['runtime'], 'gateway': self.roles['gateway'],
-                 'worker': self.roles['worker']}
+                 'worker': self.roles['worker'], 'market': self.roles['market']}
         with self.owner_db.engine.begin() as conn:
             actual_tables = set(execute(conn, """SELECT c.relname FROM pg_catalog.pg_class c
                 JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
@@ -4907,7 +4927,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                                f'{self.container} {name} "$@"\n')
             wrapper.chmod(0o700)
         roles = dict(runtime_role=self.roles['runtime'], gateway_role=self.roles['gateway'],
-                     worker_role=self.roles['worker'])
+                     worker_role=self.roles['worker'], market_role=self.roles['market'])
         targets = []
         for _ in range(2):
             name = self.fresh_database(revoke=True)
@@ -4918,7 +4938,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             for name in targets:
                 config = self.make_config('migration', name)
                 result = restore_ingestion(config, backup.resolve(), receipt, roles)
-                self.assertEqual({'schema_revision': '0007_account_closures', 'ready': False,
+                self.assertEqual({'schema_revision': '0009_market_prices', 'ready': False,
                                   'quarantined': True}, result)
                 database = Database(config)
                 try:
@@ -5027,7 +5047,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 with work_db.engine.begin() as conn:
                     incarnation, epoch = execute(conn, """SELECT incarnation,restore_epoch
                         FROM wl_pg.instance_state WHERE id=1""").one()
-                    relations = _relation_evidence(conn, '0007_account_closures')
+                    relations = _relation_evidence(conn, '0009_market_prices')
             finally:
                 work_db.close()
             work_conn = conninfo_to_dict(self.conninfo('migration', work))
@@ -5197,7 +5217,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                                f'{self.container} {name} "$@"\n')
             wrapper.chmod(0o700)
         roles = dict(runtime_role=self.roles['runtime'], gateway_role=self.roles['gateway'],
-                     worker_role=self.roles['worker'])
+                     worker_role=self.roles['worker'], market_role=self.roles['market'])
         target = self.fresh_database(revoke=True)
         config = self.make_config('migration', target)
         with patch.dict(os.environ, {'PATH': str(tools) + os.pathsep + os.environ['PATH']}):
@@ -5227,7 +5247,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                                f'{self.container} {name} "$@"\n')
             wrapper.chmod(0o700)
         roles = dict(runtime_role=self.roles['runtime'], gateway_role=self.roles['gateway'],
-                     worker_role=self.roles['worker'])
+                     worker_role=self.roles['worker'], market_role=self.roles['market'])
         states = []
         with patch.dict(os.environ, {'PATH': str(tools) + os.pathsep + os.environ['PATH']}):
             receipt = backup_ingestion(self.configs['migration'], backup.resolve(), roles)['manifest_sha256']
@@ -5472,7 +5492,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                                        f'{self.container} {name} "$@"\n')
                     wrapper.chmod(0o700)
                 roles = dict(runtime_role=self.roles['runtime'], gateway_role=self.roles['gateway'],
-                             worker_role=self.roles['worker'])
+                             worker_role=self.roles['worker'], market_role=self.roles['market'])
                 with patch.dict(os.environ, {'PATH': str(tools) + os.pathsep + os.environ['PATH']}):
                     backup_ingestion(self.configs['migration'], backup.resolve(), roles)
                 for file in backup.rglob('*'):

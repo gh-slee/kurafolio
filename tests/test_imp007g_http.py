@@ -3,6 +3,7 @@ import asyncio
 from copy import deepcopy
 from dataclasses import replace
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,9 @@ import secrets
 import tempfile
 import unittest
 import uuid
+
+if not all(importlib.util.find_spec(name) for name in ('sqlalchemy', 'psycopg', 'fastapi', 'pwdlib')):
+    raise unittest.SkipTest('Optional PostgreSQL and Web dependencies required')
 
 from contextlib import contextmanager
 from test_imp007g_pg import Imp007gBase, ORACLE
@@ -953,7 +957,8 @@ class Imp007gHttpTests(Imp007gBase):
                      '--key-file', str(self.key_path), '--origin', f'http://127.0.0.1:{port}',
                      '--host', '127.0.0.1', '--port', str(port), '--schema-profile', 'ingestion',
                      '--source-catalog-file', str(catalog_file),
-                     '--worker-role', self.roles['worker'], *handoff_args],
+                     '--worker-role', self.roles['worker'],
+                     '--market-role', self.roles['market'], *handoff_args],
                     cwd=str(ROOT), env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                 processes.append(process)
                 deadline = time.monotonic() + 25

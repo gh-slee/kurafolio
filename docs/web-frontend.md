@@ -59,11 +59,13 @@ it too. All eight destinations stay in the navigation.
 Stock/Bond reads securities and cash from the V2 analysis API on the ingestion
 profile. Its reporting currency control saves CAD, USD or TWD as the user's
 default. An unsupported saved currency displays as CAD on this page without
-overwriting the preference. Refresh repeats the analysis read and keeps the
-last available values visible while it checks. The toolbar shows the source
-date and when prices and rates were checked. The page shows an empty history
-until daily prices are available. Browser tests mock analysis and preferences
-with synthetic responses.
+overwriting the preference. Refresh requests a market refresh, polls the status
+every 2 seconds for up to 60 seconds, then reads the analysis again. When the
+status read failed or `refresh_available` is false, it only repeats the analysis
+read. It keeps the last available values visible while it checks. The toolbar
+shows the source date and when prices and rates were checked. The page shows an
+empty history until daily prices are available. Browser tests mock analysis and
+preferences with synthetic responses.
 
 ### V2 Crypto page
 
@@ -253,6 +255,8 @@ frontend/node_modules/.bin/openapi-typescript work/web-schema.json -o work/web-s
 # Compare work/web-schema.d.ts with frontend/src/lib/schema.d.ts.
 python scripts/export_web_v2_analysis_schema.py --output tests/fixtures/web_v2/analysis-openapi.json
 frontend/node_modules/.bin/openapi-typescript tests/fixtures/web_v2/analysis-openapi.json -o frontend/src/v2/analysis-schema.d.ts
+python scripts/export_web_v2_market_schema.py --output tests/fixtures/web_v2/market-openapi.json
+frontend/node_modules/.bin/openapi-typescript tests/fixtures/web_v2/market-openapi.json -o frontend/src/v2/market-schema.d.ts
 python scripts/export_web_v2_analysis_schema.py --contract exports --output tests/fixtures/web_v2/exports-openapi.json
 frontend/node_modules/.bin/openapi-typescript tests/fixtures/web_v2/exports-openapi.json -o frontend/src/v2/exports-schema.d.ts
 cd frontend

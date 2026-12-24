@@ -7,7 +7,7 @@ from .model import (AcceptedState, Account, ActivityFact, HoldingsHead, Instrume
                     Leg, Money, PositionFact)
 
 SUPPORTED_REVISIONS = ('0004_ingestion', '0005_invite_status', '0006_user_preferences', '0007_account_closures',
-                       '0008_bounded_validators')
+                       '0008_bounded_validators', '0009_market_prices')
 UNAVAILABLE_CODES = frozenset(('projection_snapshot_required', 'projection_scope_mismatch',
     'projection_schema_unsupported', 'restore_required', 'projection_reference_missing',
     'projection_head_inconsistent'))
