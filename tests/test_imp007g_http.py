@@ -953,7 +953,8 @@ class Imp007gHttpTests(Imp007gBase):
                      '--key-file', str(self.key_path), '--origin', f'http://127.0.0.1:{port}',
                      '--host', '127.0.0.1', '--port', str(port), '--schema-profile', 'ingestion',
                      '--source-catalog-file', str(catalog_file),
-                     '--worker-role', self.roles['worker'], *handoff_args],
+                     '--worker-role', self.roles['worker'],
+                     '--market-role', self.roles['market'], *handoff_args],
                     cwd=str(ROOT), env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                 processes.append(process)
                 deadline = time.monotonic() + 25
