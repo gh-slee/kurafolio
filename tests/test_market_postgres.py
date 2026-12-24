@@ -53,9 +53,10 @@ class MarketPostgresMixin:
         harness.ImportRoutesPostgresTests.setUpClass.__func__(cls)
 
     @classmethod
-    def seed(cls, conn, context, holdings, activities=(), *, append=False):
+    def seed(cls, conn, context, holdings, activities=(), *, old_heads=(), append=False):
         return accepted_fixture.ProjectionAcceptedPostgresTests.seed.__func__(
-            cls, conn, context, holdings, activities, mapping_rows=True, append=append)
+            cls, conn, context, holdings, activities, old_heads=old_heads,
+            mapping_rows=True, append=append)
 
     def provision_database(self, *, with_market=True, prefix='wl_market_'):
         import psycopg

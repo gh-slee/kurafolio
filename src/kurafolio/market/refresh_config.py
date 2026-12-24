@@ -22,7 +22,7 @@ _RANGES = {
     "idle_after_seconds": (3600, 604800),
     "idle_interval_seconds": (3600, 604800),
     "max_listings": (1, 5000),
-    "lease_seconds": (15, 300),
+    "lease_seconds": (30, 300),
     "poll_seconds": (1, 30),
 }
 

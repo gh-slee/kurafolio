@@ -128,7 +128,7 @@ instance and one check a day on an idle instance.
 | `idle_after_seconds` | `86400` | 3600 to 604800 | No authenticated user signed in for this long means the instance is idle (owner default: 24 hours) |
 | `idle_interval_seconds` | `86400` | 3600 to 604800 | Interval for every listing while idle (owner default: once a day) |
 | `max_listings` | `500` | 1 to 5000 | Most listings fetched in one round; others record `listing_limit` |
-| `lease_seconds` | `60` | 15 to 300 | Runner lease duration |
+| `lease_seconds` | `60` | 30 to 300 | Runner lease duration; one provider request can take up to 15 seconds |
 | `poll_seconds` | `2` | 1 to 30 | Poll interval for the timer loop |
 
 Each provider delay class has a licensed-delay floor for the timer: `real_time`
@@ -158,10 +158,17 @@ whatever the number of users holding it. A failure or empty answer keeps
 the last valid price, marks the check `stale` with a reason and its time, and
 never stores zero. Split detection compares each new security quote with the
 previous stored close from an earlier local trading date: a price ratio within 3%
-of an integer factor 2 to 10, or its reciprocal, is a split flag. The holding is
-marked `needs_newer_import` and excluded from `complete_total` as
-`corporate_action_unresolved` until a newer import carries the new quantity; the
-source's price is never adjusted.
+of an integer factor 2 to 10, or its reciprocal, is a split flag. Split detection
+needs a stored quote from an earlier local trading date; without one, no flag is
+recorded and a post-split price can value an old quantity with no gap shown. The
+holding is marked `needs_newer_import` and excluded from `complete_total` as
+`corporate_action_unresolved` when its source time is before the first quote that
+detected the newest jump, until a newer import arrives; the source's price is
+never adjusted. Every flag row stays as evidence, and a later quote that belongs
+to the same jump does not move that instant. An import made after the first
+detected jump is taken to hold post-split quantities. If the broker's file still
+holds the old quantity then, the page shows a value that is too low (old quantity
+times new price) until a corrected import.
 
 The two routes are available only on the `ingestion` profile:
 
@@ -259,8 +266,9 @@ Tests use the deterministic fake provider in `src/kurafolio/market/fake.py`
 and recorded synthetic responses for the unofficial adapter. They never call
 the network. Every test in the market test modules blocks socket connections
 and DNS lookups and records each attempt. A test that tries to connect fails,
-even when the code under test catches the error. The guard covers these two
-modules only, not the whole test suite.
+even when the code under test catches the error. The guard covers the guarded
+modules `test_market_quotes`, `test_market_yahoo` and `test_market_refresh`
+only, not the whole test suite.
 
 ```bash
 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_market_*.py' -v

@@ -197,7 +197,7 @@ bytes, context, results, stderr, a plaintext nonce or a plaintext handle.
 
 Run `operator migrate-identity` and `operator migrate-sources`, close identity
 setup with an administrator, and apply the source catalog before installing
-ingestion. Then run `operator migrate-ingestion`, `operator migrate-invite-status`
+ingestion. Then run `operator migrate-ingestion`, `operator migrate-invite-status`,
 `operator migrate-preferences`, `operator migrate-account-closures`,
 `operator migrate-bounded-validators`, `backup-ingestion`, `operator migrate-market`,
 then `activate-ingestion --market-role <market role>`. The `ingestion` profile serves only

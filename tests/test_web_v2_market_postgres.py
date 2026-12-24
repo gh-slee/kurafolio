@@ -1,8 +1,16 @@
 """Market routes, stored prices and split status on disposable PostgreSQL 18."""
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+import importlib.util
+import io
 import os
+from pathlib import Path
+import tempfile
+import time
 import unittest
+
+if not all(importlib.util.find_spec(name) for name in ('sqlalchemy', 'psycopg', 'fastapi', 'pwdlib')):
+    raise unittest.SkipTest('Optional PostgreSQL and Web dependencies required')
 
 from kurafolio.market.contract import DelayClass, Listing, Quote
 from kurafolio.market.fake import FakeQuoteProvider
@@ -253,6 +261,251 @@ class WebMarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
         after = self.report('U', 'securities', 'CAD')
         self.assertEqual(after['calculation_id'], before['calculation_id'])
         self.assertEqual(after['value'], before['value'])
+
+    def test_ac_rpt_013a_02_pinned_export_keeps_stored_prices(self):
+        """AC-RPT-013A-02: export pinned before new stored prices keeps 4127 and withheld SPLT."""
+        from tests.test_web_v2_exports import parse_ods, parse_xlsx
+        veqt = self.instruments()[0]
+        from dataclasses import replace
+        splt = replace(pure.A, id='splt', ticker='SPLT', mic='XNYS', currency='USD')
+        observed = {'tag': 'date_only', 'token': '2026-11-05', 'zone': 'America/New_York'}
+        self.seed_user('U', (pure.head((
+            self.position('u-veqt', veqt, '100', '4100', '3000', observed_at=observed),
+            self.position('u-splt', splt, '10', '1000', '800', observed_at=observed),
+        ), pure.BROKER, 'complete'),))
+        self.insert_quote('XTSE:VEQT', 'security', 'XTSE', 'VEQT', Decimal('41.27'), 'CAD',
+                          datetime(2026, 11, 5, 21, tzinfo=UTC), source='Synthetic store')
+        self.insert_quote('XNYS:SPLT', 'security', 'XNYS', 'SPLT', Decimal('100'), 'USD',
+                          datetime(2026, 11, 5, 21, tzinfo=UTC), source='Synthetic store')
+        self.insert_quote('XNYS:SPLT', 'security', 'XNYS', 'SPLT', Decimal('50'), 'USD',
+                          datetime(2026, 11, 6, 15, tzinfo=UTC), source='Synthetic store')
+        with self.owner.engine.begin() as conn:
+            from kurafolio.persistence.context import execute
+            execute(conn, """
+                INSERT INTO wl_market.split_flags(listing_key,before_as_of,after_as_of,factor_token,detected_at)
+                VALUES('XNYS:SPLT',:before,:after,'2',pg_catalog.clock_timestamp())
+            """, before=datetime(2026, 11, 5, 21, tzinfo=UTC),
+                after=datetime(2026, 11, 6, 15, tzinfo=UTC))
+        before = self.report('U', 'securities', 'CAD')
+        calculation_id = before['calculation_id']
+        veqt_row = next(row for row in before['rows']
+                        if row['instrument']['ticker'] == 'VEQT')
+        splt_row = next(row for row in before['rows']
+                        if row['instrument']['ticker'] == 'SPLT')
+        self.assert_amount(veqt_row['value'], '4127')
+        self.assertIsNone(splt_row['value'])
+        self.assertIn('corporate_action_unresolved', splt_row['gaps'])
+        # New prices after the pin: VEQT 42.00 and a newer SPLT jump.
+        self.insert_quote('XTSE:VEQT', 'security', 'XTSE', 'VEQT', Decimal('42.00'), 'CAD',
+                          datetime(2026, 11, 7, 21, tzinfo=UTC), source='Synthetic store')
+        self.insert_quote('XNYS:SPLT', 'security', 'XNYS', 'SPLT', Decimal('25'), 'USD',
+                          datetime(2026, 11, 9, 15, tzinfo=UTC), source='Synthetic store')
+        with self.owner.engine.begin() as conn:
+            from kurafolio.persistence.context import execute
+            execute(conn, """
+                INSERT INTO wl_market.split_flags(listing_key,before_as_of,after_as_of,factor_token,detected_at)
+                VALUES('XNYS:SPLT',:before,:after,'2',pg_catalog.clock_timestamp())
+            """, before=datetime(2026, 11, 6, 15, tzinfo=UTC),
+                after=datetime(2026, 11, 9, 15, tzinfo=UTC))
+        client = self.clients['U']
+        headers = {'Origin': self.settings.origin,
+                   'X-CSRF-Token': client.get('/api/v2/auth/csrf').json()['csrf_token']}
+        outputs = {}
+        for fmt in ('markdown', 'xlsx', 'ods', 'pdf'):
+            response = client.post('/api/v2/exports', headers=headers, json={
+                'calculation_id': calculation_id, 'format': fmt,
+                'currency': 'CAD', 'locale': 'en-CA'})
+            self.assertEqual(response.status_code, 202, response.text)
+            job_id = response.json()['id']
+            deadline = time.monotonic() + 20
+            while True:
+                job_response = client.get('/api/v2/exports/' + job_id)
+                self.assertEqual(job_response.status_code, 200, job_response.text)
+                job = job_response.json()
+                if job['status'] in ('succeeded', 'failed'):
+                    break
+                self.assertLess(time.monotonic(), deadline, 'Timed out waiting for export job')
+                time.sleep(0.05)
+            self.assertEqual(job['status'], 'succeeded', job)
+            downloaded = client.get('/api/v2/exports/' + job_id + '/file')
+            self.assertEqual(downloaded.status_code, 200)
+            outputs[fmt] = downloaded.content
+
+        gap = 'A corporate action is unresolved.'
+        markdown = outputs['markdown'].decode('utf-8')
+        self.assertIn(calculation_id, markdown)
+        veqt_lines = [line for line in markdown.splitlines() if 'VEQT' in line and '|' in line]
+        self.assertTrue(veqt_lines and all('4,127.00' in line for line in veqt_lines), veqt_lines)
+        splt_lines = [line for line in markdown.splitlines() if 'SPLT' in line and '|' in line]
+        self.assertTrue(any('Unavailable' in line and gap in line for line in splt_lines), splt_lines)
+        self.assertNotIn('4,200.00', markdown)
+
+        def check_grid(grids, fmt):
+            texts = []
+            numbers = []
+            v_eq = False
+            s_plt = False
+            for grid in grids.values():
+                for row_number in {row for row, _ in grid}:
+                    cells = [(column, kind, value) for (row, column), (kind, value)
+                             in grid.items() if row == row_number]
+                    row_texts = [value for _, kind, value in cells if kind == 'text']
+                    row_numbers = [Decimal(value) for _, kind, value in cells
+                                   if kind == 'number' and value not in (None, '')]
+                    texts.extend(row_texts)
+                    numbers.extend(row_numbers)
+                    if 'VEQT' in row_texts and Decimal('4127') in row_numbers:
+                        v_eq = True
+                    if ('SPLT' in row_texts and 'Unavailable' in row_texts
+                            and gap in row_texts):
+                        s_plt = True
+            self.assertIn(calculation_id, texts, fmt)
+            self.assertIn('VEQT', texts, fmt)
+            self.assertIn('SPLT', texts, fmt)
+            self.assertIn('Unavailable', texts, fmt)
+            self.assertIn(gap, texts, fmt)
+            self.assertIn(Decimal('4127'), numbers, fmt)
+            self.assertNotIn(Decimal('4200'), numbers, fmt)
+            self.assertTrue(v_eq, fmt)
+            self.assertTrue(s_plt, fmt)
+
+        with tempfile.TemporaryDirectory(prefix='synthetic-market-export-') as directory:
+            for fmt, parser in (('xlsx', parse_xlsx), ('ods', parse_ods)):
+                path = Path(directory) / ('export.' + fmt)
+                path.write_bytes(outputs[fmt])
+                check_grid(parser(path)[0], fmt)
+        from pypdf import PdfReader
+        pdf_text = ' '.join(page.extract_text() or ''
+                            for page in PdfReader(io.BytesIO(outputs['pdf'])).pages)
+        compact = ' '.join(pdf_text.split())
+        squashed = ''.join(compact.split())
+        self.assertIn(calculation_id, pdf_text)
+        self.assertIn('VEQT1004,127.00', squashed)
+        self.assertIn('SPLT10Unavailable', squashed)
+        self.assertIn(gap, compact)
+        self.assertNotIn('4,200.00', squashed)
+
+        after = self.report('U', 'securities', 'CAD')
+        self.assertNotEqual(after['calculation_id'], calculation_id)
+        after_veqt = next(row for row in after['rows']
+                          if row['instrument']['ticker'] == 'VEQT')
+        self.assert_amount(after_veqt['value'], '4200')
+        after_splt = next(row for row in after['rows']
+                          if row['instrument']['ticker'] == 'SPLT')
+        self.assertIsNone(after_splt['value'])
+        self.assertIn('corporate_action_unresolved', after_splt['gaps'])
+
+    def test_ac_mkt_009b_08_one_jump_one_instant_across_later_quotes(self):
+        """AC-MKT-009B-08: later quotes on the same jump keep the first jump instant."""
+        from dataclasses import replace
+        from psycopg.conninfo import conninfo_to_dict, make_conninfo
+        from kurafolio.market.refresh import RefreshRunner
+        from kurafolio.market.refresh_config import RefreshSettings
+        from kurafolio.market.service import QuoteService
+        from kurafolio.market.store import MarketStore
+        from kurafolio.persistence.config import PostgresConfig
+        from kurafolio.persistence.context import execute
+        splt = replace(pure.A, id='splt', ticker='SPLT', mic='XNYS', currency='USD')
+        old_date = {'tag': 'date_only', 'token': '2026-11-05', 'zone': 'America/New_York'}
+        instant = {'tag': 'instant', 'token': '2026-11-06T17:00:00+00:00',
+                   'zone': None, 'fractional_digits': 0}
+        old_head = replace(
+            pure.head((self.position('splt-old', splt, '10', '1000', '800',
+                                     observed_at=old_date),), pure.BROKER, 'complete'),
+            snapshot_revision_id='snapshot-old', observed_at=old_date)
+        new_head = replace(
+            old_head, snapshot_revision_id='snapshot-new', observed_at=instant,
+            positions=(self.position('splt-new', splt, '20', '2000', '1600',
+                                     observed_at=instant),))
+        with self.owner.engine.begin() as conn:
+            self.seed(conn, self.contexts['U'], (new_head,), old_heads=(old_head,))
+            revisions = execute(conn, "SELECT latest_revision_id::text AS new_rev,"
+                                " complete_base_revision_id::text AS old_rev"
+                                " FROM wl_ingestion.snapshot_heads").mappings().one()
+            execute(conn, "UPDATE wl_ingestion.snapshot_heads SET latest_revision_id=CAST(:old AS uuid)",
+                    old=revisions['old_rev'])
+            execute(conn, """
+                INSERT INTO wl_market.quotes(listing_key,kind,mic,symbol,price,price_token,currency,
+                    as_of,fetched_at,source,delay_class,evidence_sha256,round,recorded_at)
+                VALUES('XNYS:SPLT','security','XNYS','SPLT',CAST('100' AS numeric),'100','USD',
+                    :as_of,:as_of,'Synthetic stored','delayed',NULL,1,pg_catalog.clock_timestamp())
+            """, as_of=datetime(2026, 11, 5, 21, tzinfo=UTC))
+        options = dict(conninfo_to_dict(self.configs['runtime'].conninfo),
+                       user=self.market_role, password='example-market-only')
+        market_config = PostgresConfig(make_conninfo(**options), pool_size=1)
+        store = MarketStore.from_config(market_config, lease_seconds=60)
+        self.addCleanup(store.close)
+        listing = Listing('XNYS', 'SPLT')
+        provider = TimedProvider({listing: ('50', 'USD')}, datetime(2026, 11, 6, 15, tzinfo=UTC))
+        service = QuoteService(provider, cache_seconds=0, clock=lambda: datetime.now(UTC))
+        runner = RefreshRunner(store, service, RefreshSettings(),
+                               btc_fetch=lambda *_: (_ for _ in ()).throw(
+                                   AssertionError('Bitcoin fetch must not run')),
+                               request_budget=30)
+        first = runner.tick()
+        self.assertEqual((first['quotes'], first['split_flags']), (1, 1))
+
+        def observe():
+            document = self.report('U', 'securities', 'USD')
+            row, = document['rows']
+            status = self.clients['U'].get('/api/v2/market/status').json()
+            return document, row, status['listings'][0]
+
+        document, row, item = observe()
+        self.assertIsNone(row['value'])
+        self.assertIn('corporate_action_unresolved', row['gaps'])
+        self.assertTrue(item['needs_newer_import'])
+        self.assertEqual(item['reason'], 'corporate_action_unresolved')
+
+        with self.owner.engine.begin() as conn:
+            execute(conn, "UPDATE wl_ingestion.snapshot_heads SET latest_revision_id=CAST(:new AS uuid)",
+                    new=revisions['new_rev'])
+            execute(conn, "UPDATE wl_ingestion.roots SET accepted_generation=accepted_generation+1")
+        document, row, item = observe()
+        self.assertEqual(Decimal(row['value']['amount']), Decimal('1000'))
+        self.assertEqual(row['value_basis'], 'quote')
+        self.assertEqual(row['gaps'], [])
+        self.assertFalse(item['needs_newer_import'])
+        self.assertIsNone(item['reason'])
+
+        def manual_tick(price, as_of):
+            provider.prices = {listing: (price, 'USD')}
+            provider.as_of = as_of
+            with self.owner.engine.begin() as conn:
+                execute(conn, "UPDATE wl_market.runner SET manual_round=next_round,"
+                        " next_round=next_round+1, manual_accepted_at=pg_catalog.clock_timestamp()"
+                        " WHERE id=1")
+            return runner.tick()
+
+        second = manual_tick('50.50', datetime(2026, 11, 6, 19, tzinfo=UTC))
+        self.assertEqual((second['quotes'], second['split_flags']), (1, 1))
+        document, row, item = observe()
+        self.assertEqual(Decimal(row['value']['amount']), Decimal('1010'))
+        self.assertEqual(row['value_basis'], 'quote')
+        self.assertEqual(row['gaps'], [])
+        self.assertFalse(item['needs_newer_import'])
+        self.assertIsNone(item['reason'])
+
+        third = manual_tick('51', datetime(2026, 11, 6, 21, tzinfo=UTC))
+        self.assertEqual((third['quotes'], third['split_flags']), (1, 1))
+        document, row, item = observe()
+        self.assertEqual(Decimal(row['value']['amount']), Decimal('1020'))
+        self.assertEqual(row['value_basis'], 'quote')
+        self.assertEqual(row['gaps'], [])
+        self.assertFalse(item['needs_newer_import'])
+        self.assertIsNone(item['reason'])
+
+        with self.owner.engine.begin() as conn:
+            flags = execute(conn, "SELECT listing_key,before_as_of,after_as_of"
+                            " FROM wl_market.split_flags ORDER BY after_as_of").mappings().all()
+        self.assertEqual(len(flags), 3)
+        self.assertEqual([row['listing_key'] for row in flags], ['XNYS:SPLT'] * 3)
+        self.assertEqual([row['before_as_of'] for row in flags],
+                         [datetime(2026, 11, 5, 21, tzinfo=UTC)] * 3)
+        self.assertEqual([row['after_as_of'] for row in flags],
+                         [datetime(2026, 11, 6, 15, tzinfo=UTC),
+                          datetime(2026, 11, 6, 19, tzinfo=UTC),
+                          datetime(2026, 11, 6, 21, tzinfo=UTC)])
 
 
 @unittest.skipUnless(os.environ.get('KURAFOLIO_INGESTION_TEST') == '1',

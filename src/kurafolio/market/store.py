@@ -5,7 +5,7 @@ from decimal import Decimal
 import json
 
 from .contract import DelayClass, Listing, Quote
-from .splits import split_factor
+from .splits import newest_jump_start
 from kurafolio.projection.held import HeldListings, observed_before
 from kurafolio.projection.model import CryptoQuote
 
@@ -198,10 +198,14 @@ class MarketReader:
         if not keys:
             return {}
         statement = _expanding(
-            "SELECT DISTINCT ON (listing_key) listing_key, after_as_of FROM wl_market.split_flags"
-            " WHERE listing_key IN :keys ORDER BY listing_key, after_as_of DESC", "keys")
+            "SELECT listing_key, before_as_of, after_as_of FROM wl_market.split_flags"
+            " WHERE listing_key IN :keys", "keys")
         rows = connection.execute(statement, {"keys": sorted(set(keys))}).mappings().all()
-        return {row["listing_key"]: row["after_as_of"] for row in rows}
+        grouped = {}
+        for row in rows:
+            grouped.setdefault(row["listing_key"], []).append(
+                (row["before_as_of"], row["after_as_of"]))
+        return {key: newest_jump_start(pairs) for key, pairs in grouped.items()}
 
     def read(self, connection, held: HeldListings) -> StoredPrices:
         keys = [listing.key() for listing in held.securities]

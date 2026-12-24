@@ -183,7 +183,7 @@ def _json_function(name, arguments, declarations, body):
 
 
 def _decode_json_v1():
-    """Internal immutable JSON decoder returning NULL for invalid bytes/JSON."""
+    """Internal STABLE JSON decoder returning NULL for invalid bytes/JSON."""
     return (
         "CREATE FUNCTION wl_market._decode_json_v1(p_value pg_catalog.bytea) RETURNS pg_catalog.jsonb "
         "LANGUAGE plpgsql STABLE SET search_path=pg_catalog,pg_temp AS $market$\n"

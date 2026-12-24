@@ -48,9 +48,9 @@ A security uses the latest stored quote for its listing when one exists, with ba
 the imported market value, marked `source_reported` with its import date and the
 `source_reported_value` code. When neither exists, the row has no value and the
 gap is `value_unavailable`; `complete_total` is null while `known_subtotal` keeps
-the known rows. When a detected split-consistent price jump predates a holding's
-source time, the row has no value and the gap `corporate_action_unresolved` until
-a newer import arrives. The split flag does not adjust the source's price.
+the known rows. A row has no value and the gap `corporate_action_unresolved` when
+the holding's source time is before the detected jump, until a newer import
+arrives. The split flag does not adjust the source's price.
 
 `observations` gives each account's source time, coverage status and position
 count. `assumptions` lists calculation conventions and `gaps` lists missing

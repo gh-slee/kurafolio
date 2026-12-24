@@ -5,6 +5,7 @@ the network fails.
 """
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, localcontext
+from itertools import permutations
 import importlib.util
 import json
 from pathlib import Path
@@ -20,7 +21,7 @@ from kurafolio.market.refresh import NEEDED_CACHE_SECONDS, RefreshRunner
 from kurafolio.market.refresh_config import FLOORS, RefreshSettings
 from kurafolio.market.service import QuoteService
 from kurafolio.market.sessions import due
-from kurafolio.market.splits import factor_token, previous_close, split_factor
+from kurafolio.market.splits import factor_token, newest_jump_start, previous_close, split_factor
 from kurafolio.market.store import MarketError
 from kurafolio.projection.positions import ARITHMETIC
 from kurafolio.projection.held import held_listings, observed_before
@@ -90,6 +91,27 @@ class SplitTests(OfflineTestCase):
         self.assertEqual(previous_close([thursday], target, None),
                          (D('100'), thursday.as_of))
 
+    def test_ac_mkt_009b_08_newest_jump_start_oracles(self):
+        """AC-MKT-009B-08: one jump starts at the first quote that detected it."""
+        def at(text):
+            return datetime.fromisoformat(text.replace('Z', '+00:00'))
+        self.assertIsNone(newest_jump_start([]))
+        before = at('2026-11-05T21:00:00Z')
+        rows = [(before, at('2026-11-06T15:00:00Z')),
+                (before, at('2026-11-06T19:00:00Z')),
+                (before, at('2026-11-06T21:00:00Z'))]
+        for ordered in permutations(rows):
+            self.assertEqual(newest_jump_start(ordered), at('2026-11-06T15:00:00Z'))
+        late_prior = [(at('2026-11-05T20:00:00Z'), at('2026-11-06T15:00:00Z')),
+                      (at('2026-11-05T21:00:00Z'), at('2026-11-06T19:00:00Z'))]
+        self.assertEqual(newest_jump_start(late_prior), at('2026-11-06T15:00:00Z'))
+        late_split_day = late_prior + [(at('2026-11-05T21:00:00Z'),
+                                        at('2026-11-06T14:45:00Z'))]
+        self.assertEqual(newest_jump_start(late_split_day), at('2026-11-06T14:45:00Z'))
+        second_split = late_prior + [(at('2026-11-06T21:00:00Z'),
+                                      at('2026-11-09T15:00:00Z'))]
+        self.assertEqual(newest_jump_start(second_split), at('2026-11-09T15:00:00Z'))
+
 
 class ObservedBeforeTests(OfflineTestCase):
     def test_ac_mkt_009b_08_observed_before_oracles(self):
@@ -145,6 +167,13 @@ class SettingsTests(OfflineTestCase):
             path.write_bytes(b'x' * 4097)
             with self.assertRaises(ValueError):
                 RefreshSettings.from_file(path, delay_class=DelayClass.DELAYED)
+
+    def test_ac_mkt_009b_08_lease_seconds_minimum(self):
+        """AC-MKT-009B-08: lease_seconds accepts 30, refuses 29, default 60."""
+        with self.assertRaises(ValueError):
+            RefreshSettings(lease_seconds=29)
+        self.assertEqual(RefreshSettings(lease_seconds=30).lease_seconds, 30)
+        self.assertEqual(RefreshSettings().lease_seconds, 60)
 
 
 class SessionTests(OfflineTestCase):

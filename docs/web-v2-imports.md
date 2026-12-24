@@ -768,7 +768,8 @@ Start the API with the existing explicit connection, key, catalog and origin fil
 plus `--schema-profile ingestion --worker-role <worker role> --market-role <market role>`. The worker and market roles are
 required for this profile and refused on `identity` or `sources`. The gateway and
 runtime roles come from their separate connection logins. Startup verifies the
-exact installed inventory and all three roles without operator privileges.
+exact installed inventory and all four roles (gateway, runtime, worker and market)
+without operator privileges.
 
 An unactivated `ingestion` instance can pass `/readyz`: readiness checks the schema,
 grants, identity realm and catalog. Import routes return `instance_not_ready` (503)

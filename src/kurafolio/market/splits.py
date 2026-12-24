@@ -41,6 +41,18 @@ def factor_token(factor: Decimal) -> str:
         return format(quantized.normalize(), 'f')
 
 
+def newest_jump_start(rows) -> datetime | None:
+    """Return the first detection time of the newest split jump for one listing."""
+    ordered = sorted(rows, key=lambda row: (row[1], row[0]))
+    if not ordered:
+        return None
+    start = ordered[0][1]
+    for before_as_of, after_as_of in ordered[1:]:
+        if before_as_of >= start:
+            start = after_as_of
+    return start
+
+
 def previous_close(rows, new_as_of: datetime, zone) -> tuple[Decimal, datetime] | None:
     """Return the newest stored quote from an earlier local trading date."""
     if not isinstance(new_as_of, datetime) or new_as_of.tzinfo is None:
