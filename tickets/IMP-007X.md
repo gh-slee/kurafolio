@@ -28,11 +28,33 @@ When a user imports activities from a second connection that maps to the same re
 
 ## Context
 
-- Filed on 2026-11-22 in plan pull request #105 (IMP-007P) from the owner's answer to IMP-007P Decisions needed item 3: asked "Do you accept the planner's recommendations on decisions 2 to 4?", the owner answered "Accept all three". Item 3 (a) builds IMP-007P without this check and files this follow-up.
-- `_stream_authority_sql` in `src/kurafolio/persistence/ingestion_schema.py` (about line 1162, called from `_references_v1`) refuses a Plan with `import_conflict` when an incoming activity and an active accepted activity of another connection have the same mapped source account and `kind`, overlapping same-account coverage windows, and no `mirror`, `independent` or `authority` link or decision.
-- `AcceptedRevisionBasis` in `docs/specs/imp-007-r7/wire-contracts.json`, served by the `revisions` resource of `read_plan_basis_v1`, carries the source claim, `source_key_digest`, `financial_digest`, `economic_group_id`, `parent_revision_id`, `accepted_change` and `typed`. It has no connection ID, no mapped source account, no mapped kind and no accepted coverage windows. `typed` holds local IDs of the accepted input, whose mappings the basis does not serve. The builder therefore cannot repeat the check.
+Corrected on 2026-12-24 against `main` at `7d12dbd`.
+
+- Filed on 2026-11-22 in plan pull request #105 (IMP-007P) from the owner's answer to IMP-007P Decisions needed item 3: asked "Do you accept the planner's recommendations on decisions 2 to 4?", the owner answered "Accept all three". Item 3 (a) builds IMP-007P without this check and files this follow-up. IMP-007P has merged.
+- `_stream_authority_sql` in `src/kurafolio/persistence/ingestion_schema.py` (line 1298 at `7d12dbd`, called from `_references_v1`) refuses a Plan with `import_conflict` when an incoming activity and an active accepted activity of another connection have the same mapped source account and `kind`, overlapping coverage windows for that account and source kind, and no `mirror`, `independent` or `authority` link or decision for that pair. An unknown time comparison counts as overlap. It reads the accepted side from `accepted_basis`, which `_references_v1` fills from every active activity head of the portfolio (the `needed` query, lines 1532 to 1549).
+- The check covers activities only. It does not compare snapshots.
+- `AcceptedRevisionBasis` in `docs/specs/imp-007-r7/wire-contracts.json`, served by the `revisions` resource of `read_plan_basis_v1`, still has no connection ID, no mapped source account, no mapped kind and no accepted coverage windows. `typed` holds local IDs of the accepted input, whose mappings the basis does not serve. The builder therefore cannot repeat the check.
+- The `heads` resource also serves `holdings_head` rows since IMP-007T (`0007_account_closures`). They carry a connection and an account, but for holdings snapshots only.
+- Since IMP-007T, contract amendments do not edit the published r7 files. They are `live`-profile overlays (`_AMENDED_CORE`, `_AMENDED_WIRE`) in `src/kurafolio/ingestion/contracts.py`, described in `docs/web-v2-imports.md`; the `r7` profile stays as published.
+- The builder (`_across_facts` in `src/kurafolio/ingestion/review_bundle.py`) already finds overlapping streams between members of one set and shows CONFLICT `authority` for them.
+- `prepare_preview_v1` checks a CONFLICT review's structure and authority rows but does not check why a fact has a `required_decision`. A CONFLICT review that the builder can produce is therefore already accepted today.
+- A CONFLICT `fact` row has `accepted_revision_id: null` and names no counterpart. An `AuthorityDecision` must name the accepted revision. Without another row, the review says that a choice is needed but not against which accepted activity.
+- `Decisions.authorities` holds at most 128 entries and each entry covers one pair of revisions. Two streams with 12 unresolved activities each already form 144 pairs. This is inferred from the contract, not measured.
 - Under IMP-007V's rule Q25, the refused set is claimed again after each lease lapse until the user cancels it or it expires.
-- The IMP-007P builder (`src/kurafolio/ingestion/review_bundle.py`) already detects overlapping streams between members of one set and shows CONFLICT `authority` for them.
+- IMP-007G recorded the defect as IMP-129. In `tests/test_imp007g_pg.py`, `test_defect_a07_09_unresolved_observed_imp_129` pins today's refusal and `test_a07_09_unresolved_two_connections_imp_129` is an expected failure that asserts the CONFLICT review.
+- The latest merged revision is `0008_bounded_validators`. A merged revision's rendered SQL is frozen, so changing `read_plan_basis_v1` or `prepare_preview_v1` needs a new revision.
+
+### Overlap with other tickets
+
+| Ticket | State | Relation |
+|---|---|---|
+| IMP-117 | `ready`, not built | Its Build plan step S4 removes the scan of all active activity heads from `needed` and does not replace it for this check. Built as written, it would silently stop refusing competing streams, against its own requirement that results stay unchanged. See Decisions needed item 3. |
+| IMP-129 | `backlog` | Records the same defect; its Requirements say the fix belongs here. Its "mirror" choice also needs IMP-007Y. See item 5. |
+| IMP-131, IMP-134 | `backlog` | Overlapping snapshot scopes. Not fixed by this ticket: the database check covers activities only. |
+| IMP-007Y | `backlog` | Shares `review_bundle.py`. Until it lands, choosing `mirror` for an incoming activity stays CONFLICT `unsupported`. |
+| IMP-122 (pull request #201) | `backlog` | Also replaces `read_plan_basis_v1` and `prepare_preview_v1`; builds must be serialized. |
+| MKT-009B (pull request #223) | in progress | Uses revision `0009_market_prices`; affects only the revision number and predecessor. |
+| IMP-115, IMP-007R, IMP-007T, IMP-007G | merged | Starting point; no conflict. |
 
 ## Requirements
 
@@ -51,16 +73,211 @@ When a user imports activities from a second connection that maps to the same re
 - [ ] AC-IMP-007X-04: Every IMP-007P acceptance test still passes, and the oracle vectors are reproduced byte for byte.
 - [ ] AC-IMP-007X-05: `docs/web-v2-imports.md` no longer lists this as a limit of the builder.
 
+## Build plan
+
+- Based on: `main` at `7d12dbd`, tier `frontier`. Written before Gate A.
+- **Conditional.** This plan follows the recommended option of every item under Decisions needed. Parts marked [D2], [D3], [D4] or [D6] change if the owner picks another option for that item. Nothing here is approved.
+- It assumes IMP-117 is merged with the correction in item 3 [D3]. Before a build starts, the planner must recheck this plan against the merged IMP-117 code, in particular `revision_bookings` and the `scale=True` renderers. Line numbers below are at `7d12dbd`.
+- `<REV>` is the next free revision, `<NNNN>_competing_streams`; its predecessor is the latest revision on `main` when the build is claimed. Fix both at claim time and never reuse a number held by an open pull request.
+
+### Contract amendment `competing-streams-v1` [D2] [D4]
+
+Add to the `live` overlay only. The `r7` profile and `docs/specs/imp-007-r7/` stay byte-identical. All objects have `additionalProperties: false` and every listed field is required.
+
+Two `BasisRow` kinds, served in the existing `heads` resource:
+
+| Kind | Field | Type |
+|---|---|---|
+| `accepted_stream` | `revision_id`, `connection_id`, `account_id` | `UUID` |
+| | `activity_kind` | same enum as `Activity.kind` |
+| | `source_kind` | same enum as `Activity.source_kind` |
+| | `window_group` | `Hash` |
+| `accepted_window` | `window_group` | `Hash` |
+| | `local_id` | `Local` (the accepted coverage row) |
+| | `account_id` | `UUID` |
+| | `coverage_kind` | same enum as `Coverage.kind` |
+| | `instrument_scope` | `CanonicalInstrumentScope` (`tag`, `category`, `instrument_ids`), as `_references_v1` line 1651 builds it |
+| | `time` | `SelectorTime` |
+
+`window_group` is the SHA-256 of canonical `{"version":1,"plan_id":...,"member_id":...}` for the booking plan and member of the revision. The plan is part of it because the mapped account and instruments come from that plan's mappings, and two plans can book revisions of one input with different mappings.
+
+One `PreviewRow` type, `competing_streams` [D4], allowed only in a CONFLICT review and at most once:
+
+- `ordinal`: `Counter`, as every row.
+- `pair_count`: `Counter`, the number of unresolved pairs of one incoming and one accepted activity.
+- `pairs`: 1 to 128 objects `{member_id, local_id, accepted_revision_id, connection_id, account_id}`. The incoming side is always in `records`. Sorted by `member_id`, numeric `local_id`, `accepted_revision_id`; when there are more than 128 pairs, the first 128.
+
+128 is the limit of `Decisions.authorities`. `pair_count` above 128 tells the user that one decision request cannot resolve the set. Pairs between two members of the set are not listed, because both sides are already in the review.
+
+### SQL
+
+Render behind a new keyword `streams=True` on `read_plan_basis_ddl` and `prepare_preview_ddl`. Every existing render stays byte-identical. Do not change `_stream_authority_sql`, `_references_v1`, `_effects_v1` or `accept_preview_v1`.
+
+1. `read_plan_basis_v1`, resource `heads`, only when `decisions IS NOT NULL`. Add three common table expressions and two `UNION ALL` branches:
+   - `incoming_streams`: distinct (connection, mapped account ID, `kind`) of each staged `records` row with `record_type = 'activity'`. The connection is `members.connection_id`; the account comes from the stored decisions' mapping for the same member and `source_account_local_id`.
+   - `competing`: rows of `activity_heads` with `active`, in the locked `tenant` and `portfolio`, joined to `source_revisions`, its `lineage` row (connection from `source_claim_bytes`) and `revision_bookings` (plan, member, account target) [D3]. Keep a head when `accepted_change <> 'historical'` and some `incoming_streams` row has the same account and kind and a different connection. A missing booking, lineage or account target returns NULL data, so the existing check raises `internal_error`; never drop such a head.
+   - `competing_windows`: for each distinct (booking plan, member) in `competing`, the coverage rows of the accepted input, with account and instruments mapped by that plan's mappings for that member. Keep only windows whose mapped account and `kind` equal the account and `source_kind` of a returned stream in the same group. Decode each needed plan and input once.
+   - Keys: `stream:<revision_id>` and `window:<window_group>:<local_id padded to 8 digits>`. One row per window keeps a row well under the page limit; a stream never repeats its windows.
+   - Share the match on connection, account and kind with IMP-117's corrected `needed` query as one SQL fragment, so the two cannot drift [D3].
+   - Bounds: at most one stream row per competing head and one window row per accepted coverage row, read 50 rows at a time. A window names at most 2,048 instruments (about 80 KB), so the existing page limit of 4,210,688 bytes holds without a new limit.
+2. `prepare_preview_v1` [D4]: after the review rows are checked, refuse with `import_invalid` when `competing_streams` appears in a review that is not CONFLICT, appears twice, has unsorted or repeated pairs, or has `pair_count` below the number of pairs or, with fewer than 128 pairs, different from it. For each pair require: an incoming `fact` row in this review with `required_decision = 'authority'`; an active activity head for `accepted_revision_id` in the scoped tenant and portfolio; the row's `connection_id` equal to that revision's connection and different from the member's; `account_id` equal to both mapped accounts; equal `kind`. A failed check of accepted data is `import_stale`; a malformed row is `import_invalid`. The function does not recompute window overlap: a CONFLICT review has no Plan and no accepted effect, and `_references_v1` remains the authority for every READY Plan.
+
+Both functions keep `SECURITY DEFINER`, the pinned `search_path`, the current grants and the existing lease, session and generation checks. The scope comes from the locked set, never from the request.
+
+### Builder (`src/kurafolio/ingestion/review_bundle.py`)
+
+- `_intake`: allow the two kinds in `heads`. `_row_key`: `('stream', revision_id)` and `('window', window_group, int(local_id))`.
+- `_check_references`: ignore the new kinds when it collects `heads`. Every `accepted_stream.window_group` must have at least one window (admission requires coverage for each activity), and every window's group must have a stream; otherwise `import_invalid` on `$.basis.heads`. Do not require the stream's revision in `revisions`, which IMP-117 narrows.
+- `_across_facts` gains `streams` and `windows`. Move the interval and scope comparison out of `overlaps` into one helper that takes mapped windows, and use it for both cases. It must keep the half-open rules and treat an unknown comparison as overlap.
+- For each incoming activity, skip it when its action is `historical` or when it is a duplicate whose accepted revision is the `prior` of another fact that is not a duplicate. Compare every other activity, duplicates included, with each stream of a different connection and the same mapped account and kind. Use the existing `revision_token` and choice rule: any new authority entry for the pair replaces the stored link; `mirror`, `independent` and `authority` satisfy it.
+- For an unresolved overlapping pair set `required = 'authority'` on the incoming fact unless it already has another required decision; never lose that earlier value. Count the pair. An accepted head still competes when this set corrects it, as in the database.
+- Compare once per class (member, source account, source kind, window group), not once per pair. Do not build a list of all pairs: keep the count and the first 128.
+- `build_review_bundle`: add the `competing_streams` row after `closure_refused` when the count is above zero [D4]. No ID is requested in a CONFLICT review.
+- `src/kurafolio/ingestion/approval.py`: `validate_review_bundle` refuses the row outside CONFLICT and checks order and count as the SQL does.
+
+### Revision `<REV>`
+
+Follow `0008` file by file (`git show --stat e9b2605`):
+
+- New `src/kurafolio/persistence/streams_schema.py`, `streams_migration.py` and `migrations/versions/<REV>.py`. `REPLACED = ("read_plan_basis_v1", "prepare_preview_v1")`; no table, index, trigger, policy or grant changes; the guarded-function count is inherited from the predecessor.
+- `migrate_competing_streams` runs in one transaction under the same advisory lock and operator lock as `migrate_bounded_validators`, verifies the predecessor first, supports the same fault points, and verifies only when run again. Operator command `migrate-competing-streams`.
+- Update `persistence/context.py`, `ingestion_activation.py`, `ingestion_restore.py` (new profile, predecessor backups still accepted), `projection/accepted.py`, `web_v2/auth.py`, `web_v2/operator.py`, `web_v2/__main__.py`, a new entry in `tests/fixtures/ingestion/oracle.json` `sql-inventory` (earlier entries unchanged), and each test that pins the served revision.
+- Stored data: no row is rewritten. Existing previews, Plans, decisions and links keep their bytes and digests, and no generation counter moves, so an open READY preview can still be confirmed. A set that was being refused is prepared again on its next claim and becomes CONFLICT.
+- The operator stops the service and worker, upgrades, then starts the matching image. An older worker cannot read the new row kinds and an older image refuses the new revision.
+- Rollback: no downgrade. Take a backup before upgrading and restore it into a new empty database with the previous image; imports accepted after the backup are not in it. A failure during the upgrade rolls the transaction back.
+
+### Documentation
+
+- `docs/web-v2-imports.md`: remove this limit from the builder paragraph and keep the IMP-007Y one; describe the amendment by name with its fields; add "Explicit `<REV>` competing streams" (command, order, output, rollback); state the 128-pair limit and what the user can do (import a file with a shorter period, or cancel); update the A07-09 result row.
+- Update the latest revision where `docs/web-v2-import-worker.md`, `docs/capability-status.md` and `docs/development.md` name it. Add the CI step to `docs/development.md`.
+
+### Tests
+
+AC-06 to AC-10 are the criteria proposed under Decisions needed; their rows apply only if the owner approves that text.
+
+New files: `tests/test_competing_streams.py` (pure builder and contract), `tests/test_streams_schema.py` (renderers) and `tests/test_competing_streams_postgres.py` (opt-in PostgreSQL, real gateway and worker, following `test_bounded_validators_postgres.py`). Expected values are literals written in the test from the table below, never taken from builder or SQL output.
+
+Base case B. Connection C1 has one accepted BUY `a1` in account T, source kind `crypto_transactions`, with an `all` scope window from 2026-01-01T00:00:00Z (inclusive) to 2026-02-01T00:00:00Z (exclusive). A new file on connection C2 has one BUY `b1` on 2026-01-20 mapped to T with the same kind, scope and window. There is no link.
+
+| AC | Case (change from B) | Expected |
+|---|---|---|
+| 02 | B | CONFLICT, no Plan; `b1` is `conflict`/`authority`; every other fact has no required decision; `prepare_preview_v1` returns `prepared`; accepted rows, heads, links and generations unchanged |
+| 02 | Decision `independent` for (`b1`, `a1`), then again with `authority` | READY; after confirm there are 2 activity heads |
+| 02 | Two incoming activities, only one with a decision | CONFLICT on the other one only |
+| 02 | Time that cannot be compared (date only against an instant) | CONFLICT |
+| 02 | Windows meet at 2026-02-01, both boundaries inclusive | CONFLICT |
+| 02 | `instruments` {X, Y} against {Y, Z}, compared by mapped ID while local IDs differ | CONFLICT |
+| 03 | C2 window starts at 2026-02-01 inclusive and `b1` is on 2026-02-10 | READY, accepted |
+| 03 | `b1` mapped to another account; another activity kind; `category` SECURITY against CRYPTO; `instruments` {X} against {Z} with equal local IDs | READY, accepted, each |
+| 03 | `b1` imported again after an `independent` choice was stored | READY; `b1` is `duplicate`; the stored link satisfies the pair |
+| 03 | Same connection C1, new activity in the same window | READY |
+| 03 | The accepted head of `a1` is voided (inactive) | READY; no `accepted_stream` row for `a1` |
+| 02 | `b1` imported again with a stored `independent` link, and a new `historical_only` entry for (`b1`, `a1`) | CONFLICT; `b1` keeps the earlier required decision `unsupported`; the new entry replaces the link, as in the database |
+| 04 | Full `tests/test_ingestion_review_bundle.py` and the oracle vectors | Pass unchanged, byte for byte; no existing vector gains a row |
+| 05 | [review] The documentation above | Limit removed; IMP-007Y limit kept |
+| 06 | Contract | `r7` definitions and all files of `docs/specs/imp-007-r7/` equal `origin/main`; the `live` `BasisRow` accepts both kinds and refuses a missing or extra field |
+| 07 | Second tenant and second portfolio with the same shape of data | No `accepted_stream` or `accepted_window` row names any of their IDs, and B in an empty portfolio is READY |
+| 07 | C1 has accepted activities in T, in another account and of another kind | Exactly one stream row (`a1`) and one window row; with a C1-only set, none |
+| 07 | One accepted input whose revisions were booked by two plans with different account mappings | Two window groups, each with its own account |
+| 07 | 101 competing heads (three pages at 50) | All rows once, no window repeated; a changed cursor is `import_stale` |
+| 08 | B | One `competing_streams` row; `pair_count` `"1"`; the pair names `b1`, `a1`, C1 and T |
+| 08 | 12 accepted against 12 incoming | `pair_count` `"144"`, 128 pairs, sorted |
+| 08 | Tampered bundles: row in a READY review, second row, pair for an inactive head, another tenant's revision, wrong connection, wrong count | The fixed code given in the SQL section; no preview stored |
+| 09 | Upgrade a predecessor database that has accepted history, an open READY preview and a refused set | Same bytes and digests; the READY preview confirms; the refused set becomes CONFLICT; a second run changes nothing; each fault point leaves the predecessor intact |
+| 09 | Restore a predecessor backup and a `<REV>` backup into empty databases | Both verify |
+| 10 | IMP-129 cases in `tests/test_imp007g_pg.py` | Defect test deleted, marker removed, test passes |
+
+- **Differential check.** Generate at least 500 synthetic cases from a fixed seed over connection, account, kind, scope, boundary, time type, link, decision, duplicate and void. For each, compare the builder's READY or CONFLICT result with a test-only call of the unchanged `_references_v1` on the Plan built without the new rows. They must agree in every case, with both outcomes present. This compares two implementations; it does not replace the literal cases.
+- **Cost check.** With 500 accepted and 500 incoming activities in the same stream, record per-call and total time of `read_plan_basis_v1`, `prepare_preview_v1` time and peak memory. Each worker statement must stay under 15 seconds, basis calls together under 30 seconds, and each peak at most 524,288 KiB (the limits of IMP-117).
+- **CI.** Add one step for the PostgreSQL file to the `postgres-closures` job with `--expect-skipped 0`. Skipped tests are not acceptance.
+
+### Do not touch
+
+`docs/specs/imp-007-r7/`, earlier revisions and their renders, `_stream_authority_sql`, `_references_v1`, `_effects_v1`, `accept_preview_v1`, `decide_set_v1`, the authority kinds, the 128 limit, `BASIS_LIMIT`, lease and statement limits, snapshot overlap (IMP-131, IMP-134), the `mirror` effect (IMP-007Y) and the frontend.
+
+### Stop and ask if
+
+- IMP-117 merged without `revision_bookings`, without account targets for activities, or without the corrected `needed` query.
+- The merged `needed` query no longer gives `_stream_authority_sql` every competing head.
+- The differential check finds a case where the builder and the database disagree. Do not change the database rule to match the builder.
+- Any existing oracle vector or renderer hash changes.
+- The cost check misses a limit, or a CI job would pass its `timeout-minutes`.
+- A stored preview or Plan would have to be changed or made stale.
+- A gated sentence, or a Build plan part whose decision is still open, does not fit the merged code.
+
 ## Plan
 
-- [ ] Planner writes the Build plan after Gate A and after IMP-007P merges.
-- [ ] r7 amendment, basis SQL, builder change, tests, docs, pull request with the independent review.
+- [x] Planner corrects the Context and writes the conditional Build plan and the proposed amendment (2026-12-24).
+- [ ] Owner answers Decisions needed and gives Gate A on the final gated text; the planner records it and checks the Build plan against that text.
+- [ ] IMP-117's Build plan is corrected (item 3), then IMP-117 merges; the planner rechecks this Build plan against it.
+- [ ] Contract overlay, builder change and pure tests.
+- [ ] Basis and prepare SQL, revision `<REV>`, renderer and PostgreSQL tests.
+- [ ] Differential, cost, upgrade and restore checks; documentation and CI.
+- [ ] Pull request with independent QA and Architect review, then the owner's review.
 
 ## Decisions needed
 
-Only the owner answers.
+Only the owner answers. Nothing below is approved, and the gated sections above are unchanged.
 
-1. Gate A: the owner approves the Goal, Requirements and Acceptance criteria above, or asks for changes.
+1. **Gated wording.** AC-01 and the first Requirement say that the frozen bundle's index and hashes are updated. IMP-007T set the opposite practice: the published r7 files stay as they are and an amendment is an overlay. "For every active accepted activity head" would also send the whole activity history on every prepare, and no criterion covers the upgrade, scope isolation or what the user sees.
+   - (a) Replace the text as proposed below (recommended).
+   - (b) Keep the text. The build then edits the published r7 bundle and serves every active head.
+2. **Shape of the r7 amendment.**
+   - (a) Two new row kinds in the existing `heads` resource, `accepted_stream` and `accepted_window`, `live` profile only (recommended). It changes one definition, `BasisRow`; requests, cursors, paging and the worker loop stay the same, windows are sent once, and stored documents are unaffected.
+   - (b) Nullable fields on `AcceptedRevisionBasis`. One row type fewer, but it repeats up to 10,000 windows for each activity of a file, can pass the 4,210,688-byte page limit, and adds the data to revisions that do not need it.
+   - (c) A new `streams` resource. The clearest separation, but it also changes `ReadBasisRequest`, `BasisCursor`, `BasisPage` and the worker's list of resources, and adds a read to every prepare.
+3. **Order with IMP-117, and a correction to its Build plan.** IMP-117 (Gate A given, not built) would disable this check as its step S4 is written. It must be corrected whichever ticket is first.
+   - (a) Correct IMP-117's Build plan, build IMP-117, then this ticket (recommended). IMP-117's gated text does not change. The correction to S4: fill `account_target_bytes` for every `records` revision, activities included; add to `needed` every active activity head whose connection differs from, and whose booked account and kind equal, those of an incoming activity; add a two-connection case that must still end in `import_conflict` to its differential check. This ticket then reuses the lookup table, and `depends_on` becomes `[IMP-007P, IMP-117]`.
+   - (b) This ticket first. Users get the review sooner, but each `heads` page decodes accepted plans again, the slow path IMP-117 removes, and IMP-117 must then be re-planned.
+4. **Show which accepted activity competes.** The gated text asks only for the CONFLICT mark, which does not name the accepted revision a decision must refer to.
+   - (a) Add the `competing_streams` preview row in this ticket (recommended). It extends the public `PreviewPage` response; no merged page reads it yet.
+   - (b) File a follow-up ticket. This one is smaller, but the user sees that a choice is needed and cannot make it from the review.
+5. **IMP-129.** It records this same defect.
+   - (a) Move its test change here (proposed AC-10) and close IMP-129 when this merges; the `mirror` choice stays with IMP-007Y (recommended).
+   - (b) Keep IMP-129 as a separate acceptance ticket after this one and after IMP-007Y.
+6. **More than 128 competing pairs.** A choice covers one pair of revisions, so two busy streams cannot be resolved in one set.
+   - (a) Accept the limit here, show the real count, document it, and file a ticket for a stream-level choice (recommended). Changing the authority choices is out of this ticket's scope.
+   - (b) Add a stream-level choice first. This changes the decision contract and the link rules and delays this fix.
+7. **Resources.** The build also holds the migration order, schema and operator command.
+   - (a) Set `resources` to `[ingestion-schema-sql, ingestion-review-bundle, migration-order, postgres-schema, ingestion-operator]` and serialize it with MKT-009B, IMP-117 and IMP-122 (recommended).
+   - (b) Keep the two resources and coordinate by hand; two builds could then take the same revision number.
+8. **Gate A** on the Goal, Requirements and Acceptance criteria, after items 1 to 7. The approval must name the final hash. Item 1 (a) changes the text, so the current hash would not be the approved one.
+
+### Proposed gated wording (item 1 (a), with items 2 (a), 4 (a) and 5 (a))
+
+The Goal does not change. In Requirements, bullets 4 (no history changes) and 5 (real PostgreSQL) do not change.
+
+Replace Requirement 1 with:
+
+> - Frozen r7 contract bundle, the contract approved as "IMP-007 spec r7": [docs/specs/imp-007-r7/](../docs/specs/imp-007-r7/README.md). Its files and hashes stay unchanged. This ticket adds the amendment `competing-streams-v1` to the `live` profile only: the `BasisRow` kinds `accepted_stream` and `accepted_window` in the existing `heads` resource, and the `PreviewRow` type `competing_streams`, with the fields the Build plan lists. Approving this ticket approves that amendment.
+
+Replace Requirement 2 with:
+
+> - Once decisions are stored, the basis gives the builder, for every active accepted activity head that has the same mapped source account and kind as an incoming activity of another connection, exactly the inputs `_stream_authority_sql` uses: the revision's connection, mapped source account, material kind and source kind, and the coverage windows of its accepted input for that account and source kind. It adds nothing for other heads, and reads only the scoped tenant and portfolio.
+
+Replace Requirement 3 with:
+
+> - The builder shows CONFLICT with `required_decision: 'authority'` on each incoming activity that the database check would refuse for lack of an authority choice, unless the activity already needs another decision, and never because of a pair the check would accept. The review names the competing accepted revisions, up to the 128 choices one decision request can hold, and the total number of unresolved pairs. A READY Plan the builder produces passes `_references_v1`.
+
+Add after Requirement 5:
+
+> - The change ships as a new Alembic revision after the latest merged one. No merged revision is edited, and the database check itself does not change.
+
+Replace the "Not in scope" bullet with:
+
+> - Not in scope: the `mirror` effect (IMP-007Y), any change to the authority choices themselves, including a choice for a whole stream, and overlapping snapshot scopes (IMP-131).
+
+Replace AC-IMP-007X-01 with:
+
+> - [ ] AC-IMP-007X-01: The amendment `competing-streams-v1` is approved with this ticket's Gate A before the code changes and is described in `docs/web-v2-imports.md`; the files under `docs/specs/imp-007-r7/` and the `r7` profile are unchanged.
+
+AC-IMP-007X-02 to AC-IMP-007X-05 do not change. Add:
+
+> - [ ] AC-IMP-007X-06: The `live` contract accepts the two basis row kinds and the preview row exactly as specified, and refuses a missing or extra field.
+> - [ ] AC-IMP-007X-07: The basis returns stream and window rows only for competing heads of the scoped tenant and portfolio, each once across pages, with the account and instruments mapped by the plan that booked the revision.
+> - [ ] AC-IMP-007X-08: A CONFLICT review caused by accepted streams names each competing accepted revision, up to 128 pairs, and the total count, and `prepare_preview_v1` refuses a review whose listed pairs do not match active accepted heads.
+> - [ ] AC-IMP-007X-09: Upgrading a database at the predecessor revision leaves accepted rows, stored previews, Plans and links unchanged, an open READY preview can still be confirmed, and backups of the predecessor and of the new revision restore into an empty database.
+> - [ ] AC-IMP-007X-10: The defect test `test_defect_a07_09_unresolved_observed_imp_129` is deleted and `test_a07_09_unresolved_two_connections_imp_129` passes without its expected-failure marker.
 
 ## Handoff
 
