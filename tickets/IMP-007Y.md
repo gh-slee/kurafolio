@@ -48,6 +48,7 @@ A user who imports the same activities through a second connection can mark the 
 - [ ] AC-IMP-007Y-03: After acceptance, the accepted acquisitions and activity heads are the same as before the mirror import.
 - [ ] AC-IMP-007Y-04: Every IMP-007P acceptance test still passes.
 - [ ] AC-IMP-007Y-05: `docs/web-v2-imports.md` no longer lists the incoming mirror as a limit of the builder.
+- [ ] AC-IMP-007Y-06: Take a file from a second connection whose review is CONFLICT only because of competing pairs (IMP-007X), where all the choices fit in one decision request (at most 128) and every incoming activity competes with an accepted activity that records the same transaction. A `mirror` choice for each incoming activity, with the incoming activity on the left and that accepted activity on the right, and an `independent` choice for every other pair give a READY preview that can be confirmed. After confirmation the accepted acquisitions and activity heads are the same as before the import.
 
 ## Plan
 
@@ -59,6 +60,9 @@ A user who imports the same activities through a second connection can mark the 
 Only the owner answers.
 
 1. Gate A: the owner approves the Goal, Requirements and Acceptance criteria above, or asks for changes.
+2. Dependency on IMP-007X. AC-IMP-007Y-06 starts from the CONFLICT review that IMP-007X adds, so it cannot be tested before IMP-007X merges.
+   - (a) Recommended: set `depends_on: [IMP-007P, IMP-007X]`. The two tickets already share `ingestion-review-bundle` and cannot be built at the same time.
+   - (b) Leave `depends_on` as it is and move AC-IMP-007Y-06 to a follow-up ticket. The mirror effect could then be built first, but this path would stay untested until the follow-up.
 
 ## Handoff
 
@@ -71,3 +75,4 @@ Only the owner answers.
 ## Log
 
 - 2026-11-22 claude-code/opus-5.5: filed in plan pull request https://github.com/gh-slee/kurafolio/pull/105 from the owner's answer to IMP-007P Decisions needed item 4 ("Accept all three", relayed to the planning session by the coordinating session). Status backlog; no Gate A yet.
+- 2026-12-24 opencode/opus-5.6: added proposed AC-IMP-007Y-06, choosing `mirror` from the CONFLICT review that IMP-007X adds, to close a gap found for IMP-129's AC-129-01. The owner accepted adding this criterion, answering "approved" in the orchestrator session. That is not Gate A for this ticket: `gate_approval` and `spec_approved` stay empty and the status stays `backlog`. The gated text changed and its hash is new. Added Decisions needed item 2 on `depends_on`, which is unchanged. Plan pull request not opened (ready-to-push).
