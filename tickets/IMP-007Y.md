@@ -5,7 +5,7 @@ priority: P1
 status: backlog
 type: feature
 parent: IMP-007
-depends_on: [IMP-007P]
+depends_on: [IMP-007P, IMP-007X]
 resources: [ingestion-review-bundle]
 risk: critical
 size: M
@@ -17,7 +17,7 @@ branch:
 pr: 
 spec: docs/specs/imp-007-r7/spec.md
 spec_approved: 
-updated: 2026-11-22
+updated: 2026-12-24
 ---
 
 # IMP-007Y: Add expected vectors for an incoming fact accepted as a mirror, and let the review builder produce it
@@ -52,7 +52,7 @@ A user who imports the same activities through a second connection can mark the 
 
 ## Plan
 
-- [ ] Planner writes the Build plan after Gate A and after IMP-007P merges.
+- [ ] Planner writes the Build plan after Gate A and after IMP-007X merges (IMP-007P has merged).
 - [ ] Vectors, builder change, tests, docs, pull request with the independent review.
 
 ## Decisions needed
@@ -60,14 +60,12 @@ A user who imports the same activities through a second connection can mark the 
 Only the owner answers.
 
 1. Gate A: the owner approves the Goal, Requirements and Acceptance criteria above, or asks for changes.
-2. Dependency on IMP-007X. AC-IMP-007Y-06 starts from the CONFLICT review that IMP-007X adds, so it cannot be tested before IMP-007X merges.
-   - (a) Recommended: set `depends_on: [IMP-007P, IMP-007X]`. The two tickets already share `ingestion-review-bundle` and cannot be built at the same time.
-   - (b) Leave `depends_on` as it is and move AC-IMP-007Y-06 to a follow-up ticket. The mirror effect could then be built first, but this path would stay untested until the follow-up.
+2. Dependency on IMP-007X. Resolved on 2026-12-24: the owner answered "go rec", so `depends_on` names IMP-007X. AC-IMP-007Y-06 starts from the CONFLICT review that IMP-007X adds and cannot be tested before it merges. That answer is not Gate A.
 
 ## Handoff
 
-- State: Filed on 2026-11-22; backlog, waiting for the owner's Gate A and for IMP-007P to merge.
-- Next step: The owner gives Gate A or asks for changes; then the planner writes the Build plan from the merged IMP-007P code.
+- State: Filed on 2026-11-22; backlog, waiting for the owner's Gate A and for IMP-007X to merge. IMP-007P has merged.
+- Next step: The owner gives Gate A or asks for changes; then the planner writes the Build plan from the merged IMP-007P and IMP-007X code.
 - Verify: `python3 scripts/tickets.py spec IMP-007Y`
 - Gotchas: Shares `ingestion-review-bundle` with IMP-007P and IMP-007X, so these build one at a time.
 - Open questions: Gate A.
@@ -76,3 +74,4 @@ Only the owner answers.
 
 - 2026-11-22 claude-code/opus-5.5: filed in plan pull request https://github.com/gh-slee/kurafolio/pull/105 from the owner's answer to IMP-007P Decisions needed item 4 ("Accept all three", relayed to the planning session by the coordinating session). Status backlog; no Gate A yet.
 - 2026-12-24 opencode/opus-5.6: added proposed AC-IMP-007Y-06, choosing `mirror` from the CONFLICT review that IMP-007X adds, to close a gap found for IMP-129's AC-129-01. The owner accepted adding this criterion, answering "approved" in the orchestrator session. That is not Gate A for this ticket: `gate_approval` and `spec_approved` stay empty and the status stays `backlog`. The gated text changed and its hash is new. Added Decisions needed item 2 on `depends_on`, which is unchanged. Plan pull request not opened (ready-to-push).
+- 2026-12-24 opencode/opus-5.6: the owner answered Decisions needed item 2 in the orchestrator session with "go rec", accepting option (a). Set `depends_on: [IMP-007P, IMP-007X]` and updated the Plan and Handoff. That is not Gate A: `gate_approval` and `spec_approved` stay empty and the status stays `backlog`. No gated section changed. Plan pull request not opened (ready-to-push).
