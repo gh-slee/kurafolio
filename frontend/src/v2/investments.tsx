@@ -116,13 +116,13 @@ export function InvestmentsPage({ me }: { me: Me }) {
   >("idle");
   const pollTimer = useRef<number | null>(null);
   const alive = useRef(true);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    alive.current = true;
+    return () => {
       alive.current = false;
       if (pollTimer.current != null) window.clearTimeout(pollTimer.current);
-    },
-    [],
-  );
+    };
+  }, []);
 
   // placeholderData only covers a pending request, so a failed switch to a new
   // currency would otherwise drop the values the user was reading. Keep the last

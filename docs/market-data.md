@@ -164,11 +164,15 @@ recorded and a post-split price can value an old quantity with no gap shown. The
 holding is marked `needs_newer_import` and excluded from `complete_total` as
 `corporate_action_unresolved` when its source time is before the first quote that
 detected the newest jump, until a newer import arrives; the source's price is
-never adjusted. Every flag row stays as evidence, and a later quote that belongs
-to the same jump does not move that instant. An import made after the first
-detected jump is taken to hold post-split quantities. If the broker's file still
-holds the old quantity then, the page shows a value that is too low (old quantity
-times new price) until a corrected import.
+never adjusted. A source that gives only a date must be dated after the UTC date
+of the first quote that detected the jump; a date-only import from that same day
+stays withheld. Every flag row stays as evidence, and a later quote that belongs
+to the same jump does not move that instant. If the first post-split quotes fall
+outside the 3% tolerance, the jump starts at the first quote that was flagged, so
+a correct import made before that quote stays withheld until a newer import. An
+import made after the first detected jump is taken to hold post-split quantities.
+If the broker's file still holds the old quantity then, the page shows a value
+that is too low (old quantity times new price) until a corrected import.
 
 The two routes are available only on the `ingestion` profile:
 
