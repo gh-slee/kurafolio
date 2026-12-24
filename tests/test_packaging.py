@@ -1,4 +1,5 @@
 """Public build inputs and installed/source workspace boundaries, synthetic only."""
+import ast
 import importlib.util
 from pathlib import Path
 import tempfile
@@ -11,6 +12,26 @@ ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("wealth_build_test", ROOT / "build_backend.py")
 backend = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(backend)
+
+
+def foreign_imports(source: str, allowed: set[str]) -> list[str]:
+    """AC-ENG-132-03: imports unavailable in the copied canonical test suite."""
+    findings = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            imported = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                findings.append("." * node.level + (node.module or ""))
+                continue
+            imported = [node.module or ""]
+        else:
+            continue
+        for name in imported:
+            root = name.split(".")[0]
+            if root == "tests" or (root.startswith("test_") and root not in allowed):
+                findings.append(name)
+    return findings
 
 
 def backend_guard_role_paths():
@@ -118,3 +139,36 @@ class ArtifactPrivacyTests(unittest.TestCase):
                     write_artifacts(base, kind, member)
                     with self.assertRaisesRegex(ValueError, "Unexpected artifact content"):
                         audit.audit_artifacts(base)
+
+
+class CopiedSuiteImportTests(unittest.TestCase):
+    """AC-ENG-132-03: copied installed-acceptance files resolve only copied test modules."""
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("wealth_copied_suite_test", ROOT / "scripts/check_packages.py")
+        cls.packages = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.packages)
+
+    def test_copied_files_have_no_foreign_test_imports(self):
+        """AC-ENG-132-03: each copied file imports only sibling copied test modules."""
+        allowed = {Path(name).stem for name in self.packages.CANONICAL_TESTS}
+        self.assertEqual(len(self.packages.CANONICAL_TESTS), 13)
+        for name in self.packages.CANONICAL_TESTS:
+            with self.subTest(file=name):
+                source = (ROOT / "tests" / name).read_text(encoding="utf-8")
+                self.assertEqual(foreign_imports(source, allowed), [])
+
+    def test_foreign_imports_reports_package_and_uncopied_test_modules(self):
+        """AC-ENG-132-03: synthetic source shows each rejected import kind."""
+        allowed = {"test_source_v2"}
+        cases = [
+            ("from tests import x\n", 1),
+            ("def f():\n    import tests.x\n", 1),
+            ("import test_web_v2_exports\n", 1),
+            ("import test_source_v2\n", 0),
+            ("from . import sibling\n", 1),
+        ]
+        for source, expected in cases:
+            with self.subTest(source=source):
+                self.assertEqual(len(foreign_imports(source, allowed)), expected)

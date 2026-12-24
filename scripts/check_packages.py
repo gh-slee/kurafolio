@@ -30,6 +30,14 @@ CATALOG_NAMES = {"registry.json", "legacy.json", "en-CA.json", "zh-TW.json", "zh
 META_NAMES = {"METADATA", "WHEEL", "RECORD", "entry_points.txt", "top_level.txt",
               "licenses/LICENSE", "licenses/THIRD_PARTY_NOTICES.md"}
 EGG_NAMES = {"PKG-INFO", "SOURCES.txt", "dependency_links.txt", "entry_points.txt", "requires.txt", "top_level.txt"}
+CANONICAL_TESTS = (
+    "test_source_v2.py", "test_source_ingestion.py", "test_source_builtin.py",
+    "test_source_context_pipeline.py", "test_source_submission.py",
+    "test_source_projection.py", "test_source_legacy_projection.py",
+    "test_source_wallet_declarations.py", "test_source_report.py",
+    "test_source_publication.py", "test_source_imports.py",
+    "test_source_defaults.py", "test_source_manual_flows.py",
+)
 
 
 def public_source(name):
@@ -196,7 +204,7 @@ print(json.dumps({"package": str(PACKAGE_ROOT)}))
         for name in ("company-aliases.json", "bull-opening.example.json"):
             shutil.copyfile(ROOT / "config" / name, demo / "config" / name)
         canonical = base / "canonical"; (canonical / "tests").mkdir(parents=True)
-        for name in ("test_source_v2.py", "test_source_ingestion.py", "test_source_builtin.py", "test_source_context_pipeline.py", "test_source_submission.py", "test_source_projection.py", "test_source_legacy_projection.py", "test_source_wallet_declarations.py", "test_source_report.py", "test_source_publication.py", "test_source_imports.py", "test_source_defaults.py", "test_source_manual_flows.py"):
+        for name in CANONICAL_TESTS:
             shutil.copyfile(ROOT / "tests" / name, canonical / "tests" / name)
         (canonical / "scripts").mkdir()
         shutil.copyfile(ROOT / "scripts/update.py", canonical / "scripts/update.py")
