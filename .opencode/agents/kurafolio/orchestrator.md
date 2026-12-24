@@ -21,7 +21,7 @@ constraints they need, not the whole file. Read AGENTS.md, `tickets/README.md`
 and "OpenCode orchestration" in `docs/agent-development.md`.
 
 Start your first output with one line:
-`Model: <the model your system prompt names, or "not stated">; configured: claude-opus-5-5, effort medium; role: orchestrator`.
+`Model: <the model your system prompt names, or "not stated">; configured: claude-opus-5-6, effort medium; role: orchestrator`.
 You have no board claim: none; routes only. If the named model differs from the
 configured model, report the mismatch and stop.
 
