@@ -2,7 +2,7 @@
 id: MKT-009B
 title: Store market prices in PostgreSQL and refresh them on a schedule and on demand
 priority: P0
-status: done
+status: in_progress
 type: feature
 parent: MKT-009
 depends_on: [MKT-009A, ANL-012A, IMP-007T, ANL-012B]
@@ -66,6 +66,11 @@ The owner wants the values on the analysis pages to follow the market: the app f
 
 - Independent QA, PM and Architect reviews of the build at `81f286e` requested changes. Three majors: a failed round leaves `running_round` set forever under the same leader (F1, reproduced); every 2-second tick allocates a round and runs `needed_listings_v1`, whose plan decoding is quadratic, and a database error escapes `run()` (F2); rate-limited listings starve and the lease is renewed only once per round (F3). Minor findings m1 to m3, test gaps T1 and T2 and five nits are listed with their answers in Build plan "Plan amendment (round 2)".
 - The owner answered two product questions in this session (Decisions needed item 5): stored Bitcoin has an age cutoff, and the Stock/Bond toolbar times leave crypto out.
+
+### Review findings at `550304f` (plan amendment round 4)
+
+- An independent review of `550304f` reported findings A to F. A: each later quote on a split day adds a `split_flags` row against the same earlier close, and `MarketReader._splits` returns the latest `after_as_of`, so an import made on the split day is valued and then withheld again. B: `docs/web-v2-analysis.md` states the withholding rule the wrong way round. C: no test exports a pinned calculation that has stored prices. D: `lease_seconds` accepts 15, and one Yahoo request can take 15 seconds between renewals. E: the docs misdescribe the Stock/Bond Refresh, leave out a detection limit and lack a comma. F: wording nits and one missing test guard.
+- The owner answered A and D (Decisions needed item 7). Build plan "Plan amendment (round 4)" gives every repair.
 
 ## Requirements
 
@@ -222,6 +227,52 @@ Where this section and older text (including round 1) differ, this section wins.
 - `docs/market-data.md`: one sentence that `checked_at` in a `POST /api/v2/market/refresh` answer is the time the answering manual round was accepted (for `recent`, the last manual round), and the check times of each listing are in `/market/status`.
 
 Verify as in "Verify", plus `npm --prefix frontend test` for O2.
+
+### Plan amendment (round 4): review repairs and owner decisions
+
+Where this section and older text (including rounds 1 to 3) differ, this section wins. It answers the review of `550304f` and Decisions needed item 7. No DDL, SQL function, grant, migration, contract fixture or digest changes; stop and ask if one does.
+
+**A. One jump, one instant (owner).** An import counts as holding post-split quantities once it is later than the quote that first detected the jump.
+
+- `market/splits.py` gains `newest_jump_start(rows) -> datetime | None`, where `rows` are `(before_as_of, after_as_of)` pairs for one listing. Sort by `after_as_of`, then `before_as_of`. The first row starts a jump. A later row starts a new jump when its `before_as_of >=` the current jump's first `after_as_of`; otherwise it belongs to the current jump. Return the newest jump's first `after_as_of`, or `None` without rows.
+- `MarketReader._splits` selects `listing_key, before_as_of, after_as_of` for the keys without `DISTINCT ON`, groups by key and calls `newest_jump_start`. `read` and `status` both keep using `_splits`, so the analysis and `needs_newer_import` agree. Remove the unused `split_factor` import from `market/store.py`.
+- The refresh process, `finish_round_v1` and the `split_flags` key do not change: every flag row stays as evidence. `observed_before` does not change, so a date-only import dated on the split day (UTC) stays withheld and the next date is accepted.
+- `docs/market-data.md` states the rule and its accepted cost: an import made after the first detected jump is taken to hold post-split quantities. If the broker's file still holds the old quantity then, the page shows a value that is too low (old quantity times new price) until a corrected import.
+
+**B. Withholding sentence (precedent).** `docs/web-v2-analysis.md`: a row has no value and the gap `corporate_action_unresolved` when the holding's source time is before the detected jump, until a newer import arrives.
+
+**C. Export of a pinned calculation with stored prices (precedent).** Test only, in `tests/test_web_v2_market_postgres.py`, whose suite the `postgres-market` CI job runs. No export code changes are expected; stop and ask if the test shows one is needed.
+
+**D. `lease_seconds` minimum 30 (owner).** `refresh_config._RANGES["lease_seconds"]` becomes `(30, 300)`; the default stays 60. `acquire_lease_v1` and `MarketStore` still accept 15 to 300. A lower setting refuses startup, as any out-of-range setting does. The `lease_seconds` row in `docs/market-data.md` says 30 to 300 and gives the reason: one provider request can take up to 15 seconds.
+
+**E. Documentation (precedent).**
+
+- `docs/web-frontend.md`, "V2 Stock/Bond page": Refresh requests a market refresh, polls the status every 2 seconds for up to 60 seconds, then reads the analysis again. When the status read failed or `refresh_available` is false, it only repeats the analysis read. The Home and Total text stays.
+- `docs/market-data.md`: split detection needs a stored quote from an earlier local trading date. Without one, no flag is recorded and a post-split price can value an old quantity with no gap shown.
+- `docs/web-v2-import-worker.md`, "Activate an instance": add the comma after `operator migrate-invite-status`.
+
+**F. Nits (precedent).**
+
+- `persistence/market_schema.py`: the Python docstring of the `_decode_json_v1` renderer says "STABLE" instead of "immutable". It is outside the SQL text, so no function check or digest changes.
+- `docs/web-v2-imports.md`, "Authenticated import control and history": startup verifies all four roles (gateway, runtime, worker and market).
+- `docs/market-data.md`, "Tests": replace "these two modules" with the guarded modules `test_market_quotes`, `test_market_yahoo` and `test_market_refresh`.
+- `tests/test_web_v2_market_postgres.py`: its own `importlib.util.find_spec` guard raising `unittest.SkipTest` before the optional imports, for the packages `tests/test_market_postgres.py` checks, instead of relying on that import to skip.
+- The builder replaces "immutable" for this helper in the PR body when it refreshes it.
+
+Tests for this round:
+
+| Item | File | Case | Expected |
+|---|---|---|---|
+| A | `tests/test_market_refresh.py` (no DB) | `newest_jump_start` with no rows | `None` |
+| A | same | before 2026-11-05T21:00Z; after 2026-11-06 at 15:00Z, 19:00Z and 21:00Z | 2026-11-06T15:00Z, in any input order |
+| A | same | Late prior-day quote: (11-05T20:00Z, 11-06T15:00Z), (11-05T21:00Z, 11-06T19:00Z) | 2026-11-06T15:00Z |
+| A | same | Late split-day quote: the second case plus after 2026-11-06T14:45Z | 2026-11-06T14:45Z |
+| A | same | A second split, or a reversal, on the next trading day: the second case plus (11-06T21:00Z, 11-09T15:00Z) | 2026-11-09T15:00Z |
+| A, AC-08 | `tests/test_web_v2_market_postgres.py` | M; U holds 10 `XNYS:SPLT`, date-only `2026-11-05`; stored USD 100 at 2026-11-05T21:00:00Z; a round stores USD 50 at 2026-11-06T15:00:00Z; U then imports 20 `XNYS:SPLT` observed at the instant 2026-11-06T17:00:00Z; later rounds store USD 50.50 at 19:00Z and USD 51 at 21:00Z | Before the import: no value, gap `corporate_action_unresolved`, `needs_newer_import` true. After the import and each later round: USD 1000, 1010 and 1020, basis `quote`, `needs_newer_import` false. Three `split_flags` rows remain. |
+| C, AC-RPT-013A-02 | same | M; U holds 100 `XTSE:VEQT` (stored CAD 41.27) and 10 `XNYS:SPLT` withheld by a flag; read the securities analysis in CAD and keep its `calculation_id`; then store VEQT CAD 42.00 at a later `as_of` and a newer SPLT price that adds a new jump; export the kept `calculation_id` in all four formats | Each file shows VEQT CAD 4127, no value for SPLT and its gap, and not CAD 4200. A new analysis read gives VEQT CAD 4200 and a different `calculation_id`. |
+| D | `tests/test_market_refresh.py` | `lease_seconds` 29, 30 and the default | 29 raises `ValueError`; 30 is accepted; default 60 |
+
+Verify as in "Verify", with `tests.test_web_v2_exports` and `tests.test_web_v2_exports_postgres` added. An independent review of this round's changes, and of the earlier repairs the Handoff lists as not reviewed, follows before the owner's review.
 
 ### Design choices made in this plan
 
@@ -474,7 +525,7 @@ def previous_close(rows, new_as_of, zone) -> tuple[Decimal, datetime] | None:
 ```
 
 - Forward: `abs(f / n - 1) <= TOLERANCE`. Reverse: `abs((1 / f) / n - 1) <= TOLERANCE`. Compute under `projection.positions.ARITHMETIC`.
-- The refresh process checks each new security quote against `previous_close` and adds a flag item to `finish_round_v1` with `factor` = `f` as a plain decimal string (`format(f.normalize(), 'f')`, at most 24 fractional digits after quantizing with `ROUND_HALF_EVEN`).
+- The refresh process checks each new security quote against `previous_close` and adds a flag item to `finish_round_v1` with `factor` = `f` as a plain decimal string (`format(f.normalize(), 'f')`, at most 24 fractional digits after quantizing with `ROUND_HALF_EVEN`). Later quotes of the same day may add flag rows for the same jump; they stay as evidence and the reader groups them (round 4, A).
 - Crypto is never checked.
 
 ### Part C: the refresh process
@@ -491,7 +542,7 @@ class RefreshSettings:
     idle_after_seconds: int = 86400           # 3600..604800
     idle_interval_seconds: int = 86400        # 3600..604800
     max_listings: int = 500                   # 1..5000
-    lease_seconds: int = 60                   # 15..300
+    lease_seconds: int = 60                   # 30..300 (round 4, D); SQL accepts 15..300
     poll_seconds: int = 2                     # 1..30
     @classmethod
     def from_file(cls, path, *, delay_class) -> "RefreshSettings": ...
@@ -615,7 +666,7 @@ def install_routes(app, service_of, errors) -> None: ...
 
 - `status`: one read-only REPEATABLE READ transaction through `RequestDatabase`, as `AnalysisService._read` does: `read_accepted_state`, `held_listings`, then `MarketReader.status(connection, held, state)` and the runner row. Map errors exactly as `AnalysisService.read` does.
 - `refresh`: a short read-write transaction calling `SELECT wl_market.request_refresh_v1()` only. HTTP 202 for `queued` and `joined`, 200 for `recent` and `unavailable`. It does not read the user's holdings.
-- `MarketReader.read(connection, held) -> StoredPrices` (used by Part E) and `MarketReader.status(...)`: `SELECT DISTINCT ON (listing_key) ... ORDER BY listing_key, as_of DESC WHERE listing_key = ANY(:keys)` for the latest stored quote; `checks` and `split_flags` (latest `after_as_of` per key) for the same keys. Build `Quote` from rows with `Decimal(price_token)`; BTC as `CryptoQuote('BTC', price, 'USD', as_of, source)`.
+- `MarketReader.read(connection, held) -> StoredPrices` (used by Part E) and `MarketReader.status(...)`: `SELECT DISTINCT ON (listing_key) ... ORDER BY listing_key, as_of DESC WHERE listing_key = ANY(:keys)` for the latest stored quote; `checks` and `split_flags` (the first `after_as_of` of the newest jump per key, round 4, A) for the same keys. Build `Quote` from rows with `Decimal(price_token)`; BTC as `CryptoQuote('BTC', price, 'USD', as_of, source)`.
 
 `web_v2/api.py`:
 
@@ -705,6 +756,7 @@ def observed_before(time: dict, instant: datetime) -> bool: ...
 def btc_quote(fetch, now: datetime, timeout: float) -> tuple[CryptoQuote, bytes]: ...
 # market/splits.py
 def split_factor(previous: Decimal, new: Decimal) -> Decimal | None: ...
+def newest_jump_start(rows) -> datetime | None: ...   # round 4, A
 # market/store.py
 class MarketReader:
     def read(self, connection, held: HeldListings) -> StoredPrices: ...
@@ -797,6 +849,8 @@ More cases, each naming the AC it supports where one applies:
 - [x] Plan amendment (round 2): review repairs F1 to F3, m1 to m3, T1, T2 and nits; owner decisions O1 and O2 (Decisions needed item 5).
 - [x] Plan amendment (round 3): OPS-021 deployment files stay untouched; a separate OPS follow-up ticket updates them (Decisions needed item 6).
 - [ ] Review repairs of round 2 built and tested.
+- [x] Plan amendment (round 4): review findings A to F at `550304f`; owner decisions A and D (Decisions needed item 7).
+- [ ] Review repairs of round 4 built and tested.
 - [ ] Independent review before the owner's review.
 
 ## Decisions needed
@@ -854,8 +908,20 @@ More cases, each naming the AC it supports where one applies:
 
    **Resolved 2026-12-23 (Plan amendment round 3).** Owner: "Open a follow-up ticket (Recommended)" (English rendering of the owner's selected option, translated), with the shown description: MKT-009B does not change OPS-021 files and merges per its Build plan; a separate OPS ticket brings `v2_mvp.py` and `compose.v2.yaml` up to `0008`, `0009`, the market role and the refresh-market service, planned by the planner; until that follow-up merges the one-command deployment still cannot activate ingestion, as already on `main`. Basis: owner. Planning check on `origin/main` `6f3a3a8`: `ingestion_activation.py` line 17 accepts only `validator_schema.REVISION` (`0008_bounded_validators`) and `scripts/v2_mvp.py` line 31 pins `REVISION = "0007_account_closures"`, so the gap exists before this branch. Build plan Part F records the rule; the follow-up ticket is filed on a separate planning branch and needs Gate A. Gated sections unchanged.
 
+7. **Review of `550304f`: two owner questions and the review repairs (plan amendment round 4).** Findings are in Context, "Review findings at `550304f`"; two change behaviour or a planned setting and went to the owner.
+
+   **Resolved 2026-12-24 (Plan amendment round 4).** Details in Build plan "Plan amendment (round 4)". The owner chose from options shown in Traditional Chinese; the wording below is an English rendering.
+   - A, when an import counts as post-split. Asked: "After a suspected stock split is detected, when does an import count as already holding post-split quantities?" Owner: "Later than the quote that first detected the jump (Recommended)", with the shown description: only the first triggering quote of one jump counts; a correct import made on the split day keeps its value; cost: if the broker's file exported after the first jump still holds the old quantity, a low value is shown (old quantity times new price); all flags are kept and no migration change is needed. Basis: owner.
+   - D, shortest refresh lease. Asked: "What minimum should lease_seconds of the price refresh process allow? (the default of 60 seconds does not change)". Owner: "Raise to 30 seconds (Recommended)", with the shown description: a setting below 30 refuses startup, so one provider request of up to 15 seconds cannot use up the whole lease; only the Python settings check changes, SQL still accepts 15 to 300. Basis: owner.
+   - B: precedent: origin/main tickets/MKT-009B.md lines 341-352 (`observed_before` and the calculator rule).
+   - C: precedent: origin/main tickets/RPT-013A.md line 84 (AC-RPT-013A-02).
+   - E: precedent: origin/main tickets/MKT-009B.md lines 580-581 (Refresh polling) and 341-352 (split rule); the docs now describe the planned and built behaviour.
+   - F: precedent: origin/main tests/test_web_v2_exports.py line 24 (module guard); the other nits correct wording to match the code at `550304f`.
+   - Gated sections unchanged.
+
 ## Handoff
 
+- Plan amendment (round 4), 2026-12-24: status `in_progress`. Next step for the builder (same claim): build Build plan "Plan amendment (round 4)", run its tests, refresh the PR body and restore `status: done`. Nothing of round 4 is built yet. The bullets below describe `550304f`, before this amendment.
 - State: `done` on branch `ticket/mkt-009b-store-market-prices-in-postgresql-and-re`; merged `origin/main` `6f3a3a8` at `7a950eb` and `origin/main` `7d12dbd` cleanly at merge commit `215b795`; harness adaptation `b6d63ec`, optional-dependency guards `ee5b0ab`; this final commit sets `status: done` and keeps `pr: https://github.com/gh-slee/kurafolio/pull/223`. Claim retained; no push or `gh` action.
 - Merge resolution: no textual conflicts in either merge. For `7d12dbd`, `.github/workflows/ci.yml` keeps upstream `imp-007g-acceptance` and this branch's `postgres-market` job; `docs/web-v2-imports.md` keeps the upstream IMP-007G acceptance record and this branch's explicit `0009_market_prices` section; meanings verified after merge.
 - IMP-007G harness adaptation (`tests/test_imp007g_pg.py`, `tests/test_imp007g_http.py`): added a distinct synthetic `market` login role per test class; migration fixtures now run `migrate_bounded_validators` and `migrate_market` after `migrate_account_closures`; `activate_ingestion`, `Settings`, `verify_inventory`/`verify_runtime_inventory` and backup/restore role maps pass `market_role`; restore revision expectations and `_relation_evidence` move from `0007_account_closures` to `0009_market_prices`; A07-33 role probes also cover the market role and use `market_migration` inventory; HTTP `serve` CLI passes `--market-role`; both modules gained the same optional-dependency skip guard as the market PostgreSQL suites so core-only installs import the suite cleanly. No IMP-007G assertion, oracle, case count or negative case removed.
@@ -902,3 +968,4 @@ More cases, each naming the AC it supports where one applies:
 - 2026-12-24 opencode/deepseek-flash: merged `origin/main` `7d12dbd` cleanly at `215b795`; adapted `tests/test_imp007g_pg.py` and `tests/test_imp007g_http.py` to the served `0009_market_prices` profile (synthetic market role, `migrate_bounded_validators` + `migrate_market`, `market_role` on activation/Settings/inventory/backup/restore and `serve --market-role`, restore revision/relation pins moved to 0009, market role added to A07-33 probes). No IMP-007G assertion, oracle, case count or negative case removed. IMP-007G PostgreSQL command passed (70 run, 0 skipped, 13 expected failures); locked Web full default suite passed (2137 tests OK, 537 skipped); core-only full suite exposed two upstream IMP-007G module import errors; added the market suites' optional-dependency skip guard to `test_imp007g_pg.py` and `test_imp007g_http.py`. Remaining verification pending; no push or `gh` action.
 - 2026-12-24 opencode/deepseek-flash: completed merge repair verification on `ee5b0ab`: IMP-007G PostgreSQL 70 run/0 skipped/13 expected failures and HTTP 16 run/0 skipped/3 expected failures; gated suites `test_market_refresh` 18, `test_market_postgres` 22, `test_web_v2_market_postgres` 7 (two classes run separately on distinct claim ports), `test_web_v2_analysis_postgres` 2, `test_web_v2_exports_postgres` 2, `test_postgres_migration` 175, `test_postgres_ingestion_activation` 7, `test_postgres_import_routes` 17, `test_account_closures_postgres` 20, `test_bounded_validators_postgres` 3, all 0 skipped; core-only full default suite 2026 OK/447 skipped; locked Web full default suite 2137 OK/537 skipped; frontend unit 90/source 0/format/build; language/publication/spec/tickets guards passed. IMP-007G containment and `check_pr_image.py` run on the final commit; PR body refreshed with evidence; known unrelated `parser-sdk-packages` failure on main since #224 owned by ENG-132; no push or `gh` action.
 - 2026-12-24 outcome: implemented by opencode/deepseek-flash; independently reviewed before this merge repair by opencode/opus-5.5 (QA/PM, Architect and targeted re-check, three review rounds); three prior review repair rounds plus builder merge/harness repairs (`7a950eb` for `origin/main` `6f3a3a8`, and `215b795`/`b6d63ec`/`ee5b0ab` for `origin/main` `7d12dbd` adapting IMP-007G acceptance to `0009_market_prices`), which were not independently reviewed; OPS-021 one-command deployment remains on a separate follow-up ticket; status done and PR URL unchanged; no push/gh.
+- 2026-12-24 opencode/opus-5.6: Plan amendment (round 4). Question: independent review findings A to F at `550304f`, recorded as Decisions needed item 7. Answers in Build plan "Plan amendment (round 4)". Basis: A owner: "Later than the quote that first detected the jump (Recommended)"; D owner: "Raise to 30 seconds (Recommended)" (English renderings of the owner's selected options, translated); B, C, E and F precedent: origin/main tickets/MKT-009B.md lines 341-352 and 580-581, tickets/RPT-013A.md line 84 and tests/test_web_v2_exports.py line 24, accepted by the orchestrator. Gated sections unchanged; `spec` MATCHES sha256:53960af1621f336883b66c3411adc1efaa2d1e16fec49360ccce80d7afa78ea9; status `in_progress`.
