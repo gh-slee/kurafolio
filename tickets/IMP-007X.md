@@ -5,7 +5,7 @@ priority: P1
 status: ready
 type: feature
 parent: IMP-007
-depends_on: [IMP-007P, IMP-117]
+depends_on: [IMP-007P, IMP-117, IMP-119]
 resources: [ingestion-schema-sql, ingestion-review-bundle, migration-order, postgres-schema, ingestion-operator]
 risk: critical
 size: M
@@ -40,7 +40,7 @@ Corrected on 2026-12-24 against `main` at `7d12dbd`.
 - `prepare_preview_v1` checks a CONFLICT review's structure and authority rows but does not check why a fact has a `required_decision`. A CONFLICT review that the builder can produce is therefore already accepted today.
 - A CONFLICT `fact` row has `accepted_revision_id: null` and names no counterpart. An `AuthorityDecision` must name the accepted revision. Without another row, the review says that a choice is needed but not against which accepted activity.
 - `Decisions.authorities` holds at most 128 entries and each entry covers one pair of revisions. Two streams with 12 unresolved activities each already form 144 pairs. This is inferred from the contract, not measured.
-- The API reads at most 16,384 bytes of a JSON body (`src/kurafolio/web_v2/api.py` lines 341 and 355, r7 `protocol-appendix.md`) and answers 413 `body_too_large` above that. A decision request with 128 authority entries and nothing else is at least 32,619 bytes; at most 63 such entries fit, and fewer once the request also carries mappings (computed on 2026-12-24 from the contract shape, compact JSON). See Decisions needed item 9.
+- The API reads at most 16,384 bytes of a JSON body (`src/kurafolio/web_v2/api.py` lines 341 and 355, r7 `protocol-appendix.md`) and answers 413 `body_too_large` above that. A decision request with 128 authority entries and nothing else is at least 32,619 bytes; at most 63 such entries fit, and fewer once the request also carries mappings (computed on 2026-12-24 from the contract shape, compact JSON). IMP-119 fixes this limit; this ticket depends on it and does not change the limit (Decisions needed item 9).
 - Under IMP-007V's rule Q25, the refused set is claimed again after each lease lapse until the user cancels it or it expires.
 - IMP-007G recorded the defect as IMP-129. In `tests/test_imp007g_pg.py`, `test_defect_a07_09_unresolved_observed_imp_129` pins today's refusal and `test_a07_09_unresolved_two_connections_imp_129` is an expected failure that asserts the CONFLICT review.
 - The latest merged revision is `0008_bounded_validators`. A merged revision's rendered SQL is frozen, so changing `read_plan_basis_v1` or `prepare_preview_v1` needs a new revision.
@@ -50,6 +50,7 @@ Corrected on 2026-12-24 against `main` at `7d12dbd`.
 | Ticket | State | Relation |
 |---|---|---|
 | IMP-117 | `ready`, not built | Its Build plan step S4 removes the scan of all active activity heads from `needed` and does not replace it for this check. As first planned, that would have silently stopped refusing competing streams. Its Build plan was corrected on 2026-12-24 (Decisions needed item 3), and this ticket builds on the corrected version. |
+| IMP-119 | `backlog`, no Gate A or Build plan | Makes the API accept a decision request as large as the `Decisions` contract allows. AC-IMP-007X-11 needs it for 128 choices, so it merges first. |
 | IMP-129 | `backlog` | Records the same defect. Its test change moves here (AC-IMP-007X-10), and it closes when this ticket merges. `mirror` acceptance stays with IMP-007Y and IMP-128. |
 | IMP-141 | `backlog` | A choice for a whole stream, for sets with more than 128 competing pairs. Out of scope here. |
 | IMP-131, IMP-134 | `backlog` | Overlapping snapshot scopes. Not fixed by this ticket: the database check covers activities only. |
@@ -85,8 +86,8 @@ Corrected on 2026-12-24 against `main` at `7d12dbd`.
 ## Build plan
 
 - Based on: `main` at `7d12dbd`, tier `frontier`.
-- Checked on 2026-12-24 against the final gated text above, which carries the owner's answers to Decisions needed items 1 to 7 and AC-IMP-007X-11. The owner gave Gate A on that text the same day. One question found afterwards is open: Decisions needed item 9, which AC-11 depends on.
-- IMP-117 merges first, with its corrected step S4. Before a build starts, the planner must recheck this plan against the merged IMP-117 code, in particular `revision_bookings`, the competing-head clause of `needed` and the `scale=True` renderers. Line numbers below are at `7d12dbd`.
+- Checked on 2026-12-24 against the final gated text above, which carries the owner's answers to Decisions needed items 1 to 7 and AC-IMP-007X-11. The owner gave Gate A on that text the same day. The request-size question found afterwards is resolved: IMP-119 changes the limit and merges before this ticket (Decisions needed item 9).
+- IMP-117, with its corrected step S4, and IMP-119 merge first, in either order. Before a build starts, the planner must recheck this plan against both merged tickets: for IMP-117 in particular `revision_bookings`, the competing-head clause of `needed` and the `scale=True` renderers; for IMP-119 the merged limit of the decisions route and the 128-entry bound, against the size of the AC-11 requests with their mappings. Line numbers below are at `7d12dbd`.
 - `<REV>` is the next free revision, `<NNNN>_competing_streams`; its predecessor is the latest revision on `main` when the build is claimed. Fix both at claim time and never reuse a number held by an open pull request.
 
 ### Contract amendment `competing-streams-v1`
@@ -195,7 +196,7 @@ Base case B. Connection C1 has one accepted BUY `a1` in account T, source kind `
 | 09 | Restore a predecessor backup and a `<REV>` backup into empty databases | Both verify |
 | 08 | An incoming activity that competes and already has another required decision | The earlier decision stays on the fact; the pair is still counted. `prepare_preview_v1` accepts the review |
 | 10 | IMP-129 cases in `tests/test_imp007g_pg.py` | Defect test deleted, marker removed, test passes with zero accepted effect; `test_a07_09_independent_two_connections` still passes |
-| 11 | 8 accepted activities on C1 and 16 incoming on C2, all competing (128 pairs), no other choice needed; all 128 `independent` entries sent in one request through `PUT /api/v2/import-sets/{set}/decisions`, with the mappings the set needs | First review CONFLICT, `pair_count` `"128"`, 128 pairs listed. After the choice: 202, then READY without a `competing_streams` row; confirmation succeeds; 24 active activity heads, 128 `independent` links. Needs Decisions needed item 9 |
+| 11 | 8 accepted activities on C1 and 16 incoming on C2, all competing (128 pairs), no other choice needed; all 128 `independent` entries sent in one request through `PUT /api/v2/import-sets/{set}/decisions`, with the mappings the set needs | First review CONFLICT, `pair_count` `"128"`, 128 pairs listed. After the choice: 202, then READY without a `competing_streams` row; confirmation succeeds; 24 active activity heads, 128 `independent` links. Needs the merged IMP-119 |
 | 11 | B, with one `independent` entry for (`b1`, `a1`) | READY; confirmation succeeds; 2 active activity heads |
 | 11 | 3 accepted and 43 incoming, all competing (129 pairs) | CONFLICT, `pair_count` `"129"`, 128 pairs listed. With `independent` for the 128 listed pairs: still CONFLICT, `pair_count` `"1"`, the pair left out is listed; 3 active activity heads, no new link. A request with 129 entries is refused with `import_invalid` and stores no decision |
 | 10 | IMP-117's two-connection case, which expects `import_conflict` from the worker | Changed to submit a hand-built READY bundle without the authority choice, so the database refusal stays tested |
@@ -206,11 +207,11 @@ Base case B. Connection C1 has one accepted BUY `a1` in account T, source kind `
 
 ### Do not touch
 
-`docs/specs/imp-007-r7/`, earlier revisions and their renders, `_stream_authority_sql`, `_references_v1`, `_effects_v1`, `accept_preview_v1`, `decide_set_v1`, the authority kinds, the 128 limit, `BASIS_LIMIT`, lease and statement limits, snapshot overlap (IMP-131, IMP-134), the `mirror` effect (IMP-007Y) and the frontend.
+`docs/specs/imp-007-r7/`, earlier revisions and their renders, `_stream_authority_sql`, `_references_v1`, `_effects_v1`, `accept_preview_v1`, `decide_set_v1`, the authority kinds, the 128 limit, `BASIS_LIMIT`, lease and statement limits, snapshot overlap (IMP-131, IMP-134), the `mirror` effect (IMP-007Y), the API body limits (IMP-119) and the frontend.
 
 ### Stop and ask if
 
-- Decisions needed item 9 has no owner answer: do not claim the ticket, because AC-11 cannot pass through the API.
+- IMP-119 has not merged, or its merged limit does not hold one request with 128 authority choices and the mappings the set needs. AC-11 cannot pass then; do not change the limit here.
 - IMP-117 merged without `revision_bookings`, without account targets for activities, or without the corrected `needed` query.
 - The merged `needed` query no longer gives `_stream_authority_sql` every competing head.
 - The differential check finds a case where the builder and the database disagree. Do not change the database rule to match the builder.
@@ -225,8 +226,8 @@ Base case B. Connection C1 has one accepted BUY `a1` in account T, source kind `
 - [x] Owner answers Decisions needed items 1 to 7 (2026-12-24, "go rec"); the planner writes them into the gated text and checks the Build plan against it.
 - [x] IMP-117's Build plan is corrected (item 3, 2026-12-24).
 - [x] Owner gives Gate A on the final gated text (2026-12-24, "approved").
-- [ ] Owner answers Decisions needed item 9.
-- [ ] IMP-117 merges; the planner rechecks this Build plan against it.
+- [x] Owner answers Decisions needed item 9 (2026-12-24, "go rec"): the limit changes in IMP-119.
+- [ ] IMP-117 and IMP-119 merge, in either order; the planner rechecks this Build plan against both.
 - [ ] Contract overlay, builder change and pure tests.
 - [ ] Basis and prepare SQL, revision `<REV>`, renderer and PostgreSQL tests.
 - [ ] Differential, cost, upgrade and restore checks; documentation and CI.
@@ -238,26 +239,25 @@ Only the owner answers. On 2026-12-24 the owner answered items 1 to 7 in the orc
 
 1. **Gated wording.** Resolved: replace it with the planner's proposal, so the published r7 files stay unchanged and only competing heads are served. Addition: Requirement 1 also says that changing the amendment's fields needs renewed owner approval, because the Build plan that lists them is outside the hash.
 2. **Shape of the r7 amendment.** Resolved: two row kinds, `accepted_stream` and `accepted_window`, in the existing `heads` resource, `live` profile only. Not chosen: nullable fields on `AcceptedRevisionBasis`, or a new `streams` resource.
-3. **Order with IMP-117.** Resolved: correct IMP-117's Build plan, build IMP-117, then this ticket. `depends_on` now names IMP-117.
+3. **Order with IMP-117.** Resolved: correct IMP-117's Build plan, build IMP-117, then this ticket. `depends_on` names IMP-117.
 4. **Show which accepted activity competes.** Resolved: the `competing_streams` preview row is part of this ticket.
 5. **IMP-129.** Resolved: its test change moves here (AC-IMP-007X-10) and it closes when this ticket merges; `mirror` stays with IMP-007Y.
 6. **More than 128 competing pairs.** Resolved: accept the limit here, show the real count and document it. The choice for a whole stream is filed as IMP-141.
 7. **Resources.** Resolved: `migration-order`, `postgres-schema` and `ingestion-operator` added, so this build is serialized with MKT-009B, IMP-117 and IMP-122.
 8. **Gate A.** Resolved on 2026-12-24: the owner answered "approved" to the exact hash sha256:306fe8c5eaef9ab4f58d0b9a38c48bd77e6a619fe54ad840006af437fffd5d36, which includes AC-IMP-007X-11. That approval also covers the fields under "Contract amendment" in the Build plan.
-9. **Request size for up to 128 choices.** Open; found after Gate A. AC-IMP-007X-11 promises that 128 choices can be made, but the API refuses any JSON body above 16,384 bytes, which holds at most 63 choices, and fewer with mappings. Choices cannot be sent in parts, because each decision request replaces the one before it.
-   - (a) Recommended: in this ticket, raise the body limit to 65,536 bytes for `PUT /api/v2/import-sets/{set}/decisions` only. All other routes keep 16,384. The gated text and its hash do not change. It departs from the published r7 limit for that route, so it needs the owner's approval, quoted in the Log, and a note in `docs/web-v2-imports.md`. 128 choices with short references take about 35 KB, which leaves room for mappings.
-   - (b) Keep the limit and lower the number in AC-IMP-007X-11 to one that fits. This changes the gated text and needs a new Gate A, and larger overlaps wait for IMP-141.
+9. **Request size for up to 128 choices.** Resolved on 2026-12-24: the owner answered "go rec" to the orchestrator's recommendation. IMP-119 already covers this defect, so the limit changes only there and `depends_on` names IMP-119. This ticket does not touch the body limit. Background: AC-IMP-007X-11 needs up to 128 choices in one request, because each decision request replaces the one before it, but the API refuses a JSON body above 16,384 bytes, which holds at most 63 choices. The answer does not settle IMP-119's own Decisions needed items and is not Gate A for it.
 
 ## Handoff
 
-- State: `ready`, planned, Gate A given on 2026-12-24. Not claimable yet: IMP-117 has not merged and Decisions needed item 9 is open.
-- Next step: The owner answers item 9 and the planner writes the answer into the Build plan. IMP-117 then merges, and the planner rechecks the Build plan before a builder claims this ticket.
+- State: `ready`, planned, Gate A given on 2026-12-24. Not claimable yet: IMP-117 and IMP-119 have not merged.
+- Next step: IMP-119 needs its owner answers, Build plan and Gate A. Once IMP-117 and IMP-119 have both merged, the planner rechecks this Build plan against them before a builder claims this ticket.
 - Verify: `python3 scripts/tickets.py spec IMP-007X`
 - Gotchas: Shares `ingestion-review-bundle` with IMP-007Y, and the migration and SQL resources with IMP-117, IMP-122 and MKT-009B, so these build one at a time. The revision number is fixed only at claim time.
-- Open questions: Decisions needed item 9.
+- Open questions: none.
 
 ## Log
 
 - 2026-11-22 claude-code/opus-5.5: filed in plan pull request https://github.com/gh-slee/kurafolio/pull/105 from the owner's answer to IMP-007P Decisions needed item 3 ("Accept all three", relayed to the planning session by the coordinating session). Status backlog; no Gate A yet.
 - 2026-12-24 opencode/opus-5.6: planned on branch `plan/imp-007x` from `origin/main` at `7d12dbd` at the owner's request "plan IMP-007X". Corrected the Context, wrote the Build plan and proposed the amendment `competing-streams-v1`. The owner then answered Decisions needed items 1 to 7 in the orchestrator session with "go rec", accepting each recommendation plus the orchestrator's addition that changing the amendment's fields needs renewed owner approval. Wrote the answers into Requirements and AC-IMP-007X-01 and 06 to 10, set `depends_on` and `resources`, corrected IMP-117's Build plan, filed IMP-141 and noted the test move in IMP-129. The gated text changed and its hash is new. This is not Gate A: `gate_approval` and `spec_approved` stay empty and the ticket stays `backlog`. Plan pull request not opened (ready-to-push).
 - 2026-12-24 opencode/opus-5.6: Gate A. The orchestrator showed the owner four decisions, the exact hash sha256:306fe8c5eaef9ab4f58d0b9a38c48bd77e6a619fe54ad840006af437fffd5d36 and the publication scope; the owner replied "approved". Added AC-IMP-007X-11 as approved, confirmed that `python3 scripts/tickets.py spec IMP-007X` prints that hash, then recorded `gate_approval`, `spec_approved` and `status: ready` (from `backlog`). The approval also covers the `competing-streams-v1` fields in the Build plan, which did not change. Added the AC-11 test rows. While writing them, found that the API's 16,384-byte body limit holds at most 63 choices, so AC-11 cannot pass through the API for larger sets; recorded as open Decisions needed item 9. The owner had not seen this when approving. Plan pull request not opened (ready-to-push).
+- 2026-12-24 opencode/opus-5.6: the owner answered Decisions needed item 9 in the orchestrator session with "go rec", accepting the orchestrator's recommendation instead of the two options listed here: IMP-119 already exists for the request-size limit, so this ticket depends on it and does not change the limit. Added IMP-119 to `depends_on` and updated the Context, Build plan, Plan and Handoff. This does not answer IMP-119's own questions and is not Gate A for it. No gated section, `gate_approval` or `spec_approved` changed. Plan pull request not opened (ready-to-push).
