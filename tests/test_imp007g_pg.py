@@ -7,6 +7,7 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,9 @@ import tempfile
 import time
 import unittest
 import uuid
+
+if not all(importlib.util.find_spec(name) for name in ('sqlalchemy', 'psycopg', 'fastapi', 'pwdlib')):
+    raise unittest.SkipTest('Optional PostgreSQL and Web dependencies required')
 
 from kurafolio.data_sources.contract_v1 import (
     Availability, CatalogSnapshot, Definition, Descriptor, canonical, decode as decode_contract,

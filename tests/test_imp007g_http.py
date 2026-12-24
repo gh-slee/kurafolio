@@ -3,6 +3,7 @@ import asyncio
 from copy import deepcopy
 from dataclasses import replace
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,9 @@ import secrets
 import tempfile
 import unittest
 import uuid
+
+if not all(importlib.util.find_spec(name) for name in ('sqlalchemy', 'psycopg', 'fastapi', 'pwdlib')):
+    raise unittest.SkipTest('Optional PostgreSQL and Web dependencies required')
 
 from contextlib import contextmanager
 from test_imp007g_pg import Imp007gBase, ORACLE
