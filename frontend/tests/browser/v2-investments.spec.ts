@@ -815,8 +815,8 @@ test("AC-MKT-009B development StrictMode remount keeps Refresh polling alive", a
     logLevel: "silent",
     server: { host: "127.0.0.1", port, strictPort: true, hmr: false },
   });
-  await server.listen();
   try {
+    await server.listen();
     let refreshRequested = false;
     let statusCalls = 0;
     await mockPage(page);

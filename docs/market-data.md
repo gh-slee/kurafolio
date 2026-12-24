@@ -168,11 +168,14 @@ never adjusted. A source that gives only a date must be dated after the UTC date
 of the first quote that detected the jump; a date-only import from that same day
 stays withheld. Every flag row stays as evidence, and a later quote that belongs
 to the same jump does not move that instant. If the first post-split quotes fall
-outside the 3% tolerance, the jump starts at the first quote that was flagged, so
-a correct import made before that quote stays withheld until a newer import. An
-import made after the first detected jump is taken to hold post-split quantities.
-If the broker's file still holds the old quantity then, the page shows a value
-that is too low (old quantity times new price) until a corrected import.
+outside the 3% tolerance and a later quote is flagged, the jump starts at the
+first quote that was flagged, so a correct import made before that quote stays
+withheld until a newer import. If no quote on the first post-split trading day is
+within tolerance, no flag is recorded, and the old quantity is valued at the new
+price with no gap shown. An import made after the first detected jump is taken to
+hold post-split quantities. If the broker's file still holds the old quantity
+then, the page shows a value that is too low (old quantity times new price) until
+a corrected import.
 
 The two routes are available only on the `ingestion` profile:
 
