@@ -112,8 +112,9 @@ def unsafe_route_tables():
     found = set()
 
     def add(path, methods):
-        if any(method not in {'GET', 'HEAD', 'OPTIONS'} for method in methods):
-            found.add(concrete(normalize_route(path)))
+        for method in methods:
+            if method not in {'GET', 'HEAD', 'OPTIONS'}:
+                found.add((method, concrete(normalize_route(path))))
 
     for path, methods in api.ROUTES.items():
         add(path, methods)
@@ -136,7 +137,7 @@ def unsafe_route_tables():
     for pattern, methods in api.EXPORT_DYNAMIC:
         add(pattern, methods)
     add(api.INVITATION_STATUS, ('POST',))
-    add(api.PREFERENCES, ('PUT',))
+    add(api.PREFERENCES, ('GET', 'PUT'))
     return found
 
 
@@ -250,26 +251,38 @@ class DecisionsSizeTests(unittest.TestCase):
     def test_ac_03_other_unsafe_routes_keep_json_bound(self):
         """AC-IMP-119-03."""
         from test_web_v2_import_upload import chunk, raw_asgi
-        expected_table = {concrete(template) for _, template, _ in OTHER_UNSAFE}
-        self.assertEqual(unsafe_route_tables(), expected_table | {DECISIONS, UPLOAD})
+        expected_table = {(method, concrete(template)) for method, template, _ in OTHER_UNSAFE}
+        self.assertEqual(unsafe_route_tables(),
+                         expected_table | {('PUT', DECISIONS), ('PUT', UPLOAD)})
         self.assertEqual(len(OTHER_UNSAFE), 18)
         spaces = b' ' * 16384
+        streamed = [chunk(spaces, True), chunk(b' ', True), chunk(b' ', False)]
         for method, template, anonymous in OTHER_UNSAFE:
             path = concrete(template)
             token = ANON_TOKEN if anonymous else 'x' * 43
-            with self.subTest(method=method, path=template):
+            with self.subTest(method=method, path=template, case='declared-over'):
                 app, _ = self.make_app()
                 status, _, response, reads = asyncio.run(raw_asgi(
                     app, path, self.headers(length=16385, token=token), method=method,
                     chunks=None))
                 self.assertEqual((status, response['error']['code'], reads),
                                  (413, 'body_too_large', 0))
+            with self.subTest(method=method, path=template, case='declared-bound'):
                 app, _ = self.make_app()
                 status, _, response, reads = asyncio.run(raw_asgi(
                     app, path, self.headers(length=16384, token=token), method=method,
                     chunks=[chunk(spaces)]))
                 self.assertEqual((status, response['error']['code'], reads),
                                  (422, 'invalid_input', 1))
+            for case, length in (('streamed-no-length', None),
+                                 ('streamed-understated-length', 100)):
+                with self.subTest(method=method, path=template, case=case):
+                    app, _ = self.make_app()
+                    status, _, response, reads = asyncio.run(raw_asgi(
+                        app, path, self.headers(length=length, token=token),
+                        method=method, chunks=streamed))
+                    self.assertEqual((status, response['error']['code'], reads),
+                                     (413, 'body_too_large', 2))
 
     def test_ac_05_refusals_before_read_and_read_timeout(self):
         """AC-IMP-119-05."""
