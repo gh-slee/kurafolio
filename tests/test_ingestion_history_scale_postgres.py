@@ -177,3 +177,5 @@ class ImportHistoryScalePostgresTests(ClosureImportPostgresTests):
 
 for _name in tuple(name for name in dir(ClosureImportPostgresTests) if name.startswith('test_')):
     setattr(ImportHistoryScalePostgresTests, _name, None)
+# Keep discovery from collecting the imported closure suite in this opt-in module.
+del ClosureImportPostgresTests
