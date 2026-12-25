@@ -770,12 +770,27 @@ def _minimal_graph_sql():
     emit('RETURN payload;')
     return '\n'.join(statements)
 
-def minimal_validator_ddl(*, bounded=False):
+def minimal_validator_ddl(*, bounded=False, scale=False):
     """Render the declared local-evidence validator; installation stays explicit.
 
     This helper does not establish selected-profile, session, lease or accepted
     reference authority. New admission/preparation must enforce those live guards.
     """
+    if scale:
+        from ..ingestion.contracts import SUPPORTED_SET_ROWS, SUPPORTED_SET_SNAPSHOTS
+        scale_check = (
+            " IF pg_catalog.jsonb_typeof(payload->'records')='array' AND\n"
+            "  pg_catalog.jsonb_typeof(payload->'coverage')='array' AND\n"
+            "  pg_catalog.jsonb_typeof(payload->'snapshots')='array' THEN\n"
+            "  IF pg_catalog.jsonb_array_length(payload->'records')+pg_catalog.jsonb_array_length(payload->'coverage')\n"
+            "   +pg_catalog.jsonb_array_length(payload->'snapshots')\n"
+            "   +CASE WHEN payload->'membership' IS NULL OR payload->'membership'='null'::jsonb THEN 0 ELSE 1 END\n"
+            f"   > {SUPPORTED_SET_ROWS} OR pg_catalog.jsonb_array_length(payload->'snapshots') > {SUPPORTED_SET_SNAPSHOTS} THEN\n"
+            "   RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_limit'; END IF;\n"
+            " END IF;\n"
+        )
+    else:
+        scale_check = ''
     header = "\nCREATE FUNCTION wl_ingestion._validate_minimal_v1(p_bytes bytea) RETURNS jsonb\nLANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $minimal$\nDECLARE payload jsonb; shape_status integer; comparison integer; cursor integer;\n depth integer:=0; quoted boolean:=false; escaped boolean:=false; current_byte integer;\n name text; field text; id text; a jsonb; c jsonb; r jsonb; item jsonb; s jsonb;\n link jsonb; life jsonb; at_value jsonb; required text[]; seen text[]:=ARRAY[]::text[];\n acquisitions jsonb; payments jsonb; has_array_limit boolean; has_object_limit boolean;\nBEGIN\n IF p_bytes IS NULL OR pg_catalog.octet_length(p_bytes)=0 OR\n  pg_catalog.octet_length(p_bytes)>4194304 THEN\n  RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_limit';\n END IF;\n -- Bound nesting before JSONB allocates a tree, including strings with escapes.\n FOR cursor IN 0..pg_catalog.octet_length(p_bytes)-1 LOOP\n  current_byte:=pg_catalog.get_byte(p_bytes,cursor);\n  IF quoted THEN\n   IF escaped THEN escaped:=false;\n   ELSIF current_byte=92 THEN escaped:=true;\n   ELSIF current_byte=34 THEN quoted:=false; END IF;\n  ELSIF current_byte=34 THEN quoted:=true;\n  ELSIF current_byte IN (91,123) THEN\n   depth:=depth+1;\n   IF depth>32 THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_limit'; END IF;\n  ELSIF current_byte IN (93,125) THEN depth:=depth-1; END IF;\n END LOOP;\n payload:=pg_catalog.convert_from(p_bytes,'UTF8')::jsonb;\n WITH RECURSIVE nodes(value) AS (\n  SELECT payload UNION ALL\n  SELECT child.value FROM nodes CROSS JOIN LATERAL (\n   SELECT value FROM pg_catalog.jsonb_each(CASE WHEN pg_catalog.jsonb_typeof(nodes.value)='object' THEN nodes.value ELSE '{}'::jsonb END)\n   UNION ALL\n   SELECT value FROM pg_catalog.jsonb_array_elements(CASE WHEN pg_catalog.jsonb_typeof(nodes.value)='array' THEN nodes.value ELSE '[]'::jsonb END)\n  ) child\n ) SELECT pg_catalog.bool_or(CASE WHEN pg_catalog.jsonb_typeof(value)='array'\n   THEN pg_catalog.jsonb_array_length(value)>131072 ELSE false END),\n  pg_catalog.bool_or(CASE WHEN pg_catalog.jsonb_typeof(value)='object'\n   THEN (SELECT count(*) FROM pg_catalog.jsonb_object_keys(value))>131072 ELSE false END)\n INTO has_array_limit,has_object_limit FROM nodes;\n IF has_array_limit THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_limit'; END IF;\n IF has_object_limit THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_invalid'; END IF;\n IF p_bytes<>wl_ingestion._canonical_v1(payload) THEN\n  RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_invalid';\n END IF;\n"
     from ..ingestion.contracts import definition
     predicate = (_MinimalErrorPredicate(bounded=True, static_properties=frozenset({'records'}))
@@ -783,7 +798,7 @@ def minimal_validator_ddl(*, bounded=False):
     checked = predicate.assignments(definition('Minimal', profile='r7'))
     checked += "IF shape_status<>0 THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE=CASE WHEN shape_status=2 THEN 'import_limit' ELSE 'import_invalid' END; END IF;\n"
     footer = "\nEXCEPTION WHEN SQLSTATE '22023' THEN\n IF SQLERRM IN ('import_invalid','import_limit','import_conflict','import_evidence_unsupported') THEN RAISE; END IF;\n RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_invalid';\nWHEN data_exception THEN\n RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_invalid';\nWHEN OTHERS THEN\n RAISE EXCEPTION USING ERRCODE='XX000',MESSAGE='internal_error';\nEND $minimal$;\nREVOKE ALL ON FUNCTION wl_ingestion._validate_minimal_v1(bytea) FROM PUBLIC;\n"
-    return header + checked + _minimal_graph_sql() + footer
+    return header + scale_check + checked + _minimal_graph_sql() + footer
 
 
 def _checked_bytes_sql(maximum):
@@ -3187,7 +3202,7 @@ def _proofs_shape_sql(maximum, *, same_job):
     q.value#>>'{checked_at,token}','\.([0-9]+)\+')),0))""")
 
 
-def _lease_ddl(name, mode):
+def _lease_ddl(name, mode, *, scale=False):
     """Render a normalize-lease worker function: claim, renew, admit or finish.
 
     All start with the worker guard, take scope only from the set row, lock in
@@ -3366,6 +3381,28 @@ MEMBER_PINS
     def stage_ack(outcome):
         return ("pg_catalog.jsonb_build_object('version',1,'job_id',p_request->>'job_id','fence',held.fence::text,"
                 "'member_id',mem.id::text,'stage_digest',p_request->>'stage_digest','outcome','" + outcome + "')")
+    if admit and scale:
+        from ..ingestion.contracts import SUPPORTED_SET_ROWS, SUPPORTED_SET_SNAPSHOTS
+        scale_check = (
+            " -- Supported-size bound over this stage and the set's other stored stages.\n"
+            " IF (pg_catalog.jsonb_array_length(evidence->'records')+pg_catalog.jsonb_array_length(evidence->'coverage')"
+            "+pg_catalog.jsonb_array_length(evidence->'snapshots')"
+            "+CASE WHEN evidence->'membership'='null'::jsonb THEN 0 ELSE 1 END"
+            "+COALESCE((SELECT sum(pg_catalog.jsonb_array_length(pg_catalog.convert_from(g.minimal_bytes,'UTF8')::jsonb->'records')"
+            "+pg_catalog.jsonb_array_length(pg_catalog.convert_from(g.minimal_bytes,'UTF8')::jsonb->'coverage')"
+            "+pg_catalog.jsonb_array_length(pg_catalog.convert_from(g.minimal_bytes,'UTF8')::jsonb->'snapshots')"
+            "+CASE WHEN pg_catalog.convert_from(g.minimal_bytes,'UTF8')::jsonb->'membership'='null'::jsonb THEN 0 ELSE 1 END)"
+            " FROM wl_ingestion.stages g WHERE g.tenant_id=tenant AND g.portfolio_id=portfolio"
+            " AND g.set_id=selected.id AND g.member_id<>mem.id),0)"
+            f" > {SUPPORTED_SET_ROWS} OR (pg_catalog.jsonb_array_length(evidence->'snapshots')"
+            "+COALESCE((SELECT sum(pg_catalog.jsonb_array_length(pg_catalog.convert_from(g.minimal_bytes,'UTF8')::jsonb->'snapshots'))"
+            " FROM wl_ingestion.stages g WHERE g.tenant_id=tenant AND g.portfolio_id=portfolio"
+            " AND g.set_id=selected.id AND g.member_id<>mem.id),0)"
+            f" > {SUPPORTED_SET_SNAPSHOTS} THEN\n"
+            "  RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_limit'; END IF;\n"
+        )
+        step = step.replace(" -- Retained transient bytes stay within the set's fixed reservation.\n",
+                            scale_check + " -- Retained transient bytes stay within the set's fixed reservation.\n", 1)
     step = (step.replace('FINISH_ACK_ADMITTED', finish_ack('admitted')).replace('FINISH_ACK_REUPLOAD',
             finish_ack('reupload_required')).replace('FINISH_ACK_REJECTED', finish_ack('rejected'))
             .replace('STAGE_ACK_AGAIN', stage_ack('already_admitted')).replace('STAGE_ACK_NEW', stage_ack('admitted'))
@@ -3467,6 +3504,10 @@ CLAIM_DDL = _lease_ddl('claim_member_v1', 'claim')
 RENEW_DDL = _lease_ddl('renew_member_v1', 'renew')
 ADMIT_DDL = _lease_ddl('admit_stage_v1', 'admit')
 FINISH_DDL = _lease_ddl('finish_member_v1', 'finish')
+
+
+def admit_stage_ddl(*, scale=False):
+    return _lease_ddl('admit_stage_v1', 'admit', scale=scale)
 
 
 # Owner decisions 2026-11-10 for cleanup leases. A cleanup lease has no user

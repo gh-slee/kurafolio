@@ -1069,6 +1069,47 @@ class NormalizeTests(unittest.TestCase):
         self.assertEqual(bytearray(), holds[0].context)
 
 
+    def test_ac_03_admission_import_limit_rejects_and_other_errors_keep_their_outcomes(self):
+        """AC-IMP-117-03: an admit_stage_v1 import_limit ends rejected; others stay as before."""
+        class FailingSQL(FakeSQL):
+            def __init__(self, clock, code):
+                super().__init__(clock)
+                self.fail_code = code
+
+            def call(self, name, request, payload=None, *, token):
+                if name == 'admit_stage_v1':
+                    request = json.loads(encode(request))
+                    self.calls.append((name, request, payload, token))
+                    raise WorkerCallError(self.fail_code)
+                return super().call(name, request, payload, token=token)
+
+        for code in ('import_limit', 'import_invalid', 'internal_error', 'import_stale'):
+            with self.subTest(code=code):
+                sql = FailingSQL(self.clock.now, code)
+                launcher = FakeLauncher(self.metadata)
+                worker = ImportWorker(FakeConfig(self.directory.name), sql=sql, launcher=launcher,
+                                      sleep=self.clock.sleep, profiles=[profile_value()],
+                                      descriptors=[(INSTALL, b'descriptor')])
+                worker._executor = InlineExecutor()
+                with mock.patch.object(worker_module.discovery, 'admit_parser2', return_value=b'minimal'):
+                    worker.handoff(self.metadata, self.context, self.raw)
+                    worker._executor.run()
+                finishes = [call[1] for call in sql.calls if call[0] == 'finish_member_v1']
+                self.assertEqual(len([call for call in sql.calls if call[0] == 'admit_stage_v1']), 1)
+                if code == 'import_stale':
+                    self.assertEqual([], finishes)
+                    self.assertTrue(launcher.cancelled)
+                elif code == 'import_limit':
+                    self.assertEqual(1, len(finishes))
+                    self.assertEqual(('rejected', 'import_limit'),
+                                     (finishes[0]['outcome'], finishes[0]['error_code']))
+                    self.assertEqual('absent', finishes[0]['cleanup_proofs'][0]['state'])
+                else:
+                    self.assertEqual(1, len(finishes))
+                    self.assertEqual(('reupload_required', 'import_runner_unavailable'),
+                                     (finishes[0]['outcome'], finishes[0]['error_code']))
+
+
 class RenewalTests(unittest.TestCase):
     def test_ac_01_lease_keeper_constructs_and_starts(self):
         """AC-IMP-007F-01: ImportWorker.start() can create the real keeper."""
