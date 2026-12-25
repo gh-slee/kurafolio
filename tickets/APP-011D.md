@@ -5,7 +5,7 @@ priority: P0
 status: ready
 type: feature
 parent: APP-011
-depends_on: [APP-011A, IMP-007E, IMP-007U, IMP-007T, IMP-117]
+depends_on: [APP-011A, IMP-007E, IMP-007U, IMP-007T, IMP-117, IMP-119]
 resources: [frontend-imports-ui]
 risk: medium
 size: M
@@ -17,7 +17,7 @@ branch:
 pr: 
 spec: docs/specs/v2-drafts/WL-P0-011.md
 spec_approved: sha256:0c597433e5a0769ec0d413329823746c94b9dc551ad54ea12123b036506476c5
-updated: 2026-12-15
+updated: 2026-12-24
 ---
 
 # APP-011D: Add V2 import upload, review and history UI
@@ -31,7 +31,7 @@ Upload, reconciled preview, decisions, confirmation and import history on the V2
 ### Current behaviour
 
 - No V2 page exists. The shipped UI talks only to `/api/v1` (`frontend/src/lib/api.ts`).
-- Routes come from IMP-007E (not built). Backend status and the meaning of preview, decision and confirmation: [web-v2-imports.md](../docs/web-v2-imports.md).
+- Routes come from IMP-007E and the upload route from IMP-007U (both merged). IMP-119 lets the decisions route accept a request as large as the `Decisions` contract allows. Backend status and the meaning of preview, decision and confirmation: [web-v2-imports.md](../docs/web-v2-imports.md).
 - The shipped import page is `frontend/src/components/imports.tsx` (1,071 lines). Observed on the synthetic fixture on 2026-11-10: step 3 is marked current on arrival (`:170-176`), two near-identical introductions (`:393-394`), timestamps typed with a UTC offset (`:507,521`), "Snapshot kind" and "reference JSON" fields, and history rows that show only a job type and time (`:1040-1060`).
 - Its confirmation dialog (`:996-1030`) and its rule that unsent input survives errors are worth keeping.
 
@@ -88,8 +88,8 @@ Upload, reconciled preview, decisions, confirmation and import history on the V2
 
 ## Handoff
 
-- State: Not started. Waits on APP-011A, IMP-007E and Gate A on APP-011.
-- Next step: After IMP-007E publishes the route DTOs, mock them and build step 1; until then only the layout can be prepared.
+- State: Not started, no Build plan. Gate A is recorded. APP-011A, IMP-007E, IMP-007U and IMP-007T are done; waits on IMP-117 and IMP-119.
+- Next step: A planner writes the Build plan from the merged import routes.
 - Verify: `npm --prefix frontend run build`; `npm --prefix frontend test`; `npm --prefix frontend run check:source`; `npm --prefix frontend run test:e2e`
 - Gotchas: The browser suite needs local port binding and a headless browser. If your sandbox has neither (see ENG-102), say so here and leave browser criteria unchecked.
 - Open questions: None.
@@ -106,3 +106,5 @@ Upload, reconciled preview, decisions, confirmation and import history on the V2
 - 2026-11-20 claude-code/opus-5.5: added IMP-007U to depends_on in plan PR #87, because the upload route moved out of IMP-007E into IMP-007U. The owner confirmed the change on 2026-11-20 (Q17). Question: "Three approved tickets still list only IMP-007E/IMP-007F, but upload moved to IMP-007U and activation to IMP-007S. Proposed depends_on changes: APP-011D (import UI) adds IMP-007U; OPS-021 (one-command deploy) adds IMP-007S and IMP-007U; IMP-007G (end-to-end acceptance) adds IMP-007U, IMP-007S and the prepare ticket (IMP-007P, or IMP-007V if split). Confirm?" Owner chose: "Confirm all (Recommended)": "Recorded with your confirmation in each ticket's Log, in the IMP-007E plan PR (#87)." Goal, Requirements and Acceptance criteria are unchanged; the spec hash still matches `spec_approved`.
 - 2026-11-21 claude-code/opus-5.5: added IMP-007T to depends_on, because step 2 of the import page asks "keep, or mark closed?" for an absent account and IMP-007T adds that question and stores the answer. Plan PR #95. The owner confirmed the change on 2026-11-21 (Q27). Question: "APP-011D's approved import page already promises the 'keep or mark closed' question in step 2, but it doesn't depend on IMP-007T, which adds that question. Add IMP-007T to APP-011D's depends_on?" The owner chose "Add the dependency (Recommended)". Gated sections, `gate_approval` and `spec_approved` are unchanged (sha256:0c597433e5a0769ec0d413329823746c94b9dc551ad54ea12123b036506476c5).
 - 2026-12-15 opencode/opus-5.5: added IMP-117 to depends_on on planning branch `plan/file-prepare-latency` (PR #183). IMP-117 makes a holdings file prepare and confirm within the ingestion time limits. Without it, confirming a 16-snapshot set has hit the 5-second gateway limit, and prepare fails after about seven accepted imports into one portfolio, so this page's import flow would fail in ordinary use. The owner confirmed on 2026-12-15 in the orchestrator session: to IMP-117 Decisions needed item 2 ("raise to P0 and add IMP-117 to APP-011D's `depends_on`") the owner answered "go rec". Goal, Requirements and Acceptance criteria are unchanged; the spec hash still matches `spec_approved` (sha256:0c597433e5a0769ec0d413329823746c94b9dc551ad54ea12123b036506476c5).
+- 2026-12-24 opencode/opus-5.6: added IMP-119 to depends_on on planning branch `plan/imp-119-decisions-body-limit`. IMP-119 lets the decisions route accept a request as large as the contract allows. Without it, the 77 mappings of the approved AC-IMP-117-01 set (about 19,400 bytes) exceed the 16,384-byte limit, so this page could not submit them. The owner confirmed on 2026-12-24 in the orchestrator session: to IMP-119 Decisions needed item 3 ("P0, and add IMP-119 to APP-011D's `depends_on`") the owner answered "go rec". Also corrected the dependency statements in Context and Handoff. Goal, Requirements and Acceptance criteria are unchanged; the spec hash still matches `spec_approved` (sha256:0c597433e5a0769ec0d413329823746c94b9dc551ad54ea12123b036506476c5).
+- 2026-12-24 opencode/opus-5.6: plan pull request opened: https://github.com/gh-slee/kurafolio/pull/233 (branch `plan/imp-119-decisions-body-limit`, pushed at `ddc0f23` by the orchestrator after the owner approved publication with "approve"). It carries the IMP-119 dependency. `spec` still MATCHES sha256:0c597433e5a0769ec0d413329823746c94b9dc551ad54ea12123b036506476c5.
