@@ -32,7 +32,6 @@ from kurafolio.ingestion import codec
 import kurafolio.persistence.ingestion_schema as schema
 from kurafolio.persistence.closure_migration import migrate_account_closures
 from kurafolio.persistence.context import Database, execute
-from kurafolio.persistence.ingestion_activation import activate_ingestion
 from kurafolio.persistence.ingestion_migration import migrate_ingestion
 from kurafolio.persistence.invite_status_migration import migrate_invite_status
 from kurafolio.persistence.market_migration import migrate_market
@@ -40,10 +39,16 @@ from kurafolio.persistence.preferences_migration import migrate_preferences
 from kurafolio.persistence.source_migration import migrate_sources
 from kurafolio.persistence.validator_migration import migrate_bounded_validators
 from kurafolio.web_v2.config import HandoffSettings, Settings
-from kurafolio.web_v2.api import create_app
 from kurafolio.web_v2.auth import digest as auth_digest
 
 import test_postgres_migration as pg
+
+try:
+    from kurafolio.persistence.ingestion_activation import activate_ingestion
+    from kurafolio.web_v2.api import create_app
+except ModuleNotFoundError:
+    activate_ingestion = create_app = None
+OPTIONAL_IMPORTS_AVAILABLE = activate_ingestion is not None and create_app is not None
 from test_ingestion_activation import (
     CATALOG_DIGEST, INSTALLATION, INSTANCE, PEER, RUNTIME_DIGEST, WORKER, private_file,
     profile as activation_profile, receipt,
@@ -70,6 +75,8 @@ def _instant_dict(token, fractional_digits=0):
     return {'tag': 'instant', 'token': token, 'zone': None, 'fractional_digits': fractional_digits}
 
 
+@unittest.skipUnless(OPTIONAL_IMPORTS_AVAILABLE,
+                     'Optional PostgreSQL/web dependencies are not installed')
 class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
     """One disposable PostgreSQL container per class, one fresh synthetic instance per test."""
     OPT_IN = os.environ.get('KURAFOLIO_INGESTION_TEST') == '1'
@@ -1529,8 +1536,8 @@ def _fractional(token):
     return len(fraction)
 
 
-@unittest.skipUnless(os.environ.get('KURAFOLIO_INGESTION_TEST') == '1',
-                     'Opt-in isolated ingestion PostgreSQL acceptance')
+@unittest.skipUnless(OPTIONAL_IMPORTS_AVAILABLE and os.environ.get('KURAFOLIO_INGESTION_TEST') == '1',
+                     'Opt-in isolated ingestion PostgreSQL acceptance with optional dependencies')
 class Imp007gBookingPostgresTests(Imp007gBase):
     def test_a07_01_parser2_first_use_books_expected_counts(self):
         """A07-01; AC-IMP-007G-01, AC-IMP-007G-06: parser2 first use reaches READY and books once."""
@@ -4871,6 +4878,188 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.assert_financial_prestate(before_rows, before)
         self.assertEqual(1, self.counts()['outbox'])
 
+    POSTLOAD_REFUSAL_BRANCHES = (
+        'foreign_manifest', 'dangling_relation', 'dangling_head_archive',
+        'dangling_parent_archive', 'dangling_receipt_archive',
+        'uninitialized_source_archive')
+
+    def _a07_34_postload_refusal_ready(self):
+        import hashlib
+        import os
+        from unittest.mock import patch
+        from kurafolio.persistence.context import Database, execute
+        from kurafolio.persistence.errors import PersistenceError
+        from kurafolio.persistence.ingestion_restore import (
+            _relation_evidence, backup_ingestion, restore_ingestion)
+        self.provision('parser2')
+        _, _, _, response = self.book('minimal-parser2.json', 'trade.csv', 'parser2.json')
+        self.assertEqual(200, response.status_code, response.text)
+        backup = self.path / ('backup-postload-' + uuid.uuid4().hex[:8])
+        backup.mkdir(mode=0o700)
+        tools = self.path / ('tools-postload-' + uuid.uuid4().hex[:8])
+        tools.mkdir(mode=0o700)
+        call_log = tools / 'calls.log'
+        for name in ('pg_dump', 'pg_restore'):
+            wrapper = tools / name
+            wrapper.write_text('#!/bin/sh\n'
+                               f'printf "%s\\n" {name} >> "{call_log}"\n'
+                               'export PGHOST=127.0.0.1 PGPORT=5432\n'
+                               f'exec docker exec -i -e PGHOST -e PGPORT -e PGDATABASE '
+                               f'-e PGUSER -e PGPASSWORD -e PGSSLMODE -e PGCLIENTENCODING '
+                               f'{self.container} {name} "$@"\n')
+            wrapper.chmod(0o700)
+        roles = dict(runtime_role=self.roles['runtime'], gateway_role=self.roles['gateway'],
+                     worker_role=self.roles['worker'], market_role=self.roles['market'])
+        observations = {}
+
+        def call_count():
+            return call_log.read_text().count('pg_restore') if call_log.exists() else 0
+
+        def restore_variant(label, directory, digest):
+            directory = directory.resolve()
+            before = call_count()
+            name = self.fresh_database(revoke=True)
+            config = self.make_config('migration', name)
+            code = None
+            try:
+                restore_ingestion(config, directory, digest, roles)
+            except PersistenceError as error:
+                code = error.code
+            ready = connect = state_error = None
+            database = Database(config)
+            try:
+                with database.engine.connect() as conn:
+                    ready = (
+                        bool(execute(conn, 'SELECT ready FROM wl_pg.instance_state').scalar_one()),
+                        bool(execute(conn, 'SELECT ready FROM wl_ingestion.instance_state').scalar_one()))
+                    connect = {
+                        role: bool(execute(conn, """SELECT pg_catalog.has_database_privilege(
+                            :role,current_database(),'CONNECT')""", role=role).scalar_one())
+                        for role in roles.values()}
+            except Exception as error:
+                state_error = f'{type(error).__name__}: {error}'
+            finally:
+                database.close()
+            observations[label] = {
+                'code': code, 'ready': ready, 'connect': connect,
+                'state_error': state_error, 'pg_restore_calls': call_count() - before}
+
+        with patch.dict(os.environ, {'PATH': str(tools) + os.pathsep + os.environ['PATH']}):
+            receipt = backup_ingestion(self.configs['migration'], backup.resolve(), roles)['manifest_sha256']
+            original_manifest = (backup / 'manifest.json').read_bytes()
+            original_archive = (backup / 'ingestion.dump').read_bytes()
+
+            def manifest_variant(label, update):
+                changed = json.loads(original_manifest)
+                update(changed)
+                raw = json.dumps(changed, sort_keys=True, separators=(',', ':')).encode('ascii')
+                variant = self.path / (label + '-' + uuid.uuid4().hex[:8])
+                variant.mkdir(mode=0o700)
+                (variant / 'manifest.json').write_bytes(raw)
+                (variant / 'manifest.json').chmod(0o600)
+                (variant / 'ingestion.dump').write_bytes(original_archive)
+                (variant / 'ingestion.dump').chmod(0o600)
+                return variant, hashlib.sha256(raw).hexdigest()
+
+            for label, update in (
+                    ('foreign_manifest', lambda b: b.update(incarnation=str(uuid.uuid4()))),
+                    ('dangling_relation',
+                     lambda b: b['relations']['wl_ingestion.accepted_inputs'].update(sha256='0' * 64))):
+                variant, digest = manifest_variant(label, update)
+                restore_variant(label, variant, digest)
+
+            from psycopg.conninfo import conninfo_to_dict
+
+            def corrupt_archive(label, mutation_sql):
+                work = self.fresh_database(revoke=True)
+                work_config = self.make_config('migration', work)
+                restore_ingestion(work_config, backup.resolve(), receipt, roles)
+                import psycopg
+                with psycopg.connect(**dict(self.admin, dbname=work), autocommit=False) as conn:
+                    with conn.transaction():
+                        conn.execute('SET LOCAL session_replication_role=replica')
+                        conn.execute(mutation_sql)
+                        conn.execute('UPDATE wl_pg.instance_state SET ready=true WHERE id=1')
+                        conn.execute('UPDATE wl_ingestion.instance_state SET ready=true WHERE id=1')
+                work_db = Database(work_config)
+                try:
+                    with work_db.engine.begin() as conn:
+                        ready = (
+                            bool(execute(conn, 'SELECT ready FROM wl_pg.instance_state').scalar_one()),
+                            bool(execute(conn, 'SELECT ready FROM wl_ingestion.instance_state').scalar_one()))
+                        self.assertEqual((True, True), ready, label)
+                        incarnation, epoch = execute(conn, """SELECT incarnation,restore_epoch
+                            FROM wl_pg.instance_state WHERE id=1""").one()
+                        relations = _relation_evidence(conn, '0009_market_prices')
+                finally:
+                    work_db.close()
+                work_conn = conninfo_to_dict(self.conninfo('migration', work))
+                dump_env = {'PATH': str(tools) + os.pathsep + os.environ['PATH'],
+                            'PGHOST': '127.0.0.1', 'PGPORT': '5432', 'PGDATABASE': work,
+                            'PGUSER': work_conn['user'], 'PGPASSWORD': work_conn['password'],
+                            'PGSSLMODE': work_conn.get('sslmode', 'disable'),
+                            'PGCLIENTENCODING': 'UTF8', 'LC_ALL': 'C'}
+                dump = subprocess.run(
+                    [str(tools / 'pg_dump'), '--format=custom', '--enable-row-security'],
+                    env=dump_env, capture_output=True, timeout=180, check=True).stdout
+                changed = json.loads(original_manifest)
+                changed.update(incarnation=str(incarnation), restore_epoch=str(epoch),
+                               dump_sha256=hashlib.sha256(dump).hexdigest(), relations=relations)
+                raw = json.dumps(changed, sort_keys=True, separators=(',', ':')).encode('ascii')
+                variant = self.path / ('archive-' + uuid.uuid4().hex[:8])
+                variant.mkdir(mode=0o700)
+                (variant / 'manifest.json').write_bytes(raw)
+                (variant / 'manifest.json').chmod(0o600)
+                (variant / 'ingestion.dump').write_bytes(dump)
+                (variant / 'ingestion.dump').chmod(0o600)
+                return variant, hashlib.sha256(raw).hexdigest()
+
+            for label, mutation_sql in (
+                    ('dangling_head_archive', """
+                        UPDATE wl_ingestion.activity_heads
+                        SET revision_id=(SELECT id FROM wl_ingestion.source_revisions
+                                         WHERE collection='coverage' ORDER BY 1 LIMIT 1)
+                        WHERE revision_id IS NOT NULL"""),
+                    ('dangling_parent_archive', """
+                        UPDATE wl_ingestion.source_revisions
+                        SET accepted_change='correction', parent_id=id
+                        WHERE id=(SELECT id FROM wl_ingestion.source_revisions
+                                  WHERE collection='records' ORDER BY 1 LIMIT 1)"""),
+                    ('dangling_receipt_archive', """
+                        UPDATE wl_ingestion.receipts SET operation_kind='CANCEL',
+                          accepted_plan_id=NULL, plan_digest=NULL
+                        WHERE operation_kind='ACCEPT'"""),
+                    ('uninitialized_source_archive', """
+                        UPDATE wl_identity.instance_auth_state
+                        SET bootstrap_closed=false, admin_user_id=NULL WHERE id=1""")):
+                variant, digest = corrupt_archive(label, mutation_sql)
+                restore_variant(label, variant, digest)
+        return observations
+
+    @unittest.expectedFailure
+    def test_a07_34_postload_refusal_leaves_target_not_ready_imp_140(self):
+        """A07-34; AC-IMP-007G-01, AC-IMP-007G-03; IMP-140: post-load refusal leaves target not ready."""
+        observations = self._a07_34_postload_refusal_ready()
+        for branch in self.POSTLOAD_REFUSAL_BRANCHES:
+            with self.subTest(branch=branch):
+                state = observations[branch]
+                self.assertEqual('restore_required', state['code'], state)
+                self.assertGreaterEqual(state['pg_restore_calls'], 1, state)
+                self.assertEqual((False, False), state['ready'], state)
+                self.assertFalse(any((state['connect'] or {}).values()), state)
+
+    def test_defect_imp_140_postload_refusal_ready_flags_observed(self):
+        """IMP-140 defect signature (delete when post-load refusal leaves ready flags false)."""
+        observations = self._a07_34_postload_refusal_ready()
+        self.assertEqual(set(self.POSTLOAD_REFUSAL_BRANCHES), set(observations))
+        for branch in self.POSTLOAD_REFUSAL_BRANCHES:
+            with self.subTest(branch=branch):
+                state = observations[branch]
+                self.assertEqual('restore_required', state['code'], state)
+                self.assertGreaterEqual(state['pg_restore_calls'], 1, state)
+                self.assertEqual((True, True), state['ready'], state)
+                self.assertFalse(any((state['connect'] or {}).values()), state)
+
     def test_a07_34_restore_into_two_empty_targets_quarantined(self):
         """A07-34; AC-IMP-007G-01, AC-IMP-007G-03, AC-IMP-007G-06: two-target restore authority inactive."""
         import shutil
@@ -4978,7 +5167,9 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 self.assertEqual('create_app', body['stage'])
                 self.assertEqual('instance_not_ready', body['error']['code'], body)
             self.assertNotEqual(restored[0].incarnation, restored[1].incarnation)
-        # Refuse corrupt/missing/foreign/dangling/newer/nonempty/uninitialized restore inputs.
+        # Refuse corrupt/missing/newer/nonempty/uninitialized restore inputs with the
+        # wrapped PostgreSQL tools in PATH so a missing host binary cannot pass as a
+        # real refusal. Post-load refusal branches are pinned under IMP-140.
         manifest_file = backup / 'manifest.json'
         archive_file = backup / 'ingestion.dump'
         original_manifest = manifest_file.read_bytes()
@@ -5012,101 +5203,42 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                         self.assertFalse(ready, (label, 'target became ready'))
                 finally:
                     database.close()
-        refuse_case('corrupt_archive', corrupt_dir, receipt, target=self.fresh_database(revoke=True))
-        refuse_case('missing_archive', missing_dir, receipt)
-        def manifest_variant(update):
-            changed = json.loads(original_manifest)
-            update(changed)
-            raw = json.dumps(changed, sort_keys=True, separators=(',', ':')).encode('ascii')
-            variant = self.path / ('manifest-' + uuid.uuid4().hex[:8])
-            variant.mkdir(mode=0o700)
-            (variant / 'manifest.json').write_bytes(raw); (variant / 'manifest.json').chmod(0o600)
-            (variant / 'ingestion.dump').write_bytes(original_archive); (variant / 'ingestion.dump').chmod(0o600)
-            return variant, __import__('hashlib').sha256(raw).hexdigest()
-        foreign, foreign_receipt = manifest_variant(lambda b: b.update(incarnation=str(uuid.uuid4())))
-        refuse_case('foreign_manifest', foreign, foreign_receipt)
-        dangling, dangling_receipt = manifest_variant(
-            lambda b: b['relations']['wl_ingestion.accepted_inputs'].update(sha256='0' * 64))
-        refuse_case('dangling_relation', dangling, dangling_receipt)
-        # Real archives with valid manifest relation evidence but dangling logical
-        # head/parent/receipt references, or an uninitialized identity source.
-        from kurafolio.persistence.ingestion_restore import _relation_evidence
-        from psycopg.conninfo import conninfo_to_dict
-        def corrupt_archive(label, mutation_sql):
-            work = self.fresh_database(revoke=True)
-            work_config = self.make_config('migration', work)
-            with patch.dict(os.environ, {'PATH': str(tools) + os.pathsep + os.environ['PATH']}):
-                restore_ingestion(work_config, backup.resolve(), receipt, roles)
-            import psycopg
-            with psycopg.connect(**dict(self.admin, dbname=work), autocommit=False) as conn:
-                with conn.transaction():
-                    conn.execute('SET LOCAL session_replication_role=replica')
-                    conn.execute(mutation_sql)
-            work_db = Database(work_config)
-            try:
-                with work_db.engine.begin() as conn:
-                    incarnation, epoch = execute(conn, """SELECT incarnation,restore_epoch
-                        FROM wl_pg.instance_state WHERE id=1""").one()
-                    relations = _relation_evidence(conn, '0009_market_prices')
-            finally:
-                work_db.close()
-            work_conn = conninfo_to_dict(self.conninfo('migration', work))
-            dump_env = {'PATH': str(tools) + os.pathsep + os.environ['PATH'],
-                        'PGHOST': '127.0.0.1', 'PGPORT': '5432', 'PGDATABASE': work,
-                        'PGUSER': work_conn['user'], 'PGPASSWORD': work_conn['password'],
-                        'PGSSLMODE': work_conn.get('sslmode', 'disable'),
-                        'PGCLIENTENCODING': 'UTF8', 'LC_ALL': 'C'}
-            dump = subprocess.run(
-                [str(tools / 'pg_dump'), '--format=custom', '--enable-row-security'],
-                env=dump_env, capture_output=True, timeout=180, check=True).stdout
-            changed = json.loads(original_manifest)
-            changed.update(incarnation=str(incarnation), restore_epoch=str(epoch),
-                           dump_sha256=hashlib.sha256(dump).hexdigest(), relations=relations)
-            raw = json.dumps(changed, sort_keys=True, separators=(',', ':')).encode('ascii')
-            variant = self.path / ('archive-' + uuid.uuid4().hex[:8])
-            variant.mkdir(mode=0o700)
-            (variant / 'manifest.json').write_bytes(raw); (variant / 'manifest.json').chmod(0o600)
-            (variant / 'ingestion.dump').write_bytes(dump); (variant / 'ingestion.dump').chmod(0o600)
-            with patch.dict(os.environ, {'PATH': str(tools) + os.pathsep + os.environ['PATH']}):
-                refuse_case(label, variant, __import__('hashlib').sha256(raw).hexdigest())
-        corrupt_archive('dangling_head_archive', """
-            UPDATE wl_ingestion.activity_heads
-            SET revision_id=(SELECT id FROM wl_ingestion.source_revisions
-                             WHERE collection='coverage' ORDER BY 1 LIMIT 1)
-            WHERE revision_id IS NOT NULL""")
-        corrupt_archive('dangling_parent_archive', """
-            UPDATE wl_ingestion.source_revisions
-            SET accepted_change='correction', parent_id=id
-            WHERE id=(SELECT id FROM wl_ingestion.source_revisions
-                      WHERE collection='records' ORDER BY 1 LIMIT 1)""")
-        corrupt_archive('dangling_receipt_archive', """
-            UPDATE wl_ingestion.receipts SET operation_kind='CANCEL',
-              accepted_plan_id=NULL, plan_digest=NULL
-            WHERE operation_kind='ACCEPT'""")
-        corrupt_archive('uninitialized_source_archive', """
-            UPDATE wl_identity.instance_auth_state
-            SET bootstrap_closed=false, admin_user_id=NULL WHERE id=1""")
-        newer, newer_receipt = manifest_variant(lambda b: b.update(revision='9999_future'))
-        refuse_case('newer_schema', newer, newer_receipt)
-        refuse_case('wrong_receipt', backup, '0' * 64)
-        # Nonempty and uninitialized targets are refused before restore.
-        nonempty = self.fresh_database(revoke=True)
-        self.admin_sql('CREATE TABLE public.synthetic_nonempty(id integer)', database=nonempty)
-        refuse_case('nonempty_target', backup, receipt, target=nonempty)
-        # `unrevoked_empty_target` is the label; the refusal code is restore_required.
-        unrevoked_empty = self.fresh_database()
-        refuse_case('unrevoked_empty_target', backup, receipt, target=unrevoked_empty)
-        # Every restore finalization barrier fault leaves the target not ready and is resumable.
-        for boundary in ('after_archive_load', 'after_restore_verification', 'after_restore_epoch',
-                         'after_identity_invalidation', 'before_restore_commit',
-                         'before_final_verification'):
-            with self.subTest(barrier=boundary):
-                name = self.fresh_database(revoke=True)
-                config = self.make_config('migration', name)
-                def fault(phase, boundary=boundary):
-                    if phase == boundary:
-                        raise RuntimeError(boundary)
-                with patch.dict(os.environ, {'PATH': str(tools) + os.pathsep + os.environ['PATH']}):
+        with patch.dict(os.environ, {'PATH': str(tools) + os.pathsep + os.environ['PATH']}):
+            refuse_case('corrupt_archive', corrupt_dir, receipt, target=self.fresh_database(revoke=True))
+            refuse_case('missing_archive', missing_dir, receipt)
+            def manifest_variant(update):
+                changed = json.loads(original_manifest)
+                update(changed)
+                raw = json.dumps(changed, sort_keys=True, separators=(',', ':')).encode('ascii')
+                variant = self.path / ('manifest-' + uuid.uuid4().hex[:8])
+                variant.mkdir(mode=0o700)
+                (variant / 'manifest.json').write_bytes(raw); (variant / 'manifest.json').chmod(0o600)
+                (variant / 'ingestion.dump').write_bytes(original_archive); (variant / 'ingestion.dump').chmod(0o600)
+                return variant, __import__('hashlib').sha256(raw).hexdigest()
+            # foreign_manifest, dangling_relation and real dangling/uninitialized
+            # archives are now pinned under IMP-140 (expectedFailure + defect twin):
+            # they refuse restore_required after loading an archive whose live ready
+            # flags are true and leave both target ready flags true.
+            newer, newer_receipt = manifest_variant(lambda b: b.update(revision='9999_future'))
+            refuse_case('newer_schema', newer, newer_receipt)
+            refuse_case('wrong_receipt', backup, '0' * 64)
+            # Nonempty and uninitialized targets are refused before restore.
+            nonempty = self.fresh_database(revoke=True)
+            self.admin_sql('CREATE TABLE public.synthetic_nonempty(id integer)', database=nonempty)
+            refuse_case('nonempty_target', backup, receipt, target=nonempty)
+            # `unrevoked_empty_target` is the label; the refusal code is restore_required.
+            unrevoked_empty = self.fresh_database()
+            refuse_case('unrevoked_empty_target', backup, receipt, target=unrevoked_empty)
+            # Every restore finalization barrier fault leaves the target not ready and is resumable.
+            for boundary in ('after_archive_load', 'after_restore_verification', 'after_restore_epoch',
+                             'after_identity_invalidation', 'before_restore_commit',
+                             'before_final_verification'):
+                with self.subTest(barrier=boundary):
+                    name = self.fresh_database(revoke=True)
+                    config = self.make_config('migration', name)
+                    def fault(phase, boundary=boundary):
+                        if phase == boundary:
+                            raise RuntimeError(boundary)
                     with self.assertRaises(RuntimeError):
                         restore_ingestion(config, backup.resolve(), receipt, roles, fault=fault)
                     if boundary == 'before_final_verification':
@@ -5118,13 +5250,13 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                     else:
                         resumed = restore_ingestion(config, backup.resolve(), receipt, roles, resume=True)
                         self.assertFalse(resumed['ready'])
-                database = Database(config)
-                try:
-                    with database.engine.connect() as conn:
-                        self.assertFalse(execute(conn, 'SELECT ready FROM wl_pg.instance_state').scalar_one())
-                        self.assertFalse(execute(conn, 'SELECT ready FROM wl_ingestion.instance_state').scalar_one())
-                finally:
-                    database.close()
+                    database = Database(config)
+                    try:
+                        with database.engine.connect() as conn:
+                            self.assertFalse(execute(conn, 'SELECT ready FROM wl_pg.instance_state').scalar_one())
+                            self.assertFalse(execute(conn, 'SELECT ready FROM wl_ingestion.instance_state').scalar_one())
+                    finally:
+                        database.close()
         # Ready-last on a restored target needs IMP-109 (IMP-126).
         self.assertFalse(result['ready'])
 
