@@ -43,7 +43,14 @@ its quantity, whether it is BTC-equivalent, the native and converted value,
 the valuation basis and date, native and converted cost and unrealized
 gain, cost status, any CAD book cost,
 assumption codes and gap codes. Source dates retain the stored time token.
-Security values are source-reported until MKT-009B adds stored quotes.
+A security uses the latest stored quote for its listing when one exists, with basis
+`quote` and the quote's `as_of` time. When no stored quote exists it falls back to
+the imported market value, marked `source_reported` with its import date and the
+`source_reported_value` code. When neither exists, the row has no value and the
+gap is `value_unavailable`; `complete_total` is null while `known_subtotal` keeps
+the known rows. A row has no value and the gap `corporate_action_unresolved` when
+the holding's source time is before the detected jump, until a newer import
+arrives. The split flag does not adjust the source's price.
 
 `observations` gives each account's source time, coverage status and position
 count. `assumptions` lists calculation conventions and `gaps` lists missing
@@ -69,7 +76,11 @@ value show zero. Broker cash is a separate line on Total.
 
 `references` contains the latest available BTC/USD quote with its date and
 source, the USD FX pivot, and any available CAD and TWD rates with their
-effective dates and sources. The reference provider uses Coinbase Exchange,
+effective dates and sources. A stored Bitcoin price within twice the runner's
+`btc_interval_seconds` (ten minutes when no settings are published) takes
+precedence; an older stored price falls back to the request-time Coinbase quote
+when one is available, and is otherwise kept with its own `as_of` time. The
+reference provider uses Coinbase Exchange,
 Bank of Canada and CBC. It refreshes the shared snapshot after 60 seconds,
 accepts a Bitcoin candle up to five minutes old, and caches FX rates for one
 hour. A daily rate older than ten days is unavailable. A failed source is

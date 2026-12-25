@@ -268,12 +268,12 @@ class ImportHttpTests(unittest.TestCase):
     @unittest.skipUnless(PG_EXTRAS, 'Optional PostgreSQL libraries required for profile revision checks')
     def test_ac_01_profile_revision(self):
         """AC-IMP-007E-01."""
-        from kurafolio.persistence import validator_schema
+        from kurafolio.persistence import market_schema
         from kurafolio.persistence.context import Database
         from kurafolio.persistence.config import PostgresConfig
         database = Database(PostgresConfig('host=localhost port=5432 dbname=synthetic user=synthetic password=synthetic sslmode=disable'),schema_mode='ingestion')
         self.addCleanup(database.close)
-        self.assertEqual(database.revision,validator_schema.REVISION)
+        self.assertEqual(database.revision,market_schema.REVISION)
 
     def test_ac_09_public_docs_name_all_routes_and_error_codes(self):
         """AC-IMP-007E-09."""
@@ -316,10 +316,14 @@ class ImportHttpTests(unittest.TestCase):
         empty=CatalogSnapshot(1,'0',(),(),())
         common=(*configs,b'x'*32,'http://localhost')
         for role in (None,'Invalid','bad-role','a'*64):
-            with self.assertRaises(ValueError):Settings(*common,schema_profile='ingestion',source_catalog=empty,worker_role=role)
-        with self.assertRaises(ValueError):Settings(*common,worker_role='worker')
-        self.assertEqual(Settings(*common,schema_profile='ingestion',source_catalog=empty,worker_role='worker').worker_role,'worker')
+            with self.assertRaises(ValueError):Settings(*common,schema_profile='ingestion',source_catalog=empty,worker_role=role,market_role='market')
+        for role in (None,'Invalid','bad-role','a'*64):
+            with self.assertRaises(ValueError):Settings(*common,schema_profile='ingestion',source_catalog=empty,worker_role='worker',market_role=role)
+        with self.assertRaises(ValueError):Settings(*common,schema_profile='ingestion',source_catalog=empty,worker_role='worker',market_role='worker')
+        with self.assertRaises(ValueError):Settings(*common,worker_role='worker',market_role='market')
+        settings=Settings(*common,schema_profile='ingestion',source_catalog=empty,worker_role='worker',market_role='market')
+        self.assertEqual((settings.worker_role,settings.market_role),('worker','market'))
         args=parser().parse_args(['serve','--identity-file','synthetic-identity','--financial-file','synthetic-runtime',
             '--key-file','synthetic-key','--origin','http://localhost','--host','localhost','--port','56410',
-            '--schema-profile','ingestion','--worker-role','worker'])
-        self.assertEqual(args.worker_role,'worker')
+            '--schema-profile','ingestion','--worker-role','worker','--market-role','market'])
+        self.assertEqual((args.worker_role,args.market_role),('worker','market'))

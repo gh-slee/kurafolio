@@ -206,7 +206,7 @@ def path_allowed(path: str) -> bool:
         return len(parts) == 4 and (parts[1:3] == ('fixtures', 'fund_sources') and p.name in PUBLIC_FUND_FIXTURES
                 or parts[1:3] == ('fixtures', 'postgres_foundation') and p.name in {'golden.json','oracles.json'}
                 or parts[1:3] == ('fixtures', 'identity_v2') and p.name == 'oracle.json'
-                or parts[1:3] == ('fixtures', 'web_v2') and p.name in {'analysis-openapi.json', 'exports-openapi.json'}
+                or parts[1:3] == ('fixtures', 'web_v2') and p.name in {'analysis-openapi.json', 'market-openapi.json', 'exports-openapi.json'}
                 or parts[1:3] == ('fixtures', 'ingestion') and p.name in {'README.md', 'oracle.json', 'discovery_child.py'}
                 or parts[1:3] == ('fixtures', 'bull_sales') and p.name in {'orders-with-sales.csv', 'orders-sale-lifecycle.csv', 'README.md'}
                 or parts[1:3] == ('fixtures', 'source_capabilities') and p.name in {'catalog.json','oracle.json','Dockerfile','worker.py','fake_api.py','README.md'})

@@ -80,6 +80,10 @@ class AnalysisPostgresTests(harness.ImportRoutesPostgresTests):
         from kurafolio.persistence.validator_migration import migrate_bounded_validators
         migrate_bounded_validators(self.owner, self.fixture['runtime_role'], self.fixture['identity_role'],
                                    self.worker_role, key_digest, catalog)
+        from kurafolio.persistence.market_migration import migrate_market
+        self.market_role = type(self).market_role
+        migrate_market(self.owner, self.fixture['runtime_role'], self.fixture['identity_role'],
+                       self.worker_role, self.market_role, key_digest, catalog)
         descriptor = encode({'plugin_id': 'synthetic.projection', 'provider_id': 'synthetic.projection',
                              'adapter_id': 'synthetic.projection'})
         type(self).installation = hashlib.sha256(descriptor).hexdigest()
@@ -95,7 +99,7 @@ class AnalysisPostgresTests(harness.ImportRoutesPostgresTests):
             self.beta_entities = self.seed(conn, self.beta, (fixture.fixture.head((beta_a,), broker_b),))
         self.settings = Settings(configs['identity'], configs['runtime'], self.key, 'http://localhost',
                                  schema_profile='ingestion', source_catalog=catalog,
-                                 worker_role=self.worker_role)
+                                 worker_role=self.worker_role, market_role=self.market_role)
         self.app = create_app(self.settings, references=FixedReferences(fixture.snapshot()))
         self.clients = {}
         for name in self.tenants:

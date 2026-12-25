@@ -197,16 +197,18 @@ bytes, context, results, stderr, a plaintext nonce or a plaintext handle.
 
 Run `operator migrate-identity` and `operator migrate-sources`, close identity
 setup with an administrator, and apply the source catalog before installing
-ingestion. Then run `operator migrate-ingestion`, `operator migrate-invite-status`
-`operator migrate-preferences`, `operator migrate-account-closures`, and
-`operator migrate-bounded-validators`. The `ingestion` profile serves only
-`0008_bounded_validators`. Configure both the worker and launcher and obtain
+ingestion. Then run `operator migrate-ingestion`, `operator migrate-invite-status`,
+`operator migrate-preferences`, `operator migrate-account-closures`,
+`operator migrate-bounded-validators`, `backup-ingestion`, `operator migrate-market`,
+then `activate-ingestion --market-role <market role>`. The `ingestion` profile serves only
+`0009_market_prices`. Configure both the worker and launcher and obtain
 a passing receipt from [the readiness probe](#readiness-probe) before activation.
 
 ```bash
 python -m kurafolio.web_v2 operator activate-ingestion \
   --secret-file <owner conninfo file> \
   --runtime-role <runtime login> --identity-role <gateway login> --worker-role <worker login> \
+  --market-role <market login> \
   --key-file <instance key file> \
   --wrapper-profiles-file <shared profiles file> \
   --instance-id <instance UUID> --worker-id <worker UUID> \
@@ -216,7 +218,7 @@ python -m kurafolio.web_v2 operator activate-ingestion \
 | Input | Where it comes from |
 | --- | --- |
 | `--secret-file`, `--key-file` | The private owner conninfo and the same 32-byte instance key used for migration. |
-| `--runtime-role`, `--identity-role`, `--worker-role` | The configured financial runtime, identity gateway and dedicated worker logins, respectively. |
+| `--runtime-role`, `--identity-role`, `--worker-role`, `--market-role` | The configured financial runtime, identity gateway, dedicated worker and market refresh logins, respectively. |
 | `--wrapper-profiles-file` | The same wrapper-profiles file mounted by both the worker and the launcher. This is separate from the source catalog. |
 | `--instance-id`, `--credential-epoch` | The matching values from worker and launcher configuration. The epoch must have 1–18 digits and cannot start with zero. |
 | `--worker-id` | The non-nil UUID from the worker configuration. |

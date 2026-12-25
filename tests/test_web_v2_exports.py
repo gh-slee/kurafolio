@@ -28,6 +28,7 @@ from tests import test_projection_positions as projection
 from kurafolio.analysis_export.book import cell_text
 from kurafolio.analysis_export.render import FORMATS, RenderedFile, render_export
 from kurafolio.analysis_export.xlsx import MAIN, PKG_REL
+from kurafolio.market.store import StoredPrices
 from kurafolio.projection.references import FxRate, ReferenceSnapshot
 from kurafolio.web_v2.analysis import AnalysisService
 from kurafolio.web_v2.auth import RequestError
@@ -587,6 +588,10 @@ class ExportHttpTests(unittest.TestCase):
         self.references = MutableReferences(snapshot_s1())
         self.state = default_state()
         self.unit = SimpleNamespace(connection=object(), incarnation='first', epoch=0)
+        self.stack.enter_context(patch(
+            'kurafolio.web_v2.api.MarketReader',
+            lambda: SimpleNamespace(read=lambda connection, held: StoredPrices(
+                securities={}, btc=None, splits={}, btc_current=False))))
         database = self.stack.enter_context(patch('kurafolio.web_v2.analysis.RequestDatabase'))
         self.accepted = self.stack.enter_context(
             patch('kurafolio.web_v2.analysis.read_accepted_state', return_value=self.state))

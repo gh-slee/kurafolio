@@ -182,12 +182,13 @@ this is not exactly-once HTTP/file/email execution.
 
 ### Role and policy matrix
 
-| Data | Runtime role | Operator role |
-|---|---|---|
-| Instance/schema metadata | SELECT only; no secrets/financial values | Migration/restore/version ownership |
-| Tenant roots/portfolios | Scoped SELECT; generation update only | Explicit anchor bootstrap, one portfolio per tenant |
-| Candidate/declaration/receipt/audit rows | Scoped INSERT/SELECT; immutable revisions | Reviewed migration/restore |
-| Connection generation, candidate head, jobs/outbox | Scoped bounded state updates | Reviewed recovery |
+| Data | Runtime role | Market role | Operator role |
+|---|---|---|---|
+| Instance/schema metadata | SELECT only; no secrets/financial values | No access | Migration/restore/version ownership |
+| Tenant roots/portfolios | Scoped SELECT; generation update only | No access | Explicit anchor bootstrap, one portfolio per tenant |
+| Candidate/declaration/receipt/audit rows | Scoped INSERT/SELECT; immutable revisions | No access | Reviewed migration/restore |
+| Connection generation, candidate head, jobs/outbox | Scoped bounded state updates | No access | Reviewed recovery |
+| Public market prices (`wl_market`) | SELECT on quotes, checks, split flags and runner; EXECUTE `request_refresh_v1` | SELECT on the four tables; EXECUTE the lease, round and listing functions | Owns the schema and functions; reviewed migration/restore |
 
 Every private table carries tenant+portfolio composite references and forced RLS.
 The dedicated operator has an explicit operator policy for whole-instance

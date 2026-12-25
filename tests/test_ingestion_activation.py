@@ -25,7 +25,7 @@ INSTANCE = '70000000-0000-4000-8000-0000000000aa'
 WORKER = '70000000-0000-4000-8000-0000000000bb'
 PEER = 'urn:wealth-ledger:instance:70000000-0000-4000-8000-0000000000aa:peer:worker'
 NIL = '00000000-0000-0000-0000-000000000000'
-FLAGS = ('secret-file', 'runtime-role', 'identity-role', 'worker-role', 'key-file',
+FLAGS = ('secret-file', 'runtime-role', 'identity-role', 'worker-role', 'market-role', 'key-file',
          'wrapper-profiles-file', 'instance-id', 'worker-id', 'credential-epoch',
          'native-readiness-file')
 
@@ -128,14 +128,14 @@ class ActivationInputTests(unittest.TestCase):
         config = PostgresConfig('host=localhost port=5432 dbname=synthetic user=synthetic password=synthetic sslmode=disable')
         ingestion = Database(config, schema_mode='ingestion')
         self.addCleanup(ingestion.close)
-        self.assertEqual(sorted(INVENTORIES), ['0008_bounded_validators'])
-        self.assertEqual(ingestion.revision, '0008_bounded_validators')
+        self.assertEqual(sorted(INVENTORIES), ['0009_market_prices'])
+        self.assertEqual(ingestion.revision, '0009_market_prices')
         foundation = Database(config)
         self.addCleanup(foundation.close)
         with patch.object(foundation.engine, 'begin', side_effect=AssertionError('must not connect')), \
                 self.assertRaisesRegex(ValueError, '^invalid_config$'):
             activate_ingestion(foundation, runtime_role=None, gateway_role=None, worker_role=None,
-                               key_digest=None, catalog_bytes=None, catalog_digest=None, runtime_digest=None,
+                               market_role=None, key_digest=None, catalog_bytes=None, catalog_digest=None, runtime_digest=None,
                                installation_ids=None, worker_id=None, peer_identity=None, credential_epoch=None,
                                readiness=None)
 

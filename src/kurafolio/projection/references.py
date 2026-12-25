@@ -106,6 +106,19 @@ def _download(url, timeout):
         return response.read()
 
 
+def btc_quote(fetch, now: datetime, timeout: float) -> tuple[CryptoQuote, bytes]:
+    """Fetch the latest one-minute BTC/USD candle and return it with the response bytes."""
+    query = urlencode({'granularity': 60, 'start': (now - timedelta(minutes=10)).isoformat(),
+                       'end': now.isoformat()})
+    raw = fetch(f'{BTC_URL}?{query}', timeout)
+    raw_bytes = raw.encode('utf-8') if isinstance(raw, str) else bytes(raw)
+    rows = json.loads(raw, parse_float=Decimal)
+    candle = prices.select_candle(rows, now.isoformat())
+    quote = CryptoQuote('BTC', Decimal(candle['close']), 'USD',
+                        datetime.fromisoformat(candle['candle_end']), 'Coinbase Exchange')
+    return quote, raw_bytes
+
+
 class LiveReferences(_SnapshotCache):
     def __init__(self, *, fetch=None, clock=utc_now, snapshot_seconds=60,
                  fx_seconds=3600, retry_seconds=60, timeout=4):
@@ -135,12 +148,7 @@ class LiveReferences(_SnapshotCache):
         return ReferenceSnapshot(now, btc, tuple(rate for rate in (cad, twd) if rate is not None))
 
     def _btc(self, now):
-        query = urlencode({'granularity': 60, 'start': (now - timedelta(minutes=10)).isoformat(),
-                           'end': now.isoformat()})
-        rows = json.loads(self._fetch(f'{BTC_URL}?{query}', self._timeout), parse_float=Decimal)
-        candle = prices.select_candle(rows, now.isoformat())
-        return CryptoQuote('BTC', Decimal(candle['close']), 'USD',
-                           datetime.fromisoformat(candle['candle_end']), 'Coinbase Exchange')
+        return btc_quote(self._fetch, now, self._timeout)[0]
 
     def _cad(self, now):
         day = now.date()

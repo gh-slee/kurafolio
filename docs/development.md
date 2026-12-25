@@ -540,9 +540,11 @@ The `postgres-ingestion` CI job pulls the image pinned in
 `tickets/` runs the real ingestion SQL fragment tests. The separate
 `postgres-closures` job uses the same pinned image and
 `KURAFOLIO_INGESTION_TEST=1` to run the closure suite and the `0008` upgrade tests.
+The separate `postgres-market` job uses the same pinned image and
+`KURAFOLIO_INGESTION_TEST=1` to run the `0009` market storage, refresh and route suites.
 Every step that runs an opt-in suite in `docker-foundation`,
-`postgres-foundation`, `postgres-ingestion`, `postgres-closures`, `postgres-identity` and
-`postgres-sources` goes through `scripts/run_gated_tests.py`. The script runs
+`postgres-foundation`, `postgres-ingestion`, `postgres-closures`, `postgres-market`,
+`postgres-identity` and `postgres-sources` goes through `scripts/run_gated_tests.py`. The script runs
 `python -m unittest -v` with the given arguments and fails when the suite reports
 a skip count other than `--expect-skipped`, when no test runs, or when every test
 is skipped. A missing opt-in variable therefore fails the job instead of passing.

@@ -207,7 +207,8 @@ def uncovered_ticket_readers(tests_dir: Path, light: list[str], allowed: dict[st
 
 class WorkflowTest(unittest.TestCase):
     GATED = ('docker-foundation', 'browser-workflow', 'parser-sdk-packages', 'postgres-foundation',
-             'postgres-ingestion', 'postgres-closures', 'postgres-identity', 'postgres-sources')
+             'postgres-ingestion', 'postgres-closures', 'postgres-market', 'postgres-identity',
+             'postgres-sources')
     NOT_LIGHT = "needs.changes.outputs.ticket_only != 'true'"
 
     def test_jobs_have_the_expected_conditions(self):

@@ -96,11 +96,12 @@ class Auth:
             left = self.instance()
             gateway_role=role_inventory(self.store.database,gateway=True)
             if self.settings.schema_profile == 'ingestion':
-                from kurafolio.persistence.validator_migration import verify_runtime_inventory
+                from kurafolio.persistence.market_migration import verify_runtime_inventory
                 with self.financial.engine.begin() as conn:
                     runtime_role = execute(conn, 'SELECT current_user').scalar_one()
                     verify_runtime_inventory(conn, runtime_role=runtime_role, gateway_role=gateway_role,
-                                             worker_role=self.settings.worker_role)
+                                             worker_role=self.settings.worker_role,
+                                             market_role=self.settings.market_role)
                     right = execute(conn, REALM_SNAPSHOT).mappings().one()
                     if (any(left[k] != right[k] for k in REALM_KEYS) or right['revision'] != self.financial.revision
                             or right['ready'] is not True):

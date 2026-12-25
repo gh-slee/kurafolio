@@ -457,7 +457,7 @@ class PreferencesIngestionHttpTests(unittest.TestCase):
         self.assertIn('revision_conflict', schemas['ErrorDetail']['properties']['code']['enum'])
 
     def test_ac_06_a_database_left_at_0005_is_refused_until_it_is_upgraded(self):
-        """AC-APP-011E-06: Auth refuses 0005; the same target serves again at 0008."""
+        """AC-APP-011E-06: Auth refuses 0005; the same target serves again at 0009."""
         from kurafolio.persistence.identity import IdentityError
         from kurafolio.web_v2.auth import Auth
         with self.owner.engine.begin() as conn:
@@ -467,5 +467,5 @@ class PreferencesIngestionHttpTests(unittest.TestCase):
                 Auth(self.settings)
         finally:
             with self.owner.engine.begin() as conn:
-                self.execute(conn, "UPDATE wl_pg.alembic_version SET version_num='0008_bounded_validators'")
+                self.execute(conn, "UPDATE wl_pg.alembic_version SET version_num='0009_market_prices'")
         self.assertEqual(self.alpha.get('/readyz').status_code, 200)
