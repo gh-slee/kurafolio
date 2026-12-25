@@ -5569,7 +5569,8 @@ ALTER TABLE wl_ingestion.accepted_inputs ADD CONSTRAINT accepted_inputs_installa
         out = self.run_labelled(seed + self.plan_claim('claim', work_kind="'prepare'")
                                + ''.join(self.basis_call(resource, resource=resource) for resource in resources))
         self.assertTrue(out['ACCEPT']['ok'], out['ACCEPT'])
-        pages = {name: validate(out[name.upper()]['value'], 'BasisPage')['rows'] for name in resources}
+        pages = {name: validate(out[name.upper()]['value'], 'BasisPage',
+                               profile='closures')['rows'] for name in resources}
         self.assertEqual((4, 3, 1, 0), tuple(len(pages[name]) for name in resources[1:]))
         self.assertTrue(pages['entities'])
         self.assertEqual(plan['heads'][0], pages['heads'][0]['head'])
@@ -5776,7 +5777,11 @@ SELECT 'STAGE '||jsonb_build_array(octet_length(data),encode(sha256(data),'hex')
         from kurafolio.ingestion.approval import validate_review_bundle
         from kurafolio.ingestion.codec import digest, encode
         from kurafolio.ingestion.review_bundle import build_review_bundle
+        from kurafolio.persistence import closure_schema, scale_schema
         from test_ingestion_review_bundle import CASES, oracle_basis
+        live_schema = (closure_schema.table_ddl() + '\n' + scale_schema.table_ddl()
+                       + '\n' + scale_schema.function_ddl())
+        backfill = scale_schema.backfill_ddl()
         cases = ('first-use', 'native-first-use', 'branch-fresh_duplicate_only',
                  'branch-new_equal_meaning_revision', 'branch-equal_value_explicit_correction',
                  'branch-mapping_only_existing_issuer', 'snapshot-seed-t2',
@@ -5895,7 +5900,8 @@ SELECT 'STAGE '||jsonb_build_array(octet_length(data),encode(sha256(data),'hex')
                             if label.isupper() and value.startswith(('{', '[')):
                                 result[label] = json.loads(value)
                     try:
-                        out = execute('BEGIN;' + seed + self.plan_claim('claim', work_kind="'prepare'"))
+                        out = execute('BEGIN;' + live_schema + '\n' + seed + '\n' + backfill
+                                      + self.plan_claim('claim', work_kind="'prepare'"))
                         self.assertTrue(out['CLAIM']['ok'], out)
                         self.assertIsNotNone(out['CLAIM']['value'].get('lease'), out)
                         pages = []

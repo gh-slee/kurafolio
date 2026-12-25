@@ -5511,7 +5511,7 @@ WHEN OTHERS THEN RAISE EXCEPTION USING ERRCODE='XX000',MESSAGE='internal_error';
 END $basis$;
 REVOKE ALL ON FUNCTION wl_ingestion.read_plan_basis_v1(uuid,text,jsonb,bytea) FROM PUBLIC;
 """.replace('DECISION_LOAD', (
-        "IF resource IN ('decisions','revisions','heads') THEN\n  STORED_DECISIONS\n END IF;"
+        "IF resource IN ('decisions','revisions','heads','authorities') THEN\n  STORED_DECISIONS\n END IF;"
         if scale else "IF resource='decisions' THEN\n  STORED_DECISIONS\n END IF;")).replace(
         ' SCALE_PREQUERY\n', scale_prequery).replace('WITH_CLAUSE', 'WITH RECURSIVE' if scale else 'WITH').replace('SCOPE_DECLARATIONS', declarations_sql).replace('REQUEST_SHAPE', request_shape).replace(
         'LEASE_LOCKS', _PREPARE_LEASE_LOCKS.replace('ROW_LOCK', 'FOR SHARE')).replace(

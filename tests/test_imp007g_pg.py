@@ -4573,6 +4573,16 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             'tenant_id', 'portfolio_id', 'id', 'plan_id', 'connection_id', 'account_id',
             'account_version', 'heads_bytes', 'heads_digest', 'closing_time_bytes',
             'closed_at', 'created_at')
+        scale_tables = {
+            'revision_bookings': (
+                'tenant_id', 'portfolio_id', 'revision_id', 'plan_id', 'plan_created_at',
+                'member_id', 'fact_bytes', 'fact_digest', 'account_target_bytes',
+                'instrument_target_bytes', 'created_at'),
+            'head_effects': (
+                'tenant_id', 'portfolio_id', 'kind', 'key_digest', 'plan_id', 'plan_created_at',
+                'next_revision_id', 'complete_base_id', 'active', 'connection_id',
+                'position_count', 'effect_bytes', 'effect_digest', 'created_at'),
+        }
         roles = {'runtime': self.roles['runtime'], 'gateway': self.roles['gateway'],
                  'worker': self.roles['worker'], 'market': self.roles['market']}
         with self.owner_db.engine.begin() as conn:
@@ -4580,7 +4590,8 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
                 WHERE n.nspname='wl_ingestion' AND c.relkind='r'""").scalars().all())
             inventory_tables = {t['name']: t for t in inventory['tables']}
-            self.assertEqual(set(inventory_tables) | {'account_closures'}, actual_tables)
+            self.assertEqual(set(inventory_tables) | {'account_closures'} | set(scale_tables),
+                             actual_tables)
             extra_relations = execute(conn, """SELECT c.relname,c.relkind FROM pg_catalog.pg_class c
                 JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
                 WHERE n.nspname='wl_ingestion' AND c.relkind IN ('v','m','S','p','f')
@@ -4611,7 +4622,8 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 else:
                     expected_rls = True
                     expected_policies = {'runtime_scope', 'operator_scope'}
-                    expected_columns = list(account_closures_columns)
+                    expected_columns = (list(scale_tables[name]) if name in scale_tables
+                                        else list(account_closures_columns))
                 self.assertEqual((expected_rls, expected_rls),
                                  (bool(rls), bool(forced)), name)
                 policies = set(execute(conn, """SELECT p.polname FROM pg_catalog.pg_policy p

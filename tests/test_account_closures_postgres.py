@@ -1167,8 +1167,13 @@ class ClosureImportPostgresTests(unittest.TestCase):
                 open_pages = deepcopy(pages)
                 for page in open_pages:
                     for row in page['rows']:
-                        if row['kind'] == 'holdings_head' and row['account_id'] == account:
+                        if row.get('account_id') != account:
+                            continue
+                        if row.get('kind') == 'holdings_head':
                             row['closure'] = None
+                        elif row.get('kind') == 'holdings_account':
+                            row['closed'] = False
+                            row['closing_time'] = None
                 forged.update(build_review_bundle(open_pages, **kwargs))
                 self.assertEqual(forged['review']['state'], 'READY')
                 return baseline
@@ -1455,6 +1460,42 @@ class ClosureImportPostgresTests(unittest.TestCase):
                 key_digest=head, account_id=account, account_version=mappings[0]['target']['version'],
                 fact_kind='holdings', scope_bytes=encode(recorded_scope), latest_revision_id=snapshot,
                 complete_base_revision_id=snapshot))
+            # The 0010 lookup rows an accepted history carries, filled as the upgrade backfill does.
+            mapping_targets = {(m['entity_kind'], m['local_id']): m['target'] for m in mappings}
+            records_by_local = {row['local_id']: row for row in minimal['records']}
+            asset_kind = {row['local_id']: row.get('kind') for row in minimal['assets']}
+            for effect, rev in zip(effects, [fact['accepted_revision_id'] for fact in effects]):
+                collection = effect['collection']
+                local = effect['local_id']
+                account_target = instrument_target = None
+                if collection == 'records':
+                    record = records_by_local[local]
+                    account_target = mapping_targets[('account', record['source_account_local_id'])]
+                    if record.get('record_type') == 'position':
+                        instrument_target = mapping_targets[('instrument', record['asset_local_id'])]
+                insert('wl_ingestion.revision_bookings', dict(
+                    revision_id=rev, plan_id=plan_id, plan_created_at=now, member_id=member,
+                    fact_bytes=encode(effect), fact_digest=digest(effect),
+                    account_target_bytes=None if account_target is None else encode(account_target),
+                    instrument_target_bytes=None if instrument_target is None else encode(instrument_target),
+                    created_at=now))
+            head_document = plan['heads'][0]
+            positions = [row for row in minimal['records']
+                         if row.get('record_type') == 'position']
+            if recorded_scope['tag'] == 'all':
+                position_count = len(positions)
+            elif recorded_scope['tag'] == 'category':
+                position_count = sum(1 for row in positions
+                                     if asset_kind[row['asset_local_id']] == recorded_scope['category'])
+            else:
+                position_count = sum(1 for row in positions
+                                     if row['asset_local_id'] in recorded_scope['instrument_ids'])
+            insert('wl_ingestion.head_effects', dict(
+                kind='snapshot', key_digest=head, plan_id=plan_id, plan_created_at=now,
+                next_revision_id=snapshot, complete_base_id=snapshot, active=True,
+                connection_id=connection, position_count=position_count,
+                effect_bytes=encode(head_document), effect_digest=digest(head_document),
+                created_at=now))
         return account, head
 
     def test_ac_imp_007t_01_scope_filter_on_seeded_head(self):
