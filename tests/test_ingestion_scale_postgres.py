@@ -1051,6 +1051,119 @@ class ImportReferenceScopePostgresTests(_ReferenceScopeBase):
         self.assertEqual('READY', review['state'], review)
         return self.accept(review, plan)
 
+    def _empty_portfolio_reference(self, plan, *, decisions=None, stages=None,
+                                   code=None, extra=''):
+        """Call 0010 _references_v1 directly with a seeded stored preview and no history."""
+        from kurafolio.ingestion.codec import digest
+        from test_postgres_migration import IngestionAppendOnlyPostgresTests as seed
+        plan = deepcopy(plan)
+        if decisions is None:
+            decisions = {
+                'version': 1, 'operation_id': '10000000-0000-4000-8000-000000000099',
+                'expected_set_revision': '1',
+                **{k: plan[k] for k in ('mappings', 'new_entities', 'authorities', 'parents')},
+            }
+        plan['decision_digest'] = digest(decisions)
+        script = (seed._plan_seed(plan, decisions=decisions, stages=stages) + '\n'
+                  + seed._preview_seed(plan) + '\n' + extra)
+        call = ("wl_ingestion._references_v1('" + plan['tenant_id'] + "','"
+                + plan['portfolio_id'] + "','" + plan['preview_id'] + "')")
+        if code is None:
+            check = 'SELECT ' + call + ';'
+        else:
+            check = ("DO $check$ BEGIN BEGIN PERFORM " + call
+                     + "; RAISE EXCEPTION 'reference_expected_rejection'; "
+                     + "EXCEPTION WHEN SQLSTATE '22023' THEN IF SQLERRM<>'" + code
+                     + "' THEN RAISE; END IF; END; END $check$;")
+        self.admin_target_sql(
+            'BEGIN;\nSET LOCAL session_replication_role=replica;\n' + script
+            + '\nSET LOCAL session_replication_role=origin;\n' + check + '\nROLLBACK;')
+
+    def test_ac_imp_117_04_first_import_reference_checks_on_empty_portfolio(self):
+        """AC-IMP-117-04: incoming reference checks run on an empty portfolio's first import."""
+        from kurafolio.ingestion.codec import digest, validate
+        from test_imp007g_pg import ORACLE
+        self.provision('parser2')
+
+        # A benign first import still passes every reference check.
+        with self.subTest(case='benign-first-import'):
+            self._empty_portfolio_reference(deepcopy(ORACLE['plan-native-first-use.json']))
+
+        # Two connections mapped to one account, same activity kind and overlapping
+        # windows: import_conflict without an authority choice, accepted with one.
+        plan = deepcopy(ORACLE['plan-native-first-use.json'])
+        first = plan['inputs'][0]['member_id']
+        second = '20000000-0000-4000-8000-000000000099'
+        for name in ('inputs', 'pinned_sources', 'mappings', 'facts'):
+            extra = deepcopy(plan[name])
+            for ordinal, row in enumerate(extra):
+                row['member_id'] = second
+                if name == 'pinned_sources':
+                    row['connection_id'] = '20000000-0000-4000-8000-000000000098'
+                if name == 'facts':
+                    row['accepted_revision_id'] = (
+                        'a0000000-0000-4000-8000-' + str(ordinal + 1).zfill(12))
+                    if row['economic_group_id']:
+                        row['economic_group_id'] = 'a0000000-0000-4000-8000-000000000099'
+            plan[name].extend(extra)
+        head = deepcopy(plan['heads'][0])
+        head['next_revision_id'] = plan['facts'][2]['accepted_revision_id']
+        head['key_digest'] = digest({
+            'version': 1, 'tenant_id': plan['tenant_id'], 'portfolio_id': plan['portfolio_id'],
+            'economic_group_id': plan['facts'][2]['economic_group_id'],
+        })
+        plan['heads'].append(head)
+        with self.subTest(case='two-connections-no-choice'):
+            self._empty_portfolio_reference(plan, code='import_conflict')
+
+        independent = deepcopy(plan)
+        independent['authorities'] = [{
+            'kind': 'independent',
+            'left': {'form': 'incoming', 'member_id': second,
+                     'collection': 'records', 'local_id': '0'},
+            'right': {'form': 'incoming', 'member_id': first,
+                      'collection': 'records', 'local_id': '0'},
+            'evidence_reference': 'Synthetic explicit stream choice',
+        }]
+        with self.subTest(case='two-connections-independent'):
+            self._empty_portfolio_reference(independent)
+
+        # An activity claim that matches no incoming fact is import_conflict.
+        plan = deepcopy(ORACLE['plan-first-use.json'])
+        minimal = deepcopy(ORACLE['minimal-parser2.json'])
+        minimal['records'][0]['economic_references'] = [{
+            'provider': 'synthetic.qa', 'source_account_key': 'crypto',
+            'kind': 'crypto_transactions', 'source_id': 'missing', 'observation_id': '',
+            'revision': 'r9', 'record_kind': None,
+        }]
+        validate(minimal, 'Minimal')
+        stage_digest = digest(minimal)
+        plan['inputs'][0]['stage_digest'] = stage_digest
+        with self.subTest(case='claim-matching-nothing'):
+            self._empty_portfolio_reference(plan, stages={stage_digest: minimal},
+                                            code='import_conflict')
+
+        # Two incoming facts with one source identity and revision but different
+        # material are import_conflict.
+        plan = deepcopy(ORACLE['plan-first-use.json'])
+        minimal = deepcopy(ORACLE['minimal-parser2.json'])
+        duplicate = deepcopy(minimal['records'][0])
+        duplicate['local_id'] = '1'
+        duplicate['acquisition_cost']['amount'] = '1.00'
+        duplicate['acquisition_cost_cad']['amount'] = '1.00'
+        minimal['records'].append(duplicate)
+        validate(minimal, 'Minimal')
+        stage_digest = digest(minimal)
+        plan['inputs'][0]['stage_digest'] = stage_digest
+        extra_fact = deepcopy(plan['facts'][0])
+        extra_fact['local_id'] = '1'
+        extra_fact['accepted_revision_id'] = 'c0000000-0000-4000-8000-000000000099'
+        extra_fact['financial_digest'] = 'd' * 64
+        plan['facts'].append(extra_fact)
+        with self.subTest(case='duplicate-identity'):
+            self._empty_portfolio_reference(plan, stages={stage_digest: minimal},
+                                            code='import_conflict')
+
     def test_ac_imp_117_04_reference_scope_cases(self):
         """The six D4 literal outcomes through real worker and gateway functions."""
         from kurafolio.persistence.context import execute
