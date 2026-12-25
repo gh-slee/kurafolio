@@ -184,6 +184,9 @@ def main(argv=None):
                    'stale_generation','setup_closed','setup_already_armed','setup_not_active','operator_not_found',
                    'invite_not_active','setup_required','instance_not_ready','native_readiness_failed','market_lease_lost'}
         result={'error':code if code in permitted else 'operation_failed'}
+        for name in ('refused_stages','refused_accepted_inputs'):
+            value=getattr(error,name,None)
+            if isinstance(value,int):result[name]=value
         if isinstance(error,OperatorError) and error.record_id:
             result.update(record_id=error.record_id,revoked=error.resolved,needs_reconciliation=not error.resolved)
         print(json.dumps(result),file=sys.stderr)

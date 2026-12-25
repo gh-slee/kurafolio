@@ -285,9 +285,28 @@ def migrate_import_scale(database, runtime_role, gateway_role, worker_role, mark
                 if fault is not None:
                     fault("after_grants")
             result = verify_inventory(conn, **roles, market_role=market_role)
+            result["refused_stages"] = 0
+            result["refused_accepted_inputs"] = 0
             result["ready"] = execute(conn, "SELECT ready FROM wl_ingestion.instance_state WHERE id=1").scalar() is True
             if fault is not None:
                 fault("before_commit")
         return result
-    except SQLAlchemyError:
-        raise PersistenceError("migration_target_invalid") from None
+    except SQLAlchemyError as error:
+        texts = [str(error)]
+        current = getattr(error, "orig", None)
+        while current is not None:
+            diag = getattr(current, "diag", None)
+            if diag is not None:
+                for attribute in ("message_detail", "message_primary"):
+                    value = getattr(diag, attribute, None)
+                    if value:
+                        texts.append(str(value))
+            texts.append(str(current))
+            current = getattr(current, "__cause__", None)
+        refused = next((m for m in (re.search(r'refused_stages=(\d+);refused_accepted_inputs=(\d+)', text)
+                                    for text in texts) if m), None)
+        failure = PersistenceError("migration_target_invalid")
+        if refused is not None:
+            failure.refused_stages = int(refused.group(1))
+            failure.refused_accepted_inputs = int(refused.group(2))
+        raise failure from None

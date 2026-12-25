@@ -37,6 +37,39 @@ def trigger_ddl():
     return ""
 
 
+def validation_ddl():
+    """Validate every stored accepted input and open-set stage once in the upgrade."""
+    return r"""DO $import_scale_validation$
+DECLARE refused_stages bigint:=0;refused_accepted_inputs bigint:=0;document record;
+BEGIN
+ FOR document IN SELECT canonical_bytes FROM wl_ingestion.accepted_inputs LOOP
+  BEGIN
+   PERFORM wl_ingestion._validate_minimal_v1(document.canonical_bytes);
+  EXCEPTION WHEN SQLSTATE '22023' THEN refused_accepted_inputs:=refused_accepted_inputs+1;
+  END;
+ END LOOP;
+ FOR document IN SELECT s.minimal_bytes FROM wl_ingestion.stages s
+  JOIN wl_ingestion.sets t ON t.tenant_id=s.tenant_id AND t.portfolio_id=s.portfolio_id AND t.id=s.set_id
+  WHERE t.state NOT IN ('COMMITTED','REJECTED','CANCELLED','EXPIRED') LOOP
+  BEGIN
+   PERFORM wl_ingestion._validate_minimal_v1(document.minimal_bytes);
+  EXCEPTION WHEN SQLSTATE '22023' THEN refused_stages:=refused_stages+1;
+  END;
+ END LOOP;
+ IF refused_stages>0 OR refused_accepted_inputs>0 THEN
+  RAISE EXCEPTION USING ERRCODE='P0001',MESSAGE='migration_target_invalid',
+   DETAIL=pg_catalog.format('refused_stages=%s;refused_accepted_inputs=%s',refused_stages,refused_accepted_inputs);
+ END IF;
+END $import_scale_validation$;"""
+
+
+def stale_ddl():
+    """Make previews of portfolios with non-terminal sets stale once."""
+    return r"""UPDATE wl_ingestion.roots r SET control_generation=control_generation+1
+ WHERE EXISTS(SELECT 1 FROM wl_ingestion.sets s WHERE s.tenant_id=r.tenant_id AND s.portfolio_id=r.portfolio_id
+  AND s.state NOT IN ('COMMITTED','REJECTED','CANCELLED','EXPIRED'));"""
+
+
 def backfill_ddl():
     return ""
 
@@ -99,8 +132,8 @@ def phases(runtime_role, market_role, owner_role):
         ("after_policies", policies_ddl(runtime_role, market_role, owner_role)),
         ("after_triggers", trigger_ddl()),
         ("after_backfill", backfill_ddl()),
-        ("after_validation", ""),
-        ("after_stale", ""),
+        ("after_validation", validation_ddl()),
+        ("after_stale", stale_ddl()),
     )
 
 
