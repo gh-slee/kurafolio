@@ -542,9 +542,14 @@ The `postgres-ingestion` CI job pulls the image pinned in
 `KURAFOLIO_INGESTION_TEST=1` to run the closure suite and the `0008` upgrade tests.
 The separate `postgres-market` job uses the same pinned image and
 `KURAFOLIO_INGESTION_TEST=1` to run the `0009` market storage, refresh and route suites.
+The `postgres-import-scale` job uses that image with a 60-minute timeout for the
+`0010` scale measurement, its upgrade test and the 52-set history smoke
+(`KURAFOLIO_INGESTION_SCALE_TEST=1`, `KURAFOLIO_INGESTION_SCALE_SETS=52`); the
+52-set smoke waits through ordinary quota windows and took 1,513 seconds locally.
 Every step that runs an opt-in suite in `docker-foundation`,
 `postgres-foundation`, `postgres-ingestion`, `postgres-closures`, `postgres-market`,
-`postgres-identity` and `postgres-sources` goes through `scripts/run_gated_tests.py`. The script runs
+`postgres-import-scale`, `postgres-identity` and `postgres-sources` goes through
+`scripts/run_gated_tests.py`. The script runs
 `python -m unittest -v` with the given arguments and fails when the suite reports
 a skip count other than `--expect-skipped`, when no test runs, or when every test
 is skipped. A missing opt-in variable therefore fails the job instead of passing.

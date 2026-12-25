@@ -500,7 +500,7 @@ class InviteStatusHttpTests(unittest.TestCase):
         with self.assertRaises(IdentityError):
             create_app(settings)
         migrate_invite_status(database, *roles, key, empty)
-        # The profile now serves 0009, so a 0005 database is still refused.
+        # The profile now serves 0010, so a 0005 database is still refused.
         with self.assertRaises(IdentityError):
             create_app(settings)
         from kurafolio.persistence.preferences_migration import migrate_preferences

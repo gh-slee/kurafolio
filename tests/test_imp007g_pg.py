@@ -2920,7 +2920,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         with patch.dict(os.environ, {'PATH': str(tools) + os.pathsep + os.environ['PATH']}):
             receipt = backup_ingestion(self.configs['migration'], backup.resolve(), roles)['manifest_sha256']
             restored = restore_ingestion(config, backup.resolve(), receipt, roles)
-        self.assertEqual({'schema_revision': '0009_market_prices', 'ready': False,
+        self.assertEqual({'schema_revision': '0010_import_scale', 'ready': False,
                           'quarantined': True}, restored)
         database = Database(config)
         try:
@@ -4375,7 +4375,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         import psycopg
         from kurafolio.ingestion import activation_inputs
         from kurafolio.persistence.errors import PersistenceError
-        from kurafolio.persistence.market_migration import (
+        from kurafolio.persistence.scale_migration import (
             verify_inventory, verify_runtime_inventory)
         from kurafolio.persistence.ingestion_activation import activate_ingestion
         from kurafolio.persistence.identity import IdentityError
@@ -4943,7 +4943,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             for name in targets:
                 config = self.make_config('migration', name)
                 result = restore_ingestion(config, backup.resolve(), receipt, roles)
-                self.assertEqual({'schema_revision': '0009_market_prices', 'ready': False,
+                self.assertEqual({'schema_revision': '0010_import_scale', 'ready': False,
                                   'quarantined': True}, result)
                 database = Database(config)
                 try:
@@ -5052,7 +5052,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 with work_db.engine.begin() as conn:
                     incarnation, epoch = execute(conn, """SELECT incarnation,restore_epoch
                         FROM wl_pg.instance_state WHERE id=1""").one()
-                    relations = _relation_evidence(conn, '0009_market_prices')
+                    relations = _relation_evidence(conn, '0010_import_scale')
             finally:
                 work_db.close()
             work_conn = conninfo_to_dict(self.conninfo('migration', work))

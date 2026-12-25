@@ -128,8 +128,8 @@ class ActivationInputTests(unittest.TestCase):
         config = PostgresConfig('host=localhost port=5432 dbname=synthetic user=synthetic password=synthetic sslmode=disable')
         ingestion = Database(config, schema_mode='ingestion')
         self.addCleanup(ingestion.close)
-        self.assertEqual(sorted(INVENTORIES), ['0009_market_prices'])
-        self.assertEqual(ingestion.revision, '0009_market_prices')
+        self.assertEqual(sorted(INVENTORIES), ['0009_market_prices', '0010_import_scale'])
+        self.assertEqual(ingestion.revision, '0010_import_scale')
         foundation = Database(config)
         self.addCleanup(foundation.close)
         with patch.object(foundation.engine, 'begin', side_effect=AssertionError('must not connect')), \

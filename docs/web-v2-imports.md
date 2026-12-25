@@ -1,7 +1,7 @@
 # V2 CSV ingestion
 
 The explicit `ingestion` profile serves authenticated import control and history
-routes on PostgreSQL `0009_market_prices`. Completing an import also needs
+routes on PostgreSQL `0010_import_scale`. Completing an import also needs
 instance activation, the upload handoff and the dedicated worker. This profile
 does not provide a new browser import workflow. Use
 the existing [daily source workflow](source-projections.md#default-daily-workflow)
@@ -66,7 +66,12 @@ for tracking and reports. Existing Web/CLI workspaces remain on SQLite.
   whole set. A slot without a
   launcher proof stays held until the set ends and cleanup runs. A set whose
   members all normalize, and a set whose user has answered the review's questions,
-  now reach a preview without a human step. A set the worker cannot prepare waits
+  now reach a preview without a human step. A set's supported size is 1,000 rows
+  (`records` plus `coverage` plus `snapshots`) and 64 snapshots. A larger set is
+  refused at stage admission with `import_limit` shown on the member (HTTP 413):
+  the member ends `rejected`, the set is rejected and the user starts a new import
+  with a smaller file. Every `import_limit` refusal at admission ends the member
+  `rejected` and stores no stage. A set the worker cannot prepare waits
   until the user cancels it or it expires; the worker logs a fixed code on each
   attempt (the builder's or the check's error code, with the function name, request
   ID and set ID, and never basis or bundle content) and the set is claimed again
@@ -462,6 +467,18 @@ for tracking and reports. Existing Web/CLI workspaces remain on SQLite.
   valid retry. IMP-007F wires these private calls into the worker, and
   IMP-007D verifies the installed functions and grants.
 
+In the `0010` scale render, `read_plan_basis_v1` returns one `holdings_account`
+row per selected account in `heads` instead of one `holdings_head` row per
+holdings head. An account is selected when at least one of its current heads has
+a connection pinned by the set or when a stored decision mapping targets its ID.
+The row carries the selected head's account version, label and snapshot time,
+`head_count` and `position_count`, `connection_id` (or null when the account's
+heads span connections), up to 64 sorted head pins (empty above 64), and `closed`
+and `closing_time`. Each revision row carries the required boolean `tip`; a key's
+chain may omit middle revisions unless a decision, head, authority or economic
+claim names them. The `0007` to `0009` renders keep the `closures` profile and
+full chains, and every `scale=True` render uses the new live row.
+
 The pure builder in `src/kurafolio/ingestion/review_bundle.py` turns one prepare
 lease's basis pages into a `ReviewBundle`, using only admitted stages, stored
 decisions and accepted revisions, heads and links. It produces NEEDS_MAPPING with
@@ -510,8 +527,8 @@ check the revision. `0005` adds no table, column, constraint, index, policy, typ
 trigger, so the structure digests of `0004` still apply. Run the operator order for
 an ingestion instance as follows: `migrate-ingestion`, then `migrate-invite-status`,
 then `migrate-preferences`, `migrate-account-closures`, `migrate-bounded-validators`,
-`migrate-market` and `serve --schema-profile ingestion --market-role <market role>`.
-The `ingestion` runtime profile serves only `0009_market_prices`. An older
+`migrate-market`, `migrate-import-scale` and `serve --schema-profile ingestion --market-role <market role>`.
+The `ingestion` runtime profile serves only `0010_import_scale`. An older
 database is refused at startup, and so are the operator `setup`, `invite`,
 `account` and `identity status` commands with `--schema-profile ingestion`.
 
@@ -531,9 +548,9 @@ and answers `schema_unsupported` on a `0005` database. `0005` is not applied to
 `identity` or `sources` instances. Take `backup-ingestion` first; to go back, restore
 that `0004` backup into a new empty database.
 
-`backup-ingestion` and `restore-ingestion` accept `0004` through `0009`.
-The manifest `revision` selects the profile (`functions` is `68`, `69`, `71`, `71`, `71`
-and `71` for `0004` through `0009`, respectively). Other revisions return
+`backup-ingestion` and `restore-ingestion` accept `0004` through `0010`.
+The manifest `revision` selects the profile (`functions` is `68`, `69`, `71`, `71`, `71`,
+`71` and `71` for `0004` through `0010`, respectively). Other revisions return
 `restore_required`. Earlier manifests verify unchanged, and a restore returns the
 revision the backup recorded.
 
@@ -545,12 +562,12 @@ to any role), and two gateway functions, `read_preferences_v1(text, bigint)` and
 `write_preferences_v1(text, bigint, bigint, text, text, text)`. Both find the user from
 the session digest only; no argument names a user. `0006` re-guards the 29 functions
 that check the revision (the 28 of `0005` and `invite_status_v1`). The profile checks the
-installed revision and inventory at startup and refuses databases older than `0009`; a
+installed revision and inventory at startup and refuses databases older than `0010`; a
 catalog whose revision row disagrees with the function bodies answers
 `instance_not_ready`. The
 operator order for an ingestion instance is `migrate-ingestion`, `migrate-invite-status`,
 `migrate-preferences`, `migrate-account-closures`, `migrate-bounded-validators`,
-`migrate-market`, then `serve --schema-profile ingestion --market-role <market role>`.
+`migrate-market`, `migrate-import-scale`, then `serve --schema-profile ingestion --market-role <market role>`.
 
 ```sh
 python -m kurafolio.web_v2 operator migrate-preferences \
@@ -677,7 +694,7 @@ bodies and moves 31 revision checks to `0008` in one transaction. It returns
 Active ingestion stays ready; the command does not activate an inactive instance.
 A second run verifies the installed catalog.
 
-Backup and restore accept `0008` and `0009` and continue to verify `0007` backups.
+Backup and restore accept `0008` through `0010` and continue to verify `0007` backups.
 There is no downgrade. Take a `0007` backup before upgrading; to roll back,
 restore that backup to a new empty database.
 
@@ -705,13 +722,51 @@ the market role reads them and calls the other six functions; the gateway and
 worker have no access to `wl_market`. No login role can insert, update or delete a
 market row directly.
 
-`backup-ingestion` and `restore-ingestion` take `--market-role` only for `0009`;
-they require it at `0009` and refuse it for earlier revisions. The manifest carries
-the `wl_market` relation evidence and the frozen market structure digest; restore
-verifies them and returns the revision the backup recorded. `activate-ingestion`
-and `serve` require `--market-role`. There is no downgrade: take a `0008` backup
-first; to roll back, restore it into a new empty database and lose market quotes
-written after the backup (they are refetched).
+`backup-ingestion` and `restore-ingestion` take `--market-role` at `0009` and
+`0010` and refuse it for earlier revisions. The manifest carries the `wl_market`
+relation evidence and the frozen market structure digest; restore verifies them
+and returns the revision the backup recorded. `activate-ingestion` and `serve`
+require `--market-role`. There is no downgrade: take a `0008` backup first; to
+roll back, restore it into a new empty database and lose market quotes written
+after the backup (they are refetched).
+
+## Explicit 0010 import scale
+
+Run `migrate-import-scale` after `migrate-market` and before `activate-ingestion`
+or `serve`:
+
+```sh
+python -m kurafolio.web_v2 operator migrate-import-scale \
+  --secret-file operator.conninfo --key-file identity.key \
+  --source-catalog-file source-catalog.json \
+  --runtime-role financial_reader --identity-role identity_gateway \
+  --worker-role ingestion_worker --market-role market_refresher
+```
+
+The command requires the four distinct login roles and the same catalog, key and
+initialized-instance checks as `migrate-market`. On a verified, initialized
+`0009_market_prices` database it adds owner-only immutable lookup tables
+`wl_ingestion.revision_bookings` and `wl_ingestion.head_effects`, replaces the
+eight `0010` function bodies, advances the 31 inherited and seven market
+revision-check literals to `0010_import_scale`, and returns
+`{"schema_revision": "0010_import_scale", "functions": 71, "refused_stages": 0,
+"refused_accepted_inputs": 0, "ready": ...}` in one transaction. It validates
+every stored accepted input and every open set's stored stage once with the
+`0010` validator; a refusal aborts the transaction with
+`migration_target_invalid` and the refused counts, leaving `0009` and every row
+unchanged. Cancel an open import above the supported size before upgrading. The
+upgrade fills `revision_bookings` from the accepted plans in plan order, one row
+per source revision with account and instrument targets, and `head_effects` for
+every Plan head; it checks them against the stored plans and every current
+snapshot head, then advances `control_generation` once for each portfolio with a
+non-terminal set. A preview prepared before the upgrade is stale: confirmation
+returns `import_stale` and the worker reports `no_work`; submit the same
+decisions again with a new operation ID and the current set revision, or cancel
+the set. A second run only verifies. There is no downgrade: take a `0009` backup
+first; restore it to a new empty database to roll back. `backup-ingestion` and
+`restore-ingestion` accept `0004` through `0010` and require `--market-role` at
+`0009` and `0010`. The `0010` restore profile verifies the new lookup tables'
+relation evidence and the frozen structure digest.
 
 ## Verify a synthetic 0004 backup and restore
 

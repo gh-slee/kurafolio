@@ -199,9 +199,10 @@ Run `operator migrate-identity` and `operator migrate-sources`, close identity
 setup with an administrator, and apply the source catalog before installing
 ingestion. Then run `operator migrate-ingestion`, `operator migrate-invite-status`,
 `operator migrate-preferences`, `operator migrate-account-closures`,
-`operator migrate-bounded-validators`, `backup-ingestion`, `operator migrate-market`,
+`operator migrate-bounded-validators`, `operator migrate-market`,
+`backup-ingestion --market-role <market role>`, `operator migrate-import-scale`,
 then `activate-ingestion --market-role <market role>`. The `ingestion` profile serves only
-`0009_market_prices`. Configure both the worker and launcher and obtain
+`0010_import_scale`. Configure both the worker and launcher and obtain
 a passing receipt from [the readiness probe](#readiness-probe) before activation.
 
 ```bash

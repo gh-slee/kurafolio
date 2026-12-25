@@ -58,7 +58,7 @@ class MarketPostgresMixin:
             cls, conn, context, holdings, activities, old_heads=old_heads,
             mapping_rows=True, append=append)
 
-    def provision_database(self, *, with_market=True, prefix='wl_market_'):
+    def provision_database(self, *, with_market=True, scale=True, prefix='wl_market_'):
         import psycopg
         from psycopg import sql
         from psycopg.conninfo import conninfo_to_dict, make_conninfo
@@ -67,6 +67,7 @@ class MarketPostgresMixin:
         from kurafolio.persistence.ingestion_migration import migrate_ingestion
         from kurafolio.persistence.invite_status_migration import migrate_invite_status
         from kurafolio.persistence.market_migration import migrate_market
+        from kurafolio.persistence.scale_migration import migrate_import_scale
         from kurafolio.persistence.preferences_migration import migrate_preferences
         from kurafolio.persistence.closure_migration import migrate_account_closures
         from kurafolio.persistence.source_migration import migrate_sources
@@ -117,6 +118,9 @@ class MarketPostgresMixin:
         if with_market:
             migrate_market(owner, roles['runtime_role'], roles['gateway_role'], roles['worker_role'],
                            self.market_role, key_digest, catalog)
+            if scale:
+                migrate_import_scale(owner, roles['runtime_role'], roles['gateway_role'], roles['worker_role'],
+                                     self.market_role, key_digest, catalog)
         descriptor = encode({'plugin_id': 'synthetic.market', 'provider_id': 'synthetic.market',
                              'adapter_id': 'synthetic.market'})
         installation = hashlib.sha256(descriptor).hexdigest()
@@ -137,7 +141,10 @@ class MarketPostgresMixin:
         }
 
     def setUp(self):
-        self.fixture_data = self.provision_database()
+        self.bind_fixture(self.provision_database())
+
+    def bind_fixture(self, data):
+        self.fixture_data = data
         self.dbname = self.fixture_data['dbname']
         self.configs = self.fixture_data['configs']
         self.owner = self.fixture_data['owner']
@@ -211,10 +218,11 @@ class MarketPostgresMixin:
                     ' WHERE id=1')
 
     def insert_quote(self, key, kind, mic, symbol, price, currency, as_of,
-                     fetched_at=None, source='Synthetic store', delay_class='delayed', round_value=1):
+                     fetched_at=None, source='Synthetic store', delay_class='delayed', round_value=1,
+                     database=None):
         token = format(price, 'f') if isinstance(price, Decimal) else str(price)
         fetched_at = as_of if fetched_at is None else fetched_at
-        with self.owner.engine.begin() as conn:
+        with (self.owner if database is None else database).engine.begin() as conn:
             execute(conn, """
                 INSERT INTO wl_market.quotes(listing_key,kind,mic,symbol,price,price_token,currency,
                     as_of,fetched_at,source,delay_class,evidence_sha256,round,recorded_at)
@@ -955,7 +963,7 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
         """m2: refresh-market refuses the operator and a BYPASSRLS role."""
         from psycopg import connect, sql
         from psycopg.conninfo import conninfo_to_dict, make_conninfo
-        from kurafolio.persistence.market_migration import verify_market_runtime
+        from kurafolio.persistence.scale_migration import verify_market_runtime
         with self.assertRaises(PersistenceError) as caught, self.owner.engine.begin() as conn:
             verify_market_runtime(conn)
         self.assertEqual(caught.exception.code, 'migration_role_required')
@@ -1008,7 +1016,7 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
 
     def test_r2_verify_market_runtime_raises_statement_timeout(self):
         """R2: verify_market_runtime sets a 30s local timeout for needed_listings_v1."""
-        from kurafolio.persistence.market_migration import verify_market_runtime
+        from kurafolio.persistence.scale_migration import verify_market_runtime
         with self.owner.engine.begin() as conn:
             execute(conn, """
                 CREATE OR REPLACE FUNCTION wl_market.needed_listings_v1()
@@ -1026,7 +1034,7 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
         with market.begin() as conn:
             conn.execute(text("SET statement_timeout = '100ms'"))
             self.assertEqual(verify_market_runtime(conn),
-                             {'schema_revision': '0009_market_prices', 'ready': True})
+                             {'schema_revision': '0010_import_scale', 'ready': True})
 
     def test_r3_abandoned_round_closed_when_nothing_is_due(self):
         """R3: a follower tick closes an abandoned round even when no listing is due."""
@@ -1091,7 +1099,7 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
 
     def test_n1_n2_decode_helper_contract_roles_and_tamper_rejection(self):
         """N1/N2: helper volatility matches convert_from; values, roles and inventory guard."""
-        from kurafolio.persistence import market_migration
+        from kurafolio.persistence import scale_migration
         from kurafolio.persistence.errors import PersistenceError
         with self.owner.engine.begin() as conn:
             convert = execute(conn,
@@ -1140,7 +1148,7 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
                     try:
                         execute(conn, statement)
                         with self.assertRaises(PersistenceError) as caught:
-                            market_migration.verify_inventory(conn, **roles)
+                            scale_migration.verify_inventory(conn, **roles)
                         self.assertEqual(caught.exception.code, 'migration_target_invalid')
                     finally:
                         transaction.rollback()
@@ -1453,8 +1461,11 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
         from psycopg import connect, sql
         from psycopg.conninfo import conninfo_to_dict, make_conninfo
         from kurafolio.persistence import ingestion_restore, market_migration
+        data = self.provision_database(scale=False)
+        owner = data['owner']
+        self.addCleanup(owner.close)
         self.insert_quote('XTSE:VEQT', 'security', 'XTSE', 'VEQT', Decimal('41.27'), 'CAD',
-                          ORACLE_AS_OF, ORACLE_FETCHED_AT)
+                          ORACLE_AS_OF, ORACLE_FETCHED_AT, database=owner)
         roles = dict(runtime_role=self.fixture['runtime_role'], gateway_role=self.fixture['identity_role'],
                      worker_role=self.worker_role, market_role=self.market_role)
         target = 'wl_market_restore_' + identity().replace('-', '')[:12]
@@ -1462,12 +1473,12 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
             conn.execute(sql.SQL('CREATE DATABASE {} OWNER {}').format(
                 sql.Identifier(target), sql.Identifier(self.fixture['migration_role'])))
             conn.execute(sql.SQL('REVOKE CONNECT,TEMP ON DATABASE {} FROM PUBLIC').format(sql.Identifier(target)))
-        options = conninfo_to_dict(self.configs['migration'].conninfo)
+        options = conninfo_to_dict(data['configs']['migration'].conninfo)
         target_config = PostgresConfig(make_conninfo(**dict(options, dbname=target)), pool_size=1)
         backup = self.path / ('market-backup-' + identity().replace('-', '')[:8])
         backup.mkdir(mode=0o700)
         with patch.dict(os.environ, {'PATH': str(self.pg_tools()) + os.pathsep + os.environ['PATH']}):
-            receipt = ingestion_restore.backup_ingestion(self.configs['migration'], backup.resolve(), roles)['manifest_sha256']
+            receipt = ingestion_restore.backup_ingestion(data['configs']['migration'], backup.resolve(), roles)['manifest_sha256']
             manifest = json.loads((backup / 'manifest.json').read_text())
             self.assertEqual({key: manifest[key] for key in ingestion_restore.PROFILE_0009},
                              ingestion_restore.PROFILE_0009)
@@ -1520,6 +1531,120 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
         self.assertEqual(ingestion_restore.PROFILE_0007['revision'], '0007_account_closures')
         self.assertEqual(ingestion_restore.PROFILE_0008['revision'], '0008_bounded_validators')
 
+    def test_ac_imp_117_08_migration_0009_to_0010_and_faults(self):
+        """AC-IMP-117-08: transactional 0009->0010 migration, inventory, grants and fault rollback."""
+        from kurafolio.persistence import market_migration, scale_migration
+        data = self.provision_database(scale=False)
+        owner = data['owner']
+        self.addCleanup(owner.close)
+        roles = dict(runtime_role=self.fixture['runtime_role'], gateway_role=self.fixture['identity_role'],
+                     worker_role=self.worker_role, market_role=self.market_role)
+        arguments = (owner, roles['runtime_role'], roles['gateway_role'], roles['worker_role'],
+                     roles['market_role'], data['key_digest'], data['catalog'])
+        points = ('after_tables', 'after_replacement_guards', 'after_functions', 'after_policies',
+                  'after_triggers', 'after_backfill', 'after_validation', 'after_stale',
+                  'after_grants', 'before_commit')
+        for point in points:
+            with self.subTest(point=point):
+                def fault(name, expected=point):
+                    if name == expected:
+                        raise RuntimeError('synthetic fault')
+                with self.assertRaisesRegex(RuntimeError, 'synthetic fault'):
+                    scale_migration.migrate_import_scale(*arguments, fault=fault)
+                with owner.engine.begin() as conn:
+                    self.assertEqual(execute(conn, 'SELECT version_num FROM wl_pg.alembic_version')
+                                     .scalars().all(), ['0009_market_prices'])
+                    self.assertEqual(execute(conn,
+                        "SELECT pg_catalog.to_regclass('wl_ingestion.revision_bookings') IS NULL,"
+                        " pg_catalog.to_regclass('wl_ingestion.head_effects') IS NULL").one(),
+                        (True, True))
+                    market_migration.verify_inventory(conn, **roles)
+        result = scale_migration.migrate_import_scale(*arguments)
+        self.assertEqual((result['schema_revision'], result['functions']),
+                         ('0010_import_scale', 71))
+        self.assertEqual((result['refused_stages'], result['refused_accepted_inputs']), (0, 0))
+        self.assertEqual(scale_migration.migrate_import_scale(*arguments), result)
+        with owner.engine.begin() as conn:
+            self.assertEqual(scale_migration.verify_inventory(conn, **roles),
+                             {'schema_revision': '0010_import_scale', 'functions': 71})
+            execute(conn, 'GRANT SELECT ON wl_ingestion.revision_bookings TO "'
+                    + roles['runtime_role'] + '"')
+        try:
+            with owner.engine.begin() as conn:
+                with self.assertRaises(PersistenceError) as caught:
+                    scale_migration.verify_inventory(conn, **roles)
+                self.assertEqual(caught.exception.code, 'migration_target_invalid')
+        finally:
+            with owner.engine.begin() as conn:
+                execute(conn, 'REVOKE SELECT ON wl_ingestion.revision_bookings FROM "'
+                        + roles['runtime_role'] + '"')
+        runtime_engine = self.role_engine('runtime', data['configs'])
+        with runtime_engine.begin() as conn:
+            checked = scale_migration.verify_runtime_inventory(
+                conn, runtime_role=roles['runtime_role'], gateway_role=roles['gateway_role'],
+                worker_role=roles['worker_role'], market_role=roles['market_role'])
+        self.assertEqual(checked, {'schema_revision': '0010_import_scale', 'functions': 71})
+
+    def test_ac_imp_117_08_price_refresh_and_status_read_after_0010_upgrade(self):
+        """AC-IMP-117-08: a price refresh and a status read work on the upgraded 0010 database."""
+        from kurafolio.persistence import scale_migration
+        data = self.provision_database(scale=False)
+        roles = dict(runtime_role=self.fixture['runtime_role'], gateway_role=self.fixture['identity_role'],
+                     worker_role=self.worker_role, market_role=self.market_role)
+        scale_migration.migrate_import_scale(data['owner'], roles['runtime_role'], roles['gateway_role'],
+                                             roles['worker_role'], roles['market_role'],
+                                             data['key_digest'], data['catalog'])
+        self.bind_fixture(data)
+        veqt, vti = self.instruments()
+        self.seed_user('U', (pure.head((self.position('veqt', veqt, '100', '4100', '3000'),
+                                        self.position('vti', vti, '10', '2800', '2000')),),))
+        runner, _ = self.runner(provider=FakeQuoteProvider())
+        result = runner.tick()
+        self.assertEqual((result['round'], result['quotes']), (1, 2))
+        status = self.client('U').get('/api/v2/market/status')
+        self.assertEqual(status.status_code, 200, status.text)
+        listings = {row['key']: row for row in status.json()['listings']}
+        self.assertEqual((listings['XTSE:VEQT']['status'], listings['XTSE:VEQT']['price']),
+                         ('fresh', {'amount': '41.27', 'currency': 'CAD'}))
+
+    def test_ac_imp_117_08_backup_and_restore_0010_keeps_lookup_relations(self):
+        """AC-IMP-117-08: an 0010 backup records both lookup tables and market rows and restores quarantined."""
+        from psycopg import connect, sql
+        from psycopg.conninfo import conninfo_to_dict, make_conninfo
+        from kurafolio.persistence import ingestion_restore, scale_migration
+        self.insert_quote('XTSE:VEQT', 'security', 'XTSE', 'VEQT', Decimal('41.27'), 'CAD',
+                          ORACLE_AS_OF, ORACLE_FETCHED_AT)
+        roles = dict(runtime_role=self.fixture['runtime_role'], gateway_role=self.fixture['identity_role'],
+                     worker_role=self.worker_role, market_role=self.market_role)
+        target = 'wl_scale_restore_' + identity().replace('-', '')[:12]
+        with connect(**self.admin, autocommit=True) as conn:
+            conn.execute(sql.SQL('CREATE DATABASE {} OWNER {}').format(
+                sql.Identifier(target), sql.Identifier(self.fixture['migration_role'])))
+            conn.execute(sql.SQL('REVOKE CONNECT,TEMP ON DATABASE {} FROM PUBLIC').format(sql.Identifier(target)))
+        options = conninfo_to_dict(self.configs['migration'].conninfo)
+        target_config = PostgresConfig(make_conninfo(**dict(options, dbname=target)), pool_size=1)
+        backup = self.path / ('scale-backup-' + identity().replace('-', '')[:8])
+        backup.mkdir(mode=0o700)
+        with patch.dict(os.environ, {'PATH': str(self.pg_tools()) + os.pathsep + os.environ['PATH']}):
+            receipt = ingestion_restore.backup_ingestion(self.configs['migration'], backup.resolve(), roles)['manifest_sha256']
+            manifest = json.loads((backup / 'manifest.json').read_text())
+            self.assertEqual({key: manifest[key] for key in ingestion_restore.PROFILE_0010},
+                             ingestion_restore.PROFILE_0010)
+            for relation in ('wl_ingestion.account_closures', 'wl_ingestion.revision_bookings',
+                             'wl_ingestion.head_effects', 'wl_market.quotes', 'wl_market.checks',
+                             'wl_market.split_flags', 'wl_market.runner'):
+                self.assertIn(relation, manifest['relations'])
+            self.assertEqual(manifest['relations']['wl_market.quotes']['rows'], '1')
+            result = ingestion_restore.restore_ingestion(target_config, backup.resolve(), receipt, roles)
+        self.assertEqual(result, {'schema_revision': '0010_import_scale', 'ready': False,
+                                  'quarantined': True})
+        target_db = Database(target_config)
+        self.addCleanup(target_db.close)
+        with target_db.engine.begin() as conn:
+            self.assertEqual(scale_migration.verify_inventory(
+                conn, runtime_role=roles['runtime_role'], gateway_role=roles['gateway_role'],
+                worker_role=roles['worker_role'], market_role=roles['market_role'], quarantined=True),
+                {'schema_revision': '0010_import_scale', 'functions': 71})
 
 if __name__ == '__main__':
     unittest.main()
