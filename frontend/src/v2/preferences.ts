@@ -63,3 +63,79 @@ export async function saveReportingCurrency(
     return latest.reporting_currency === currency ? latest : put(latest);
   }
 }
+
+// Mirrors DISPLAY_CURRENCIES in src/kurafolio/market/currencies.py in the same
+// order. The server stays authoritative; a 422 is shown as a form message.
+export const DISPLAY_CURRENCIES = [
+  "CAD",
+  "USD",
+  "TWD",
+  "EUR",
+  "GBP",
+  "JPY",
+  "AUD",
+  "CHF",
+  "HKD",
+  "SGD",
+  "CNY",
+  "KRW",
+] as const;
+
+export type PreferenceValues = Pick<
+  Preferences,
+  "locale" | "time_zone" | "reporting_currency"
+>;
+
+/**
+ * Save the three preferences once. A stale revision is reported back with the
+ * latest server values; it is never resent here.
+ */
+export async function writePreferences(
+  current: Preferences,
+  values: PreferenceValues,
+  io: {
+    read: typeof readPreferences;
+    put: (body: unknown) => Promise<Preferences>;
+  } = {
+    read: readPreferences,
+    put: (body) => mutate("/me/preferences", body, "PUT"),
+  },
+): Promise<
+  | { kind: "saved"; value: Preferences }
+  | { kind: "conflict"; latest: Preferences }
+> {
+  try {
+    const value = await io.put({
+      ...values,
+      expected_revision: current.revision,
+    });
+    return { kind: "saved", value };
+  } catch (error) {
+    if (
+      !(error instanceof V2Error) ||
+      error.status !== 409 ||
+      error.code !== "revision_conflict"
+    )
+      throw error;
+    return { kind: "conflict", latest: await io.read() };
+  }
+}
+
+/** Time zones offered by the browser, always including UTC and the saved value. */
+export function timeZoneOptions(saved?: string): string[] {
+  const intl = Intl as typeof Intl & {
+    supportedValuesOf?: (key: string) => string[];
+  };
+  let zones: string[] = [];
+  if (typeof intl.supportedValuesOf === "function") {
+    try {
+      zones = intl.supportedValuesOf("timeZone");
+    } catch {
+      zones = [];
+    }
+  }
+  const rest = [...new Set([...zones, ...(saved ? [saved] : [])])]
+    .filter((zone) => zone !== "UTC")
+    .sort();
+  return ["UTC", ...rest];
+}

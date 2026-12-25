@@ -1,0 +1,136 @@
+.v2-settings-page {
+  display: grid;
+  gap: 1.25rem;
+  min-width: 0;
+}
+.v2-settings-page > h1 {
+  margin: 0;
+}
+.v2-settings-section {
+  display: grid;
+  justify-items: start;
+  gap: 0.85rem;
+  min-width: 0;
+  padding: 1.5rem;
+  background: var(--paper);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+.v2-settings-section > h2,
+.v2-settings-section > p {
+  margin: 0;
+  max-width: 70ch;
+}
+.v2-settings-form {
+  display: grid;
+  gap: 1rem;
+  width: 100%;
+}
+.v2-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 1rem;
+  align-items: start;
+  width: 100%;
+}
+.v2-settings-grid > label {
+  min-width: 0;
+}
+.v2-settings-section a:not(.button) {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  max-width: 100%;
+  color: var(--selection-ink);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.v2-settings-hint {
+  margin: 0;
+}
+.v2-settings-dl {
+  display: grid;
+  gap: 0.65rem;
+  width: 100%;
+  margin: 0;
+}
+.v2-settings-dl > div {
+  display: grid;
+  grid-template-columns: minmax(8rem, 12rem) minmax(0, 1fr);
+  gap: 0.75rem;
+  padding-block-end: 0.5rem;
+  border-block-end: 1px solid var(--border);
+}
+.v2-settings-dl > div:last-child {
+  padding-block-end: 0;
+  border-block-end: 0;
+}
+.v2-settings-dl dt {
+  font-weight: 700;
+  color: var(--muted);
+}
+.v2-settings-dl dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.v2-settings-status {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  max-width: 100%;
+  background: var(--soft);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.v2-settings-error,
+.v2-settings-feedback {
+  display: grid;
+  justify-items: start;
+  gap: 0.75rem;
+  width: 100%;
+}
+.v2-settings-error > p,
+.v2-settings-feedback > .v2-auth-alert {
+  width: 100%;
+  margin: 0;
+}
+.v2-settings-links {
+  display: grid;
+  gap: 0.85rem;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.v2-settings-links > li {
+  display: grid;
+  gap: 0.2rem;
+  min-width: 0;
+}
+.v2-settings-links > li > p {
+  margin: 0;
+}
+.v2-settings-operator {
+  background: var(--soft);
+  border: 2px solid var(--control-border);
+}
+.v2-language-control {
+  display: grid;
+  gap: 0.35rem;
+}
+.v2-language-status {
+  margin: 0;
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 560px) {
+  .v2-settings-section {
+    padding: 1rem;
+  }
+  .v2-settings-dl > div {
+    grid-template-columns: 1fr;
+    gap: 0.15rem;
+  }
+}

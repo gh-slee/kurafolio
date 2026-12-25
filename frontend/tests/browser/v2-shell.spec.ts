@@ -42,16 +42,27 @@ async function mockV2(page: Page) {
     }),
   );
   await mockSession(page);
-  await page.route("**/api/v2/me/preferences", (route) =>
-    route.fulfill({
-      json: {
-        locale: "en-CA",
-        time_zone: "UTC",
-        reporting_currency: "CAD",
-        revision: 0,
-      },
-    }),
-  );
+  let preferences = {
+    locale: "en-CA",
+    time_zone: "UTC",
+    reporting_currency: "CAD",
+    revision: 0,
+  };
+  await page.route("**/api/v2/me/preferences", (route) => {
+    if (route.request().method() === "PUT") {
+      const body = route.request().postDataJSON();
+      preferences = {
+        ...preferences,
+        ...(body.locale ? { locale: body.locale } : {}),
+        ...(body.time_zone ? { time_zone: body.time_zone } : {}),
+        ...(body.reporting_currency
+          ? { reporting_currency: body.reporting_currency }
+          : {}),
+        revision: preferences.revision + 1,
+      };
+    }
+    return route.fulfill({ json: preferences });
+  });
   const none = {
     status: "unavailable",
     known_subtotal: null,
@@ -280,7 +291,14 @@ test("V2 remembers the interface language across reloads", async ({ page }) => {
     ["zh-CN", "首页"],
     ["en-CA", "Home"],
   ]) {
+    const saved = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/api/v2/me/preferences") &&
+        response.request().method() === "PUT",
+    );
     await page.getByRole("combobox").selectOption(locale);
+    await saved;
+    await expect(page.locator("html")).toHaveAttribute("lang", locale);
     await page.reload();
     await expect(page.locator("html")).toHaveAttribute("lang", locale);
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(heading);

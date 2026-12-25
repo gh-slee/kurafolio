@@ -2,7 +2,7 @@
 id: APP-011F
 title: Add the V2 App Settings and Profile pages
 priority: P0
-status: ready
+status: done
 type: feature
 parent: APP-011
 depends_on: [APP-011A, APP-011E]
@@ -13,11 +13,11 @@ agent_tier: standard
 gate: owner
 gate_approval: "owner 2026-11-12, scope as written"
 review: independent
-branch:
-pr:
+branch: ticket/app-011f-add-the-v2-app-settings-and-profile-page
+pr: https://github.com/gh-slee/kurafolio/pull/221
 spec:
 spec_approved: sha256:d5ad3972d46a3b9c06b503d92c39cfc5bd5ff9874c528b8a894de73dac3bed7d
-updated: 2026-11-18
+updated: 2026-12-23
 ---
 
 # APP-011F: Add the V2 App Settings and Profile pages
@@ -387,15 +387,15 @@ explain it in the PR.
 
 ## Plan
 
-- [ ] Shared modules: preferences writer and options, `use-preferences.ts`, password
+- [x] Shared modules: preferences writer and options, `use-preferences.ts`, password
       checks, transport answer for a wrong current password, login notice (steps 1-5),
       with their unit tests.
-- [ ] Shell wiring: both routes, password-changed sign-out, server language at
+- [x] Shell wiring: both routes, password-changed sign-out, server language at
       sign-in and the saving sidebar language (step 6, step 11).
-- [ ] Profile page with all states (step 7).
-- [ ] App Settings page with the operator section (step 8).
-- [ ] Styles and the `wlP0011f` locale block in all three catalogs (steps 9-10).
-- [ ] Browser spec `v2-settings.spec.ts`; run the existing V2 browser specs. No README
+- [x] Profile page with all states (step 7).
+- [x] App Settings page with the operator section (step 8).
+- [x] Styles and the `wlP0011f` locale block in all three catalogs (steps 9-10).
+- [x] Browser spec `v2-settings.spec.ts`; run the existing V2 browser specs. No README
       screenshot is affected.
 
 ## Decisions needed
@@ -446,11 +446,11 @@ the recommended option (a) for each. The Build plan follows these answers.
 
 ## Handoff
 
-- State: Not started. Gate A recorded 2026-11-12. APP-011A and APP-011E are done. Build plan written 2026-12-20 on a planning branch; the owner answered Decisions needed 1-4 on 2026-12-20 (option (a) each). It waits for the plan PR (https://github.com/gh-slee/kurafolio/pull/218) to merge.
-- Next step: After the plan merges, start with Build plan steps 1-5 and their unit tests.
-- Verify: `npm --prefix frontend run build`; `npm --prefix frontend test`; `npm --prefix frontend run check:source`; `npm --prefix frontend run test:e2e`
-- Gotchas: The browser suite needs local port binding and a headless browser. If your sandbox has neither (see ENG-102), say so here and leave browser criteria unchecked.
-- Open questions: None. The owner resolved Decisions needed 1-4 on 2026-12-20.
+- State: Review repair round 3 complete; status `done`, `pr: https://github.com/gh-slee/kurafolio/pull/221`. Round 3 fixes O1 and O2 through one shared focus-return hook (`useFocusReturn` in `use-preferences.ts`): Save, language save and retry controls are remembered before their operation, focus returns to the source control when it still exists, and a disconnected source falls back to a focusable section heading (`tabIndex={-1}`). L1 and N1 remain fixed. Awaiting owner-approved push of the round 3 commits and `gh pr edit 221 --body-file`; no push or PR action taken here.
+- Next step: Owner approves push of `ticket/app-011f-add-the-v2-app-settings-and-profile-page` and the PR body update; image receipt and validation are on the final commit before push.
+- Verify (actual in round 3): `npm --prefix frontend run build` PASS; `npm --prefix frontend test` PASS (12 files, 95 tests); `npm --prefix frontend run check:source` PASS (79 files, 0 violations); `npm --prefix frontend run format:check` PASS; `KURAFOLIO_E2E_PORT=32600 npm --prefix frontend run test:e2e` PASS (146 browser tests, 7.6 min, including 25 `v2-settings.spec.ts` tests); `python scripts/check_language.py` PASS (650 files, 0 violations); `python scripts/check_publication.py --worktree` and `--staged` PASS (0 violations); `python3 scripts/tickets.py spec APP-011F --base origin/main` MATCHES the approved spec with gated sections unchanged; `python3 scripts/tickets.py pr-check --branch ticket/app-011f-add-the-v2-app-settings-and-profile-page` PASS. Full Python suite not completed because this ticket changes no Python files; focused `test_web_v2_api` ran 19 tests, all skipped by its environment/profile guard. Browser runs need `KURAFOLIO_TEST_PYTHON` pointing at the repository `.venv/bin/python`.
+- Gotchas: O1/O2 fixes: `useFocusReturn` restores focus to the starting control after pending save/retry settles only when focus is on body/null; disconnected controls fall back to the Preferences/Reporting defaults heading made focusable with `tabIndex={-1}`. Profile Save, language select and Try again use the save channel; Profile/App Settings read-error Retry use the query channel. New AC-06 browser tests cover keyboard Save success, Save failure and Try again fallback, 409 conflict focus, and read Retry recovery on both pages. Earlier round fixes remain: pending-save disable (L1), N1 language focus return, sidebar pre-read choice, destination names/hint, zh session wording, admin/error/375 px keyboard coverage, I1 answer and I2 reload test. First-build test-only deviations remain the scoped invitation alert locator in `v2-identity.spec.ts` and the stateful preference PUT plus reload wait in `v2-shell.spec.ts`. No legacy archive link and no README screenshot refresh, per the Build plan.
+- Open questions: None. Decisions needed 1-4 were resolved by the owner on 2026-12-20 (option (a) each) and implemented; the spec and gated sections were not changed.
 
 ## Log
 
@@ -461,3 +461,11 @@ the recommended option (a) for each. The Build plan follows these answers.
 - 2026-12-20 opencode/opus-5.5: wrote the first Build plan from `main` at `cd785aa`, added a rechecked Context section and recorded Decisions needed 1-4 for the owner. Gated sections unchanged.
 - 2026-12-20 opencode/opus-5.5: recorded the owner's answers to Decisions needed 1-4, given in the orchestrator session on 2026-12-20: option (a) for each (read-only reporting defaults with a Profile link; the language applies and saves at once; the shell applies the saved language and the signed-in sidebar saves it; three GitHub `blob/main` operator doc links). Build plan and Handoff updated to match. Gated sections unchanged.
 - 2026-12-20 opencode/opus-5.5: plan PR https://github.com/gh-slee/kurafolio/pull/218 opened from `plan/APP-011F` with the owner's approval.
+- 2026-12-21 opencode/deepseek-flash: claimed APP-011F after plan PR #218 merged; started Build plan steps 1-5 (shared modules and unit tests).
+- 2026-12-21 opencode/deepseek-flash: build complete. Steps 1-11, locale blocks, styles and tests done; frontend build, 95 unit tests, check:source, format check and all 137 browser tests pass. Implemented by opencode/deepseek-flash; independent review NOT RUN (orchestrator starts the reviewer after PR creation); 0 review repair rounds so far. No spec or Build plan behaviour gap found; test-only deviations are the scoped invitation alert in `v2-identity.spec.ts` and the stateful preference PUT plus reload wait in `v2-shell.spec.ts`. PR pending owner-approved publication.
+- 2026-12-21 opencode/opus-5.5: independent review of PR #221 at 0a94b87: AC-APP-011F-01..06 pass; 1 Medium (empty pr:, pr-check fails), 5 Low (language save race on Profile, sidebar choice reverted while the first read is pending, import/sources link wording, zh "window" wording, AC-06 admin/error-state test gaps), 2 Info; unit 95/95, check:source, format, tsc, language check and 40/40 browser tests (v2-settings, v2-shell, v2-identity) pass; full browser suite, Python suite and PR image check not run.
+- 2026-12-21 opencode/deepseek-flash: done. Pull request https://github.com/gh-slee/kurafolio/pull/221. Outcome: implemented by opencode/deepseek-flash, reviewed by opencode/opus-5.5, 1 review repair round; M1 fixed (pr URL set and pr-check passes), L1-L5 fixed (language select and Save disabled while a save is pending, sidebar choice kept before first read, destination names and truthful hint, zh session wording, admin/error/375 px keyboard tests), I1 answered (Retry kept on 404 because the Build plan requires one Retry button for both read errors), I2 fixed with a reload test. No spec or Build plan behaviour gap found; first-build test-only deviations are the scoped invitation alert locator in `v2-identity.spec.ts` and the stateful preference PUT plus reload wait in `v2-shell.spec.ts`.
+- 2026-12-22 opencode/opus-5.5: independent re-review of PR #221 repair round at c82e4b5: M1 and L1-L5 resolved, I1 answered, I2 resolved; AC-APP-011F-01..06 pass; 1 new Low (N1: focus drops to body when the Profile language select is disabled during a save); spec matches, pr-check, unit 95/95, check:source and 44/44 browser tests (v2-settings, v2-shell, v2-identity) pass; full browser suite, Python suite and PR image check not run.
+- 2026-12-22 opencode/deepseek-flash: done. Pull request https://github.com/gh-slee/kurafolio/pull/221. Outcome: implemented by opencode/deepseek-flash, reviewed by opencode/opus-5.5, 2 review repair rounds; round 2 fixed N1 (focus returns to the Profile language select after a pending save finishes, keeping the pending-save disable that prevents stale-revision double saves; keyboard browser test asserts one save with expected_revision 0 and focus restoration); M1, L1-L5, I1 and I2 remain resolved/answered. No spec or Build plan behaviour gap found; first-build test-only deviations remain the scoped invitation alert locator in `v2-identity.spec.ts` and the stateful preference PUT plus reload wait in `v2-shell.spec.ts`.
+- 2026-12-23 opencode/opus-5.5: independent check of PR #221 repair round 2 at 498e13d: N1 resolved, L1 holds; AC-APP-011F-01..06 pass; 1 new Low (O1: Save button disabled during pending save drops keyboard focus to body, from code reading, not run in a browser) and 1 Info (O2: Retry unmount drops focus, predates this round); spec matches, pr-check, build, unit 95/95, check:source, format and 27/27 browser tests (v2-settings, v2-shell) pass; full browser suite, Python suite, PR image check and CI not checked.
+- 2026-12-23 opencode/deepseek-flash: done. Pull request https://github.com/gh-slee/kurafolio/pull/221. Outcome: implemented by opencode/deepseek-flash, reviewed by opencode/opus-5.5, 3 review repair rounds; round 3 fixed O1 and O2 with one shared focus-return hook restoring Save/language/Retry focus and falling back to focusable section headings when the starting control unmounts; M1, L1-L5, N1, I1 and I2 remain resolved/answered. No spec or Build plan behaviour gap found; first-build test-only deviations remain the scoped invitation alert locator in `v2-identity.spec.ts` and the stateful preference PUT plus reload wait in `v2-shell.spec.ts`.

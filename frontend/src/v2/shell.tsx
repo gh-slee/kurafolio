@@ -47,10 +47,12 @@ import { CryptoPage } from "./crypto";
 import { HomePage } from "./home";
 import { InvestmentsPage } from "./investments";
 import { TotalPage } from "./total";
-import { InvitationManager } from "./invitations";
 import { Language } from "./language";
 import { PageEmpty, PageError, PageLoading } from "./page-state";
 import { SourceStore } from "./sources";
+import { ProfilePage } from "./profile";
+import { AppSettingsPage } from "./app-settings";
+import { usePreferences, useSavePreferences } from "./use-preferences";
 import "./shell.css";
 
 const destinations = [
@@ -145,13 +147,82 @@ function Account({ me, onSignOut, signingOut }: { me: Me } & SignOut) {
   );
 }
 
-function ShellLayout({ me, onSignOut, signingOut }: { me: Me } & SignOut) {
-  const { locale, t } = useI18n();
+function ShellLayout({
+  me,
+  onSignOut,
+  signingOut,
+  onPasswordChanged,
+}: { me: Me } & SignOut & { onPasswordChanged: () => void }) {
+  const { locale, setLocale, t } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [languageLocalOnly, setLanguageLocalOnly] = useState(false);
+  const preferences = usePreferences(me.user.id);
+  const savePreferences = useSavePreferences(me.user.id);
+  const appliedSavedLanguage = useRef(false);
   const main = useRef<HTMLElement>(null);
   const focusDestination = useRef(false);
   const focusAfterNavigation = useRef(false);
   const { pathname } = useLocation();
+
+  // The server-stored language is applied once after sign-in. A browser that
+  // cannot read preferences keeps its remembered language; the shell shows
+  // nothing for that read error.
+  useEffect(() => {
+    if (appliedSavedLanguage.current || !preferences.data) return;
+    appliedSavedLanguage.current = true;
+    if (preferences.data.locale !== locale) setLocale(preferences.data.locale);
+  }, [locale, preferences.data, setLocale]);
+
+  async function changeLanguage(value: Locale) {
+    // A browser choice made before the first read finishes must not be
+    // replaced when the server answer arrives.
+    appliedSavedLanguage.current = true;
+    const current = preferences.data;
+    if (!current) {
+      setLanguageLocalOnly(true);
+      return;
+    }
+    try {
+      const result = await savePreferences.mutateAsync({
+        current,
+        values: {
+          locale: value,
+          time_zone: current.time_zone,
+          reporting_currency: current.reporting_currency,
+        },
+      });
+      if (result.kind === "conflict" && result.latest.locale !== value) {
+        const retry = await savePreferences.mutateAsync({
+          current: result.latest,
+          values: {
+            locale: value,
+            time_zone: result.latest.time_zone,
+            reporting_currency: result.latest.reporting_currency,
+          },
+        });
+        if (retry.kind === "conflict") {
+          setLanguageLocalOnly(true);
+          return;
+        }
+      }
+      setLanguageLocalOnly(false);
+    } catch {
+      setLanguageLocalOnly(true);
+    }
+  }
+
+  function languageControl() {
+    return (
+      <div className="v2-language-control">
+        <Language onChange={(value) => void changeLanguage(value)} />
+        {languageLocalOnly && (
+          <p role="status" className="v2-language-status">
+            {t("wlP0011f.language.localOnly")}
+          </p>
+        )}
+      </div>
+    );
+  }
 
   // Announce route changes: name the document after the page heading and,
   // after a sidebar choice, move focus to that heading.
@@ -225,7 +296,7 @@ function ShellLayout({ me, onSignOut, signingOut }: { me: Me } & SignOut) {
         <Navigation onNavigate={navigateFromSidebar} />
         <div className="sidebar-bottom">
           <Account me={me} onSignOut={onSignOut} signingOut={signingOut} />
-          <Language />
+          {languageControl()}
         </div>
       </aside>
       <header className="v2-mobile-bar">
@@ -267,7 +338,7 @@ function ShellLayout({ me, onSignOut, signingOut }: { me: Me } & SignOut) {
                   onSignOut();
                 }}
               />
-              <Language />
+              {languageControl()}
             </Dialog.Content>
           </Dialog.Portal>
         </Dialog.Root>
@@ -289,12 +360,14 @@ function ShellLayout({ me, onSignOut, signingOut }: { me: Me } & SignOut) {
                 key={page.path}
                 path={page.path}
                 element={
-                  page.path === "/app/profile" &&
-                  me.user.role === "instance_admin" ? (
-                    <>
-                      <h1 tabIndex={-1}>{t(page.label)}</h1>
-                      <InvitationManager userId={me.user.id} />
-                    </>
+                  page.path === "/app/profile" ? (
+                    <ProfilePage
+                      key={me.user.id}
+                      me={me}
+                      onPasswordChanged={onPasswordChanged}
+                    />
+                  ) : page.path === "/app/settings" ? (
+                    <AppSettingsPage key={me.user.id} me={me} />
                   ) : page.path === "/app/sources" ? (
                     <>
                       <h1 tabIndex={-1}>{t(page.label)}</h1>
@@ -460,6 +533,13 @@ function V2Routes() {
     setSession({ state: "signed-out" });
   }
 
+  async function passwordChanged() {
+    await forget();
+    setNotice("passwordChanged");
+    setSession({ state: "signed-out" });
+    navigate("/login", { replace: true });
+  }
+
   async function signIn(me: Me) {
     await forget();
     setNotice(undefined);
@@ -525,6 +605,7 @@ function V2Routes() {
               me={me}
               onSignOut={signOut}
               signingOut={signOutPending}
+              onPasswordChanged={passwordChanged}
             />
           ) : (
             <Navigate replace to="/login" />

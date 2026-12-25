@@ -54,6 +54,9 @@ const cookieResets = new Set([
   "/auth/logout",
   "/auth/password",
 ]);
+// A wrong current password is a form answer, not a lost session: the server
+// answers 401 without ending the session (auth.py:195-196). Keep the token.
+const sessionKept401 = "/auth/password:invalid_credentials";
 
 let csrf: string | null = null;
 let generation = 0;
@@ -100,8 +103,9 @@ async function transport<T>(
           ? value.error.code
           : "request_failed";
       if (response.status === 401) {
-        if (anonymous.has(path.split("?")[0])) csrf = null;
-        else {
+        const pathname = path.split("?")[0];
+        if (anonymous.has(pathname)) csrf = null;
+        else if (`${pathname}:${code}` !== sessionKept401) {
           clearTransport();
           window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
         }

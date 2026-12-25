@@ -526,7 +526,9 @@ test("a lost issue response is found by request ID without showing a link", asyn
   await signIn(page, admin);
   await page.goto("/app/profile");
   await page.getByRole("button", { name: "Create invitation" }).click();
-  await expect(page.getByRole("alert")).toContainText(
+  await expect(
+    page.getByRole("region", { name: "Invitations" }).getByRole("alert"),
+  ).toContainText(
     "The invitation was created, but its link could not be shown.",
   );
   await expect(page.getByLabel("Invitation link")).toHaveCount(0);
