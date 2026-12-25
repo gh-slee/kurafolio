@@ -1017,13 +1017,13 @@ def _plan_indexes_sql(*, mappings_by_member=False, mapping_index=False, facts_by
     return '\n'.join(parts)
 
 
-def _plan_material_sql():
+def _plan_material_sql(*, scale=False):
     """Render the exact material preimages; never use a submitted digest as proof.
 
     Mirrors reconciliation.financial_projection with literal cross-language
     vectors. Only declared local reference keys and lineage locations change.
     """
-    return r"""
+    sql = r"""
  materials:='{}'::jsonb; source_keys:='{}'::jsonb;
  FOR collection IN SELECT unnest(ARRAY['records','coverage','snapshots','membership']) LOOP
   FOR source IN SELECT value FROM pg_catalog.jsonb_array_elements(CASE WHEN collection='membership'
@@ -1128,6 +1128,31 @@ def _plan_material_sql():
   END LOOP;
  END LOOP;
 """
+    if scale:
+        init_old = " materials:='{}'::jsonb; source_keys:='{}'::jsonb;\n"
+        assert sql.count(init_old) == 1
+        sql = sql.replace(init_old, " materials:='{}'::jsonb; source_keys:='{}'::jsonb; material_digests:='{}'::jsonb; source_key_order:='{}'::jsonb; source_key_digests:='{}'::jsonb;\n", 1)
+        source_keys_old = "   source_keys:=pg_catalog.jsonb_set(source_keys,ARRAY[collection||':'||local_id],source_key);\n"
+        assert sql.count(source_keys_old) == 1
+        sql = sql.replace(source_keys_old, source_keys_old +
+            "   source_key_bytes:=wl_ingestion._canonical_v1(source_key);\n"
+            "   source_key_order:=pg_catalog.jsonb_set(source_key_order,ARRAY[collection||':'||local_id],pg_catalog.to_jsonb(pg_catalog.encode(source_key_bytes,'hex')));\n"
+            "   source_key_digests:=pg_catalog.jsonb_set(source_key_digests,ARRAY[collection||':'||local_id],pg_catalog.to_jsonb(pg_catalog.encode(pg_catalog.sha256(source_key_bytes),'hex')));\n", 1)
+        children_old = (
+            "      'financial_digest',pg_catalog.encode(pg_catalog.sha256(wl_ingestion._canonical_v1(\n"
+            "       materials->(name||':'||(value#>>'{}')))),'hex'))\n"
+            "      ORDER BY wl_ingestion._canonical_v1(source_keys->(name||':'||(value#>>'{}')))),'[]'::jsonb)")
+        assert sql.count(children_old) == 1
+        children_new = (
+            "      'financial_digest',material_digests->>(name||':'||(value#>>'{}')))\n"
+            "      ORDER BY (source_key_order->>(name||':'||(value#>>'{}'))) COLLATE \"C\"),'[]'::jsonb)")
+        sql = sql.replace(children_old, children_new, 1)
+        material_old = "   materials:=pg_catalog.jsonb_set(materials,ARRAY[collection||':'||local_id],material);\n"
+        assert sql.count(material_old) == 1
+        sql = sql.replace(material_old, material_old +
+            "   material_digest_bytes:=wl_ingestion._canonical_v1(material);\n"
+            "   material_digests:=pg_catalog.jsonb_set(material_digests,ARRAY[collection||':'||local_id],pg_catalog.to_jsonb(pg_catalog.encode(pg_catalog.sha256(material_digest_bytes),'hex')));\n", 1)
+    return sql
 
 
 def _plan_local_relations_sql(*, scale=False):
@@ -1351,7 +1376,7 @@ BEGIN
 """
     if scale:
         header = header.replace(' edit record;\nBEGIN\n',
-            ' edit record;\n mappings_by_member jsonb;mapping_index jsonb;facts_by_member jsonb;facts_by_key jsonb;facts_by_revision jsonb;parents_by_key jsonb;\nBEGIN\n', 1)
+            ' edit record;\n mappings_by_member jsonb;mapping_index jsonb;facts_by_member jsonb;facts_by_key jsonb;facts_by_revision jsonb;parents_by_key jsonb;material_digests jsonb:=\'{}\'::jsonb;source_key_order jsonb:=\'{}\'::jsonb;source_key_digests jsonb:=\'{}\'::jsonb;material_digest_bytes bytea;source_key_bytes bytea;\nBEGIN\n', 1)
     profile = 'live' if closures else 'r7'
     checked = _MinimalErrorPredicate(profile=profile, bounded=bounded).assignments(
         definition('Plan', profile=profile))
@@ -1465,10 +1490,13 @@ REVOKE ALL ON FUNCTION wl_ingestion._validate_plan_v1(uuid,uuid,uuid,bytea) FROM
         new_facts = "FOR effect IN SELECT value FROM pg_catalog.jsonb_array_elements(COALESCE(facts_by_member->(member.id::text),'[]'::jsonb)) LOOP"
         assert tail.count(old_facts) == 1, tail.count(old_facts)
         tail = tail.replace(old_facts, new_facts)
+        fact_digest_old = "   IF pg_catalog.encode(pg_catalog.sha256(wl_ingestion._canonical_v1(materials->key)),'hex')<>effect->>'financial_digest' THEN\n"
+        assert tail.count(fact_digest_old) == 1
+        tail = tail.replace(fact_digest_old, "   IF material_digests->>key<>effect->>'financial_digest' THEN\n", 1)
     tail = tail.replace(' RETURN payload;', _plan_local_relations_sql(scale=scale) + '\n RETURN payload;')
     if closures:
         tail = tail.replace(' RETURN payload;', _CLOSURE_PLAN_MEMBERS + ' RETURN payload;')
-    return header + _checked_bytes_sql(16777216) + checked + body + _plan_material_sql() + tail
+    return header + _checked_bytes_sql(16777216) + checked + body + _plan_material_sql(scale=scale) + tail
 
 
 def _stream_authority_sql(*, scale=False):
@@ -1655,7 +1683,7 @@ _REFERENCES_CLOSURES_SQL = r"""
 
 
 _SCALE_MATERIAL_LOOP_OLD = "  FOR key IN SELECT pg_catalog.jsonb_object_keys(materials) LOOP\n   collection:=pg_catalog.split_part(key,':',1);local_id:=pg_catalog.split_part(key,':',2);\n   source:=CASE WHEN collection='membership' THEN evidence->'membership' ELSE evidence->collection->(local_id::integer) END;\n   SELECT f.value INTO target FROM pg_catalog.jsonb_array_elements(payload->'facts') f(value)\n    WHERE f.value->>'member_id'=input.member_id::text AND f.value->>'collection'=collection AND f.value->>'local_id'=local_id;\n   item:=pg_catalog.jsonb_build_object('economic_group_id',target->'economic_group_id','accepted_revision_id',target->'accepted_revision_id',\n    'change',target->'action','windows',(SELECT COALESCE(pg_catalog.jsonb_agg(cv.value),'[]'::jsonb) FROM pg_catalog.jsonb_each(materials) cv\n     WHERE cv.key LIKE 'coverage:%'),'source',source_keys->key,'material',materials->key,'typed',source,\n    'revision',CASE WHEN collection='records' THEN source->'identity'->'revision' ELSE source->'revision' END);\n   incoming:=pg_catalog.jsonb_set(incoming,ARRAY[input.member_id::text||':'||key],item);\n   IF source->>'record_type'='activity' THEN\n    claims:=claims||(source->'economic_references')||CASE WHEN source->'cash_flow'='null'::jsonb THEN '[]'::jsonb\n     ELSE (SELECT COALESCE(pg_catalog.jsonb_agg(x.value),'[]'::jsonb) FROM (VALUES(source->'cash_flow'->'counterpart'),(source->'cash_flow'->'cash_leg_of')) x(value) WHERE x.value<>'null'::jsonb) END;\n   END IF;\n   scope_keys:=scope_keys||pg_catalog.encode(pg_catalog.sha256(wl_ingestion._canonical_v1(source_keys->key)),'hex');\n  END LOOP;\n"
-_SCALE_MATERIAL_LOOP_NEW = "  SELECT COALESCE(pg_catalog.jsonb_agg(cv.value),'[]'::jsonb) INTO coverage_windows\n   FROM pg_catalog.jsonb_each(materials) cv WHERE cv.key LIKE 'coverage:%';\n  WITH rows AS MATERIALIZED (\n   SELECT e.key AS key,e.value AS material,source_keys->e.key AS source_key,\n    pg_catalog.split_part(e.key,':',1) AS collection,pg_catalog.split_part(e.key,':',2) AS local_id,\n    CASE WHEN pg_catalog.split_part(e.key,':',1)='membership' THEN evidence->'membership'\n     ELSE evidence->pg_catalog.split_part(e.key,':',1)->((pg_catalog.split_part(e.key,':',2))::integer) END AS typed\n   FROM pg_catalog.jsonb_each(materials) e(key,value)\n  )\n  SELECT COALESCE(pg_catalog.jsonb_object_agg(input.member_id::text||':'||r.key,\n    pg_catalog.jsonb_build_object('economic_group_id',\n     (facts_by_key->(input.member_id::text||':'||r.key))->'economic_group_id',\n     'accepted_revision_id',(facts_by_key->(input.member_id::text||':'||r.key))->'accepted_revision_id',\n     'change',(facts_by_key->(input.member_id::text||':'||r.key))->'action',\n     'windows',coverage_windows,'source',r.source_key,'material',r.material,'typed',r.typed,\n     'revision',CASE WHEN r.collection='records' THEN r.typed->'identity'->'revision' ELSE r.typed->'revision' END)),'{}'::jsonb),\n   COALESCE(pg_catalog.array_agg(pg_catalog.encode(pg_catalog.sha256(wl_ingestion._canonical_v1(r.source_key)),'hex')),ARRAY[]::text[])\n   INTO input_incoming,input_scope_keys FROM rows r;\n  WITH rows AS MATERIALIZED (\n   SELECT CASE WHEN pg_catalog.split_part(e.key,':',1)='membership' THEN evidence->'membership'\n     ELSE evidence->pg_catalog.split_part(e.key,':',1)->((pg_catalog.split_part(e.key,':',2))::integer) END AS typed\n   FROM pg_catalog.jsonb_each(materials) e(key,value)\n  )\n  SELECT COALESCE(pg_catalog.jsonb_agg(c.value),'[]'::jsonb) INTO input_claims\n   FROM rows r CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(\n    CASE WHEN r.typed->>'record_type'='activity' THEN (r.typed->'economic_references')||\n      CASE WHEN r.typed->'cash_flow'='null'::jsonb THEN '[]'::jsonb\n       ELSE (SELECT COALESCE(pg_catalog.jsonb_agg(x.value),'[]'::jsonb)\n        FROM (VALUES(r.typed->'cash_flow'->'counterpart'),(r.typed->'cash_flow'->'cash_leg_of')) x(value)\n        WHERE x.value<>'null'::jsonb) END\n     ELSE '[]'::jsonb END) c(value);\n  incoming:=incoming||input_incoming;\n  claims:=claims||input_claims;\n  scope_keys:=scope_keys||input_scope_keys;\n"
+_SCALE_MATERIAL_LOOP_NEW = "  SELECT COALESCE(pg_catalog.jsonb_agg(cv.value),'[]'::jsonb) INTO coverage_windows\n   FROM pg_catalog.jsonb_each(materials) cv WHERE cv.key LIKE 'coverage:%';\n  WITH rows AS MATERIALIZED (\n   SELECT e.key AS key,e.value AS material,source_keys->e.key AS source_key,\n    pg_catalog.split_part(e.key,':',1) AS collection,pg_catalog.split_part(e.key,':',2) AS local_id,\n    CASE WHEN pg_catalog.split_part(e.key,':',1)='membership' THEN evidence->'membership'\n     ELSE evidence->pg_catalog.split_part(e.key,':',1)->((pg_catalog.split_part(e.key,':',2))::integer) END AS typed\n   FROM pg_catalog.jsonb_each(materials) e(key,value)\n  )\n  SELECT COALESCE(pg_catalog.jsonb_object_agg(input.member_id::text||':'||r.key,\n    pg_catalog.jsonb_build_object('economic_group_id',\n     (facts_by_key->(input.member_id::text||':'||r.key))->'economic_group_id',\n     'accepted_revision_id',(facts_by_key->(input.member_id::text||':'||r.key))->'accepted_revision_id',\n     'change',(facts_by_key->(input.member_id::text||':'||r.key))->'action',\n     'windows',coverage_windows,'source',r.source_key,'material',r.material,'typed',r.typed,\n     'revision',CASE WHEN r.collection='records' THEN r.typed->'identity'->'revision' ELSE r.typed->'revision' END)),'{}'::jsonb),\n   COALESCE(pg_catalog.array_agg((source_key_digests->>r.key)),ARRAY[]::text[])\n   INTO input_incoming,input_scope_keys FROM rows r;\n  WITH rows AS MATERIALIZED (\n   SELECT CASE WHEN pg_catalog.split_part(e.key,':',1)='membership' THEN evidence->'membership'\n     ELSE evidence->pg_catalog.split_part(e.key,':',1)->((pg_catalog.split_part(e.key,':',2))::integer) END AS typed\n   FROM pg_catalog.jsonb_each(materials) e(key,value)\n  )\n  SELECT COALESCE(pg_catalog.jsonb_agg(c.value),'[]'::jsonb) INTO input_claims\n   FROM rows r CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(\n    CASE WHEN r.typed->>'record_type'='activity' THEN (r.typed->'economic_references')||\n      CASE WHEN r.typed->'cash_flow'='null'::jsonb THEN '[]'::jsonb\n       ELSE (SELECT COALESCE(pg_catalog.jsonb_agg(x.value),'[]'::jsonb)\n        FROM (VALUES(r.typed->'cash_flow'->'counterpart'),(r.typed->'cash_flow'->'cash_leg_of')) x(value)\n        WHERE x.value<>'null'::jsonb) END\n     ELSE '[]'::jsonb END) c(value);\n  incoming:=incoming||input_incoming;\n  claims:=claims||input_claims;\n  scope_keys:=scope_keys||input_scope_keys;\n"
 _SCALE_IDENTITY_CHECK_SQL = " SELECT EXISTS(SELECT 1 FROM wl_ingestion.lineage l WHERE l.tenant_id=p_tenant AND l.portfolio_id=p_portfolio) INTO has_lineage;\n SELECT COALESCE(pg_catalog.jsonb_object_agg(id::text,'true'::jsonb),'{}'::jsonb) INTO existing_revisions FROM wl_ingestion.source_revisions WHERE tenant_id=p_tenant AND portfolio_id=p_portfolio;\n SELECT EXISTS(\n  SELECT 1 FROM (\n   SELECT (incoming->((f.value->>'member_id')||':'||(f.value->>'collection')||':'||(f.value->>'local_id')))->'source' AS source,\n          (incoming->((f.value->>'member_id')||':'||(f.value->>'collection')||':'||(f.value->>'local_id')))->'revision' AS revision,\n          (incoming->((f.value->>'member_id')||':'||(f.value->>'collection')||':'||(f.value->>'local_id')))->'material' AS material,\n          f.value->>'accepted_revision_id' AS rid\n   FROM pg_catalog.jsonb_array_elements(payload->'facts') f(value)\n  ) s WHERE s.source IS NOT NULL\n  GROUP BY s.source::text,s.revision::text HAVING count(DISTINCT (s.material::text,s.rid))>1\n ) INTO identity_conflict;\n"
 _SCALE_IDENTITY_BLOCK_OLD = "  key:=pg_catalog.encode(pg_catalog.sha256(wl_ingestion._canonical_v1(pg_catalog.jsonb_build_object('source',source_key,'revision',item->'revision'))),'hex');\n  IF identities ? key AND (identities->key->'source'<>source_key OR identities->key->'material'<>material OR\n   identities->key->'accepted_revision_id'<>effect->'accepted_revision_id') THEN\n   RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_conflict'; END IF;\n  identities:=pg_catalog.jsonb_set(identities,ARRAY[key],item||pg_catalog.jsonb_build_object('accepted_revision_id',effect->'accepted_revision_id'));\n"
 
@@ -1985,7 +2013,7 @@ REVOKE ALL ON FUNCTION wl_ingestion._references_v1(uuid,uuid,uuid) FROM PUBLIC;
         TAIL_HEAD_FACT_OLD = "  SELECT value INTO effect FROM pg_catalog.jsonb_array_elements(payload->'facts') WHERE value->'accepted_revision_id'=proposal->'next_revision_id' AND value->>'action'<>'duplicate';"
         TAIL_CHAIN_OLD = "    SELECT f.value INTO parent FROM pg_catalog.jsonb_array_elements(payload->'facts') f(value)\n     WHERE f.value->>'accepted_revision_id'=expected_prior_id::text AND f.value->>'action'<>'duplicate';\n    EXIT WHEN parent IS NULL;"
         TAIL_ORDER_NEW = '   SELECT count(DISTINCT pg_catalog.jsonb_build_object(\'account\',mapping_index->((effect->>\'member_id\')||\':account:\'||(c.value->>\'account_local_id\'))->>\'id\',\n    \'scope\', (c.value->\'instrument_scope\')-\'asset_local_ids\'||pg_catalog.jsonb_build_object(\'instrument_ids\',\n     (SELECT COALESCE(pg_catalog.jsonb_agg(mapping_index->((effect->>\'member_id\')||\':instrument:\'||v)->\'id\'\n       ORDER BY mapping_index->((effect->>\'member_id\')||\':instrument:\'||v)->>\'id\' COLLATE "C"),\'[]\'::jsonb)\n      FROM pg_catalog.jsonb_array_elements_text(c.value->\'instrument_scope\'->\'asset_local_ids\') v\n      WHERE mapping_index ? ((effect->>\'member_id\')||\':instrument:\'||v))))) INTO order_value\n    FROM pg_catalog.jsonb_array_elements(source->\'coverage_local_ids\') cv(value)\n    JOIN pg_catalog.jsonb_each(incoming) i ON i.key=(effect->>\'member_id\')||\':coverage:\'||(cv.value#>>\'{}\')\n    CROSS JOIN LATERAL (SELECT i.value->\'typed\' AS value) c\n    WHERE c.value->>\'kind\'=\'holdings\'\n     AND mapping_index ? ((effect->>\'member_id\')||\':account:\'||(c.value->>\'account_local_id\'));'
-        SCALE_DECLS = " selected wl_ingestion.sets%ROWTYPE;root wl_ingestion.roots%ROWTYPE;member wl_ingestion.members%ROWTYPE;stage wl_ingestion.stages%ROWTYPE;decision wl_ingestion.decisions%ROWTYPE;staged jsonb:='{}'::jsonb;all_members text[];identity jsonb;lookup jsonb;mappings_by_member jsonb;mapping_index jsonb;facts_by_key jsonb;facts_by_revision jsonb;snapshot_head_counts jsonb;facts_children jsonb;heads_by_rev_kind jsonb;coverage_windows jsonb;input_incoming jsonb;input_claims jsonb;input_scope_keys text[];identity_conflict boolean;has_lineage boolean;existing_revisions jsonb;\n"
+        SCALE_DECLS = " selected wl_ingestion.sets%ROWTYPE;root wl_ingestion.roots%ROWTYPE;member wl_ingestion.members%ROWTYPE;stage wl_ingestion.stages%ROWTYPE;decision wl_ingestion.decisions%ROWTYPE;staged jsonb:='{}'::jsonb;all_members text[];identity jsonb;lookup jsonb;mappings_by_member jsonb;mapping_index jsonb;facts_by_key jsonb;facts_by_revision jsonb;snapshot_head_counts jsonb;facts_children jsonb;heads_by_rev_kind jsonb;coverage_windows jsonb;input_incoming jsonb;input_claims jsonb;input_scope_keys text[];identity_conflict boolean;has_lineage boolean;existing_revisions jsonb;material_digests jsonb:='{}'::jsonb;source_key_order jsonb:='{}'::jsonb;source_key_digests jsonb:='{}'::jsonb;material_digest_bytes bytea;source_key_bytes bytea;\n"
         INDEX_SQL = _plan_indexes_sql(mappings_by_member=True, mapping_index=True, facts_by_key=True, facts_by_revision=True, snapshot_head_counts=True, facts_children=True, heads_by_rev_kind=True)
         assert DECL_OLD in header
         header = header.replace(DECL_OLD, DECL_OLD.replace(';input record;', ';input jsonb;')[:-len('BEGIN\n')] + SCALE_DECLS + 'BEGIN\n', 1)
@@ -2013,6 +2041,13 @@ REVOKE ALL ON FUNCTION wl_ingestion._references_v1(uuid,uuid,uuid) FROM PUBLIC;
         middle = middle.replace(OLD_INPUT_OLD, "  evidence:=pg_catalog.convert_from(old_input.canonical_bytes,'UTF8')::jsonb;\n", 1)
         assert _SCALE_IDENTITY_BLOCK_OLD in tail
         tail = tail.replace(_SCALE_IDENTITY_BLOCK_OLD, "  IF identity_conflict THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_conflict'; END IF;\n", 1)
+        ACCEPTED_OLD = (
+            "   accepted.source_key<>pg_catalog.encode(pg_catalog.sha256(wl_ingestion._canonical_v1(source_keys->key)),'hex') OR\n"
+            "   accepted.financial_digest<>pg_catalog.encode(pg_catalog.sha256(wl_ingestion._canonical_v1(materials->key)),'hex') OR\n")
+        assert tail.count(ACCEPTED_OLD) == 1, tail.count(ACCEPTED_OLD)
+        tail = tail.replace(ACCEPTED_OLD,
+            "   accepted.source_key<>(source_key_digests->>key) OR\n"
+            "   accepted.financial_digest<>(material_digests->>key) OR\n", 1)
         effect_marker=" FOR effect IN SELECT value FROM pg_catalog.jsonb_array_elements(payload->'facts') LOOP\n"
         assert tail.count(effect_marker) == 1, tail.count(effect_marker)
         tail = tail.replace(effect_marker, _SCALE_IDENTITY_CHECK_SQL + effect_marker, 1)
@@ -2049,7 +2084,7 @@ REVOKE ALL ON FUNCTION wl_ingestion._references_v1(uuid,uuid,uuid) FROM PUBLIC;
         header = header.replace(' FOR input IN SELECT', _REFERENCES_CLOSURES_SQL.replace(
             'CURRENT_HOLDINGS', _current_holdings_sql('p_tenant', 'p_portfolio')).replace(
             'HOLDINGS_ACCOUNTS', _HOLDINGS_ACCOUNTS_SQL) + ' FOR input IN SELECT', 1)
-    return header + _plan_material_sql() + middle + _plan_material_sql() + tail
+    return header + _plan_material_sql(scale=scale) + middle + _plan_material_sql(scale=scale) + tail
 
 
 _CLOSURE_EFFECTS_SQL = r"""
@@ -2390,7 +2425,7 @@ REVOKE ALL ON FUNCTION wl_ingestion._effects_v1(uuid,uuid,uuid,uuid) FROM PUBLIC
         FAC_OLD = "  FOR effect IN SELECT value FROM pg_catalog.jsonb_array_elements(payload->'facts') WHERE value->>'member_id'=input.member_id::text\n   ORDER BY value->>'collection',(value->>'local_id')::integer LOOP\n"
         HEAD_OLD = "  SELECT value INTO effect FROM pg_catalog.jsonb_array_elements(payload->'facts')\n   WHERE value->'accepted_revision_id'=proposal->'next_revision_id' AND value->>'action'<>'duplicate';\n"
         AUTH_OLD = "   ELSE SELECT f.value->>'accepted_revision_id' INTO token FROM pg_catalog.jsonb_array_elements(payload->'facts') f(value)\n    WHERE f.value->'member_id'=ref->'member_id' AND f.value->'collection'=ref->'collection' AND f.value->'local_id'=ref->'local_id'; END IF;\n"
-        SCALE_DECLS = ' mappings_by_member_sorted jsonb;facts_by_member_sorted jsonb;facts_by_key jsonb;facts_by_revision jsonb;lookup jsonb;\n'
+        SCALE_DECLS = ' mappings_by_member_sorted jsonb;facts_by_member_sorted jsonb;facts_by_key jsonb;facts_by_revision jsonb;lookup jsonb;typed_canonical bytea;typed_hash text;\n'
         INDEX_SQL = _plan_indexes_sql(sorted_members=True, facts_by_key=True, facts_by_revision=True)
         for old in (DECL_OLD, CALL_OLD, STAGE_OLD, REFS_OLD, MAP_OLD):
             assert old in header, old[:80]
@@ -2410,6 +2445,15 @@ REVOKE ALL ON FUNCTION wl_ingestion._effects_v1(uuid,uuid,uuid,uuid) FROM PUBLIC
         new_digest = "   IF source IS NULL OR source='null'::jsonb OR source_key IS NULL THEN\n    RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_conflict'; END IF;\n"
         assert old_source in facts and old_digest in facts
         facts = facts.replace(old_source, new_source, 1).replace(old_digest, new_digest, 1)
+        guard = "   IF source IS NULL OR source='null'::jsonb OR source_key IS NULL THEN\n    RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_conflict'; END IF;\n"
+        assert facts.count(guard) == 1
+        facts = facts.replace(guard, guard.replace(" END IF;\n", " END IF;\n   typed_canonical:=wl_ingestion._canonical_v1(source);\n   typed_hash:=pg_catalog.encode(pg_catalog.sha256(typed_canonical),'hex');\n"), 1)
+        typed_old = "wl_ingestion._canonical_v1(source),pg_catalog.encode(pg_catalog.sha256(wl_ingestion._canonical_v1(source)),'hex'),n);"
+        assert facts.count(typed_old) == 1
+        facts = facts.replace(typed_old, "typed_canonical,typed_hash,n);", 1)
+        digest_old = "pg_catalog.encode(pg_catalog.sha256(wl_ingestion._canonical_v1(source)),'hex'),(inputs->>input.member_id::text)::uuid,"
+        assert facts.count(digest_old) == 1
+        facts = facts.replace(digest_old, "typed_hash,(inputs->>input.member_id::text)::uuid,", 1)
     if closures:
         header = header.replace('\nBEGIN\n', '\n closure jsonb;head_pin jsonb;closure_heads bytea;\nBEGIN\n', 1)
         facts = facts.replace(' -- Authority links append', _CLOSURE_EFFECTS_SQL + ' -- Authority links append', 1)
