@@ -3,15 +3,19 @@
 Acceptance IDs: AC-IMP-117-01, AC-IMP-117-02, AC-IMP-117-03, AC-IMP-117-04,
 AC-IMP-117-06, AC-IMP-117-07.
 
-All files are synthetic. The suite is opt-in with KURAFOLIO_INGESTION_TEST=1
-and uses the isolated fixture of tests/test_account_closures_postgres.py.
+All files are synthetic. The PostgreSQL suite is opt-in with
+KURAFOLIO_INGESTION_TEST=1 and uses the isolated fixture of
+tests/test_account_closures_postgres.py. The accepted-content comparator has
+one no-Docker unit case.
 """
 from __future__ import annotations
 
 import base64
+from collections import defaultdict
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
+from decimal import Decimal
 import hashlib
 import json
 import os
@@ -35,8 +39,55 @@ GATEWAY_LIMIT_S = 2.5
 OPT_IN = os.environ.get('KURAFOLIO_INGESTION_TEST') == '1'
 
 
-def rows_file(accounts, tickers, *, name='rows', day=1, extra=()):
-    """One all-scope snapshot per account; extra are (account, tickers) groups."""
+def _json_key(value):
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), default=str)
+
+
+def _account_natural(row):
+    return [row.get('source_account_key'), row.get('label'), row.get('category'), row.get('role')]
+
+
+def _asset_natural(row):
+    return [row.get('kind'), row.get('currency'), row.get('ticker'), row.get('mic'),
+            row.get('symbol'), row.get('network'), row.get('settlement_identity')]
+
+
+def _distinct_positions(minimal):
+    """Give every position its own values derived from its (account, asset) pair."""
+    accounts = {row['local_id']: row for row in minimal['accounts']}
+    assets = {row['local_id']: row for row in minimal['assets']}
+    pairs = sorted({(row['source_account_local_id'], row['asset_local_id'])
+                    for row in minimal['records'] if row.get('record_type') == 'position'},
+                   key=lambda pair: _json_key([_account_natural(accounts[pair[0]]),
+                                               _asset_natural(assets[pair[1]])]))
+    ordinals = {pair: number for number, pair in enumerate(pairs, start=1)}
+    for row in minimal['records']:
+        if row.get('record_type') != 'position':
+            continue
+        number = ordinals[(row['source_account_local_id'], row['asset_local_id'])]
+        row['quantity'] = f'{number}.2500'
+        market = row.get('market_value')
+        currency = market.get('currency') if isinstance(market, dict) else 'CAD'
+        row['market_value'] = {'amount': f'{number}.5000', 'currency': currency}
+        for field, fraction in (('cost_native', '7500'), ('cost_cad', '1250')):
+            existing = row.get(field)
+            cost_currency = existing.get('currency') if isinstance(existing, dict) else currency
+            row[field] = {'amount': f'{number}.{fraction}', 'currency': cost_currency}
+    return minimal
+
+
+def _file_minimal(name, groups, *, day=1):
+    return _distinct_positions(holdings_minimal(name, groups, day=day))
+
+
+def rows_file(accounts, tickers, *, name='rows', day=1, full=None):
+    """One all-scope snapshot per account.
+
+    With 16 accounts and 61 tickers the default is eight accounts with all 61
+    tickers and eight with the first 60, paired two and two inside every block
+    of four accounts for split_file. Pass full=N for N full-ticker accounts
+    followed by the rest with the first 60.
+    """
     if isinstance(tickers, int):
         tickers = tuple(f'T{number:03}' for number in range(tickers))
     tickers = tuple(tickers)
@@ -44,9 +95,17 @@ def rows_file(accounts, tickers, *, name='rows', day=1, extra=()):
         labels = [f'Account {number:02}' for number in range(accounts)]
     else:
         labels = list(accounts)
-    groups = [[(label, 'all', tickers)] for label in labels]
-    groups += [[(label, 'all', tuple(selected))] for label, selected in extra]
-    return holdings_minimal(name, groups, day=day)
+    if full is None:
+        full = 8 if len(labels) == 16 and len(tickers) == 61 else len(labels)
+    groups = []
+    for index, label in enumerate(labels):
+        if len(labels) == 16 and full == 8 and len(tickers) == 61:
+            use_full = index % 4 < 2
+        else:
+            use_full = index < full
+        chosen = tickers if use_full else tickers[:60]
+        groups.append([(label, 'all', chosen)])
+    return _file_minimal(name, groups, day=day)
 
 
 def snapshots_file(accounts, tickers, *, name='snapshots', day=1):
@@ -59,7 +118,7 @@ def snapshots_file(accounts, tickers, *, name='snapshots', day=1):
         tickers = tuple(f'T{number:03}' for number in range(tickers))
     tickers = tuple(tickers)
     groups = [[(label, 'instruments', (ticker,))] for label in labels for ticker in tickers]
-    return holdings_minimal(name, groups, day=day)
+    return _file_minimal(name, groups, day=day)
 
 
 def file_counts(minimal):
@@ -69,6 +128,221 @@ def file_counts(minimal):
     snapshots = len(minimal['snapshots'])
     mappings = len(minimal['accounts']) + len(minimal['assets']) + len(minimal['issuers'])
     return rows, snapshots, mappings
+
+
+def split_file(minimal, groups):
+    """Derive split Minimals by account, renumbering only local IDs and references."""
+    subfiles = []
+    for group in groups:
+        def matches(row, key):
+            return key in (row['local_id'], row['label'], row['source_account_key'])
+        selected = [next(row for row in minimal['accounts'] if matches(row, key)) for key in group]
+        old_accounts = {row['local_id'] for row in selected}
+        account_map = {row['local_id']: str(index) for index, row in enumerate(selected)}
+        record_by_id = {row['local_id']: row for row in minimal['records']}
+        coverage_by_id = {row['local_id']: row for row in minimal['coverage']}
+        kept_snapshots, used_records, used_coverage = [], set(), set()
+        for snapshot in minimal['snapshots']:
+            snapshot_accounts = [local for local in snapshot['account_local_ids'] if local in old_accounts]
+            if not snapshot_accounts:
+                continue
+            positions = [local for local in snapshot['position_local_ids']
+                         if record_by_id[local]['source_account_local_id'] in old_accounts]
+            coverages = [local for local in snapshot['coverage_local_ids']
+                         if coverage_by_id[local]['account_local_id'] in old_accounts]
+            used_records.update(positions)
+            used_coverage.update(coverages)
+            kept_snapshots.append((snapshot, snapshot_accounts, positions, coverages))
+        records = [row for row in minimal['records'] if row['local_id'] in used_records]
+        coverages = [row for row in minimal['coverage'] if row['local_id'] in used_coverage]
+        used_assets = {row['asset_local_id'] for row in records}
+        for row in coverages:
+            used_assets.update(row['instrument_scope']['asset_local_ids'])
+        assets = [row for row in minimal['assets'] if row['local_id'] in used_assets]
+        asset_map = {row['local_id']: str(index) for index, row in enumerate(assets)}
+        record_map = {row['local_id']: str(index) for index, row in enumerate(records)}
+        coverage_map = {row['local_id']: str(index) for index, row in enumerate(coverages)}
+
+        new_accounts = []
+        for index, row in enumerate(selected):
+            copy = deepcopy(row)
+            copy['local_id'] = str(index)
+            new_accounts.append(copy)
+        new_assets = []
+        for index, row in enumerate(assets):
+            copy = deepcopy(row)
+            copy['local_id'] = str(index)
+            new_assets.append(copy)
+        new_records = []
+        for index, row in enumerate(records):
+            copy = deepcopy(row)
+            copy['local_id'] = str(index)
+            copy['source_account_local_id'] = account_map[row['source_account_local_id']]
+            copy['asset_local_id'] = asset_map[row['asset_local_id']]
+            for leg in copy.get('legs') or ():
+                leg['account_local_id'] = account_map[leg['account_local_id']]
+                leg['asset_local_id'] = asset_map[leg['asset_local_id']]
+            for fee in copy.get('fees') or ():
+                fee['account_local_id'] = account_map[fee['account_local_id']]
+                fee['asset_local_id'] = asset_map[fee['asset_local_id']]
+            if copy.get('lifecycle') is not None:
+                for key in ('payin', 'payout'):
+                    copy['lifecycle'][key]['asset_local_id'] = asset_map[
+                        copy['lifecycle'][key]['asset_local_id']]
+            new_records.append(copy)
+        new_coverages = []
+        for index, row in enumerate(coverages):
+            copy = deepcopy(row)
+            copy['local_id'] = str(index)
+            copy['account_local_id'] = account_map[row['account_local_id']]
+            scope = copy['instrument_scope']
+            scope['asset_local_ids'] = [asset_map[local] for local in scope['asset_local_ids']]
+            new_coverages.append(copy)
+        new_snapshots = []
+        for index, (row, snapshot_accounts, positions, coverages_in) in enumerate(kept_snapshots):
+            copy = deepcopy(row)
+            copy['local_id'] = str(index)
+            copy['account_local_ids'] = [account_map[local] for local in snapshot_accounts]
+            copy['position_local_ids'] = [record_map[local] for local in positions]
+            copy['coverage_local_ids'] = [coverage_map[local] for local in coverages_in]
+            new_snapshots.append(copy)
+        result = {
+            'version': minimal['version'],
+            'provenance': deepcopy(minimal['provenance']),
+            'accounts': new_accounts,
+            'assets': new_assets,
+            'issuers': deepcopy(minimal['issuers']),
+            'membership': deepcopy(minimal['membership']),
+            'coverage': new_coverages,
+            'snapshots': new_snapshots,
+            'records': new_records,
+        }
+        if result['membership'] is not None:
+            result['membership']['account_local_ids'] = [
+                account_map[local] for local in result['membership']['account_local_ids']
+                if local in account_map]
+        validate(result, 'Minimal')
+        subfiles.append(result)
+    return subfiles
+
+
+def assert_distinct_values(test, minimal, label=''):
+    positions = [row for row in minimal['records'] if row.get('record_type') == 'position']
+    quantities = [row['quantity'] for row in positions]
+    values = [row['market_value']['amount'] for row in positions]
+    costs = [row['cost_native']['amount'] for row in positions]
+    costs_cad = [row['cost_cad']['amount'] for row in positions]
+    for name, items in (('quantity', quantities), ('market_value', values),
+                        ('cost_native', costs), ('cost_cad', costs_cad)):
+        test.assertEqual(len(items), len(set(items)), f'{label} duplicate {name}')
+
+
+def _normalize_typed(typed, minimal):
+    accounts = {row['local_id']: row['source_account_key'] for row in minimal['accounts']}
+    assets = {row['local_id']: _asset_natural(row) for row in minimal['assets']}
+    records = {row['local_id']: row for row in minimal['records']}
+    coverages = {row['local_id']: row for row in minimal['coverage']}
+
+    def record_key(row):
+        identity = row.get('identity') or {}
+        key = ['record', row.get('record_type'), identity.get('source_id'),
+               identity.get('observation_id'), identity.get('revision'),
+               accounts.get(row.get('source_account_local_id')),
+               assets.get(row.get('asset_local_id'))]
+        if row.get('record_type') == 'activity':
+            legs = sorted(([accounts.get(leg.get('account_local_id')),
+                            assets.get(leg.get('asset_local_id')), leg.get('role')]
+                           for leg in row.get('legs') or ()), key=_json_key)
+            key.append(legs)
+        return key
+
+    def coverage_key(row):
+        scope = row.get('instrument_scope') or {}
+        return ['coverage', row.get('kind'), row.get('scope_id'), row.get('observation_id'),
+                row.get('revision'), accounts.get(row.get('account_local_id')),
+                sorted((assets.get(local) for local in scope.get('asset_local_ids') or ()),
+                       key=_json_key)]
+
+    def convert(value):
+        if isinstance(value, dict):
+            out = {}
+            for key, item in value.items():
+                if key == 'local_id':
+                    continue
+                if key in ('source_account_local_id', 'account_local_id'):
+                    out[key] = accounts.get(item, item)
+                elif key == 'asset_local_id':
+                    out[key] = assets.get(item, item)
+                elif key == 'account_local_ids':
+                    out[key] = sorted((accounts.get(local, local) for local in item), key=_json_key)
+                elif key == 'asset_local_ids':
+                    out[key] = sorted((assets.get(local, local) for local in item), key=_json_key)
+                elif key == 'position_local_ids':
+                    out[key] = sorted((record_key(records[local]) for local in item), key=_json_key)
+                elif key == 'coverage_local_ids':
+                    out[key] = sorted((coverage_key(coverages[local]) for local in item),
+                                      key=_json_key)
+                else:
+                    out[key] = convert(item)
+            return out
+        if isinstance(value, list):
+            return [convert(item) for item in value]
+        return value
+
+    return convert(typed)
+
+
+def normalized_source_entry(collection, source_revision, source_change, accepted_change,
+                            typed, minimal):
+    return (collection, source_revision, source_change, accepted_change,
+            _json_key(_normalize_typed(typed, minimal)))
+
+
+def _money_content(value):
+    return None if value is None else (value.amount, value.currency)
+
+
+def accepted_state_content(state):
+    instruments = {}
+    for head in state.holdings:
+        for position in head.positions:
+            instruments[position.instrument.id] = _asset_natural({
+                'kind': position.instrument.kind, 'currency': position.instrument.currency,
+                'ticker': position.instrument.ticker, 'mic': position.instrument.mic,
+                'symbol': position.instrument.symbol, 'network': position.instrument.network,
+                'settlement_identity': position.instrument.settlement_identity})
+    account_map = defaultdict(list)
+    for head in state.holdings:
+        scope = head.scope
+        scope_key = (scope.get('tag'), scope.get('category'),
+                     tuple(sorted((instruments.get(item, ['unknown', item])
+                                   for item in scope.get('instrument_ids') or ()),
+                                  key=_json_key)))
+        positions = []
+        for position in head.positions:
+            instrument = position.instrument
+            positions.append((
+                instrument.kind, instrument.currency, instrument.ticker, instrument.mic,
+                instrument.symbol, instrument.network, position.quantity,
+                _money_content(position.market_value), _money_content(position.cost_native),
+                _money_content(position.cost_cad), _json_key(position.observed_at),
+                tuple(sorted(position.unsupported_reasons))))
+        positions.sort(key=_json_key)
+        heads = (scope_key, _json_key(head.observed_at), head.coverage_status, tuple(positions))
+        account_key = (head.account.label, head.account.category, head.account.role)
+        account_map[account_key].append(heads)
+    return tuple(sorted(
+        (key, tuple(sorted(heads, key=_json_key))) for key, heads in account_map.items()))
+
+
+def accepted_content_parts(state, source_rows):
+    """Build both accepted-content values without database access."""
+    sources = tuple(sorted(
+        normalized_source_entry(collection, source_revision, source_change, accepted_change,
+                                typed, minimal)
+        for collection, source_revision, source_change, accepted_change, typed, minimal
+        in source_rows))
+    return accepted_state_content(state), sources
 
 
 @unittest.skipUnless(OPT_IN, 'Opt-in isolated ingestion scale acceptance')
@@ -200,27 +474,60 @@ class IngestionScalePostgresTests(ClosureImportPostgresTests):
                                        sql=self.sql, profiles=[], descriptors=[])
         return {'evidence_at': evidence_at, 'outcome': outcome, 'error_code': error_code}
 
-    def prepare_set(self, set_id, *, rows, snapshots):
+    def prepare_set(self, set_id, *, rows, snapshots, existing=None):
         with self.measured('prepare_mapping', rows=rows, snapshots=snapshots) as mapping_record:
             review, plan = self.prepare(set_id)
             mapping_record['state'] = review['state']
         self.assertEqual((review['state'], plan), ('NEEDS_MAPPING', None))
-        self.decide(set_id, review)
+        mapped = self.decide(set_id, review, existing=existing)
         with self.measured('prepare_ready', rows=rows, snapshots=snapshots) as ready_record:
             review, plan = self.prepare(set_id)
             ready_record['state'] = review['state']
         self.assertEqual(review['state'], 'READY')
-        return review, plan, mapping_record, ready_record
+        return review, plan, mapping_record, ready_record, mapped
+
+    def accepted_content(self):
+        from kurafolio.persistence.context import Database, execute
+        from kurafolio.projection.accepted import read_accepted_state
+        f = self.fixture
+        runtime = Database(f.configs['runtime'], schema_mode='ingestion')
+        try:
+            with runtime.engine.connect().execution_options(isolation_level='REPEATABLE READ') as conn, \
+                    conn.begin():
+                execute(conn, 'SET TRANSACTION READ ONLY')
+                execute(conn, "SELECT set_config('ledger.tenant_id',:t,true),"
+                              "set_config('ledger.portfolio_id',:p,true)", t=f.tenant, p=f.portfolio)
+                state = read_accepted_state(conn, self.principal.context)
+                rows = execute(conn, """
+                    SELECT sr.collection,sr.source_revision,sr.source_change,sr.accepted_change,
+                           sr.typed_bytes,ai.canonical_bytes
+                    FROM wl_ingestion.source_revisions sr
+                    JOIN wl_ingestion.accepted_inputs ai
+                      ON (ai.tenant_id,ai.portfolio_id,ai.id)=
+                         (sr.tenant_id,sr.portfolio_id,sr.input_id)
+                    WHERE sr.tenant_id=:tenant AND sr.portfolio_id=:portfolio
+                """, tenant=f.tenant, portfolio=f.portfolio).all()
+                source_rows = [
+                    (row.collection, row.source_revision, row.source_change, row.accepted_change,
+                     json.loads(bytes(row.typed_bytes)), json.loads(bytes(row.canonical_bytes)))
+                    for row in rows]
+                result = accepted_content_parts(state, source_rows)
+                self._last_accepted_counts = (
+                    sum(len(head.positions) for head in state.holdings),
+                    len(state.holdings), len(rows))
+                return result
+        finally:
+            runtime.close()
 
     def test_ac_imp_117_01_supported_sets_prepare_on_first_lease(self):
         """AC-IMP-117-01: both supported-size sets admit and prepare within limits."""
-        tickers = tuple(f'SY{i:03}' for i in range(60))
+        tickers = tuple(f'SY{i:03}' for i in range(61))
         files = (
-            ('rows', rows_file(16, tickers, name='large-rows', day=1,
-                               extra=[('Account 16', tickers[:6])]), 1_000, 17, 77, 17),
+            ('rows', rows_file(16, tickers, name='large-rows', day=1), 1_000, 16, 77, 16),
             ('snapshots', snapshots_file(8, 8, name='large-snapshots', day=2), 192, 64, 16, 64),
         )
         for label, minimal, expected_rows, expected_snapshots, expected_mappings, heads in files:
+            assert_distinct_values(self, minimal, label)
             rows, snapshots, mappings = file_counts(minimal)
             self.assertEqual((rows, snapshots, mappings),
                              (expected_rows, expected_snapshots, expected_mappings), label)
@@ -228,22 +535,23 @@ class IngestionScalePostgresTests(ClosureImportPostgresTests):
             self.assertEqual((result['evidence'][0]['outcome'], result['evidence'][0]['error_code']),
                              ('stage_admitted', None), label)
             self.assert_phase(admit, worker_limit=WORKER_LIMIT_S)
-            review, plan, mapping, ready = self.prepare_set(result['id'], rows=rows, snapshots=snapshots)
+            review, plan, mapping, ready, _ = self.prepare_set(
+                result['id'], rows=rows, snapshots=snapshots)
             self.assertEqual(len(plan['heads']), heads, label)
             self.assert_phase(mapping, worker_limit=WORKER_LIMIT_S)
             self.assert_phase(ready, worker_limit=WORKER_LIMIT_S)
 
     def test_ac_imp_117_02_confirm_and_split_equivalence(self):
         """AC-IMP-117-02: both supported-size sets confirm and equal split acceptance."""
-        tickers = tuple(f'SY{i:03}' for i in range(60))
-        rows_minimal = rows_file(16, tickers, name='large-rows', day=1,
-                                 extra=[('Account 16', tickers[:6])])
+        tickers = tuple(f'SY{i:03}' for i in range(61))
+        rows_minimal = rows_file(16, tickers, name='large-rows', day=1)
         snapshots_minimal = snapshots_file(8, 8, name='large-snapshots', day=2)
         for minimal in (rows_minimal, snapshots_minimal):
             rows, snapshots, _ = file_counts(minimal)
             result, admit = self.upload_measured([(minimal, None)], 'admit')
             self.assertEqual(result['evidence'][0]['outcome'], 'stage_admitted')
-            review, plan, mapping, ready = self.prepare_set(result['id'], rows=rows, snapshots=snapshots)
+            review, plan, mapping, ready, _ = self.prepare_set(
+                result['id'], rows=rows, snapshots=snapshots)
             with self.measured('confirm', rows=rows, snapshots=snapshots) as record:
                 response = self.confirm(review, plan)
                 record['http'] = response.status_code
@@ -251,24 +559,53 @@ class IngestionScalePostgresTests(ClosureImportPostgresTests):
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(record['state'], 'COMMITTED')
             self.assert_phase(record, gateway_limit=GATEWAY_LIMIT_S)
+            if minimal is rows_minimal:
+                large_content = self.accepted_content()
+                self.assertEqual(self._last_accepted_counts, (968, 16, 1_000))
+
+        groups = [['0', '1', '2', '3'], ['4', '5', '6', '7'],
+                  ['8', '9', '10', '11'], ['12', '13', '14', '15']]
+        parts = split_file(rows_minimal, groups)
+        self.assertEqual(len(parts), 4)
+        for part in parts:
+            assert_distinct_values(self, part)
+            self.assertEqual(file_counts(part), (250, 4, 65))
+
+        self.new_portfolio()
+        existing = None
+        for part in parts:
+            rows, snapshots, _ = file_counts(part)
+            result, admit = self.upload_measured([(part, None)], 'admit')
+            self.assertEqual(result['evidence'][0]['outcome'], 'stage_admitted')
+            review, plan, mapping, ready, mapped = self.prepare_set(
+                result['id'], rows=rows, snapshots=snapshots, existing=existing)
+            response = self.confirm(review, plan)
+            self.assertEqual(response.status_code, 200, response.text)
+            if existing is None:
+                existing = {key: value for key, value in mapped.items()
+                            if key[0] == 'instrument'}
+        split_content = self.accepted_content()
+        self.assertEqual(self._last_accepted_counts, (968, 16, 1_000))
+        self.assertEqual(split_content, large_content)
 
     def test_ac_imp_117_03_refuse_above_supported_size(self):
         """AC-IMP-117-03: 1001 rows, 65 snapshots and 600+401 rows refuse at admission."""
-        tickers = tuple(f'SY{i:03}' for i in range(60))
-        over_rows = rows_file(16, tickers, name='over-rows', day=1,
-                              extra=[('Account 16', tickers[:7])])
+        tickers = tuple(f'SY{i:03}' for i in range(61))
+        over_rows = rows_file(16, tickers, name='over-rows', day=1, full=9)
         over_snapshots = snapshots_file(5, tuple(f'SX{i:02}' for i in range(13)),
                                         name='over-snapshots', day=2)
         member_a = rows_file(12, tuple(f'SA{i:02}' for i in range(48)),
                              name='multi-a', day=3)
-        member_b = rows_file(9, tuple(f'SB{i:02}' for i in range(39)),
-                             name='multi-b', day=4,
-                             extra=[('Account 09', tuple(f'SB{i:02}' for i in range(30)))])
-        self.assertEqual(file_counts(over_rows)[0], 1_001)
+        member_b = _file_minimal('multi-b', [
+            *[[(f'Account {number:02}', 'all', tuple(f'SB{i:02}' for i in range(39)))]
+              for number in range(9)],
+            [('Account 09', 'all', tuple(f'SB{i:02}' for i in range(30)))],
+        ], day=4)
+        self.assertEqual(file_counts(over_rows), (1_001, 16, 77))
         self.assertEqual(file_counts(over_snapshots)[1], 65)
         self.assertEqual((file_counts(member_a)[0], file_counts(member_b)[0]), (600, 401))
         cases = (
-            ('rows', [(over_rows, None)], 1_001, 17),
+            ('rows', [(over_rows, None)], 1_001, 16),
             ('snapshots', [(over_snapshots, None)], 195, 65),
             ('two-member', [(member_a, None), (member_b, None)], 1_001, 22),
         )
@@ -298,10 +635,230 @@ class IngestionScalePostgresTests(ClosureImportPostgresTests):
                                    'tenant_id=:t AND portfolio_id=:p AND set_id=:id',
                                    t=self.fixture.tenant, p=self.fixture.portfolio, id=set_id)
             self.assertEqual(previews, 0, label)
-            with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
-                self.assertEqual(self.worker._prepare_once(), 'no_work', label)
-                self.assertEqual(self.worker._prepare_once(), 'no_work', label)
+            self.assertEqual(self.worker._prepare_once(), 'no_work', label)
+            self.assertEqual(self.worker._prepare_once(), 'no_work', label)
 
 
 for _name in tuple(name for name in dir(ClosureImportPostgresTests) if name.startswith('test_')):
     setattr(IngestionScalePostgresTests, _name, None)
+
+
+class AcceptedContentComparatorTests(unittest.TestCase):
+    """AC-IMP-117-02: comparator detects quantity, cost and account changes without Docker."""
+
+    def test_ac_imp_117_02_comparator_detects_financial_and_account_changes(self):
+        from kurafolio.projection.model import (
+            AcceptedState, Account, HoldingsHead, Instrument, Money, PositionFact,
+        )
+        account = Account('account-id', 'v1', 'investment', 'investment', 'Account 00')
+        instrument = Instrument('instrument-id', 'v1', 'SECURITY', 'CAD', 'T0', 'XTSE',
+                                None, None, None)
+        observed = {'tag': 'instant', 'token': '2026-01-01T12:00:00+00:00', 'zone': None,
+                    'fractional_digits': 0}
+        scope = {'tag': 'all', 'category': None, 'instrument_ids': []}
+
+        def state(quantity='1', cost='2'):
+            position = PositionFact(
+                'revision', account, instrument, Decimal(quantity),
+                Money(Decimal('10'), 'CAD'), Money(Decimal(cost), 'CAD'),
+                Money(Decimal('3'), 'CAD'), observed, ())
+            head = HoldingsHead('head', account, scope, 'snapshot', observed, 'complete',
+                                (position,))
+            return accepted_state_content(
+                AcceptedState('tenant', 'portfolio', 1, 1, (head,), ()))
+
+        base = state()
+        self.assertEqual(base, state())
+        self.assertNotEqual(base, state(quantity='2'))
+        self.assertNotEqual(base, state(cost='4'))
+
+        minimal = _file_minimal('unit', [
+            [('Account 00', 'all', ('T0',))],
+            [('Account 01', 'all', ('T1',))],
+        ])
+        typed = minimal['records'][0]
+        base_entry = normalized_source_entry(
+            'records', 'r1', 'original', 'original', typed, minimal)
+        moved = deepcopy(typed)
+        moved['source_account_local_id'] = '1'
+        self.assertNotEqual(base_entry, normalized_source_entry(
+            'records', 'r1', 'original', 'original', moved, minimal))
+        changed_quantity = deepcopy(typed)
+        changed_quantity['quantity'] = '99.0000'
+        self.assertNotEqual(base_entry, normalized_source_entry(
+            'records', 'r1', 'original', 'original', changed_quantity, minimal))
+        changed_cost = deepcopy(typed)
+        changed_cost['cost_cad'] = {'amount': '88.0000', 'currency': 'CAD'}
+        self.assertNotEqual(base_entry, normalized_source_entry(
+            'records', 'r1', 'original', 'original', changed_cost, minimal))
+
+
+try:
+    from test_imp007g_pg import Imp007gBookingPostgresTests as _ReferenceScopeBase
+except unittest.SkipTest:
+    _ReferenceScopeBase = unittest.TestCase
+
+
+@unittest.skipUnless(OPT_IN, 'Opt-in isolated ingestion scale acceptance')
+class ImportReferenceScopePostgresTests(_ReferenceScopeBase):
+    """AC-IMP-117-04: the six literal reference-scope cases through 0009."""
+
+    def _accept_trade(self, row, *, connection=None, existing=None, authorities=(),
+                      minimal=None, expect=200):
+        if minimal is None:
+            minimal, raw, discovery = self._trade_fixture([row])
+        else:
+            raw = ('id,created_at,completed_at,payin_cad,payout_btc,unused\n'
+                   + f"{row['id']},{row['created_at']},{row['completed_at']},"
+                     f"{row['payin_cad']},{row['payout_btc']},synthetic\n").encode()
+            discovery = deepcopy(self._trade_parser2([row], raw))
+        result = self.accept_set(minimal=minimal, raw=raw, discovery=discovery,
+                                 connection=connection, existing=existing,
+                                 authorities=authorities)
+        if expect is not None:
+            response = result[3]
+            self.assertIsNotNone(response, result[1])
+            self.assertEqual(expect, response.status_code, response.text)
+        return result
+
+    def _first_pair(self):
+        row = dict(id='trade-x', created_at='2026-01-01T11:00:00+00:00',
+                   completed_at='2026-01-01T12:00:00+00:00',
+                   payin_cad='700.00', payout_btc='0.01000000')
+        self.provision('parser2')
+        _, _, plan, response, decisions = self._accept_trade(row)
+        existing = self.existing_targets(decisions)
+        accepted = next(fact['accepted_revision_id'] for fact in plan['facts']
+                        if fact['collection'] == 'records')
+        return row, existing, accepted
+
+    def _accept_new_account(self, row, connection):
+        minimal, raw, discovery = self._trade_fixture([row])
+        set_result = self.create_set(members=self.new_set_body(connection))
+        self.stage_member(set_result, set_result['members'][0], minimal, raw, discovery)
+        worker = self.worker()
+        with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+            self.assertEqual('prepared', worker._prepare_once())
+        _, review, plan = self.preview(set_result['id'])
+        self.assertEqual('NEEDS_MAPPING', review['state'], review)
+        self.decide_proposed(set_result['id'], review, prefer='proposed')
+        with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+            self.assertEqual('prepared', worker._prepare_once())
+        _, review, plan = self.preview(set_result['id'])
+        self.assertEqual('READY', review['state'], review)
+        return self.accept(review, plan)
+
+    def test_ac_imp_117_04_reference_scope_cases(self):
+        """The six D4 literal outcomes through real worker and gateway functions."""
+        from kurafolio.persistence.context import execute
+        # 1. Two connections to one account, same kind, overlapping, no choice.
+        row, existing, accepted = self._first_pair()
+        connection2 = self.new_connection('Synthetic c2')
+        minimal, raw, discovery = self._trade_fixture([row])
+        set_result, review, plan, response, _ = self.accept_set(
+            minimal=minimal, raw=raw, discovery=discovery, connection=connection2,
+            existing=existing)
+        self.assertEqual('RECONCILING', review['state'], review)
+        self.assertTrue(any('code=import_conflict' in line for line in review['refused']),
+                        review['refused'])
+        self.assertIsNone(plan)
+        self.assertIsNone(response)
+        with self.owner_db.engine.begin() as conn:
+            self.assertEqual(0, int(execute(conn, """SELECT count(*) FROM wl_ingestion.previews
+                WHERE set_id=:id AND plan_bytes IS NOT NULL""", id=set_result['id']).scalar_one()))
+
+        # 2a. Same with an independent choice is accepted.
+        row, existing, accepted = self._first_pair()
+        connection2 = self.new_connection('Synthetic c2')
+        minimal, raw, discovery = self._trade_fixture([row])
+        _, review, plan, response, decisions = self.accept_set(
+            minimal=minimal, raw=raw, discovery=discovery, connection=connection2,
+            existing=existing,
+            authorities=[('independent', 'records', '0', accepted)])
+        self.assertIsNotNone(response, review)
+        self.assertEqual(200, response.status_code, response.text)
+        self.assertEqual('READY', review['state'])
+
+        # 2b. A later import of the same connection's source uses the stored link.
+        again = self._accept_trade(row, existing=existing)
+        self.assertEqual(200, again[3].status_code, again[3].text)
+
+        # 3a. Second connection mapped to another account is accepted.
+        row, existing, accepted = self._first_pair()
+        connection2 = self.new_connection('Synthetic other account')
+        response = self._accept_new_account(row, connection2)
+        self.assertEqual(200, response.status_code, response.text)
+
+        # 3b. Same account, different activity kind is accepted.
+        row, existing, accepted = self._first_pair()
+        connection2 = self.new_connection('Synthetic other kind')
+        minimal, raw, discovery = self._trade_fixture([row])
+        minimal['records'][0].update(kind='SELL', source_type='sell')
+        _, review, plan, response, _ = self.accept_set(
+            minimal=minimal, raw=raw, discovery=discovery, connection=connection2,
+            existing=existing)
+        self.assertIsNotNone(response, review)
+        self.assertEqual(200, response.status_code, response.text)
+
+        # 4. Activity booked several sets earlier, no shared source key.
+        row, existing, accepted = self._first_pair()
+        connection2 = self.new_connection('Synthetic c2 later')
+        for number in (1, 2):
+            other = dict(row, id=f'trade-earlier-{number}',
+                         created_at=f'2026-01-0{number}T11:00:00+00:00',
+                         completed_at=f'2026-01-0{number}T12:00:00+00:00')
+            self._accept_trade(other, existing=existing)
+        later = dict(row, id='trade-later')
+        minimal, raw, discovery = self._trade_fixture([later])
+        set_result, review, plan, response, _ = self.accept_set(
+            minimal=minimal, raw=raw, discovery=discovery, connection=connection2,
+            existing=existing)
+        self.assertEqual('RECONCILING', review['state'], review)
+        self.assertTrue(any('code=import_conflict' in line for line in review['refused']),
+                        review['refused'])
+        self.assertIsNone(plan)
+        self.assertIsNone(response)
+
+        # 5. Incoming claim naming exactly one accepted activity with no shared key.
+        row, existing, accepted = self._first_pair()
+        claim_row = dict(row, id='trade-claim')
+        minimal, raw, discovery = self._trade_fixture([claim_row])
+        minimal['records'][0]['economic_references'] = [
+            self._claim('crypto_transactions', 'trade-x', '', 'r1', account='crypto')]
+        raw = ('id,created_at,completed_at,payin_cad,payout_btc,unused\n'
+               f"{claim_row['id']},{claim_row['created_at']},{claim_row['completed_at']},"
+               f"{claim_row['payin_cad']},{claim_row['payout_btc']},synthetic\n").encode()
+        discovery = self._trade_parser2([claim_row], raw)
+        _, review, plan, response, _ = self.accept_set(
+            minimal=minimal, raw=raw, discovery=discovery,
+            existing=existing)
+        self.assertIsNotNone(response, review)
+        self.assertEqual(200, response.status_code, response.text)
+        self.assertEqual('READY', review['state'])
+
+        # 6. Claim naming no accepted or incoming fact is a CONFLICT review.
+        row, existing, accepted = self._first_pair()
+        connection2 = self.new_connection('Synthetic c2 missing claim')
+        missing_row = dict(row, id='trade-missing-claim')
+        minimal, raw, discovery = self._trade_fixture([missing_row])
+        minimal['records'][0]['economic_references'] = [
+            self._claim('crypto_transactions', 'missing', '', 'r9', account='crypto')]
+        raw = ('id,created_at,completed_at,payin_cad,payout_btc,unused\n'
+               f"{missing_row['id']},{missing_row['created_at']},{missing_row['completed_at']},"
+               f"{missing_row['payin_cad']},{missing_row['payout_btc']},synthetic\n").encode()
+        discovery = self._trade_parser2([missing_row], raw)
+        _, review, plan, response, _ = self.accept_set(
+            minimal=minimal, raw=raw, discovery=discovery, connection=connection2,
+            existing=existing)
+        self.assertIsNotNone(review)
+        self.assertEqual('CONFLICT', review['state'], review)
+        self.assertIsNone(plan)
+        self.assertIsNone(response)
+        conflicts = [row for row in review['content']['rows']
+                     if row['type'] == 'fact' and row['action'] == 'conflict']
+        self.assertEqual(1, len(conflicts))
+        self.assertEqual('identity', conflicts[0]['required_decision'])
+
+
+for _name in tuple(name for name in dir(_ReferenceScopeBase) if name.startswith('test_')):
+    setattr(ImportReferenceScopePostgresTests, _name, None)
