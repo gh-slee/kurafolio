@@ -48,9 +48,10 @@ SOURCE_DYNAMIC = ((re.compile(r'/api/v2/sources/[^/]+/capabilities/[^/]+\Z'),('P
 IMPORT_ROUTES = {'/api/v2/import-sets': ('GET', 'POST')}
 RAW = '/api/v2/import-sets/{set}/members/{member}/raw'
 UPLOAD = re.compile(r'/api/v2/import-sets/[^/]+/members/[^/]+/raw\Z')
+DECISIONS = re.compile(r'/api/v2/import-sets/[^/]+/decisions\Z')
 IMPORT_DYNAMIC = (
     (re.compile(r'/api/v2/import-sets/[^/]+\Z'), ('GET',)),
-    (re.compile(r'/api/v2/import-sets/[^/]+/decisions\Z'), ('PUT',)),
+    (DECISIONS, ('PUT',)),
     (re.compile(r'/api/v2/import-sets/[^/]+/cancel\Z'), ('POST',)),
     (re.compile(r'/api/v2/import-previews/[^/]+\Z'), ('GET',)),
     (re.compile(r'/api/v2/import-previews/[^/]+/confirm\Z'), ('POST',)),
@@ -58,6 +59,8 @@ IMPORT_DYNAMIC = (
     (UPLOAD, ('PUT',)))
 UPLOAD_TOTAL_SECONDS = 30.0
 UPLOAD_IDLE_SECONDS = 5.0
+JSON_BODY_BYTES = 16384
+DECISIONS_BODY_BYTES = 524288
 RESERVE_KEYS = frozenset({'action', 'set_id', 'member_id', 'lease_id', 'fence',
                           'raw_deadline', 'offer_expires_at'})
 BIND_KEYS = frozenset({'version', 'job_id', 'set_id', 'member_id', 'fence', 'raw_sha256',
@@ -349,7 +352,8 @@ class Boundary:
             content_types=headers.get(b'content-type',[])
             if len(content_types)!=1 or not re.fullmatch(r'application/json(?:\s*;\s*charset=utf-8)?',content_types[0],re.I):
                 raise RequestError('unsupported_media_type',415)
-            if lengths and int(lengths[0])>16384:
+            body_limit = DECISIONS_BODY_BYTES if import_request and DECISIONS.fullmatch(path) else JSON_BODY_BYTES
+            if lengths and int(lengths[0])>body_limit:
                 raise RequestError('body_too_large',413)
             raw=bytearray()
             while True:
@@ -363,7 +367,7 @@ class Boundary:
                 if message['type']!='http.request':
                     raise RequestError('invalid_input',422)
                 raw.extend(message.get('body',b''))
-                if len(raw)>16384:
+                if len(raw)>body_limit:
                     raise RequestError('body_too_large',413)
                 if not message.get('more_body',False):
                     break

@@ -780,10 +780,11 @@ routes do not start a parser or launch work themselves. The source routes are
 also available on `ingestion`.
 
 All eight routes require an authenticated session; unsafe methods require the
-existing Origin and CSRF checks. JSON bodies retain the 16,384-byte limit and
-10-second receive deadline. On `identity` and `sources` these routes return 404
-without reading a body or accessing the database. The binary upload route is
-also exclusive to `ingestion`.
+existing Origin and CSRF checks. JSON control bodies keep the 16,384-byte limit,
+except `PUT /api/v2/import-sets/{set}/decisions`, which accepts up to 524,288
+bytes. Every JSON body has a 10-second receive deadline. On `identity` and
+`sources` these routes return 404 without reading a body or accessing the
+database. The binary upload route is also exclusive to `ingestion`.
 
 | Method and path | Request | Success body / status |
 |---|---|---|
