@@ -498,18 +498,19 @@ class IngestionScalePostgresTests(ClosureImportPostgresTests):
                 execute(conn, "SELECT set_config('ledger.tenant_id',:t,true),"
                               "set_config('ledger.portfolio_id',:p,true)", t=f.tenant, p=f.portfolio)
                 state = read_accepted_state(conn, self.principal.context)
+                inputs = {row[0]: json.loads(bytes(row[1])) for row in execute(conn, """
+                    SELECT id,canonical_bytes FROM wl_ingestion.accepted_inputs
+                    WHERE tenant_id=:tenant AND portfolio_id=:portfolio
+                """, tenant=f.tenant, portfolio=f.portfolio).all()}
                 rows = execute(conn, """
                     SELECT sr.collection,sr.source_revision,sr.source_change,sr.accepted_change,
-                           sr.typed_bytes,ai.canonical_bytes
+                           sr.typed_bytes,sr.input_id
                     FROM wl_ingestion.source_revisions sr
-                    JOIN wl_ingestion.accepted_inputs ai
-                      ON (ai.tenant_id,ai.portfolio_id,ai.id)=
-                         (sr.tenant_id,sr.portfolio_id,sr.input_id)
                     WHERE sr.tenant_id=:tenant AND sr.portfolio_id=:portfolio
                 """, tenant=f.tenant, portfolio=f.portfolio).all()
                 source_rows = [
                     (row.collection, row.source_revision, row.source_change, row.accepted_change,
-                     json.loads(bytes(row.typed_bytes)), json.loads(bytes(row.canonical_bytes)))
+                     json.loads(bytes(row.typed_bytes)), inputs[row.input_id])
                     for row in rows]
                 result = accepted_content_parts(state, source_rows)
                 self._last_accepted_counts = (
@@ -638,6 +639,77 @@ class IngestionScalePostgresTests(ClosureImportPostgresTests):
             self.assertEqual(self.worker._prepare_once(), 'no_work', label)
             self.assertEqual(self.worker._prepare_once(), 'no_work', label)
 
+
+    def test_ac_imp_117_03_real_normalize_import_limit_rejects_member(self):
+        """AC-IMP-117-03: real _normalize and WorkerSQL map admission import_limit to rejected."""
+        from types import SimpleNamespace
+        from unittest import mock
+        from test_ingestion_worker import FakeLauncher, InlineExecutor
+        from kurafolio.ingestion.codec import encode, validate
+        from kurafolio.ingestion.worker import ImportWorker
+        f = self.fixture
+        tickers = tuple(f'SY{i:03}' for i in range(61))
+        minimal = rows_file(16, tickers, name='over-rows', day=1, full=9)
+        self.assertEqual(file_counts(minimal), (1_001, 16, 77))
+        body = deepcopy(f.create_body)
+        body['operation_id'] = str(uuid.uuid4())
+        body['members'] = [dict(body['members'][0])]
+        response = f.client.post('/api/v2/import-sets', json=body, headers=f.headers)
+        self.assertEqual(response.status_code, 201, response.text)
+        created = response.json()
+        member = created['members'][0]
+        ids = {'set_id': created['id'], 'member_id': member['id']}
+        def gate(payload):
+            return self.gateway.call('reserve_member_v1', self.principal, ids | payload,
+                                     deadline=time.monotonic() + 30)
+        current = gate({'action': 'reserve', 'expected_set_revision': created['revision']})
+        token = secrets.token_hex(32)
+        raw = b'synthetic-holdings-' + uuid.uuid4().bytes
+        raw_digest = hashlib.sha256(raw).hexdigest()
+        metadata = gate({'action': 'bind', 'fence': current['fence'],
+                         'raw_sha256': raw_digest, 'raw_bytes': len(raw),
+                         'handoff_token_digest': hashlib.sha256(bytes.fromhex(token)).hexdigest()})
+        context = base64.b64decode(metadata['context_unpadded_base64'] + '===')
+        child = json.loads(context)
+        pins = child['parser_context']
+        stage = deepcopy(minimal)
+        evidence_at = {'tag': 'instant', 'token': pins['evidence_at'], 'zone': None,
+                       'fractional_digits': 0}
+        discovery = 'd' * 64
+        stage['provenance'].update(
+            parser_api=2, evidence_reference=pins['source_reference'],
+            evidence_at=evidence_at, installation_id=child['installation_id'],
+            image_digest=child['image_digest'], raw_sha256=raw_digest,
+            discovery_sha256=discovery, wrapper_profile_digest=child['wrapper_profile_digest'],
+            format_selection=child['format_version'])
+        stage_bytes = encode(validate(stage, 'Minimal'))
+        fields = ('version', 'job_id', 'set_id', 'member_id', 'fence', 'raw_sha256',
+                  'raw_bytes', 'context_sha256', 'context_bytes', 'realm_digest',
+                  'expires_at', 'raw_deadline')
+        handoff = {key: metadata[key] for key in fields}
+        handoff['handoff_token'] = token
+        journal = f.path / ('scale-normalize-' + uuid.uuid4().hex)
+        journal.mkdir(mode=0o700)
+        launcher = FakeLauncher(handoff, payload=b'synthetic')
+        config = SimpleNamespace(instance_id=str(uuid.uuid4()), credential_epoch='1',
+                                 realm_digest=metadata['realm_digest'],
+                                 journal_directory=journal)
+        worker = ImportWorker(config, sql=self.sql, launcher=launcher,
+                              profiles=[], descriptors=[])
+        worker._executor = InlineExecutor()
+        with mock.patch.object(worker, '_admit', return_value=stage_bytes):
+            ack = worker.handoff(handoff, context, raw)
+            self.assertEqual(ack['outcome'], 'owned', ack)
+            worker._executor.run()
+        state = self.rows(
+            'SELECT x.state, m.state, m.error_code FROM wl_ingestion.sets x '
+            'JOIN wl_ingestion.members m ON (m.tenant_id,m.portfolio_id,m.set_id)='
+            '(x.tenant_id,x.portfolio_id,x.id) WHERE x.id=:id', id=created['id'])[0]
+        self.assertEqual(tuple(state), ('REJECTED', 'rejected', 'import_limit'))
+        self.assertEqual(self.scalar(
+            'SELECT count(*) FROM wl_ingestion.stages WHERE tenant_id=:t '
+            'AND portfolio_id=:p AND set_id=:id',
+            t=f.tenant, p=f.portfolio, id=created['id']), 0)
 
 for _name in tuple(name for name in dir(ClosureImportPostgresTests) if name.startswith('test_')):
     setattr(IngestionScalePostgresTests, _name, None)
