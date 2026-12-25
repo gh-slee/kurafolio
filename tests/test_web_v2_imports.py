@@ -197,10 +197,11 @@ class ImportHttpTests(unittest.TestCase):
 
     def test_account_closures_openapi_overlay_names(self):
         """AC-IMP-007T-08."""
-        from kurafolio.ingestion.contracts import _AMENDED_CORE, _AMENDED_WIRE
+        from kurafolio.ingestion.contracts import _AMENDED_CORE, _AMENDED_WIRE, _LIVE_WIRE
 
         self.assertEqual(set(_AMENDED_CORE), {'Decisions', 'Plan', 'ClosureDecision', 'HeadPin', 'PlanClosure'})
         self.assertEqual(set(_AMENDED_WIRE), {'BasisRow', 'PreviewRow'})
+        self.assertEqual(set(_LIVE_WIRE), {'BasisRow', 'AcceptedRevisionBasis', 'PreviewRow'})
 
     def test_ac_03_auth_origin_csrf_query_and_stale_typed_refusals(self):
         """AC-IMP-007E-03."""
@@ -268,12 +269,12 @@ class ImportHttpTests(unittest.TestCase):
     @unittest.skipUnless(PG_EXTRAS, 'Optional PostgreSQL libraries required for profile revision checks')
     def test_ac_01_profile_revision(self):
         """AC-IMP-007E-01."""
-        from kurafolio.persistence import market_schema
+        from kurafolio.persistence import market_schema, scale_schema
         from kurafolio.persistence.context import Database
         from kurafolio.persistence.config import PostgresConfig
         database = Database(PostgresConfig('host=localhost port=5432 dbname=synthetic user=synthetic password=synthetic sslmode=disable'),schema_mode='ingestion')
         self.addCleanup(database.close)
-        self.assertEqual(database.revision,market_schema.REVISION)
+        self.assertEqual(database.revision,scale_schema.REVISION)
 
     def test_ac_09_public_docs_name_all_routes_and_error_codes(self):
         """AC-IMP-007E-09."""

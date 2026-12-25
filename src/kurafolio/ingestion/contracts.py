@@ -225,10 +225,47 @@ _AMENDED_WIRE = {
     ),
 }
 
+def _live_wire_overlay():
+    result = dict(_AMENDED_WIRE)
+    accepted = json.loads(_WIRE['AcceptedRevisionBasis'])
+    accepted['properties']['tip'] = {'type': 'boolean'}
+    accepted['required'] = sorted(set(accepted['required']) | {'tip'})
+    result['AcceptedRevisionBasis'] = json.dumps(accepted, sort_keys=True, separators=(',', ':'))
+    basis = json.loads(_AMENDED_WIRE['BasisRow'])
+    for branch in basis['anyOf']:
+        properties = branch.get('properties', {})
+        kind = properties.get('kind', {}).get('enum')
+        if kind == ['holdings_head']:
+            branch['properties'] = {
+                'kind': {'enum': ['holdings_account']},
+                'account_id': {'$ref': 'codec-schema.json#/$defs/UUID'},
+                'account_version': {'$ref': 'codec-schema.json#/$defs/Hash'},
+                'label': {'maxLength': 160, 'type': 'string'},
+                'connection_id': {'anyOf': [{'$ref': 'codec-schema.json#/$defs/UUID'},
+                                            {'type': 'null'}]},
+                'as_of': {'$ref': 'codec-schema.json#/$defs/Time'},
+                'head_count': {'maximum': 9007199254740991, 'minimum': 1, 'type': 'integer'},
+                'position_count': {'maximum': 9007199254740991, 'minimum': 0, 'type': 'integer'},
+                'heads': {'items': {'$ref': 'codec-schema.json#/$defs/HeadPin'},
+                          'maxItems': 64, 'minItems': 0, 'type': 'array'},
+                'closed': {'type': 'boolean'},
+                'closing_time': {'anyOf': [{'$ref': 'codec-schema.json#/$defs/Instant'},
+                                           {'type': 'null'}]},
+            }
+            branch['required'] = ['kind', 'account_id', 'account_version', 'label',
+                                  'connection_id', 'as_of', 'head_count', 'position_count',
+                                  'heads', 'closed', 'closing_time']
+    result['BasisRow'] = json.dumps(basis, sort_keys=True, separators=(',', ':'))
+    return result
+
+
+_LIVE_WIRE = _live_wire_overlay()
 CORE_NAMES = frozenset(_CORE)
 DEFINITION_NAMES = CORE_NAMES | frozenset(_WIRE)
 CORE_NAMES_LIVE = CORE_NAMES | frozenset(_AMENDED_CORE)
-DEFINITION_NAMES_LIVE = DEFINITION_NAMES | CORE_NAMES_LIVE | frozenset(_AMENDED_WIRE)
+CORE_NAMES_CLOSURES = CORE_NAMES_LIVE
+DEFINITION_NAMES_CLOSURES = DEFINITION_NAMES | CORE_NAMES_CLOSURES | frozenset(_AMENDED_WIRE)
+DEFINITION_NAMES_LIVE = DEFINITION_NAMES | CORE_NAMES_LIVE | frozenset(_LIVE_WIRE)
 ERROR_STATUS = MappingProxyType({'authentication_required': 401, 'credentials_changed': 409, 'import_busy': 429, 'import_cleanup_pending': 503, 'import_commit_uncertain': 503, 'import_conflict': 409, 'import_evidence_unsupported': 422, 'import_expired': 409, 'import_invalid': 422, 'import_limit': 413, 'import_mapping_required': 409, 'import_operation_conflict': 409, 'import_reupload_required': 409, 'import_runner_unavailable': 503, 'import_stale': 409, 'instance_not_ready': 503, 'internal_error': 500, 'invalid_headers': 400, 'invalid_input': 422, 'invalid_length': 400, 'length_required': 411, 'not_found': 404, 'rate_limited': 429, 'request_timeout': 408, 'session_changed': 409, 'unsupported_media_type': 415})
 ROUTES = ({'method': 'POST', 'path': '/api/v2/import-sets', 'request': 'Create', 'response': 'SetResult', 'success_status': 201}, {'method': 'PUT', 'path': '/api/v2/import-sets/{set}/members/{member}/raw', 'request': 'RAW_BINARY', 'response': 'SetResult', 'success_status': 202}, {'method': 'GET', 'path': '/api/v2/import-sets', 'request': 'QUERY_CURSOR_LIMIT_STATE', 'response': 'SetList', 'success_status': 200}, {'method': 'GET', 'path': '/api/v2/import-sets/{set}', 'request': None, 'response': 'SetResult', 'success_status': 200}, {'method': 'PUT', 'path': '/api/v2/import-sets/{set}/decisions', 'request': 'Decide', 'response': 'SetResult', 'success_status': 202}, {'method': 'GET', 'path': '/api/v2/import-previews/{preview}', 'request': 'QUERY_CURSOR_LIMIT', 'response': 'PreviewPage', 'success_status': 200}, {'method': 'POST', 'path': '/api/v2/import-previews/{preview}/confirm', 'request': 'Confirm', 'response': 'Receipt', 'success_status': 200}, {'method': 'POST', 'path': '/api/v2/import-sets/{set}/cancel', 'request': 'Cancel', 'response': 'SetResult', 'success_status': 200}, {'method': 'GET', 'path': '/api/v2/import-receipts/{receipt}', 'request': None, 'response': 'Receipt', 'success_status': 200})
 
@@ -236,10 +273,11 @@ ROUTES = ({'method': 'POST', 'path': '/api/v2/import-sets', 'request': 'Create',
 def definition(name, namespace="core", *, profile="r7"):
     """Return an isolated schema copy; callers cannot mutate later admissions."""
     tables = {"core": _CORE, "wire": _WIRE, "frozen": _FROZEN}
-    if profile == "live":
-        overlay = {"core": _AMENDED_CORE, "wire": _AMENDED_WIRE}.get(namespace, {})
-        if name in overlay:
-            return json.loads(overlay[name])
+    if profile in ("live", "closures"):
+        overlays = {"core": _AMENDED_CORE,
+                    "wire": _AMENDED_WIRE if profile == "closures" else _LIVE_WIRE}.get(namespace, {})
+        if name in overlays:
+            return json.loads(overlays[name])
     elif profile != "r7":
         raise IngestionError("import_invalid")
     try:

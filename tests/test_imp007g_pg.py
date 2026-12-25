@@ -36,6 +36,7 @@ from kurafolio.persistence.ingestion_activation import activate_ingestion
 from kurafolio.persistence.ingestion_migration import migrate_ingestion
 from kurafolio.persistence.invite_status_migration import migrate_invite_status
 from kurafolio.persistence.market_migration import migrate_market
+from kurafolio.persistence.scale_migration import migrate_import_scale
 from kurafolio.persistence.preferences_migration import migrate_preferences
 from kurafolio.persistence.source_migration import migrate_sources
 from kurafolio.persistence.validator_migration import migrate_bounded_validators
@@ -277,6 +278,8 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
                       self.roles['worker'], self.key_digest, catalog)
         migrate_market(self.owner_db, self.roles['runtime'], self.roles['gateway'],
                        self.roles['worker'], self.roles['market'], self.key_digest, catalog)
+        migrate_import_scale(self.owner_db, self.roles['runtime'], self.roles['gateway'],
+                             self.roles['worker'], self.roles['market'], self.key_digest, catalog)
         self.format_version = self.profile['format_versions'][0]
         self.catalog_digest = sha(wire_canonical(primitive(catalog)))
         if activate:
@@ -404,6 +407,8 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
                       self.roles['worker'], self.key_digest, catalog)
         migrate_market(self.owner_db, self.roles['runtime'], self.roles['gateway'],
                        self.roles['worker'], self.roles['market'], self.key_digest, catalog)
+        migrate_import_scale(self.owner_db, self.roles['runtime'], self.roles['gateway'],
+                             self.roles['worker'], self.roles['market'], self.key_digest, catalog)
         self.catalog = catalog
         self.catalog_digest = sha(wire_canonical(primitive(catalog)))
         profiles = [profile for _, _, profile in members]

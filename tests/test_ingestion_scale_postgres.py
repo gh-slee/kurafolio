@@ -401,6 +401,237 @@ class IngestionScalePostgresTests(ClosureImportPostgresTests):
         return self.scalar('SELECT state FROM wl_ingestion.sets WHERE tenant_id=:t '
                            'AND portfolio_id=:p AND id=:id', t=f.tenant, p=f.portfolio, id=set_id)
 
+    def holdings_views(self):
+        """Return stored head facts, old 0009 holdings rows, summary rows and old fold."""
+        from kurafolio.persistence import ingestion_schema as schema
+        f = self.fixture
+        tenant = f"'{f.tenant}'::uuid"
+        portfolio = f"'{f.portfolio}'::uuid"
+        legacy = schema._current_holdings_sql(tenant, portfolio)
+        summary = schema._holdings_summary_sql(tenant, portfolio)
+        legacy_rows = [json.loads(row[0]) for row in self.rows(
+            f'SELECT to_jsonb(h)::text FROM ({legacy}) h ORDER BY h.account_id,h.key_digest')]
+        stored = [tuple(row) for row in self.rows(f"""
+            SELECT sh.key_digest,e.connection_id::text,e.position_count::bigint
+            FROM wl_ingestion.snapshot_heads sh
+            JOIN wl_ingestion.head_effects e ON e.tenant_id=sh.tenant_id AND e.portfolio_id=sh.portfolio_id
+             AND e.kind='snapshot' AND e.key_digest=sh.key_digest
+             AND e.next_revision_id=sh.latest_revision_id
+            WHERE sh.tenant_id={tenant} AND sh.portfolio_id={portfolio} AND sh.fact_kind='holdings'
+            ORDER BY sh.key_digest
+        """)]
+        summary_rows = [json.loads(row[0]) for row in self.rows(
+            f'SELECT to_jsonb(a)::text FROM ({summary}) a ORDER BY a.account_id')]
+        folded = [json.loads(row[0]) for row in self.rows(f"""
+            WITH holdings AS MATERIALIZED ({legacy})
+            SELECT to_jsonb(a)::text FROM ({schema._HOLDINGS_ACCOUNTS_SQL}) a ORDER BY a.account_id
+        """)]
+        return legacy_rows, stored, summary_rows, folded
+
+    def assert_holdings_views_equal(self, label=''):
+        legacy_rows, stored, summary_rows, folded = self.holdings_views()
+        stored_map = {key: (connection, count) for key, connection, count in stored}
+        legacy_map = {row['key_digest']: (row['connection_id'], row['position_count'])
+                      for row in legacy_rows}
+        self.assertEqual(stored_map, legacy_map, label)
+        expected = []
+        for row in folded:
+            item = dict(row)
+            item['connection_id'] = (item['connection_id'] if item['connection_count'] == 1
+                                     and item['all_pinned'] else None)
+            expected.append(item)
+        actual = [{key: value for key, value in row.items() if key != 'closing_time'}
+                  for row in summary_rows]
+        self.assertEqual(actual, expected, label)
+        return legacy_rows, summary_rows
+
+    def accept_capturing_heads(self, minimal, *, existing=None, closures=None, connection=None):
+        """Accept one small set and capture the holdings_account basis rows for its READY prepare."""
+        from unittest.mock import patch
+        set_id, _ = self.upload(minimal, connection=connection)
+        initial, _ = self.prepare(set_id)
+        self.assertEqual(initial['state'], 'NEEDS_MAPPING')
+        mapped = self.decide(set_id, initial, existing=existing, closures=closures)
+        captured = []
+        original = self.sql.call
+
+        def capture(name, request, *args, **kwargs):
+            result = original(name, request, *args, **kwargs)
+            if name == 'read_plan_basis_v1' and request.get('resource') == 'heads':
+                captured.extend(row for row in result.get('rows', [])
+                                if row.get('kind') == 'holdings_account')
+            return result
+
+        with patch.object(self.sql, 'call', capture):
+            review, plan = self.prepare(set_id)
+        self.assertEqual(review['state'], 'READY')
+        response = self.confirm(review, plan)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.worker._cleanup_once()
+        return mapped, review, plan, captured
+
+    def test_ac_imp_117_04_position_count_uses_booked_instrument_version(self):
+        """AC-IMP-117-04: position counts follow the booked instrument version."""
+        from kurafolio.ingestion.codec import digest as value_digest
+        f = self.fixture
+        first = holdings_minimal('position', [
+            [('PC01', 'category', ('PCAT',))],
+            [('PC01', 'all', ('PALL',))],
+        ], day=1)
+        mapped, _, _, _ = self.accept_capturing_heads(first)
+        before = self.assert_holdings_views_equal('before instrument version')
+        instrument_id, version, body_text = self.rows("""
+            SELECT id::text,version,body::text FROM wl_pg.instruments
+            WHERE tenant_id=:t AND portfolio_id=:p AND ticker='PCAT'
+        """, t=f.tenant, p=f.portfolio)[0]
+        body = json.loads(body_text)
+        changed = dict(body, kind='CASH', ticker=None, mic=None, symbol=None, network=None,
+                       settlement_identity=None)
+        changed_version = value_digest(changed)
+        self.assertNotEqual(changed_version, version)
+        with f.owner.engine.begin() as conn:
+            f.execute(conn, """
+                INSERT INTO wl_pg.instruments(tenant_id,portfolio_id,id,version,body,kind,currency,
+                 ticker,mic,symbol,network,settlement_identity,issuer_id,issuer_version,identifiers)
+                VALUES(:t,:p,CAST(:id AS uuid),:version,CAST(:body AS jsonb),:kind,:currency,
+                 :ticker,:mic,:symbol,:network,:settlement_identity,NULL,NULL,CAST(:identifiers AS jsonb))
+            """, t=f.tenant, p=f.portfolio, id=instrument_id, version=changed_version,
+                body=json.dumps(changed), kind=changed['kind'], currency=changed['currency'],
+                ticker=changed['ticker'], mic=changed['mic'], symbol=changed['symbol'],
+                network=changed['network'], settlement_identity=changed['settlement_identity'],
+                identifiers=json.dumps(changed['identifiers']))
+        self.assertEqual(self.rows("""
+            SELECT count(*) FROM wl_pg.instruments WHERE tenant_id=:t AND portfolio_id=:p
+             AND id=CAST(:id AS uuid)
+        """, t=f.tenant, p=f.portfolio, id=instrument_id)[0][0], 2)
+        after_insert = self.assert_holdings_views_equal('after instrument version insert')
+        self.assertEqual(after_insert, before)
+
+        second = holdings_minimal('position-next', [
+            [('PC01', 'category', ('PCAT',))],
+        ], day=2)
+        second['assets'][0].update(kind='CASH', ticker=None, mic=None, symbol='CAD')
+        second['coverage'][0]['instrument_scope']['category'] = 'CASH'
+        validate(second, 'Minimal')
+        existing = {key: mapped[key] for key in (('account', '0'), ('instrument', '0'))}
+        self.accept_capturing_heads(second, existing=existing)
+        after_accept = self.assert_holdings_views_equal('after newer snapshot')
+        self.assertNotEqual(after_accept, before)
+        legacy_rows, summary_rows = after_accept
+        self.assertEqual(sum(row['position_count'] for row in summary_rows), 3)
+        self.assertEqual(sum(row['position_count'] for row in legacy_rows), 3)
+
+    def test_ac_imp_117_04_holdings_account_summary_cases(self):
+        """AC-IMP-117-04: summary equals the old fold across head, closure and scope cases."""
+        f = self.fixture
+        first = holdings_minimal('summary-base', [
+            [('P', 'all', ('PA', 'PB')), ('Q', 'all', ('QA',))],
+            [('P', 'category', ('PC',))],
+            [('P', 'instruments', ('PD',))],
+        ], day=1)
+        mapped, _, _, _ = self.accept_capturing_heads(first)
+        rows = self.assert_holdings_views_equal('several heads')
+        p_account, q_account = mapped[('account', '0')], mapped[('account', '1')]
+        p_row = next(row for row in rows[1] if row['account_id'] == p_account)
+        self.assertEqual((p_row['head_count'], p_row['connection_count']), (3, 1))
+
+        # A second connection adds another head to P; an account with heads from two
+        # connections reports a null connection_id.
+        other = self.new_connection('Synthetic summary C2')
+        p_extra = holdings_minimal('summary-p2', [[('P', 'instruments', ('PE',))]], day=2)
+        mapped_p_extra, _, _, _ = self.accept_capturing_heads(
+            p_extra, existing={('account', '0'): p_account}, connection=other)
+        pe_instrument = mapped_p_extra[('instrument', '0')]
+        rows = self.assert_holdings_views_equal('heads from two connections')
+        p_row = next(row for row in rows[1] if row['account_id'] == p_account)
+        self.assertEqual((p_row['head_count'], p_row['connection_count'], p_row['connection_id']),
+                         (4, 2, None))
+
+        # Close Q while another set on Q's connection touches P.
+        closing_file = holdings_minimal('summary-close', [[('P', 'all', ('PF',))]], day=3)
+        mapped_pf, review_close, plan_close, _ = self.accept_capturing_heads(
+            closing_file, existing={('account', '0'): p_account},
+            closures=[{'account_id': q_account, 'choice': 'close'}])
+        self.assertEqual(plan_close['version'], 2)
+        self.assertTrue(any(row['type'] == 'absent_account' and row['choice'] == 'close'
+                            for row in review_close['content']['rows']))
+        rows = self.assert_holdings_views_equal('closed account')
+        q_row = next(row for row in rows[1] if row['account_id'] == q_account)
+        self.assertTrue(q_row['closed'])
+        self.assertEqual(q_row['closing_time'], plan_close['closures'][0]['closing_time'])
+        closing_time = plan_close['closures'][0]['closing_time']
+
+        # Reopen Q on its original connection with later evidence.
+        self.after_evidence(closing_time)
+        reopen_file = holdings_minimal('summary-q-reopen', [[('Q', 'all', ('QA',))]], day=4)
+        mapped_q, _, _, captured = self.accept_capturing_heads(
+            reopen_file, existing={('account', '0'): q_account,
+                                   ('instrument', '0'): mapped[('instrument', '2')]})
+        self.assertTrue(any(row['account_id'] == q_account for row in captured))
+        rows = self.assert_holdings_views_equal('reopened account')
+        q_row = next(row for row in rows[1] if row['account_id'] == q_account)
+        self.assertFalse(q_row['closed'])
+        self.assertIsNone(q_row['closing_time'])
+
+        # A set on another connection that does not touch Q does not return Q, even
+        # though Q is closed; a closed Q covered by mapping is returned.
+        unseen_file = holdings_minimal('summary-c2', [[('P', 'all', ('PG',))]], day=5)
+        _, _, _, captured = self.accept_capturing_heads(
+            unseen_file, existing={('account', '0'): p_account}, connection=other)
+        self.assertTrue(any(row['account_id'] == p_account for row in captured))
+        self.assertFalse(any(row['account_id'] == q_account for row in captured))
+
+        # Re-importing an existing snapshot head leaves the summary equal too.
+        reimport = holdings_minimal('summary-base', [
+            [('P', 'all', ('PA', 'PB')), ('Q', 'all', ('QA',))],
+            [('P', 'category', ('PC',))],
+            [('P', 'instruments', ('PD',))],
+        ], day=1)
+        before_reimport = self.assert_holdings_views_equal('before reimport')
+        self.accept_capturing_heads(reimport, existing={
+            ('account', '0'): p_account, ('account', '1'): q_account,
+            ('instrument', '0'): mapped[('instrument', '0')],
+            ('instrument', '1'): mapped[('instrument', '1')],
+            ('instrument', '2'): mapped[('instrument', '2')],
+            ('instrument', '3'): mapped[('instrument', '3')],
+            ('instrument', '4'): mapped[('instrument', '4')],
+        })
+        self.assertEqual(self.assert_holdings_views_equal('reimported heads'), before_reimport)
+
+        # Close Q again, then a set on the other connection that covers Q returns
+        # its closed summary through its account mapping.
+        self.after_evidence({'token': datetime.now(timezone.utc).isoformat()})
+        close_again = holdings_minimal('summary-close2', [[('P', 'all', ('PH',))]], day=8)
+        _, _, plan_close2, _ = self.accept_capturing_heads(
+            close_again, existing={('account', '0'): p_account},
+            closures=[{'account_id': q_account, 'choice': 'close'}])
+        second_closing = plan_close2['closures'][0]['closing_time']
+        self.after_evidence(second_closing)
+        cover_q = holdings_minimal('summary-q-c2', [[('Q', 'all', ('QNEW',))]], day=9)
+        _, _, _, captured = self.accept_capturing_heads(
+            cover_q, existing={('account', '0'): q_account}, connection=other)
+        closed_q = next(row for row in captured if row['account_id'] == q_account)
+        self.assertTrue(closed_q['closed'])
+        self.assertEqual(closed_q['closing_time'], second_closing)
+        self.assert_holdings_views_equal('covered closed account on another connection')
+
+        # 64 heads in one supported set, then one more head in another set: 65 heads
+        # have empty pins in the summary and still match the old fold.
+        many = holdings_minimal('summary-many', [
+            [('Z', 'instruments', (f'ZT{number:02}',))] for number in range(64)
+        ], day=6)
+        mapped_many, _, _, _ = self.accept_capturing_heads(many)
+        rows = self.assert_holdings_views_equal('64 heads')
+        z_account = mapped_many[('account', '0')]
+        z_row = next(row for row in rows[1] if row['account_id'] == z_account)
+        self.assertEqual((z_row['head_count'], len(z_row['heads'])), (64, 64))
+        one_more = holdings_minimal('summary-many-next',
+                                    [[('Z', 'instruments', ('ZT64',))]], day=7)
+        self.accept_capturing_heads(one_more, existing={('account', '0'): z_account})
+        rows = self.assert_holdings_views_equal('65 heads')
+        z_row = next(row for row in rows[1] if row['account_id'] == z_account)
+        self.assertEqual((z_row['head_count'], z_row['heads']), (65, []))
+
     def upload_measured(self, files, phase='admit'):
         minimal = files[0][0]
         rows, snapshots, _ = file_counts(minimal)
