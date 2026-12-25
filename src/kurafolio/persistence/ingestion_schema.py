@@ -440,10 +440,11 @@ def _minimal_shape_predicate():
 
 class _MinimalErrorPredicate(_MinimalScalarPredicate):
 
-    def __init__(self, *, profile='r7', bounded=False, static_properties=frozenset()):
+    def __init__(self, *, profile='r7', bounded=False, static_properties=frozenset(), namespace='core'):
         super().__init__(profile=profile)
         self.bounded = bounded
         self.static_properties = frozenset(static_properties)
+        self.namespace = namespace
 
     def first_error(self, expressions):
         if self.bounded and expressions:
@@ -477,7 +478,7 @@ class _MinimalErrorPredicate(_MinimalScalarPredicate):
     def assignments(self, schema):
         self._check_static_properties(schema)
         if not self.bounded:
-            return 'shape_status:=' + self.status(schema=schema) + ';\n'
+            return 'shape_status:=' + self.status(schema=schema, namespace=self.namespace) + ';\n'
         return self._bounded_assignments(schema, self._uncached_shape_statement,
                                          self.static_properties)
 
@@ -515,7 +516,7 @@ class _MinimalErrorPredicate(_MinimalScalarPredicate):
                 f"THEN CASE WHEN {keys} THEN 0 ELSE 1 END ELSE 1 END")
         lines = [statement(root) + '\n']
         for key, child in schema['properties'].items():
-            state = self.property_status('payload', key, child, schema['required'], 'core', ())
+            state = self.property_status('payload', key, child, schema['required'], self.namespace, ())
             if key in static_properties:
                 lines.append(f'IF shape_status=0 THEN shape_status:={state}; END IF;\n')
             else:
@@ -784,7 +785,7 @@ def minimal_validator_ddl(*, bounded=False, scale=False):
             "  pg_catalog.jsonb_typeof(payload->'snapshots')='array' THEN\n"
             "  IF pg_catalog.jsonb_array_length(payload->'records')+pg_catalog.jsonb_array_length(payload->'coverage')\n"
             "   +pg_catalog.jsonb_array_length(payload->'snapshots')\n"
-            "   +CASE WHEN payload->'membership' IS NULL OR payload->'membership'='null'::jsonb THEN 0 ELSE 1 END\n"
+            "   +(CASE WHEN payload->'membership' IS NULL OR payload->'membership'='null'::jsonb THEN 0 ELSE 1 END)\n"
             f"   > {SUPPORTED_SET_ROWS} OR pg_catalog.jsonb_array_length(payload->'snapshots') > {SUPPORTED_SET_SNAPSHOTS} THEN\n"
             "   RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_limit'; END IF;\n"
             " END IF;\n"
@@ -832,6 +833,188 @@ def _checked_bytes_sql(maximum):
   RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_invalid';
  END IF;
 """.replace('MAXIMUM', str(maximum))
+
+
+_PLAN_STATE_CHECKS_SQL = r""" SELECT * INTO selected FROM wl_ingestion.sets WHERE tenant_id=p_tenant AND portfolio_id=p_portfolio AND id=SET_EXPR;
+ SELECT * INTO root FROM wl_ingestion.roots WHERE tenant_id=p_tenant AND portfolio_id=p_portfolio;
+ IF selected.id IS NULL OR root.tenant_id IS NULL OR
+  NOT ((selected.state='READY' AND payload->>'expected_set_revision'=selected.revision::text) OR
+   (selected.state='RECONCILING' AND selected.revision<9223372036854775807 AND
+    (payload->>'expected_set_revision')::numeric=selected.revision::numeric+1)) OR
+  payload->>'expected_accepted_generation' IS DISTINCT FROM root.accepted_generation::text OR
+  payload->>'expected_mapping_generation' IS DISTINCT FROM root.mapping_generation::text OR
+  payload->>'expected_control_generation' IS DISTINCT FROM root.control_generation::text OR
+  payload->>'incarnation' IS DISTINCT FROM selected.incarnation::text OR
+  payload->>'restore_epoch' IS DISTINCT FROM selected.restore_epoch::text OR
+  payload->>'realm_digest' IS DISTINCT FROM selected.realm_digest OR
+  (payload->'expires_at'->>'token')::timestamptz IS DISTINCT FROM selected.expires_at THEN
+  RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_stale';
+ END IF;
+ SELECT * INTO decision FROM wl_ingestion.decisions WHERE tenant_id=p_tenant AND portfolio_id=p_portfolio
+  AND set_id=SET_EXPR ORDER BY revision DESC LIMIT 1;
+ IF decision.set_id IS NULL OR payload->>'decision_digest' IS DISTINCT FROM decision.digest OR
+  pg_catalog.encode(pg_catalog.sha256(decision.canonical_bytes),'hex')<>decision.digest OR
+  decision.canonical_bytes<>wl_ingestion._canonical_v1(pg_catalog.convert_from(decision.canonical_bytes,'UTF8')::jsonb) THEN
+  RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_stale';
+ END IF;
+ -- The complete reviewed decision arrays, not browser-derived facts, bind a Plan.
+ evidence:=pg_catalog.convert_from(decision.canonical_bytes,'UTF8')::jsonb;
+ FOREACH name IN ARRAY ARRAY['mappings','new_entities','authorities','parents'] LOOP
+  IF payload->name IS DISTINCT FROM evidence->name THEN
+   RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_conflict';
+  END IF;
+ END LOOP;
+ SELECT array_agg(id::text ORDER BY id::text COLLATE "C") INTO all_members FROM wl_ingestion.members
+  WHERE tenant_id=p_tenant AND portfolio_id=p_portfolio AND set_id=SET_EXPR;
+ IF COALESCE(pg_catalog.cardinality(all_members),0)<>selected.member_count OR
+  pg_catalog.jsonb_array_length(payload->'inputs')<>selected.member_count OR
+  pg_catalog.jsonb_array_length(payload->'pinned_sources')<>selected.member_count OR
+  (SELECT count(DISTINCT value->>'member_id') FROM pg_catalog.jsonb_array_elements(payload->'inputs'))<>selected.member_count OR
+  (SELECT count(DISTINCT value->>'member_id') FROM pg_catalog.jsonb_array_elements(payload->'pinned_sources'))<>selected.member_count THEN
+  RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_invalid';
+ END IF;
+ FOR input IN SELECT value FROM pg_catalog.jsonb_array_elements(payload->'inputs') LOOP
+  SELECT * INTO member FROM wl_ingestion.members WHERE tenant_id=p_tenant AND portfolio_id=p_portfolio
+   AND set_id=SET_EXPR AND id=(input->>'member_id')::uuid;
+  SELECT value INTO pin FROM pg_catalog.jsonb_array_elements(payload->'pinned_sources') WHERE value->>'member_id'=input->>'member_id';
+  IF member.id IS NULL OR pin IS NULL THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_invalid'; END IF;
+  IF member.state<>'admitted' OR pin-'member_id' IS DISTINCT FROM pg_catalog.jsonb_build_object(
+   'connection_id',member.connection_id::text,'connection_version',member.connection_version,
+   'connection_generation',member.connection_generation::text,'enablement_generation',member.enablement_generation::text,
+   'availability_generation',member.availability_generation::text,'installation_id',member.installation_id,
+   'wrapper_profile_digest',member.wrapper_profile_digest,'format_version',member.format_version,
+   'context_digest',member.context_digest) OR input->>'raw_digest' IS DISTINCT FROM member.raw_digest OR
+   input->>'stage_digest' IS DISTINCT FROM member.stage_digest THEN
+   RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_stale';
+  END IF;
+  SELECT * INTO stage FROM wl_ingestion.stages WHERE tenant_id=p_tenant AND portfolio_id=p_portfolio
+   AND set_id=SET_EXPR AND member_id=member.id AND digest=member.stage_digest;
+  IF stage.member_id IS NULL OR stage.codec<>'minimal-evidence-v1' OR
+   pg_catalog.encode(pg_catalog.sha256(stage.minimal_bytes),'hex') IS DISTINCT FROM stage.digest THEN
+   RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_stale';
+  END IF;
+  evidence:=pg_catalog.convert_from(stage.minimal_bytes,'UTF8')::jsonb;
+  staged:=pg_catalog.jsonb_set(staged,ARRAY[member.id::text],evidence);
+  IF evidence->'provenance'->>'raw_sha256' IS DISTINCT FROM input->>'raw_digest' OR
+   evidence->'provenance'->>'discovery_sha256' IS DISTINCT FROM input->>'discovery_digest' OR
+   evidence->'provenance'->>'installation_id' IS DISTINCT FROM pin->>'installation_id' OR
+   evidence->'provenance'->>'wrapper_profile_digest' IS DISTINCT FROM pin->>'wrapper_profile_digest' OR
+   evidence->'provenance'->>'format_selection' IS DISTINCT FROM pin->>'format_version' THEN
+   RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_stale';
+  END IF;"""
+
+
+def _plan_state_checks_sql(set_expr):
+    """Shared Plan state, decision, member pin and stored-stage checks."""
+    return _PLAN_STATE_CHECKS_SQL.replace('SET_EXPR', set_expr)
+
+
+_EXISTING_TARGET_CHECK_SQL = r"""    replacement:=NULL;
+    IF kind='account' THEN SELECT e.body INTO replacement FROM wl_pg.accounts e WHERE e.tenant_id=p_tenant AND e.portfolio_id=p_portfolio AND e.id=(target->>'id')::uuid AND e.version=target->>'version';
+    ELSIF kind='issuer' THEN SELECT e.body INTO replacement FROM wl_pg.issuers e WHERE e.tenant_id=p_tenant AND e.portfolio_id=p_portfolio AND e.id=(target->>'id')::uuid AND e.version=target->>'version';
+    ELSE SELECT e.body INTO replacement FROM wl_pg.instruments e WHERE e.tenant_id=p_tenant AND e.portfolio_id=p_portfolio AND e.id=(target->>'id')::uuid AND e.version=target->>'version'; END IF;
+    IF replacement IS NULL OR pg_catalog.encode(pg_catalog.sha256(wl_ingestion._canonical_v1(replacement)),'hex')<>target->>'version' OR replacement->'id'<>identity THEN
+     RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_stale'; END IF;"""
+
+
+def _existing_target_check_sql():
+    """Shared existing-target digest and identity check for a Plan mapping."""
+    return _EXISTING_TARGET_CHECK_SQL
+
+
+
+def _plan_indexes_sql(*, mappings_by_member=False, mapping_index=False, facts_by_key=False,
+                      facts_by_revision=False, facts_by_member=False, parents_by_key=False,
+                      sorted_members=False, snapshot_head_counts=False, facts_children=False,
+                      heads_by_rev_kind=False):
+    """Build per-call JSONB lookup objects once for scale validators."""
+    parts = []
+    if mappings_by_member:
+        parts.append("""
+ SELECT COALESCE(pg_catalog.jsonb_object_agg(k, arr),'{}'::jsonb) INTO mappings_by_member FROM (
+  SELECT value->>'member_id' AS k, pg_catalog.jsonb_agg(value ORDER BY ordinal) AS arr
+  FROM pg_catalog.jsonb_array_elements(payload->'mappings') WITH ORDINALITY j(value,ordinal)
+  GROUP BY 1) g;
+""")
+    if sorted_members:
+        parts.append("""
+ SELECT COALESCE(pg_catalog.jsonb_object_agg(k, arr),'{}'::jsonb) INTO mappings_by_member_sorted FROM (
+  SELECT j.value->>'member_id' AS k,
+   pg_catalog.jsonb_agg(j.value ORDER BY j.value->>'entity_kind',(j.value->>'local_id')::integer) AS arr
+  FROM pg_catalog.jsonb_array_elements(payload->'mappings') j(value) GROUP BY 1) g;
+""")
+    if mapping_index:
+        parts.append("""
+ SELECT COALESCE(pg_catalog.jsonb_object_agg(k, tgt),'{}'::jsonb) INTO mapping_index FROM (
+  SELECT DISTINCT ON (k) k,tgt FROM (
+   SELECT (j.value->>'member_id')||':'||(j.value->>'entity_kind')||':'||(j.value->>'local_id') AS k,
+    j.value->'target' AS tgt, j.ordinal
+   FROM pg_catalog.jsonb_array_elements(payload->'mappings') WITH ORDINALITY j(value,ordinal)
+  ) s ORDER BY k,ordinal) g;
+""")
+    if facts_by_key:
+        parts.append("""
+ SELECT COALESCE(pg_catalog.jsonb_object_agg(k, v),'{}'::jsonb) INTO facts_by_key FROM (
+  SELECT DISTINCT ON (k) k,v FROM (
+   SELECT (j.value->>'member_id')||':'||(j.value->>'collection')||':'||(j.value->>'local_id') AS k,
+    j.value AS v, j.ordinal
+   FROM pg_catalog.jsonb_array_elements(payload->'facts') WITH ORDINALITY j(value,ordinal)
+  ) s ORDER BY k,ordinal) g;
+""")
+    if facts_by_revision:
+        parts.append("""
+ SELECT COALESCE(pg_catalog.jsonb_object_agg(k, v),'{}'::jsonb) INTO facts_by_revision FROM (
+  SELECT DISTINCT ON (k) k,v FROM (
+   SELECT j.value->>'accepted_revision_id' AS k, j.value AS v, j.ordinal
+   FROM pg_catalog.jsonb_array_elements(payload->'facts') WITH ORDINALITY j(value,ordinal)
+   WHERE j.value->>'action'<>'duplicate'
+  ) s ORDER BY k,ordinal) g;
+""")
+    if facts_by_member:
+        parts.append("""
+ SELECT COALESCE(pg_catalog.jsonb_object_agg(k, arr),'{}'::jsonb) INTO facts_by_member FROM (
+  SELECT value->>'member_id' AS k, pg_catalog.jsonb_agg(value ORDER BY ordinal) AS arr
+  FROM pg_catalog.jsonb_array_elements(payload->'facts') WITH ORDINALITY j(value,ordinal)
+  GROUP BY 1) g;
+""")
+    if sorted_members:
+        parts.append("""
+ SELECT COALESCE(pg_catalog.jsonb_object_agg(k, arr),'{}'::jsonb) INTO facts_by_member_sorted FROM (
+  SELECT j.value->>'member_id' AS k,
+   pg_catalog.jsonb_agg(j.value ORDER BY j.value->>'collection',(j.value->>'local_id')::integer) AS arr
+  FROM pg_catalog.jsonb_array_elements(payload->'facts') j(value) GROUP BY 1) g;
+""")
+    if parents_by_key:
+        parts.append("""
+ SELECT COALESCE(pg_catalog.jsonb_object_agg(k, v),'{}'::jsonb) INTO parents_by_key FROM (
+  SELECT DISTINCT ON (k) k,v FROM (
+   SELECT (j.value->>'member_id')||':'||(j.value->>'collection')||':'||(j.value->>'local_id') AS k,
+    j.value AS v, j.ordinal
+   FROM pg_catalog.jsonb_array_elements(payload->'parents') WITH ORDINALITY j(value,ordinal)
+  ) s ORDER BY k,ordinal) g;
+""")
+    if snapshot_head_counts:
+        parts.append("""
+ SELECT COALESCE(pg_catalog.jsonb_object_agg(k, c),'{}'::jsonb) INTO snapshot_head_counts FROM (
+  SELECT j.value->>'next_revision_id' AS k, pg_catalog.count(*) AS c
+  FROM pg_catalog.jsonb_array_elements(payload->'heads') j(value)
+  WHERE j.value->>'kind'='snapshot' GROUP BY 1) g;
+""")
+    if facts_children:
+        parts.append("""
+ SELECT COALESCE(pg_catalog.jsonb_object_agg(k, 'true'::jsonb),'{}'::jsonb) INTO facts_children FROM (
+  SELECT DISTINCT j.value->>'parent_revision_id' AS k
+  FROM pg_catalog.jsonb_array_elements(payload->'facts') j(value)
+  WHERE j.value->'parent_revision_id'<>'null'::jsonb AND j.value->>'action'<>'duplicate') g
+ WHERE k IS NOT NULL;
+""")
+    if heads_by_rev_kind:
+        parts.append("""
+ SELECT COALESCE(pg_catalog.jsonb_object_agg(k, 'true'::jsonb),'{}'::jsonb) INTO heads_by_rev_kind FROM (
+  SELECT DISTINCT (j.value->>'kind')||':'||(j.value->>'next_revision_id') AS k
+  FROM pg_catalog.jsonb_array_elements(payload->'heads') j(value)) g;
+""")
+    return '\n'.join(parts)
 
 
 def _plan_material_sql():
@@ -947,9 +1130,9 @@ def _plan_material_sql():
 """
 
 
-def _plan_local_relations_sql():
+def _plan_local_relations_sql(*, scale=False):
     """Check Plan-local edges without claiming current accepted-chain authority."""
-    return r"""
+    sql = r"""
  seen:=ARRAY[]::text[];
  FOR effect IN SELECT value FROM pg_catalog.jsonb_array_elements(payload->'facts') LOOP
   key:=(effect->>'member_id')||':'||(effect->>'collection')||':'||(effect->>'local_id');
@@ -1046,6 +1229,12 @@ def _plan_local_relations_sql():
   END IF;
  END LOOP;
 """
+    if scale:
+        sql=sql.replace("  SELECT value INTO proposal FROM pg_catalog.jsonb_array_elements(payload->'parents') WHERE\n   value->'member_id'=effect->'member_id' AND value->'collection'=effect->'collection' AND value->'local_id'=effect->'local_id';","  proposal:=parents_by_key->((effect->>'member_id')||':'||(effect->>'collection')||':'||(effect->>'local_id'));")
+        sql=sql.replace("  SELECT value INTO effect FROM pg_catalog.jsonb_array_elements(payload->'facts') WHERE\n   value->'accepted_revision_id'=proposal->'next_revision_id' AND value->>'action'<>'duplicate';","  effect:=facts_by_revision->(proposal->>'next_revision_id');")
+        sql=sql.replace("    SELECT value->'target'->>'id' INTO name FROM pg_catalog.jsonb_array_elements(payload->'mappings')\n     WHERE value->'member_id'=effect->'member_id' AND value->>'entity_kind'='account' AND value->'local_id'=selector->'account_local_id';","    name:=mapping_index->((effect->>'member_id')||':account:'||(selector->>'account_local_id'))->>'id';")
+        sql=sql.replace('    SELECT COALESCE(pg_catalog.jsonb_agg(m.value->\'target\'->\'id\' ORDER BY m.value->\'target\'->>\'id\' COLLATE "C"),\'[]\'::jsonb)\n     INTO children FROM pg_catalog.jsonb_array_elements(payload->\'mappings\') m(value)\n     WHERE m.value->\'member_id\'=effect->\'member_id\' AND m.value->>\'entity_kind\'=\'instrument\'\n      AND selector->\'instrument_scope\'->\'asset_local_ids\' ? (m.value->>\'local_id\');','    SELECT COALESCE(pg_catalog.jsonb_agg(mapping_index->((effect->>\'member_id\')||\':instrument:\'||v)->\'id\'\n      ORDER BY mapping_index->((effect->>\'member_id\')||\':instrument:\'||v)->>\'id\' COLLATE "C"),\'[]\'::jsonb)\n     INTO children FROM pg_catalog.jsonb_array_elements_text(selector->\'instrument_scope\'->\'asset_local_ids\') v\n     WHERE mapping_index ? ((effect->>\'member_id\')||\':instrument:\'||v);')
+    return sql
 
 
 # Exact proposed entity body from stored evidence, shared by Plan validation
@@ -1117,7 +1306,26 @@ _CLOSURE_PLAN_MEMBERS = r"""
 """
 
 
-def plan_validator_ddl(*, closures=False, bounded=False):
+
+def _review_bundle_shape_sql(profile):
+    """Bounded ReviewBundle shape: root keys, then Plan and ReviewDocument separately."""
+    from ..ingestion.contracts import definition
+    plan_shape = _MinimalErrorPredicate(profile=profile, bounded=True, namespace='core').assignments(
+        definition('Plan', profile=profile)).replace('USING payload;', "USING (payload->'plan');")
+    review_shape = _MinimalErrorPredicate(profile=profile, bounded=True, namespace='wire').assignments(
+        definition('ReviewDocument', 'wire', profile=profile)).replace(
+            'USING payload;', "USING (payload->'review');")
+    root = (
+        "shape_status:=CASE WHEN pg_catalog.jsonb_typeof(payload)='object' THEN CASE WHEN "
+        "((payload) ?& ARRAY['version','review','plan']::text[]) AND "
+        "(((payload)-ARRAY['version','review','plan']::text[])='{}'::jsonb) AND "
+        "(((payload)->'version')='1'::jsonb) THEN 0 ELSE 1 END ELSE 1 END;\n")
+    return (root +
+            "IF shape_status=0 AND payload->'plan'<>'null'::jsonb THEN\n" + plan_shape +
+            "END IF;\nIF shape_status=0 THEN\n" + review_shape + "END IF;\n")
+
+
+def plan_validator_ddl(*, closures=False, bounded=False, scale=False):
     """Render Plan checks against stored stages, member pins and entity bodies.
 
     Call only under the operation's authenticated locks. This read-only helper
@@ -1141,6 +1349,9 @@ DECLARE payload jsonb;shape_status integer;cursor integer;depth integer:=0;
  edit record;
 BEGIN
 """
+    if scale:
+        header = header.replace(' edit record;\nBEGIN\n',
+            ' edit record;\n mappings_by_member jsonb;mapping_index jsonb;facts_by_member jsonb;facts_by_key jsonb;facts_by_revision jsonb;parents_by_key jsonb;\nBEGIN\n', 1)
     profile = 'live' if closures else 'r7'
     checked = _MinimalErrorPredicate(profile=profile, bounded=bounded).assignments(
         definition('Plan', profile=profile))
@@ -1154,73 +1365,7 @@ BEGIN
   payload->>'set_id' IS DISTINCT FROM p_set::text THEN
   RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_invalid';
  END IF;
- SELECT * INTO selected FROM wl_ingestion.sets WHERE tenant_id=p_tenant AND portfolio_id=p_portfolio AND id=p_set;
- SELECT * INTO root FROM wl_ingestion.roots WHERE tenant_id=p_tenant AND portfolio_id=p_portfolio;
- IF selected.id IS NULL OR root.tenant_id IS NULL OR
-  NOT ((selected.state='READY' AND payload->>'expected_set_revision'=selected.revision::text) OR
-   (selected.state='RECONCILING' AND selected.revision<9223372036854775807 AND
-    (payload->>'expected_set_revision')::numeric=selected.revision::numeric+1)) OR
-  payload->>'expected_accepted_generation' IS DISTINCT FROM root.accepted_generation::text OR
-  payload->>'expected_mapping_generation' IS DISTINCT FROM root.mapping_generation::text OR
-  payload->>'expected_control_generation' IS DISTINCT FROM root.control_generation::text OR
-  payload->>'incarnation' IS DISTINCT FROM selected.incarnation::text OR
-  payload->>'restore_epoch' IS DISTINCT FROM selected.restore_epoch::text OR
-  payload->>'realm_digest' IS DISTINCT FROM selected.realm_digest OR
-  (payload->'expires_at'->>'token')::timestamptz IS DISTINCT FROM selected.expires_at THEN
-  RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_stale';
- END IF;
- SELECT * INTO decision FROM wl_ingestion.decisions WHERE tenant_id=p_tenant AND portfolio_id=p_portfolio
-  AND set_id=p_set ORDER BY revision DESC LIMIT 1;
- IF decision.set_id IS NULL OR payload->>'decision_digest' IS DISTINCT FROM decision.digest OR
-  pg_catalog.encode(pg_catalog.sha256(decision.canonical_bytes),'hex')<>decision.digest OR
-  decision.canonical_bytes<>wl_ingestion._canonical_v1(pg_catalog.convert_from(decision.canonical_bytes,'UTF8')::jsonb) THEN
-  RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_stale';
- END IF;
- -- The complete reviewed decision arrays, not browser-derived facts, bind a Plan.
- evidence:=pg_catalog.convert_from(decision.canonical_bytes,'UTF8')::jsonb;
- FOREACH name IN ARRAY ARRAY['mappings','new_entities','authorities','parents'] LOOP
-  IF payload->name IS DISTINCT FROM evidence->name THEN
-   RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_conflict';
-  END IF;
- END LOOP;
- SELECT array_agg(id::text ORDER BY id::text COLLATE "C") INTO all_members FROM wl_ingestion.members
-  WHERE tenant_id=p_tenant AND portfolio_id=p_portfolio AND set_id=p_set;
- IF COALESCE(pg_catalog.cardinality(all_members),0)<>selected.member_count OR
-  pg_catalog.jsonb_array_length(payload->'inputs')<>selected.member_count OR
-  pg_catalog.jsonb_array_length(payload->'pinned_sources')<>selected.member_count OR
-  (SELECT count(DISTINCT value->>'member_id') FROM pg_catalog.jsonb_array_elements(payload->'inputs'))<>selected.member_count OR
-  (SELECT count(DISTINCT value->>'member_id') FROM pg_catalog.jsonb_array_elements(payload->'pinned_sources'))<>selected.member_count THEN
-  RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_invalid';
- END IF;
- FOR input IN SELECT value FROM pg_catalog.jsonb_array_elements(payload->'inputs') LOOP
-  SELECT * INTO member FROM wl_ingestion.members WHERE tenant_id=p_tenant AND portfolio_id=p_portfolio
-   AND set_id=p_set AND id=(input->>'member_id')::uuid;
-  SELECT value INTO pin FROM pg_catalog.jsonb_array_elements(payload->'pinned_sources') WHERE value->>'member_id'=input->>'member_id';
-  IF member.id IS NULL OR pin IS NULL THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_invalid'; END IF;
-  IF member.state<>'admitted' OR pin-'member_id' IS DISTINCT FROM pg_catalog.jsonb_build_object(
-   'connection_id',member.connection_id::text,'connection_version',member.connection_version,
-   'connection_generation',member.connection_generation::text,'enablement_generation',member.enablement_generation::text,
-   'availability_generation',member.availability_generation::text,'installation_id',member.installation_id,
-   'wrapper_profile_digest',member.wrapper_profile_digest,'format_version',member.format_version,
-   'context_digest',member.context_digest) OR input->>'raw_digest' IS DISTINCT FROM member.raw_digest OR
-   input->>'stage_digest' IS DISTINCT FROM member.stage_digest THEN
-   RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_stale';
-  END IF;
-  SELECT * INTO stage FROM wl_ingestion.stages WHERE tenant_id=p_tenant AND portfolio_id=p_portfolio
-   AND set_id=p_set AND member_id=member.id AND digest=member.stage_digest;
-  IF stage.member_id IS NULL OR stage.codec<>'minimal-evidence-v1' OR
-   pg_catalog.encode(pg_catalog.sha256(stage.minimal_bytes),'hex') IS DISTINCT FROM stage.digest THEN
-   RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_stale';
-  END IF;
-  evidence:=pg_catalog.convert_from(stage.minimal_bytes,'UTF8')::jsonb;
-  staged:=pg_catalog.jsonb_set(staged,ARRAY[member.id::text],evidence);
-  IF evidence->'provenance'->>'raw_sha256' IS DISTINCT FROM input->>'raw_digest' OR
-   evidence->'provenance'->>'discovery_sha256' IS DISTINCT FROM input->>'discovery_digest' OR
-   evidence->'provenance'->>'installation_id' IS DISTINCT FROM pin->>'installation_id' OR
-   evidence->'provenance'->>'wrapper_profile_digest' IS DISTINCT FROM pin->>'wrapper_profile_digest' OR
-   evidence->'provenance'->>'format_selection' IS DISTINCT FROM pin->>'format_version' THEN
-   RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_stale';
-  END IF;
+""" + _plan_state_checks_sql('p_set') + r"""
   refs:='{}'::jsonb;seen:=ARRAY[]::text[];expected:=ARRAY[]::text[];
   FOREACH kind IN ARRAY ARRAY['account','instrument','issuer'] LOOP
    name:=CASE kind WHEN 'account' THEN 'accounts' WHEN 'instrument' THEN 'assets' ELSE 'issuers' END;
@@ -1246,12 +1391,7 @@ BEGIN
     entity_bodies:=pg_catalog.jsonb_set(entity_bodies,ARRAY[key],body);
     proposed:=pg_catalog.jsonb_set(proposed,ARRAY[member.id::text||':'||kind||':'||local_id],target);
    ELSE
-    replacement:=NULL;
-    IF kind='account' THEN SELECT e.body INTO replacement FROM wl_pg.accounts e WHERE e.tenant_id=p_tenant AND e.portfolio_id=p_portfolio AND e.id=(target->>'id')::uuid AND e.version=target->>'version';
-    ELSIF kind='issuer' THEN SELECT e.body INTO replacement FROM wl_pg.issuers e WHERE e.tenant_id=p_tenant AND e.portfolio_id=p_portfolio AND e.id=(target->>'id')::uuid AND e.version=target->>'version';
-    ELSE SELECT e.body INTO replacement FROM wl_pg.instruments e WHERE e.tenant_id=p_tenant AND e.portfolio_id=p_portfolio AND e.id=(target->>'id')::uuid AND e.version=target->>'version'; END IF;
-    IF replacement IS NULL OR pg_catalog.encode(pg_catalog.sha256(wl_ingestion._canonical_v1(replacement)),'hex')<>target->>'version' OR replacement->'id'<>identity THEN
-     RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_stale'; END IF;
+""" + _existing_target_check_sql() + r"""
     IF kind='account' THEN
      IF replacement->'category'<>source->'category' OR replacement->'role'<>source->'role' THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_conflict'; END IF;
     ELSIF kind='issuer' THEN
@@ -1304,13 +1444,34 @@ WHEN OTHERS THEN RAISE EXCEPTION USING ERRCODE='XX000',MESSAGE='internal_error';
 END $plan$;
 REVOKE ALL ON FUNCTION wl_ingestion._validate_plan_v1(uuid,uuid,uuid,bytea) FROM PUBLIC;
 """
-    tail = tail.replace(' RETURN payload;', _plan_local_relations_sql() + '\n RETURN payload;')
+    if scale:
+        tenant_prefix = """
+ IF p_tenant IS NULL OR p_portfolio IS NULL OR p_set IS NULL OR
+  payload->>'tenant_id' IS DISTINCT FROM p_tenant::text OR
+  payload->>'portfolio_id' IS DISTINCT FROM p_portfolio::text OR
+  payload->>'set_id' IS DISTINCT FROM p_set::text THEN
+  RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_invalid';
+ END IF;
+"""
+        assert body.startswith(tenant_prefix)
+        body = tenant_prefix + _plan_indexes_sql(
+            mappings_by_member=True, mapping_index=True, facts_by_member=True,
+            facts_by_key=True, facts_by_revision=True, parents_by_key=True) + body[len(tenant_prefix):]
+        old_mapping = "FOR mapping IN SELECT value FROM pg_catalog.jsonb_array_elements(payload->'mappings') WHERE value->>'member_id'=member.id::text LOOP"
+        new_mapping = "FOR mapping IN SELECT value FROM pg_catalog.jsonb_array_elements(COALESCE(mappings_by_member->(member.id::text),'[]'::jsonb)) LOOP"
+        assert body.count(old_mapping) == 2, body.count(old_mapping)
+        body = body.replace(old_mapping, new_mapping)
+        old_facts = "FOR effect IN SELECT value FROM pg_catalog.jsonb_array_elements(payload->'facts') WHERE value->>'member_id'=member.id::text LOOP"
+        new_facts = "FOR effect IN SELECT value FROM pg_catalog.jsonb_array_elements(COALESCE(facts_by_member->(member.id::text),'[]'::jsonb)) LOOP"
+        assert tail.count(old_facts) == 1, tail.count(old_facts)
+        tail = tail.replace(old_facts, new_facts)
+    tail = tail.replace(' RETURN payload;', _plan_local_relations_sql(scale=scale) + '\n RETURN payload;')
     if closures:
         tail = tail.replace(' RETURN payload;', _CLOSURE_PLAN_MEMBERS + ' RETURN payload;')
     return header + _checked_bytes_sql(16777216) + checked + body + _plan_material_sql() + tail
 
 
-def _stream_authority_sql():
+def _stream_authority_sql(*, scale=False):
     """Require an explicit choice for overlapping mapped activity streams."""
     sql = r"""
  FOR input IN SELECT i.value FROM pg_catalog.jsonb_each(incoming) i WHERE i.value->'typed'->>'record_type'='activity'
@@ -1369,6 +1530,9 @@ def _stream_authority_sql():
   END LOOP;
  END LOOP;
 """
+    if scale:
+        sql = sql.replace('  item:=input.value;', '  item:=input;')
+        sql = sql.replace("  AND i.value->>'change'<>'historical' AND NOT EXISTS(SELECT 1 FROM pg_catalog.jsonb_array_elements(payload->'facts') c(value)\n   WHERE c.value->'parent_revision_id'=i.value->'accepted_revision_id' AND c.value->>'action'<>'duplicate') LOOP", "  AND i.value->>'change'<>'historical' AND NOT (facts_children ? (i.value->>'accepted_revision_id')) LOOP")
     return sql.replace('LEFT_END_RIGHT_START', _minimal_order_sql('lhs_end', 'rhs_start')).replace(
         'RIGHT_END_LEFT_START', _minimal_order_sql('rhs_end', 'lhs_start'))
 
@@ -1490,7 +1654,13 @@ _REFERENCES_CLOSURES_SQL = r"""
 """
 
 
-def reference_validator_ddl(*, closures=False):
+_SCALE_MATERIAL_LOOP_OLD = "  FOR key IN SELECT pg_catalog.jsonb_object_keys(materials) LOOP\n   collection:=pg_catalog.split_part(key,':',1);local_id:=pg_catalog.split_part(key,':',2);\n   source:=CASE WHEN collection='membership' THEN evidence->'membership' ELSE evidence->collection->(local_id::integer) END;\n   SELECT f.value INTO target FROM pg_catalog.jsonb_array_elements(payload->'facts') f(value)\n    WHERE f.value->>'member_id'=input.member_id::text AND f.value->>'collection'=collection AND f.value->>'local_id'=local_id;\n   item:=pg_catalog.jsonb_build_object('economic_group_id',target->'economic_group_id','accepted_revision_id',target->'accepted_revision_id',\n    'change',target->'action','windows',(SELECT COALESCE(pg_catalog.jsonb_agg(cv.value),'[]'::jsonb) FROM pg_catalog.jsonb_each(materials) cv\n     WHERE cv.key LIKE 'coverage:%'),'source',source_keys->key,'material',materials->key,'typed',source,\n    'revision',CASE WHEN collection='records' THEN source->'identity'->'revision' ELSE source->'revision' END);\n   incoming:=pg_catalog.jsonb_set(incoming,ARRAY[input.member_id::text||':'||key],item);\n   IF source->>'record_type'='activity' THEN\n    claims:=claims||(source->'economic_references')||CASE WHEN source->'cash_flow'='null'::jsonb THEN '[]'::jsonb\n     ELSE (SELECT COALESCE(pg_catalog.jsonb_agg(x.value),'[]'::jsonb) FROM (VALUES(source->'cash_flow'->'counterpart'),(source->'cash_flow'->'cash_leg_of')) x(value) WHERE x.value<>'null'::jsonb) END;\n   END IF;\n   scope_keys:=scope_keys||pg_catalog.encode(pg_catalog.sha256(wl_ingestion._canonical_v1(source_keys->key)),'hex');\n  END LOOP;\n"
+_SCALE_MATERIAL_LOOP_NEW = "  SELECT COALESCE(pg_catalog.jsonb_agg(cv.value),'[]'::jsonb) INTO coverage_windows\n   FROM pg_catalog.jsonb_each(materials) cv WHERE cv.key LIKE 'coverage:%';\n  WITH rows AS MATERIALIZED (\n   SELECT e.key AS key,e.value AS material,source_keys->e.key AS source_key,\n    pg_catalog.split_part(e.key,':',1) AS collection,pg_catalog.split_part(e.key,':',2) AS local_id,\n    CASE WHEN pg_catalog.split_part(e.key,':',1)='membership' THEN evidence->'membership'\n     ELSE evidence->pg_catalog.split_part(e.key,':',1)->((pg_catalog.split_part(e.key,':',2))::integer) END AS typed\n   FROM pg_catalog.jsonb_each(materials) e(key,value)\n  )\n  SELECT COALESCE(pg_catalog.jsonb_object_agg(input.member_id::text||':'||r.key,\n    pg_catalog.jsonb_build_object('economic_group_id',\n     (facts_by_key->(input.member_id::text||':'||r.key))->'economic_group_id',\n     'accepted_revision_id',(facts_by_key->(input.member_id::text||':'||r.key))->'accepted_revision_id',\n     'change',(facts_by_key->(input.member_id::text||':'||r.key))->'action',\n     'windows',coverage_windows,'source',r.source_key,'material',r.material,'typed',r.typed,\n     'revision',CASE WHEN r.collection='records' THEN r.typed->'identity'->'revision' ELSE r.typed->'revision' END)),'{}'::jsonb),\n   COALESCE(pg_catalog.array_agg(pg_catalog.encode(pg_catalog.sha256(wl_ingestion._canonical_v1(r.source_key)),'hex')),ARRAY[]::text[])\n   INTO input_incoming,input_scope_keys FROM rows r;\n  WITH rows AS MATERIALIZED (\n   SELECT CASE WHEN pg_catalog.split_part(e.key,':',1)='membership' THEN evidence->'membership'\n     ELSE evidence->pg_catalog.split_part(e.key,':',1)->((pg_catalog.split_part(e.key,':',2))::integer) END AS typed\n   FROM pg_catalog.jsonb_each(materials) e(key,value)\n  )\n  SELECT COALESCE(pg_catalog.jsonb_agg(c.value),'[]'::jsonb) INTO input_claims\n   FROM rows r CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(\n    CASE WHEN r.typed->>'record_type'='activity' THEN (r.typed->'economic_references')||\n      CASE WHEN r.typed->'cash_flow'='null'::jsonb THEN '[]'::jsonb\n       ELSE (SELECT COALESCE(pg_catalog.jsonb_agg(x.value),'[]'::jsonb)\n        FROM (VALUES(r.typed->'cash_flow'->'counterpart'),(r.typed->'cash_flow'->'cash_leg_of')) x(value)\n        WHERE x.value<>'null'::jsonb) END\n     ELSE '[]'::jsonb END) c(value);\n  incoming:=incoming||input_incoming;\n  claims:=claims||input_claims;\n  scope_keys:=scope_keys||input_scope_keys;\n"
+_SCALE_IDENTITY_CHECK_SQL = " SELECT EXISTS(\n  SELECT 1 FROM (\n   SELECT (incoming->((f.value->>'member_id')||':'||(f.value->>'collection')||':'||(f.value->>'local_id')))->'source' AS source,\n          (incoming->((f.value->>'member_id')||':'||(f.value->>'collection')||':'||(f.value->>'local_id')))->'revision' AS revision,\n          (incoming->((f.value->>'member_id')||':'||(f.value->>'collection')||':'||(f.value->>'local_id')))->'material' AS material,\n          f.value->>'accepted_revision_id' AS rid\n   FROM pg_catalog.jsonb_array_elements(payload->'facts') f(value)\n  ) s WHERE s.source IS NOT NULL\n  GROUP BY s.source::text,s.revision::text HAVING count(DISTINCT (s.material::text,s.rid))>1\n ) INTO identity_conflict;\n"
+_SCALE_IDENTITY_BLOCK_OLD = "  key:=pg_catalog.encode(pg_catalog.sha256(wl_ingestion._canonical_v1(pg_catalog.jsonb_build_object('source',source_key,'revision',item->'revision'))),'hex');\n  IF identities ? key AND (identities->key->'source'<>source_key OR identities->key->'material'<>material OR\n   identities->key->'accepted_revision_id'<>effect->'accepted_revision_id') THEN\n   RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_conflict'; END IF;\n  identities:=pg_catalog.jsonb_set(identities,ARRAY[key],item||pg_catalog.jsonb_build_object('accepted_revision_id',effect->'accepted_revision_id'));\n"
+
+
+def reference_validator_ddl(*, closures=False, scale=False):
     """Render scoped reference checks for a stored preview under caller locks.
 
     The operator must install the whole checked profile before granting access.
@@ -1797,7 +1967,66 @@ WHEN OTHERS THEN RAISE EXCEPTION USING ERRCODE='XX000',MESSAGE='internal_error';
 END $references$;
 REVOKE ALL ON FUNCTION wl_ingestion._references_v1(uuid,uuid,uuid) FROM PUBLIC;
 """.replace('ORDER_EXPRESSION', _minimal_order_sql('ref', 'replacement'))
-    tail = tail.replace(" FOR claim IN SELECT value FROM pg_catalog.jsonb_array_elements(claims) LOOP", _stream_authority_sql() + "\n FOR claim IN SELECT value FROM pg_catalog.jsonb_array_elements(claims) LOOP")
+    if scale:
+        DECL_OLD = ' edit record;input record;prior_id uuid;complete_id uuid;active boolean;order_value integer;\nBEGIN\n'
+        CALL_OLD = ' payload:=wl_ingestion._validate_plan_v1(p_tenant,p_portfolio,preview.set_id,preview.plan_bytes);\n'
+        INPUT_OLD = " FOR input IN SELECT s.member_id,s.minimal_bytes FROM wl_ingestion.stages s\n  JOIN pg_catalog.jsonb_array_elements(payload->'inputs') i(value)\n   ON s.member_id=(i.value->>'member_id')::uuid AND s.digest=i.value->>'stage_digest'\n  WHERE s.tenant_id=p_tenant AND s.portfolio_id=p_portfolio AND s.set_id=preview.set_id LOOP\n  evidence:=wl_ingestion._validate_minimal_v1(input.minimal_bytes);\n  SELECT value INTO pin FROM pg_catalog.jsonb_array_elements(payload->'pinned_sources') WHERE value->>'member_id'=input.member_id::text;\n  SELECT COALESCE(pg_catalog.jsonb_object_agg((value->>'entity_kind')||':'||(value->>'local_id'),(value->'target')-'mode'),'{}'::jsonb)\n   INTO refs FROM pg_catalog.jsonb_array_elements(payload->'mappings') WHERE value->>'member_id'=input.member_id::text;\n"
+        MID_TARGET_OLD = "   SELECT f.value INTO target FROM pg_catalog.jsonb_array_elements(payload->'facts') f(value)\n    WHERE f.value->>'member_id'=input.member_id::text AND f.value->>'collection'=collection AND f.value->>'local_id'=local_id;\n"
+        MID_DUP_OLD = "  SELECT (f.value->>'accepted_revision_id')::uuid AS id FROM pg_catalog.jsonb_array_elements(payload->'facts') f(value) WHERE f.value->>'action'='duplicate'\n   AND NOT EXISTS(SELECT 1 FROM pg_catalog.jsonb_array_elements(payload->'facts') n(value) WHERE n.value->'accepted_revision_id'=f.value->'accepted_revision_id' AND n.value->>'action'<>'duplicate')"
+        MID_PARENT_OLD = "  UNION ALL SELECT (f.value->>'parent_revision_id')::uuid FROM pg_catalog.jsonb_array_elements(payload->'facts') f(value) WHERE f.value->'parent_revision_id'<>'null'::jsonb\n   AND NOT EXISTS(SELECT 1 FROM pg_catalog.jsonb_array_elements(payload->'facts') n(value) WHERE n.value->'accepted_revision_id'=f.value->'parent_revision_id' AND n.value->>'action'<>'duplicate')"
+        MID_COMPLETE_OLD = "  UNION ALL SELECT (h.value->>'complete_base_id')::uuid FROM pg_catalog.jsonb_array_elements(payload->'heads') h(value) WHERE h.value->'complete_base_id'<>'null'::jsonb\n   AND NOT EXISTS(SELECT 1 FROM pg_catalog.jsonb_array_elements(payload->'facts') f(value) WHERE f.value->'accepted_revision_id'=h.value->'complete_base_id' AND f.value->>'action'<>'duplicate')"
+        OLD_INPUT_OLD = '  evidence:=wl_ingestion._validate_minimal_v1(old_input.canonical_bytes);\n'
+        TAIL_DUP_OLD = "   IF entry IS NULL THEN\n    SELECT incoming->((f.value->>'member_id')||':'||(f.value->>'collection')||':'||(f.value->>'local_id')) INTO entry\n     FROM pg_catalog.jsonb_array_elements(payload->'facts') f(value) WHERE f.value->'accepted_revision_id'=effect->'accepted_revision_id' AND f.value->>'action'<>'duplicate';\n   END IF;"
+        TAIL_PARENT_OLD = "   IF parent IS NULL THEN\n    SELECT incoming->((value->>'member_id')||':'||(value->>'collection')||':'||(value->>'local_id')) INTO parent\n     FROM pg_catalog.jsonb_array_elements(payload->'facts') WHERE value->'accepted_revision_id'=effect->'parent_revision_id' AND value->>'action'<>'duplicate';\n   END IF;"
+        TAIL_ORDER_OLD = '   SELECT count(DISTINCT pg_catalog.jsonb_build_object(\'account\',a.value->\'target\'->\'id\',\n    \'scope\', (c.value->\'instrument_scope\')-\'asset_local_ids\'||pg_catalog.jsonb_build_object(\'instrument_ids\',\n     (SELECT COALESCE(pg_catalog.jsonb_agg(m.value->\'target\'->\'id\' ORDER BY m.value->\'target\'->>\'id\' COLLATE "C"),\'[]\'::jsonb)\n      FROM pg_catalog.jsonb_array_elements(payload->\'mappings\') m(value) WHERE m.value->\'member_id\'=effect->\'member_id\' AND m.value->>\'entity_kind\'=\'instrument\'\n       AND c.value->\'instrument_scope\'->\'asset_local_ids\' ? (m.value->>\'local_id\'))))) INTO order_value\n    FROM pg_catalog.jsonb_array_elements(source->\'coverage_local_ids\') cv(value)\n    JOIN pg_catalog.jsonb_each(incoming) i ON i.key=(effect->>\'member_id\')||\':coverage:\'||(cv.value#>>\'{}\')\n    CROSS JOIN LATERAL (SELECT i.value->\'typed\' AS value) c\n    JOIN pg_catalog.jsonb_array_elements(payload->\'mappings\') a(value) ON a.value->\'member_id\'=effect->\'member_id\' AND a.value->>\'entity_kind\'=\'account\' AND a.value->\'local_id\'=c.value->\'account_local_id\'\n    WHERE c.value->>\'kind\'=\'holdings\';'
+        TAIL_HEADS_OLD = "   IF order_value<>(SELECT count(*) FROM pg_catalog.jsonb_array_elements(payload->'heads') h(value) WHERE h.value->>'kind'='snapshot' AND h.value->'next_revision_id'=effect->'accepted_revision_id') THEN"
+        TAIL_CHILD_OLD = "   NOT EXISTS(SELECT 1 FROM pg_catalog.jsonb_array_elements(payload->'facts') child(value) WHERE child.value->'parent_revision_id'=effect->'accepted_revision_id' AND child.value->>'action'<>'duplicate') AND\n   NOT EXISTS(SELECT 1 FROM pg_catalog.jsonb_array_elements(payload->'heads') h(value) WHERE h.value->>'kind'='activity' AND h.value->'next_revision_id'=effect->'accepted_revision_id') THEN"
+        TAIL_AUTH_OLD = "   ELSE SELECT f.value->>'accepted_revision_id' INTO key FROM pg_catalog.jsonb_array_elements(payload->'facts') f(value)\n    WHERE f.value->'member_id'=ref->'member_id' AND f.value->'collection'=ref->'collection' AND f.value->'local_id'=ref->'local_id'; END IF;"
+        TAIL_HEAD_FACT_OLD = "  SELECT value INTO effect FROM pg_catalog.jsonb_array_elements(payload->'facts') WHERE value->'accepted_revision_id'=proposal->'next_revision_id' AND value->>'action'<>'duplicate';"
+        TAIL_CHAIN_OLD = "    SELECT f.value INTO parent FROM pg_catalog.jsonb_array_elements(payload->'facts') f(value)\n     WHERE f.value->>'accepted_revision_id'=expected_prior_id::text AND f.value->>'action'<>'duplicate';\n    EXIT WHEN parent IS NULL;"
+        TAIL_ORDER_NEW = '   SELECT count(DISTINCT pg_catalog.jsonb_build_object(\'account\',mapping_index->((effect->>\'member_id\')||\':account:\'||(c.value->>\'account_local_id\'))->>\'id\',\n    \'scope\', (c.value->\'instrument_scope\')-\'asset_local_ids\'||pg_catalog.jsonb_build_object(\'instrument_ids\',\n     (SELECT COALESCE(pg_catalog.jsonb_agg(mapping_index->((effect->>\'member_id\')||\':instrument:\'||v)->\'id\'\n       ORDER BY mapping_index->((effect->>\'member_id\')||\':instrument:\'||v)->>\'id\' COLLATE "C"),\'[]\'::jsonb)\n      FROM pg_catalog.jsonb_array_elements_text(c.value->\'instrument_scope\'->\'asset_local_ids\') v\n      WHERE mapping_index ? ((effect->>\'member_id\')||\':instrument:\'||v))))) INTO order_value\n    FROM pg_catalog.jsonb_array_elements(source->\'coverage_local_ids\') cv(value)\n    JOIN pg_catalog.jsonb_each(incoming) i ON i.key=(effect->>\'member_id\')||\':coverage:\'||(cv.value#>>\'{}\')\n    CROSS JOIN LATERAL (SELECT i.value->\'typed\' AS value) c\n    WHERE c.value->>\'kind\'=\'holdings\'\n     AND mapping_index ? ((effect->>\'member_id\')||\':account:\'||(c.value->>\'account_local_id\'));'
+        SCALE_DECLS = " selected wl_ingestion.sets%ROWTYPE;root wl_ingestion.roots%ROWTYPE;member wl_ingestion.members%ROWTYPE;stage wl_ingestion.stages%ROWTYPE;decision wl_ingestion.decisions%ROWTYPE;staged jsonb:='{}'::jsonb;all_members text[];identity jsonb;lookup jsonb;mappings_by_member jsonb;mapping_index jsonb;facts_by_key jsonb;facts_by_revision jsonb;snapshot_head_counts jsonb;facts_children jsonb;heads_by_rev_kind jsonb;coverage_windows jsonb;input_incoming jsonb;input_claims jsonb;input_scope_keys text[];identity_conflict boolean;\n"
+        INDEX_SQL = _plan_indexes_sql(mappings_by_member=True, mapping_index=True, facts_by_key=True, facts_by_revision=True, snapshot_head_counts=True, facts_children=True, heads_by_rev_kind=True)
+        assert DECL_OLD in header
+        header = header.replace(DECL_OLD, DECL_OLD.replace(';input record;', ';input jsonb;')[:-len('BEGIN\n')] + SCALE_DECLS + 'BEGIN\n', 1)
+        assert CALL_OLD in header
+        header = header.replace(CALL_OLD, " payload:=pg_catalog.convert_from(preview.plan_bytes,'UTF8')::jsonb;\n" + INDEX_SQL, 1)
+        assert INPUT_OLD in header
+        header = header.replace(INPUT_OLD,
+            _plan_state_checks_sql('preview.set_id') +
+            "  SELECT COALESCE(pg_catalog.jsonb_object_agg((value->>'entity_kind')||':'||(value->>'local_id'),(value->'target')-'mode'),'{}'::jsonb)\n"
+            "   INTO refs FROM pg_catalog.jsonb_array_elements(COALESCE(mappings_by_member->((input->>'member_id')),'[]'::jsonb)) value;\n"
+            "  FOR mapping IN SELECT value FROM pg_catalog.jsonb_array_elements(COALESCE(mappings_by_member->((input->>'member_id')),'[]'::jsonb)) LOOP\n"
+            "   IF mapping->'target'->>'mode'='existing' THEN\n"
+            "    kind:=mapping->>'entity_kind';local_id:=mapping->>'local_id';target:=mapping->'target';\n"
+            "    identity:=pg_catalog.jsonb_build_object('tenant_id',p_tenant::text,'portfolio_id',p_portfolio::text,'kind',kind,'value',target->>'id');\n"
+            + _existing_target_check_sql() +
+            "   END IF;\n  END LOOP;\n", 1)
+        assert MID_TARGET_OLD in middle
+        middle = middle.replace(_SCALE_MATERIAL_LOOP_OLD, _SCALE_MATERIAL_LOOP_NEW, 1)
+        for old in (MID_DUP_OLD, MID_PARENT_OLD, MID_COMPLETE_OLD, OLD_INPUT_OLD):
+            assert old in middle, old[:80]
+        middle = middle.replace("input.member_id::text", "(input->>'member_id')")
+        middle = middle.replace(MID_DUP_OLD, "  SELECT (f.value->>'accepted_revision_id')::uuid AS id FROM pg_catalog.jsonb_array_elements(payload->'facts') f(value) WHERE f.value->>'action'='duplicate'\n   AND NOT (facts_by_revision ? (f.value->>'accepted_revision_id'))", 1)
+        middle = middle.replace(MID_PARENT_OLD, "  UNION ALL SELECT (f.value->>'parent_revision_id')::uuid FROM pg_catalog.jsonb_array_elements(payload->'facts') f(value) WHERE f.value->'parent_revision_id'<>'null'::jsonb\n   AND NOT (facts_by_revision ? (f.value->>'parent_revision_id'))", 1)
+        middle = middle.replace(MID_COMPLETE_OLD, "  UNION ALL SELECT (h.value->>'complete_base_id')::uuid FROM pg_catalog.jsonb_array_elements(payload->'heads') h(value) WHERE h.value->'complete_base_id'<>'null'::jsonb\n   AND NOT (facts_by_revision ? (h.value->>'complete_base_id'))", 1)
+        middle = middle.replace(OLD_INPUT_OLD, "  evidence:=pg_catalog.convert_from(old_input.canonical_bytes,'UTF8')::jsonb;\n", 1)
+        assert _SCALE_IDENTITY_BLOCK_OLD in tail
+        tail = tail.replace(_SCALE_IDENTITY_BLOCK_OLD, "  IF identity_conflict THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_conflict'; END IF;\n", 1)
+        effect_marker=" FOR effect IN SELECT value FROM pg_catalog.jsonb_array_elements(payload->'facts') LOOP\n"
+        assert tail.count(effect_marker) == 1, tail.count(effect_marker)
+        tail = tail.replace(effect_marker, _SCALE_IDENTITY_CHECK_SQL + effect_marker, 1)
+        for old in (TAIL_DUP_OLD, TAIL_PARENT_OLD, TAIL_ORDER_OLD, TAIL_HEADS_OLD, TAIL_CHILD_OLD, TAIL_AUTH_OLD, TAIL_HEAD_FACT_OLD, TAIL_CHAIN_OLD):
+            assert old in tail, old[:80]
+        tail = tail.replace(TAIL_DUP_OLD, "   IF entry IS NULL AND facts_by_revision ? (effect->>'accepted_revision_id') THEN\n    lookup:=facts_by_revision->(effect->>'accepted_revision_id');\n    entry:=incoming->((lookup->>'member_id')||':'||(lookup->>'collection')||':'||(lookup->>'local_id'));\n   END IF;", 1)
+        tail = tail.replace(TAIL_PARENT_OLD, "   IF parent IS NULL AND facts_by_revision ? (effect->>'parent_revision_id') THEN\n    lookup:=facts_by_revision->(effect->>'parent_revision_id');\n    parent:=incoming->((lookup->>'member_id')||':'||(lookup->>'collection')||':'||(lookup->>'local_id'));\n   END IF;", 1)
+        tail = tail.replace(TAIL_ORDER_OLD, TAIL_ORDER_NEW, 1)
+        tail = tail.replace(TAIL_HEADS_OLD, "   IF order_value<>COALESCE((snapshot_head_counts->>(effect->>'accepted_revision_id'))::integer,0) THEN", 1)
+        tail = tail.replace(TAIL_CHILD_OLD, "   NOT (facts_children ? (effect->>'accepted_revision_id')) AND\n   NOT (heads_by_rev_kind ? ('activity:'||(effect->>'accepted_revision_id'))) THEN", 1)
+        tail = tail.replace(TAIL_AUTH_OLD, "   ELSE lookup:=facts_by_key->((ref->>'member_id')||':'||(ref->>'collection')||':'||(ref->>'local_id')); key:=lookup->>'accepted_revision_id'; END IF;", 1)
+        tail = tail.replace(TAIL_HEAD_FACT_OLD, "  effect:=facts_by_revision->(proposal->>'next_revision_id');", 1)
+        tail = tail.replace(TAIL_CHAIN_OLD, "    lookup:=facts_by_revision->(expected_prior_id::text); parent:=lookup;\n    EXIT WHEN parent IS NULL;", 1)
+    tail = tail.replace(" FOR claim IN SELECT value FROM pg_catalog.jsonb_array_elements(claims) LOOP", _stream_authority_sql(scale=scale) + "\n FOR claim IN SELECT value FROM pg_catalog.jsonb_array_elements(claims) LOOP")
     if closures:
         header = header.replace(' FOR input IN SELECT', _REFERENCES_CLOSURES_SQL.replace(
             'CURRENT_HOLDINGS', _current_holdings_sql('p_tenant', 'p_portfolio')).replace(
@@ -1828,7 +2057,7 @@ _CLOSURE_EFFECTS_SQL = r"""
 """
 
 
-def effects_ddl(*, closures=False):
+def effects_ddl(*, closures=False, scale=False):
     """Render the sole accepted mutation for a checked READY preview.
 
     The caller authenticates, takes the declared locks, recovers an exact
@@ -2105,6 +2334,29 @@ WHEN OTHERS THEN RAISE EXCEPTION USING ERRCODE='XX000',MESSAGE='internal_error';
 END $effects$;
 REVOKE ALL ON FUNCTION wl_ingestion._effects_v1(uuid,uuid,uuid,uuid) FROM PUBLIC;
 """
+    if scale:
+        DECL_OLD = ' accepted_changed boolean:=false;mapping_changed boolean:=false;after_accepted bigint;after_mapping bigint;\nBEGIN\n'
+        CALL_OLD = ' payload:=wl_ingestion._validate_plan_v1(p_tenant,p_portfolio,preview.set_id,preview.plan_bytes);\n'
+        STAGE_OLD = '  evidence:=wl_ingestion._validate_minimal_v1(input.minimal_bytes);\n'
+        REFS_OLD = "  SELECT COALESCE(pg_catalog.jsonb_object_agg((value->>'entity_kind')||':'||(value->>'local_id'),(value->'target')-'mode'),'{}'::jsonb)\n   INTO refs FROM pg_catalog.jsonb_array_elements(payload->'mappings') WHERE value->>'member_id'=input.member_id::text;\n"
+        MAP_OLD = "  FOR mapping IN SELECT value FROM pg_catalog.jsonb_array_elements(payload->'mappings') WHERE value->>'member_id'=input.member_id::text\n   ORDER BY value->>'entity_kind',(value->>'local_id')::integer LOOP\n"
+        FAC_OLD = "  FOR effect IN SELECT value FROM pg_catalog.jsonb_array_elements(payload->'facts') WHERE value->>'member_id'=input.member_id::text\n   ORDER BY value->>'collection',(value->>'local_id')::integer LOOP\n"
+        HEAD_OLD = "  SELECT value INTO effect FROM pg_catalog.jsonb_array_elements(payload->'facts')\n   WHERE value->'accepted_revision_id'=proposal->'next_revision_id' AND value->>'action'<>'duplicate';\n"
+        AUTH_OLD = "   ELSE SELECT f.value->>'accepted_revision_id' INTO token FROM pg_catalog.jsonb_array_elements(payload->'facts') f(value)\n    WHERE f.value->'member_id'=ref->'member_id' AND f.value->'collection'=ref->'collection' AND f.value->'local_id'=ref->'local_id'; END IF;\n"
+        SCALE_DECLS = ' mappings_by_member_sorted jsonb;facts_by_member_sorted jsonb;facts_by_key jsonb;facts_by_revision jsonb;lookup jsonb;\n'
+        INDEX_SQL = _plan_indexes_sql(sorted_members=True, facts_by_key=True, facts_by_revision=True)
+        for old in (DECL_OLD, CALL_OLD, STAGE_OLD, REFS_OLD, MAP_OLD):
+            assert old in header, old[:80]
+        for old in (FAC_OLD, HEAD_OLD, AUTH_OLD):
+            assert old in facts, old[:80]
+        header = header.replace(DECL_OLD, DECL_OLD[:-len('BEGIN\n')] + SCALE_DECLS + 'BEGIN\n', 1)
+        header = header.replace(CALL_OLD, " payload:=pg_catalog.convert_from(preview.plan_bytes,'UTF8')::jsonb;\n" + INDEX_SQL, 1)
+        header = header.replace(STAGE_OLD, "  IF pg_catalog.encode(pg_catalog.sha256(input.minimal_bytes),'hex') IS DISTINCT FROM input.digest THEN\n   RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_stale'; END IF;\n  evidence:=pg_catalog.convert_from(input.minimal_bytes,'UTF8')::jsonb;\n", 1)
+        header = header.replace(REFS_OLD, "  SELECT COALESCE(pg_catalog.jsonb_object_agg((value->>'entity_kind')||':'||(value->>'local_id'),(value->'target')-'mode'),'{}'::jsonb)\n   INTO refs FROM pg_catalog.jsonb_array_elements(COALESCE(mappings_by_member_sorted->(input.member_id::text),'[]'::jsonb)) value;\n", 1)
+        header = header.replace(MAP_OLD, "  FOR mapping IN SELECT value FROM pg_catalog.jsonb_array_elements(COALESCE(mappings_by_member_sorted->(input.member_id::text),'[]'::jsonb)) LOOP\n", 1)
+        facts = facts.replace(FAC_OLD, "  FOR effect IN SELECT value FROM pg_catalog.jsonb_array_elements(COALESCE(facts_by_member_sorted->(input.member_id::text),'[]'::jsonb)) LOOP\n", 1)
+        facts = facts.replace(HEAD_OLD, "  effect:=facts_by_revision->(proposal->>'next_revision_id');\n", 1)
+        facts = facts.replace(AUTH_OLD, "   ELSE lookup:=facts_by_key->((ref->>'member_id')||':'||(ref->>'collection')||':'||(ref->>'local_id')); token:=lookup->>'accepted_revision_id'; END IF;\n", 1)
     if closures:
         header = header.replace('\nBEGIN\n', '\n closure jsonb;head_pin jsonb;closure_heads bytea;\nBEGIN\n', 1)
         facts = facts.replace(' -- Authority links append', _CLOSURE_EFFECTS_SQL + ' -- Authority links append', 1)
@@ -3387,18 +3639,18 @@ MEMBER_PINS
             " -- Supported-size bound over this stage and the set's other stored stages.\n"
             " IF (pg_catalog.jsonb_array_length(evidence->'records')+pg_catalog.jsonb_array_length(evidence->'coverage')"
             "+pg_catalog.jsonb_array_length(evidence->'snapshots')"
-            "+CASE WHEN evidence->'membership'='null'::jsonb THEN 0 ELSE 1 END"
+             "+(CASE WHEN evidence->'membership'='null'::jsonb THEN 0 ELSE 1 END)"
             "+COALESCE((SELECT sum(pg_catalog.jsonb_array_length(pg_catalog.convert_from(g.minimal_bytes,'UTF8')::jsonb->'records')"
             "+pg_catalog.jsonb_array_length(pg_catalog.convert_from(g.minimal_bytes,'UTF8')::jsonb->'coverage')"
             "+pg_catalog.jsonb_array_length(pg_catalog.convert_from(g.minimal_bytes,'UTF8')::jsonb->'snapshots')"
-            "+CASE WHEN pg_catalog.convert_from(g.minimal_bytes,'UTF8')::jsonb->'membership'='null'::jsonb THEN 0 ELSE 1 END)"
+             "+(CASE WHEN pg_catalog.convert_from(g.minimal_bytes,'UTF8')::jsonb->'membership'='null'::jsonb THEN 0 ELSE 1 END))"
             " FROM wl_ingestion.stages g WHERE g.tenant_id=tenant AND g.portfolio_id=portfolio"
             " AND g.set_id=selected.id AND g.member_id<>mem.id),0)"
             f" > {SUPPORTED_SET_ROWS} OR (pg_catalog.jsonb_array_length(evidence->'snapshots')"
             "+COALESCE((SELECT sum(pg_catalog.jsonb_array_length(pg_catalog.convert_from(g.minimal_bytes,'UTF8')::jsonb->'snapshots'))"
             " FROM wl_ingestion.stages g WHERE g.tenant_id=tenant AND g.portfolio_id=portfolio"
             " AND g.set_id=selected.id AND g.member_id<>mem.id),0)"
-            f" > {SUPPORTED_SET_SNAPSHOTS} THEN\n"
+            f" > {SUPPORTED_SET_SNAPSHOTS})) THEN\n"
             "  RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_limit'; END IF;\n"
         )
         step = step.replace(" -- Retained transient bytes stay within the set's fixed reservation.\n",
@@ -4595,21 +4847,26 @@ _PREPARE_CLOSURES_SQL = r"""
 """
 
 
-def prepare_preview_ddl(*, closures=False):
+def prepare_preview_ddl(*, closures=False, scale=False):
     """Render the checked preview write with no accepted-fact mutation."""
     from ..ingestion.contracts import MAX_SET, definition
     profile = 'live' if closures else 'r7'
     request_shape = _MinimalScalarPredicate(profile=profile).compile(
         'p_request', definition('PreparePreviewRequest', 'wire', profile=profile), 'wire')
-    bundle_shape = _MinimalScalarPredicate(profile=profile).compile(
-        'payload', definition('ReviewBundle', 'wire', profile=profile), 'wire')
+    if scale:
+        bundle_shape = _review_bundle_shape_sql(profile)
+    else:
+        bundle_shape = _MinimalScalarPredicate(profile=profile).compile(
+            'payload', definition('ReviewBundle', 'wire', profile=profile), 'wire')
     declarations, review_rows = _PREPARE_SCOPE_DECLARATIONS, _PREPARE_REVIEW_ROWS
+    if scale:
+        declarations += " shape_status integer;\n"
     if closures:
         declarations += " closure_mappings jsonb;closure_mismatch boolean;closure_limit boolean;closure_basis_invalid boolean;\n"
         review_rows += _PREPARE_CLOSURES_SQL.replace(
             'CURRENT_HOLDINGS', _current_holdings_sql('tenant', 'portfolio')).replace(
             'HOLDINGS_ACCOUNTS', _HOLDINGS_ACCOUNTS_SQL)
-    return r"""
+    sql = r"""
 CREATE FUNCTION wl_ingestion.prepare_preview_v1(p_worker uuid,p_token text,p_request jsonb,p_bytes bytea)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $prepare$
 DECLARE
@@ -4721,7 +4978,20 @@ WHEN serialization_failure OR deadlock_detected OR lock_not_available OR query_c
 WHEN OTHERS THEN RAISE EXCEPTION USING ERRCODE='XX000',MESSAGE='internal_error';
 END $prepare$;
 REVOKE ALL ON FUNCTION wl_ingestion.prepare_preview_v1(uuid,text,jsonb,bytea) FROM PUBLIC;
-""".replace('SCOPE_DECLARATIONS', declarations).replace('REQUEST_SHAPE', request_shape).replace(
+"""
+    if scale:
+        check = (" IF NOT BUNDLE_SHAPE THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_invalid'; END IF;\n")
+        if check not in sql:
+            raise AssertionError('prepare bundle shape check missing')
+        sql = sql.replace(check, bundle_shape +
+            " IF shape_status<>0 THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_invalid'; END IF;\n", 1)
+        plan_call = " IF plan IS NOT NULL THEN PERFORM wl_ingestion._references_v1(tenant,portfolio,preview_id); END IF;\n"
+        if plan_call not in sql:
+            raise AssertionError('prepare plan call missing')
+        sql = sql.replace(plan_call,
+            " IF plan IS NOT NULL THEN PERFORM wl_ingestion._validate_plan_v1(tenant,portfolio,selected.id,plan_bytes);\n"
+            "  PERFORM wl_ingestion._references_v1(tenant,portfolio,preview_id); END IF;\n", 1)
+    return sql.replace('SCOPE_DECLARATIONS', declarations).replace('REQUEST_SHAPE', request_shape).replace(
         'LEASE_LOCKS', _PREPARE_LEASE_LOCKS.replace('ROW_LOCK', 'FOR UPDATE')).replace(
         'ACTIVE_CHECK', _PREPARE_ACTIVE_CHECK).replace('STAGE_CHECK', _PREPARE_STAGE_CHECK).replace(
         'STORED_DECISIONS', _stored_decisions_sql(closures=closures)).replace('BYTE_CHECK', _checked_bytes_sql(MAX_SET)).replace(

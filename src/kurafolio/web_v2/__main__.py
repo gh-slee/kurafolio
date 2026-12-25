@@ -88,7 +88,7 @@ def _refresh_market(args):
     from kurafolio.market.refresh_config import RefreshSettings
     from kurafolio.market.store import MarketStore
     from kurafolio.persistence.config import PostgresConfig
-    from kurafolio.persistence.market_migration import verify_market_runtime
+    from kurafolio.persistence.scale_migration import verify_market_runtime
     from kurafolio.projection.references import _download
 
     if any(name.startswith('PG') and value for name, value in os.environ.items()):
