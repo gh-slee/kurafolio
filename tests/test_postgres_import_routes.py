@@ -565,6 +565,39 @@ class ImportRoutesPostgresTests(unittest.TestCase):
         self.assertEqual(response.json()['error']['code'],'import_operation_conflict')
         self.assertEqual(before,self.scalar('SELECT count(*) FROM wl_ingestion.receipts'))
 
+    def test_ac_imp_119_06_largest_decisions_postgres_replay(self):
+        """AC-IMP-119-06."""
+        from test_web_v2_import_decisions_size import compact, decide_body
+        plan, _ = self.seed_preview()
+        value = decide_body(version=2, mappings=128, new_entities=128, authorities=128,
+                            parents=128, closures=128, set_id=plan['set_id'],
+                            operation_id=str(uuid.uuid4()),
+                            expected_set_revision=str(plan['expected_set_revision']))
+        body = compact(value)
+        path = '/api/v2/import-sets/' + plan['set_id'] + '/decisions'
+        headers = self.headers | {'Content-Type': 'application/json'}
+        with self.owner.engine.begin() as conn:
+            before = self.execute(conn, 'SELECT count(*) FROM wl_ingestion.decisions'
+                                        ' WHERE set_id=:s', s=plan['set_id']).scalar_one()
+        first = self.client.put(path, content=body, headers=headers)
+        self.assertEqual(first.status_code, 202, first.text)
+        second = self.client.put(path, content=body, headers=headers)
+        self.assertEqual(second.status_code, 202, second.text)
+        self.assertEqual(first.content, second.content)
+        with self.owner.engine.begin() as conn:
+            after = self.execute(conn, 'SELECT count(*) FROM wl_ingestion.decisions'
+                                       ' WHERE set_id=:s', s=plan['set_id']).scalar_one()
+            stored = self.execute(conn, 'SELECT canonical_bytes FROM wl_ingestion.decisions'
+                                        ' WHERE set_id=:s ORDER BY revision DESC LIMIT 1',
+                                  s=plan['set_id']).scalar_one()
+            state = self.execute(conn, 'SELECT state FROM wl_ingestion.sets WHERE id=:s',
+                                 s=plan['set_id']).scalar_one()
+        self.assertEqual(after, before + 1)
+        expected = json.dumps(value['decisions'], sort_keys=True, separators=(',', ':'),
+                              ensure_ascii=False).encode('utf-8')
+        self.assertEqual(bytes(stored), expected)
+        self.assertEqual(state, 'RECONCILING')
+
     def test_ac_03_cross_tenant_and_revoked_session_refusals(self):
         """AC-IMP-007E-03."""
         from fastapi.testclient import TestClient
