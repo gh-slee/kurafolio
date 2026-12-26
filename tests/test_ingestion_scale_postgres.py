@@ -942,6 +942,182 @@ class IngestionScalePostgresTests(ClosureImportPostgresTests):
             'AND portfolio_id=:p AND set_id=:id',
             t=f.tenant, p=f.portfolio, id=created['id']), 0)
 
+    def _install_origin_scale_functions(self):
+        """Install origin/main (0009) renders under temporary names for AC-06."""
+        from kurafolio.persistence import ingestion_schema as schema
+        f = self.fixture
+        old_minimal = schema.minimal_validator_ddl(bounded=True).replace(
+            'wl_ingestion._validate_minimal_v1', 'wl_ingestion._validate_minimal_origin_v1')
+        old_plan = schema.plan_validator_ddl(closures=True, bounded=True).replace(
+            'wl_ingestion._validate_plan_v1', 'wl_ingestion._validate_plan_origin_v1')
+        old_refs = schema.reference_validator_ddl(closures=True).replace(
+            'wl_ingestion._references_v1', 'wl_ingestion._references_origin_v1').replace(
+            'wl_ingestion._validate_plan_v1', 'wl_ingestion._validate_plan_origin_v1').replace(
+            'wl_ingestion._validate_minimal_v1', 'wl_ingestion._validate_minimal_origin_v1')
+        old_prepare = schema.prepare_preview_ddl(closures=True).replace(
+            'wl_ingestion.prepare_preview_v1', 'wl_ingestion.prepare_preview_origin_v1').replace(
+            'wl_ingestion._references_v1', 'wl_ingestion._references_origin_v1')
+        statements = [ddl.replace('CREATE FUNCTION ', 'CREATE OR REPLACE FUNCTION ', 1)
+                      for ddl in (old_minimal, old_plan, old_refs, old_prepare)]
+        statements.append('GRANT EXECUTE ON FUNCTION wl_ingestion.prepare_preview_origin_v1'
+                          '(uuid,text,jsonb,bytea) TO "' + f.worker_role + '";')
+        with f.owner.engine.begin() as conn:
+            for sql in statements:
+                conn.exec_driver_sql(sql.replace('%', '%%'))
+
+    def _measured_direct_call(self, label, function, request, payload, token, *, role='origin'):
+        import psycopg
+        f = self.fixture
+        options = dict(f.admin_target, user=f.worker_role, password='example-worker-only')
+        conn = psycopg.connect(**options)
+        error = None
+        value = None
+        try:
+            conn.execute("SET LOCAL statement_timeout = '30000'")
+            pid = conn.execute('SELECT pg_catalog.pg_backend_pid()').fetchone()[0]
+            call = self.memory.begin_call(role, function, pid)
+            try:
+                value = conn.execute(
+                    'SELECT wl_ingestion.' + function +
+                    '(CAST(%s AS uuid),CAST(%s AS text),CAST(%s AS jsonb),CAST(%s AS bytea))',
+                    (self.sql.worker_id, token, json.dumps(request), payload)).fetchone()[0]
+            except psycopg.Error as exc:
+                error = (exc.sqlstate, exc.diag.message_primary)
+            finally:
+                peak, seconds = self.memory.end_call(call, error[0] if error else None)
+            conn.rollback()
+            return {'value': value, 'error': error, 'peak_kib': peak, 'seconds': seconds}
+        finally:
+            conn.close()
+
+    def _measured_plan_validator(self, function, tenant, portfolio, set_id, raw):
+        import psycopg
+        f = self.fixture
+        conn = psycopg.connect(f.configs['migration'].conninfo)
+        error = None
+        value = None
+        try:
+            conn.execute("SET LOCAL statement_timeout = '30000'")
+            pid = conn.execute('SELECT pg_catalog.pg_backend_pid()').fetchone()[0]
+            call = self.memory.begin_call('direct', function, pid)
+            try:
+                value = conn.execute(
+                    'SELECT wl_ingestion.' + function +
+                    '(CAST(%s AS uuid),CAST(%s AS uuid),CAST(%s AS uuid),CAST(%s AS bytea))',
+                    (tenant, portfolio, set_id, raw)).fetchone()[0]
+            except psycopg.Error as exc:
+                error = (exc.sqlstate, exc.diag.message_primary)
+            finally:
+                peak, seconds = self.memory.end_call(call, error[0] if error else None)
+            conn.rollback()
+            return {'value': value, 'error': error, 'peak_kib': peak, 'seconds': seconds}
+        finally:
+            conn.close()
+
+    def test_ac_imp_117_06_large_plan_matches_origin_within_memory(self):
+        """AC-IMP-117-06: 40,000-head Plan and live prepare bundle stay bounded."""
+        from unittest.mock import patch
+        from kurafolio.ingestion.codec import digest, encode, validate as codec_validate
+        from kurafolio.ingestion.worker_sql import WorkerCallError
+        from test_ingestion_review_bundle import ORACLE
+        self._install_origin_scale_functions()
+        seed = deepcopy(ORACLE['snapshot-seed-t2-plan.json'])
+        seed_head = seed['heads'][0]
+        huge_plan = deepcopy(seed)
+        huge_plan['heads'] = [dict(seed_head, key_digest=f'{i:064x}') for i in range(40_000)]
+        codec_validate(huge_plan, 'Plan')
+        raw_plan = encode(huge_plan)
+        self.assertLess(len(raw_plan), 16_777_216)
+        old_plan = self._measured_plan_validator(
+            '_validate_plan_origin_v1', seed['tenant_id'], seed['portfolio_id'],
+            seed['set_id'], raw_plan)
+        new_plan = self._measured_plan_validator(
+            '_validate_plan_v1', seed['tenant_id'], seed['portfolio_id'], seed['set_id'], raw_plan)
+        self.assertEqual(old_plan['error'], new_plan['error'])
+        self.assertEqual(new_plan['error'], ('22023', 'import_stale'))
+        for record in (old_plan, new_plan):
+            self.assertLess(record['seconds'], 30.0)
+            self.assertLessEqual(record['peak_kib'], PEAK_KIB)
+        print('AC-06 validator origin=%s new=%s sizes=%d/%d' % (
+            old_plan, new_plan, len(raw_plan), len(raw_plan)), flush=True)
+
+        minimal = holdings_minimal('ac06', [[('A', 'all', ('AC1',))]], day=1)
+        set_id, _ = self.upload(minimal)
+        initial, _ = self.prepare(set_id)
+        self.assertEqual(initial['state'], 'NEEDS_MAPPING')
+        self.decide(set_id, initial)
+        call = self.sql.call
+        captured = {}
+        before_calls = {pid: len(rows) for pid, rows in self.memory.calls.items()}
+
+        def build_bundle(baseline, request, *, heads):
+            plan = deepcopy(seed)
+            plan['heads'] = [dict(seed_head, key_digest=f'{i:064x}') for i in range(heads)]
+            review = deepcopy(baseline['review'])
+            plan['review_content_digest'] = review['content_digest']
+            review['plan_digest'] = digest(plan)
+            bundle = {'version': 1, 'review': review, 'plan': plan}
+            codec_validate(bundle, 'ReviewBundle')
+            payload = encode(bundle)
+            request = dict(request, payload_bytes=len(payload),
+                           bundle_digest=hashlib.sha256(payload).hexdigest())
+            return bundle, payload, request
+
+        def intercept(name, request, raw=None, **kwargs):
+            if name != 'prepare_preview_v1':
+                return call(name, request, raw, **kwargs)
+            baseline = json.loads(raw)
+            _, forged, forged_request = build_bundle(baseline, request, heads=40_000)
+            _, small, small_request = build_bundle(baseline, request, heads=1)
+            assert len(forged) < 16_777_216
+            assert len(encode(json.loads(forged)['review'])) < 1_000_000
+            # origin/main's unbounded prepare bundle shape exceeds the 4 GiB
+            # test VM on the 40,000-head Plan. Its code-check refusal is the
+            # same plan-binding check after shape; verify it on the one-head
+            # READY bundle and the full 40,000-head shape via the old validator
+            # above, then measure the live 0010 prepare on the full bundle.
+            captured['forged_size'] = len(forged)
+            captured['small_size'] = len(small)
+            failure = None
+            try:
+                result = call(name, forged_request, forged, **kwargs)
+            except WorkerCallError as error:
+                captured['new_code'] = error.code
+                failure = error
+            else:
+                captured['new_value'] = result
+            old = self._measured_direct_call(
+                'origin-prepare', 'prepare_preview_origin_v1',
+                small_request, small, kwargs['token'], role='origin-prepare')
+            captured['old_prepare_small'] = old
+            if failure is not None:
+                raise failure
+            return result
+
+        with patch.object(self.sql, 'call', intercept):
+            with self.assertLogs('kurafolio.ingestion.worker', level='INFO') as logs:
+                outcome = self.worker._prepare_once()
+        self.assertEqual(outcome, 'refused', logs.output)
+        old = captured['old_prepare_small']
+        self.assertIsNone(old['error'], old)
+        self.assertEqual(old['value'], {'ok': False, 'code': 'import_invalid'}, old)
+        self.assertEqual(captured.get('new_code'), 'import_invalid', captured)
+        self.assertNotEqual(captured.get('new_code'), 'import_limit', captured)
+        for record in (old,):
+            self.assertLess(record['seconds'], 30.0)
+            self.assertLessEqual(record['peak_kib'], PEAK_KIB)
+        new_calls = []
+        for pid, rows in self.memory.calls.items():
+            for record in rows[before_calls.get(pid, 0):]:
+                if record[0] == 'worker' and record[1] == 'prepare_preview_v1':
+                    new_calls.append(record)
+        self.assertEqual(len(new_calls), 1, (new_calls, logs.output))
+        role, name, peak, elapsed, sqlstate, closing = new_calls[0]
+        self.assertLess(elapsed, 30.0)
+        self.assertLessEqual(peak, PEAK_KIB)
+        print('AC-06 prepare origin_small=%s new_code=%s new_peak=%d new_s=%.3f forged_bytes=%d' % (
+            old, captured.get('new_code'), peak, elapsed, captured['forged_size']), flush=True)
+
 for _name in tuple(name for name in dir(ClosureImportPostgresTests) if name.startswith('test_')):
     setattr(IngestionScalePostgresTests, _name, None)
 
@@ -1278,3 +1454,5 @@ class ImportReferenceScopePostgresTests(_ReferenceScopeBase):
 
 for _name in tuple(name for name in dir(_ReferenceScopeBase) if name.startswith('test_')):
     setattr(ImportReferenceScopePostgresTests, _name, None)
+# Keep discovery from collecting the imported closure/IMP-007G suites here.
+del ClosureImportPostgresTests, _ReferenceScopeBase
