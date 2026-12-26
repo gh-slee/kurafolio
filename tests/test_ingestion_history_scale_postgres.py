@@ -22,6 +22,7 @@ from test_account_closures_postgres import ClosureImportPostgresTests, holdings_
 
 INGESTION_OPT_IN = os.environ.get('KURAFOLIO_INGESTION_TEST') == '1'
 SCALE_OPT_IN = os.environ.get('KURAFOLIO_INGESTION_SCALE_TEST') == '1'
+PEAK_KIB = 524_288
 ACCOUNTS = tuple(f'HIST{number:02}' for number in range(10))
 
 
@@ -55,6 +56,20 @@ def scale_file(number, *, day=1):
 @unittest.skipUnless(INGESTION_OPT_IN and SCALE_OPT_IN,
                      'Opt-in isolated ingestion history-scale acceptance')
 class ImportHistoryScalePostgresTests(ClosureImportPostgresTests):
+    def assert_memory_bound(self, label):
+        max_sampled = max_bound = 0
+        for pid, calls in self.memory.calls.items():
+            for role, name, peak, elapsed, sqlstate, closing, reading in calls:
+                self.assertLessEqual(peak, PEAK_KIB,
+                                     f'{label} {role}.{name} sampled peak {peak}')
+                self.assertLessEqual(reading['bound_kib'], PEAK_KIB,
+                                     f'{label} {role}.{name} bound {reading["bound_kib"]} '
+                                     f'sampled {peak}')
+                max_sampled = max(max_sampled, peak)
+                max_bound = max(max_bound, reading['bound_kib'])
+        print(f'HISTORY memory label={label} max_sampled_KiB={max_sampled} '
+              f'max_bound_KiB={max_bound}', flush=True)
+
     def book_history(self, files, *, accounts_existing=None, assets_existing=None):
         existing = dict(accounts_existing or {})
         assets = dict(assets_existing or {})
@@ -173,6 +188,7 @@ class ImportHistoryScalePostgresTests(ClosureImportPostgresTests):
         # Record (not assert) the confirmation after the measured prepare.
         response = self.confirm(review, plan)
         self.assertEqual(response.status_code, 200, response.text)
+        self.assert_memory_bound(f'sets={sets}')
 
 
 for _name in tuple(name for name in dir(ClosureImportPostgresTests) if name.startswith('test_')):

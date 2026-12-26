@@ -362,27 +362,31 @@ class IngestionScalePostgresTests(ClosureImportPostgresTests):
             for pid, history in self.memory.calls.items():
                 calls.extend(history[starts.get(pid, 0):])
             functions = {}
-            for role, name, peak, elapsed, sqlstate, closing in calls:
+            for role, name, peak, elapsed, sqlstate, closing, reading in calls:
                 item = functions.setdefault(name, {'calls': 0, 'total': 0.0, 'max': 0.0,
-                                                   'peak': 0, 'roles': set()})
+                                                   'peak': 0, 'bound': 0, 'roles': set()})
                 item['calls'] += 1
                 item['total'] += elapsed
                 item['max'] = max(item['max'], elapsed)
                 item['peak'] = max(item['peak'], peak)
+                item['bound'] = max(item['bound'], reading['bound_kib'])
                 item['roles'].add(role)
             max_s = max((item['max'] for item in functions.values()), default=0.0)
             peak = max((item['peak'] for item in functions.values()), default=0)
+            bound = max((item['bound'] for item in functions.values()), default=0)
             basis_s = self.basis_seconds if phase.startswith('prepare') else 0.0
             record.update(calls=calls, functions=functions, max_s=max_s, peak_kib=peak,
-                          basis_s=basis_s)
+                          bound_kib=bound, basis_s=basis_s)
             print(f'IMP-117 row={self._testMethodName} phase={phase} rows={rows} '
                   f'snapshots={snapshots} max_s={max_s:.3f} peak_kib={peak} '
-                  f'basis_s={basis_s:.3f} state={record.get("state", "-")} '
+                  f'bound_kib={bound} basis_s={basis_s:.3f} state={record.get("state", "-")} '
                   f'http={record.get("http", "-")}', flush=True)
 
     def assert_phase(self, record, *, peak=PEAK_KIB, worker_limit=None, gateway_limit=None):
-        for role, name, call_peak, elapsed, sqlstate, closing in record['calls']:
-            self.assertLessEqual(call_peak, peak, f'{role}.{name} peak {call_peak}')
+        for role, name, call_peak, elapsed, sqlstate, closing, reading in record['calls']:
+            self.assertLessEqual(call_peak, peak, f'{role}.{name} sampled peak {call_peak}')
+            self.assertLessEqual(reading['bound_kib'], peak,
+                                 f'{role}.{name} bound {reading["bound_kib"]} sampled {call_peak}')
             if worker_limit is not None and role == 'worker':
                 self.assertLess(elapsed, worker_limit, f'worker {name} took {elapsed:.3f}s')
             if gateway_limit is not None and role == 'gateway':
@@ -1093,8 +1097,10 @@ class IngestionScalePostgresTests(ClosureImportPostgresTests):
                 error = (exc.sqlstate, exc.diag.message_primary)
             finally:
                 peak, seconds = self.memory.end_call(call, error[0] if error else None)
+                reading = call.reading
             conn.rollback()
-            return {'value': value, 'error': error, 'peak_kib': peak, 'seconds': seconds}
+            return {'value': value, 'error': error, 'peak_kib': peak, 'seconds': seconds,
+                    'reading': reading}
         finally:
             conn.close()
 
@@ -1117,8 +1123,10 @@ class IngestionScalePostgresTests(ClosureImportPostgresTests):
                 error = (exc.sqlstate, exc.diag.message_primary)
             finally:
                 peak, seconds = self.memory.end_call(call, error[0] if error else None)
+                reading = call.reading
             conn.rollback()
-            return {'value': value, 'error': error, 'peak_kib': peak, 'seconds': seconds}
+            return {'value': value, 'error': error, 'peak_kib': peak, 'seconds': seconds,
+                    'reading': reading}
         finally:
             conn.close()
 
@@ -1173,9 +1181,13 @@ class IngestionScalePostgresTests(ClosureImportPostgresTests):
         for record in (old_plan, new_plan):
             self.assertLess(record['seconds'], 30.0)
             self.assertLessEqual(record['peak_kib'], PEAK_KIB)
-        print('AC-06 validator old_peak=%d old_s=%.3f new_peak=%d new_s=%.3f code=%s' % (
-            old_plan['peak_kib'], old_plan['seconds'], new_plan['peak_kib'],
-            new_plan['seconds'], new_plan['error']), flush=True)
+        print('AC-06 validator old_peak=%d old_B=%d old_s=%.3f new_peak=%d new_B=%d '
+              'new_BP=%d new_BP_used=%s new_s=%.3f code=%s' % (
+                  old_plan['peak_kib'], old_plan['reading']['b_kib'], old_plan['seconds'],
+                  new_plan['peak_kib'], new_plan['reading']['b_kib'],
+                  new_plan['reading']['bp_kib'], new_plan['reading']['bp_used'],
+                  new_plan['seconds'], new_plan['error']), flush=True)
+        self.assertLessEqual(new_plan['reading']['b_kib'], PEAK_KIB)
 
         minimal = holdings_minimal('ac06', [[('A', 'all', ('AC1',))]], day=1)
         set_id, _ = self.upload(minimal)
@@ -1250,17 +1262,21 @@ class IngestionScalePostgresTests(ClosureImportPostgresTests):
                 self.assertEqual(new_value['error'], old_value['error'], (heads, new_value))
                 self.assertEqual(old_value['error'][1], 'import_invalid', (heads, old_value))
             self.assertLessEqual(new_value['peak_kib'], PEAK_KIB, (heads, new_value))
+            self.assertLessEqual(new_value['reading']['b_kib'], PEAK_KIB, (heads, new_value))
         new_calls = []
         for pid, rows in self.memory.calls.items():
             for record in rows[before_calls.get(pid, 0):]:
                 if record[0] == 'worker' and record[1] == 'prepare_preview_v1':
                     new_calls.append(record)
         self.assertEqual(len(new_calls), 1, (new_calls, logs.output))
-        role, name, peak, elapsed, sqlstate, closing = new_calls[0]
+        role, name, peak, elapsed, sqlstate, closing, reading = new_calls[0]
+        print('AC-06 prepare new_code=%s new_peak=%d new_B=%d new_BP=%d new_BP_used=%s '
+              'new_s=%.3f forged_bytes=%d' % (
+                  captured.get('new_code'), peak, reading['b_kib'], reading['bp_kib'],
+                  reading['bp_used'], elapsed, captured['forged_size']), flush=True)
         self.assertLess(elapsed, 30.0)
         self.assertLessEqual(peak, PEAK_KIB)
-        print('AC-06 prepare new_code=%s new_peak=%d new_s=%.3f forged_bytes=%d' % (
-            captured.get('new_code'), peak, elapsed, captured['forged_size']), flush=True)
+        self.assertLessEqual(reading['b_kib'], PEAK_KIB)
 
 for _name in tuple(name for name in dir(ClosureImportPostgresTests) if name.startswith('test_')):
     setattr(IngestionScalePostgresTests, _name, None)

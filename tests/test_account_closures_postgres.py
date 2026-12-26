@@ -56,13 +56,50 @@ class BackendMemory:
         self.error = None
         self.hooks = []
         self.closing_confirmation = False
+        cpus_text, page_text = subprocess.check_output(
+            ['docker', 'exec', container, 'sh', '-c', 'nproc; getconf PAGESIZE'],
+            text=True, timeout=15).split()
+        self.cpus = int(cpus_text)
+        self.page_bytes = int(page_text)
+        if self.cpus < 1 or self.page_bytes < 1024 or self.page_bytes % 1024:
+            raise RuntimeError(f'Unsupported container CPU/page reading {self.cpus}/{self.page_bytes}')
+        self.page_kib = self.page_bytes // 1024
+        # Kernel high-water mark bound: VmHWM counts resident pages per CPU and
+        # each of anon, file and shared can lag by max(32, 2 * CPUs) pages.
+        self.e_kib = 3 * max(32, 2 * self.cpus) * self.cpus * self.page_kib
         # Keep a single reader in the disposable container. A new docker exec
         # per read can take longer than a short statement or a worker lease.
         self.reader = subprocess.Popen(
-            ['docker', 'exec', '-i', container, 'sh', '-c', '''
-                while IFS= read -r pid; do
-                    awk '/^RssAnon:/ {print $2; found=1; exit}
-                         END {if (!found) print "missing"}' "/proc/$pid/status"
+            ['docker', 'exec', '-i', container, 'sh', '-c', r'''
+                while IFS= read -r line; do
+                    case "$line" in
+                        reset:*)
+                            pid="${line#reset:}"
+                            if printf 5 > "/proc/$pid/clear_refs" 2>/dev/null; then
+                                printf 'ok\n'
+                            else
+                                printf 'reset-error\n'
+                            fi
+                            ;;
+                        status:*)
+                            pid="${line#status:}"
+                            if [ -r "/proc/$pid/status" ]; then
+                                vals=$(awk '/^(VmHWM|RssAnon|RssFile|RssShmem):/ {
+                                    gsub(":", "", $1); printf "%s=%s ", $1, $2
+                                }' "/proc/$pid/status")
+                                steal=$(awk '/^pgsteal / {print $2; found=1; exit}
+                                     END {if (!found) print "missing"}' /sys/fs/cgroup/memory.stat)
+                                printf '%s pgsteal=%s\n' "$vals" "$steal"
+                            else
+                                printf 'missing\n'
+                            fi
+                            ;;
+                        *)
+                            pid="$line"
+                            awk '/^RssAnon:/ {print $2; found=1; exit}
+                                 END {if (!found) print "missing"}' "/proc/$pid/status"
+                            ;;
+                    esac
                 done
             '''],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -70,16 +107,42 @@ class BackendMemory:
         self.sampler = threading.Thread(target=self.sample_active, daemon=True)
         self.sampler.start()
 
-    def read(self, pid):
+    def _request(self, command, pid):
         with self.pipe_lock:
-            self.reader.stdin.write(f'{pid}\n'.encode('ascii'))
+            self.reader.stdin.write(f'{command}{pid}\n'.encode('ascii'))
             self.reader.stdin.flush()
             if not select.select([self.reader.stdout], [], [], 5)[0]:
-                raise RuntimeError(f'No RssAnon response for backend {pid}')
-            value = self.reader.stdout.readline().strip()
-            if not value.isdigit():
-                raise RuntimeError(f'No RssAnon reading for backend {pid}: {value!r}')
-            return int(value)
+                raise RuntimeError(f'No {command or "RssAnon"} response for backend {pid}')
+            return self.reader.stdout.readline().decode('ascii').strip()
+
+    def read(self, pid):
+        value = self._request('', pid)
+        if not value.isdigit():
+            raise RuntimeError(f'No RssAnon reading for backend {pid}: {value!r}')
+        return int(value)
+
+    def reset_peak(self, pid):
+        reply = self._request('reset:', pid)
+        if reply != 'ok':
+            raise RuntimeError(f'Cannot reset VmHWM for backend {pid}: {reply!r}')
+
+    def status(self, pid):
+        reply = self._request('status:', pid)
+        if not reply or reply == 'missing':
+            raise RuntimeError(f'No status reading for backend {pid}: {reply!r}')
+        fields = {}
+        for item in reply.split():
+            key, sep, value = item.partition('=')
+            if not sep:
+                raise RuntimeError(f'Bad status field for backend {pid}: {item!r}')
+            fields[key] = value
+        values = {}
+        for key in ('VmHWM', 'RssAnon', 'RssFile', 'RssShmem', 'pgsteal'):
+            raw = fields.get(key)
+            if raw is None or not raw.isdigit():
+                raise RuntimeError(f'Missing {key} reading for backend {pid}: {reply!r}')
+            values[key] = int(raw)
+        return values
 
     def sample_active(self):
         try:
@@ -95,8 +158,10 @@ class BackendMemory:
             self.error = error
 
     def begin_call(self, role, name, pid):
-        pre = self.read(pid)
-        call = SimpleNamespace(name=name, role=role, pid=pid, pre=pre,
+        self.reset_peak(pid)
+        pre_status = self.status(pid)
+        call = SimpleNamespace(name=name, role=role, pid=pid, pre=pre_status['RssAnon'],
+                               pre_status=pre_status,
                                closing=name == 'accept_preview_v1' and self.closing_confirmation,
                                started=time.monotonic(), samples=[])
         with self.lock:
@@ -105,14 +170,43 @@ class BackendMemory:
 
     def end_call(self, call, sqlstate=None):
         elapsed = time.monotonic() - call.started
-        post = self.read(call.pid)
         with self.lock:
-            self.active.pop(call.pid)
-            peak = max(call.pre, post, *call.samples)
-        self.calls[call.pid].append((call.role, call.name, peak, elapsed, sqlstate, call.closing))
+            self.active.pop(call.pid, None)
+            samples = list(call.samples)
+        post_status = self.status(call.pid)
+        peak = max(call.pre, post_status['RssAnon'], *samples)
+        samples_max = max(samples, default=0)
+        pre, post = call.pre_status, post_status
+        e_kib = self.e_kib
+        b_kib = post['VmHWM'] + e_kib
+        before_shared = pre['RssFile'] + pre['RssShmem']
+        after_shared = post['RssFile'] + post['RssShmem']
+        bp_kib = post['VmHWM'] - min(before_shared, after_shared) + (5 * e_kib) // 3
+        bp_used = after_shared >= before_shared and post['pgsteal'] == pre['pgsteal']
+        bound_kib = bp_kib if bp_used else b_kib
+        reading = {
+            'pre': pre, 'post': post, 'samples_max': samples_max,
+            'b_kib': b_kib, 'bp_kib': bp_kib, 'bp_used': bp_used,
+            'bound_kib': bound_kib, 'cpus': self.cpus,
+            'page_kib': self.page_kib, 'e_kib': e_kib,
+            'pgsteal_pre': pre['pgsteal'], 'pgsteal_post': post['pgsteal'],
+        }
+        call.reading = reading
+        self.calls[call.pid].append(
+            (call.role, call.name, peak, elapsed, sqlstate, call.closing, reading))
         print(f'RSS row={self.row} role={call.role} call={call.name} pid={call.pid} '
-              f'pre_KiB={call.pre} post_KiB={post} samples={len(call.samples)} '
-              f'peak_KiB={peak} elapsed={elapsed:.3f}s sqlstate={sqlstate} closing={call.closing}', flush=True)
+              f'pre_KiB={call.pre} post_KiB={post["RssAnon"]} samples={len(samples)} '
+              f'peak_KiB={peak} elapsed={elapsed:.3f}s sqlstate={sqlstate} closing={call.closing}',
+              flush=True)
+        print(f'HIGHWATER row={self.row} role={call.role} call={call.name} pid={call.pid} '
+              f'B_KiB={b_kib} BP_KiB={bp_kib} BP_used={str(bp_used).lower()} '
+              f'bound_KiB={bound_kib} samples_max={samples_max} '
+              f'post=(VmHWM={post["VmHWM"]} RssAnon={post["RssAnon"]} '
+              f'RssFile={post["RssFile"]} RssShmem={post["RssShmem"]}) '
+              f'pre=(VmHWM={pre["VmHWM"]} RssAnon={pre["RssAnon"]} '
+              f'RssFile={pre["RssFile"]} RssShmem={pre["RssShmem"]}) '
+              f'pgsteal={pre["pgsteal"]}->{post["pgsteal"]} '
+              f'cpus={self.cpus} page_KiB={self.page_kib} E_KiB={e_kib}', flush=True)
         if peak >= self.CEILING_KIB:
             raise AssertionError(f'Item 29: backend {call.pid} reached {peak} KiB')
         return peak, elapsed
