@@ -36,6 +36,8 @@ from test_account_closures_postgres import (
 PEAK_KIB = 524_288
 WORKER_LIMIT_S = 15.0
 GATEWAY_LIMIT_S = 2.5
+OLD_PREPARE_HEADS = 8_000
+D5_LIMIT_MIB = 1_792
 OPT_IN = os.environ.get('KURAFOLIO_INGESTION_TEST') == '1'
 
 
@@ -1121,11 +1123,37 @@ class IngestionScalePostgresTests(ClosureImportPostgresTests):
             conn.close()
 
     def test_ac_imp_117_06_large_plan_matches_origin_within_memory(self):
-        """AC-IMP-117-06: 40,000-head Plan and live prepare bundle stay bounded."""
+        """AC-IMP-117-06: 40,000-head Plan, live prepare bundle, JIT and H comparison."""
+        import subprocess
         from unittest.mock import patch
         from kurafolio.ingestion.codec import digest, encode, validate as codec_validate
         from kurafolio.ingestion.worker_sql import WorkerCallError
         from test_ingestion_review_bundle import ORACLE
+        f = self.fixture
+        container = f.fixture['container']
+        with f.owner.engine.begin() as conn:
+            self.assertEqual(f.execute(conn,
+                "SELECT pg_catalog.current_setting('jit')").scalar_one(), 'on')
+            self.assertEqual(f.execute(conn,
+                "SELECT count(*) FROM pg_catalog.pg_db_role_setting s "
+                "WHERE EXISTS (SELECT 1 FROM pg_catalog.unnest(s.setconfig) c "
+                "WHERE c LIKE 'jit=%')").scalar_one(), 0)
+        available_kib = int(subprocess.check_output(
+            ['docker', 'exec', container, 'awk', '/^MemAvailable:/ {print $2}', '/proc/meminfo'],
+            text=True).strip())
+        required_kib = (D5_LIMIT_MIB + 1_024) * 1_024
+        if available_kib < required_kib:
+            self.fail(f'D5 VM MemAvailable {available_kib} KiB is below '
+                      f'L + 1,024 MiB ({required_kib} KiB) on {container}')
+        limit_bytes = D5_LIMIT_MIB * 1_024 * 1_024
+        subprocess.run(['docker', 'update', '--memory', str(limit_bytes),
+                        '--memory-swap', str(limit_bytes), container],
+                       check=True, capture_output=True, text=True)
+        self.assertEqual(subprocess.check_output(
+            ['docker', 'inspect', '--format',
+             '{{.HostConfig.Memory}}|{{.HostConfig.MemorySwap}}', container],
+            text=True).strip(), f'{limit_bytes}|{limit_bytes}')
+
         self._install_origin_scale_functions()
         seed = deepcopy(ORACLE['snapshot-seed-t2-plan.json'])
         seed_head = seed['heads'][0]
@@ -1138,14 +1166,16 @@ class IngestionScalePostgresTests(ClosureImportPostgresTests):
             '_validate_plan_origin_v1', seed['tenant_id'], seed['portfolio_id'],
             seed['set_id'], raw_plan)
         new_plan = self._measured_plan_validator(
-            '_validate_plan_v1', seed['tenant_id'], seed['portfolio_id'], seed['set_id'], raw_plan)
+            '_validate_plan_v1', seed['tenant_id'], seed['portfolio_id'],
+            seed['set_id'], raw_plan)
         self.assertEqual(old_plan['error'], new_plan['error'])
         self.assertEqual(new_plan['error'], ('22023', 'import_stale'))
         for record in (old_plan, new_plan):
             self.assertLess(record['seconds'], 30.0)
             self.assertLessEqual(record['peak_kib'], PEAK_KIB)
-        print('AC-06 validator origin=%s new=%s sizes=%d/%d' % (
-            old_plan, new_plan, len(raw_plan), len(raw_plan)), flush=True)
+        print('AC-06 validator old_peak=%d old_s=%.3f new_peak=%d new_s=%.3f code=%s' % (
+            old_plan['peak_kib'], old_plan['seconds'], new_plan['peak_kib'],
+            new_plan['seconds'], new_plan['error']), flush=True)
 
         minimal = holdings_minimal('ac06', [[('A', 'all', ('AC1',))]], day=1)
         set_id, _ = self.upload(minimal)
@@ -1174,16 +1204,9 @@ class IngestionScalePostgresTests(ClosureImportPostgresTests):
                 return call(name, request, raw, **kwargs)
             baseline = json.loads(raw)
             _, forged, forged_request = build_bundle(baseline, request, heads=40_000)
-            _, small, small_request = build_bundle(baseline, request, heads=1)
             assert len(forged) < 16_777_216
             assert len(encode(json.loads(forged)['review'])) < 1_000_000
-            # origin/main's unbounded prepare bundle shape exceeds the 4 GiB
-            # test VM on the 40,000-head Plan. Its code-check refusal is the
-            # same plan-binding check after shape; verify it on the one-head
-            # READY bundle and the full 40,000-head shape via the old validator
-            # above, then measure the live 0010 prepare on the full bundle.
             captured['forged_size'] = len(forged)
-            captured['small_size'] = len(small)
             failure = None
             try:
                 result = call(name, forged_request, forged, **kwargs)
@@ -1192,10 +1215,19 @@ class IngestionScalePostgresTests(ClosureImportPostgresTests):
                 failure = error
             else:
                 captured['new_value'] = result
-            old = self._measured_direct_call(
-                'origin-prepare', 'prepare_preview_origin_v1',
-                small_request, small, kwargs['token'], role='origin-prepare')
-            captured['old_prepare_small'] = old
+            comparisons = {}
+            for heads in (OLD_PREPARE_HEADS, 1):
+                _, body, compare_request = build_bundle(baseline, request, heads=heads)
+                old_value = self._measured_direct_call(
+                    'origin-prepare', 'prepare_preview_origin_v1',
+                    compare_request, body, kwargs['token'], role='origin-prepare')
+                new_value = self._measured_direct_call(
+                    'new-prepare', 'prepare_preview_v1',
+                    compare_request, body, kwargs['token'], role='new-prepare')
+                comparisons[heads] = (old_value, new_value)
+                print('AC-06 compare heads=%d old=%s new=%s' % (
+                    heads, old_value, new_value), flush=True)
+            captured['comparisons'] = comparisons
             if failure is not None:
                 raise failure
             return result
@@ -1204,14 +1236,20 @@ class IngestionScalePostgresTests(ClosureImportPostgresTests):
             with self.assertLogs('kurafolio.ingestion.worker', level='INFO') as logs:
                 outcome = self.worker._prepare_once()
         self.assertEqual(outcome, 'refused', logs.output)
-        old = captured['old_prepare_small']
-        self.assertIsNone(old['error'], old)
-        self.assertEqual(old['value'], {'ok': False, 'code': 'import_invalid'}, old)
         self.assertEqual(captured.get('new_code'), 'import_invalid', captured)
         self.assertNotEqual(captured.get('new_code'), 'import_limit', captured)
-        for record in (old,):
-            self.assertLess(record['seconds'], 30.0)
-            self.assertLessEqual(record['peak_kib'], PEAK_KIB)
+        for heads, (old_value, new_value) in captured['comparisons'].items():
+            for record in (old_value, new_value):
+                self.assertLess(record['seconds'], 30.0, (heads, record))
+            if old_value['error'] is None:
+                self.assertIsNone(new_value['error'], (heads, new_value))
+                self.assertEqual(old_value['value'], {'ok': False, 'code': 'import_invalid'},
+                                 (heads, old_value))
+                self.assertEqual(new_value['value'], old_value['value'], (heads, new_value))
+            else:
+                self.assertEqual(new_value['error'], old_value['error'], (heads, new_value))
+                self.assertEqual(old_value['error'][1], 'import_invalid', (heads, old_value))
+            self.assertLessEqual(new_value['peak_kib'], PEAK_KIB, (heads, new_value))
         new_calls = []
         for pid, rows in self.memory.calls.items():
             for record in rows[before_calls.get(pid, 0):]:
@@ -1221,8 +1259,8 @@ class IngestionScalePostgresTests(ClosureImportPostgresTests):
         role, name, peak, elapsed, sqlstate, closing = new_calls[0]
         self.assertLess(elapsed, 30.0)
         self.assertLessEqual(peak, PEAK_KIB)
-        print('AC-06 prepare origin_small=%s new_code=%s new_peak=%d new_s=%.3f forged_bytes=%d' % (
-            old, captured.get('new_code'), peak, elapsed, captured['forged_size']), flush=True)
+        print('AC-06 prepare new_code=%s new_peak=%d new_s=%.3f forged_bytes=%d' % (
+            captured.get('new_code'), peak, elapsed, captured['forged_size']), flush=True)
 
 for _name in tuple(name for name in dir(ClosureImportPostgresTests) if name.startswith('test_')):
     setattr(IngestionScalePostgresTests, _name, None)
