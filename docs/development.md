@@ -72,6 +72,8 @@ A small `changes` job first decides whether the change is ticket-only (`scripts/
 
 `python-312-linux` has a 40-minute limit because its full suite took about 15 to 19.5 minutes on `main` in December 2026, and one slower runner took 1.38 times as long and hit the old 25-minute limit three times on one pull request. The 40 minutes cover a runner 1.5 times slower than the slowest measured run, plus the demos, with room for growth. `--durations 25` prints the 25 slowest tests after a completed run; a cancelled run prints no list, and `-v` still shows each failure as it happens. ENG-122 records the measurements, and ENG-105 covers splitting the suite into parallel jobs.
 
+`postgres-ingestion` has a 25-minute limit because its successful runs took 8m35s to 14m39s in December 2026, and a slow runner hit the old 15-minute limit on `main` while every test it reached passed. `imp-007g-acceptance` has a 75-minute limit because its successful runs took 33m25s to 49m50s, and a slow runner hit the old 50-minute limit on a pull request. ENG-133 records the measurements, and ENG-105 covers splitting jobs to shorten them.
+
 These commands use only synthetic/public-format inputs. Run relevant focused tests
 while iterating and the full suite before publication. For financial/report changes,
 verify affected identities, formula/cache agreement, three-currency totals, unknown
