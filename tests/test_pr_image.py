@@ -2,11 +2,13 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -198,3 +200,164 @@ class CandidateTests(unittest.TestCase):
                 contextlib.redirect_stdout(out):
             self.assertEqual(candidate.main(), 0)
         self.assertIn('Ticket-only diff against origin/main', out.getvalue())
+
+
+class BuildLimitTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        for name in FIXED:
+            target = self.root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / name, target)
+        (self.root / '.gitignore').write_text('/work/\n/private/\n/data/\n')
+        source = self.root / 'src/kurafolio'
+        source.mkdir(parents=True)
+        (source / '__init__.py').write_text('"""Synthetic candidate."""\n')
+        self.git('init', '-b', 'main')
+        self.git('config', 'user.name', 'Synthetic')
+        self.git('config', 'user.email', 'example@users.noreply.github.com')
+        self.git('add', '.')
+        self.git('commit', '-m', 'Synthetic candidate')
+        self.calls = []
+        self.bin = tempfile.TemporaryDirectory()
+        self.addCleanup(self.bin.cleanup)
+        self.bin_dir = Path(self.bin.name)
+
+    def git(self, *args):
+        return subprocess.check_output(['git', '-C', str(self.root), *args], text=True).strip()
+
+    def fake_docker(self, args, output, **kwargs):
+        self.calls.append(args)
+        if args[1] == 'build':
+            self.labels = dict(value.split('=', 1) for i, value in enumerate(args) if args[i-1] == '--label')
+        if args[1:3] == ['image', 'inspect']:
+            return json.dumps([{'Id': 'sha256:'+'a'*64, 'Config': {'User': '10001:10001', 'Labels': self.labels}}])
+        if args[1] == 'run':
+            return json.dumps({'health': True, 'browser_assets': True, 'anonymous_api_401': True,
+                               'worker_once': True, 'architecture': 'synthetic'})
+        return ''
+
+    def install_docker(self, build_body):
+        script = self.bin_dir / 'docker'
+        script.write_text('#!/bin/sh\nif [ "$1" = "build" ]; then\n' + build_body + '\nfi\nexit 0\n')
+        script.chmod(0o755)
+
+    def run_main(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        argv = ['check_pr_image.py', '--root', str(self.root), *args]
+        with mock.patch.object(sys, 'argv', argv), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = candidate.main()
+        return code, out.getvalue(), err.getvalue()
+
+    def execute_main(self, *args, runner=None):
+        # Actual Docker is never invoked by unit tests, including cleanup.
+        real_run = subprocess.run
+        def isolated_run(command, **kwargs):
+            if command[0] == 'docker':
+                self.assertEqual(command[1:3], ['rm', '--force'])
+                return subprocess.CompletedProcess(command, 0)
+            return real_run(command, **kwargs)
+        with mock.patch.object(candidate, 'run', side_effect=runner or self.fake_docker), \
+                mock.patch.object(candidate.subprocess, 'run', side_effect=isolated_run):
+            return self.run_main(*args)
+
+    def test_ci_steps_pass_a_300_second_build_limit(self):
+        """AC-ENG-134-01: the three candidate image steps share one explicit limit."""
+        commands = [line.strip() for line in
+                    (ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8').splitlines()
+                    if 'check_pr_image.py' in line]
+        expected = 'python scripts/check_pr_image.py --build-timeout 300 > work/pr-image.json'
+        self.assertEqual(commands, [expected] * 3)
+
+    def test_hanging_build_stops_at_its_limit_and_shows_output_on_stderr(self):
+        """AC-ENG-134-02."""
+        self.install_docker('  echo "Synthetic build step"\n  exec sleep 30')
+        environment = dict(os.environ)
+        environment['PATH'] = str(self.bin_dir) + os.pathsep + environment['PATH']
+        started = time.monotonic()
+        with mock.patch.dict(os.environ, environment):
+            code, out, err = self.run_main('--build-timeout', '3')
+        elapsed = time.monotonic() - started
+        self.assertEqual(code, 2)
+        self.assertLess(elapsed, 20)
+        self.assertIn('Synthetic build step', err)
+        self.assertIn('3-second limit', err)
+        self.assertEqual(out, '')
+        self.assertFalse(list((self.root / 'work').rglob('receipt.json')))
+
+    def test_failing_build_shows_output_on_stderr(self):
+        """AC-ENG-134-03."""
+        self.install_docker('  echo "Synthetic build step"\n  exit 1')
+        environment = dict(os.environ)
+        environment['PATH'] = str(self.bin_dir) + os.pathsep + environment['PATH']
+        with mock.patch.dict(os.environ, environment):
+            code, out, err = self.run_main()
+        self.assertEqual(code, 2)
+        self.assertIn('Synthetic build step', err)
+        self.assertIn('Candidate check failed', err)
+        self.assertEqual(out, '')
+        self.assertFalse(list((self.root / 'work').rglob('receipt.json')))
+
+    def test_build_timeout_defaults_and_leaves_other_limits_alone(self):
+        """AC-ENG-134-04: 1800 seconds by default and 300 when passed explicitly."""
+        recorded = []
+        def recorder(args, output, **kwargs):
+            key = 'image inspect' if args[1:3] == ['image', 'inspect'] else args[1]
+            recorded.append((key, kwargs.get('timeout'), kwargs.get('show_output', False)))
+            return self.fake_docker(args, output, **kwargs)
+        for options, expected_build in (((), 1800), (('--build-timeout', '300'), 300)):
+            with self.subTest(options=options):
+                recorded.clear()
+                code, out, err = self.execute_main(*options, runner=recorder)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(recorded, [
+                    ('info', 30, False),
+                    ('build', expected_build, True),
+                    ('image inspect', 30, False),
+                    ('run', 120, False),
+                ])
+
+    def test_invalid_build_timeouts_are_refused_before_docker(self):
+        """AC-ENG-134-04: zero, negative and non-numeric values exit 2 with no Docker call."""
+        for value in ('0', '-1', 'abc'):
+            with self.subTest(value=value):
+                with mock.patch.object(candidate, 'run') as docker_run, \
+                        mock.patch.object(candidate.subprocess, 'run') as subprocess_run, \
+                        contextlib.redirect_stderr(io.StringIO()), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    with self.assertRaises(SystemExit) as caught:
+                        self.run_main('--build-timeout', value)
+                self.assertEqual(caught.exception.code, 2)
+                docker_run.assert_not_called()
+                subprocess_run.assert_not_called()
+
+    def test_successful_run_prints_no_output(self):
+        """AC-ENG-134-05."""
+        output = self.root / 'work' / 'child.log'
+        output.parent.mkdir()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            text = candidate.run([sys.executable, '-c', 'print("Synthetic build step")'],
+                                 output, show_output=True)
+        self.assertEqual(text, 'Synthetic build step\n')
+        self.assertEqual(err.getvalue(), '')
+
+    def test_successful_main_prints_only_the_json_result(self):
+        """AC-ENG-134-05."""
+        code, out, err = self.execute_main()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(err, '')
+        self.assertEqual(json.loads(out)['status'], 'passed')
+
+    def test_development_guide_records_the_limits_and_output_destination(self):
+        """AC-ENG-134-08."""
+        guide = (ROOT / 'docs/development.md').read_text(encoding='utf-8')
+        paragraphs = [' '.join(paragraph.split()) for paragraph in guide.split('\n\n')]
+        recorded = [paragraph for paragraph in paragraphs if 'ENG-134' in paragraph]
+        self.assertEqual(len(recorded), 1)
+        for phrase in ('300-second', '1800 seconds', 'standard error', 'ENG-134',
+                       '27 to 53 seconds', '72 seconds', 'never belongs in a pull request'):
+            self.assertIn(phrase, recorded[0])
