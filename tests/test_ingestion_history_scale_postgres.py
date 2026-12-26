@@ -56,6 +56,13 @@ def scale_file(number, *, day=1):
 @unittest.skipUnless(INGESTION_OPT_IN and SCALE_OPT_IN,
                      'Opt-in isolated ingestion history-scale acceptance')
 class ImportHistoryScalePostgresTests(ClosureImportPostgresTests):
+    def touch_session(self):
+        """Record deliberate activity through the product route so the login stays live."""
+        f = self.fixture
+        response = f.client.post('/api/v2/auth/activity', json={}, headers=f.headers)
+        self.assertEqual(response.status_code, 204, response.text)
+        self.principal = f.app.state.auth.resolve(f.client.cookies.get(f.settings.cookie_name))
+
     def assert_memory_bound(self, label):
         max_sampled = max_bound = 0
         for pid, calls in self.memory.calls.items():
@@ -76,7 +83,9 @@ class ImportHistoryScalePostgresTests(ClosureImportPostgresTests):
         accounts = {}
         heads = set()
         for index, minimal in enumerate(files, 1):
+            self.touch_session()
             self.wait_for_raw_window()
+            self.touch_session()
             tickers = [row['ticker'] for row in minimal['assets']]
             mapped_existing = dict(existing)
             for local, ticker in enumerate(tickers):
@@ -113,7 +122,9 @@ class ImportHistoryScalePostgresTests(ClosureImportPostgresTests):
 
     def measure_new_one_snapshot_set(self, existing, accounts_existing):
         minimal = history_file('new', ['HISTORY-NEW'], day=22)
+        self.touch_session()
         self.wait_for_raw_window()
+        self.touch_session()
         set_id, _ = self.upload(minimal)
         original = self.sql.call
         per_resource = defaultdict(float)
