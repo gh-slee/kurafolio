@@ -239,8 +239,11 @@ referrer and framing protections. Generic errors contain code/message/request ID
 never validation input, passwords, hashes, SQL or database identifiers.
 
 Duplicate sensitive headers/cookies, bad Host/Origin/CSRF, unknown fields/query
-selectors and malformed UUIDs are rejected. JSON is capped at 16 KiB with a 10-second
-body deadline starting at ASGI entry, including waiting for the first body event.
+selectors and malformed UUIDs are rejected. JSON is capped at 16 KiB, except
+`PUT /api/v2/import-sets/{set}/decisions` which accepts up to 512 KiB (see
+[import control limits](web-v2-imports.md#authenticated-import-control-and-history)),
+with a 10-second body deadline starting at ASGI entry, including waiting for the
+first body event.
 There are eight admitted requests and two password-work slots per API process;
 database-backed peer/instance/subject budgets survive process restart. Database
 connections/pools/locks/statements have explicit limits. Health bypasses database
