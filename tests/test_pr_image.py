@@ -358,6 +358,6 @@ class BuildLimitTests(unittest.TestCase):
         paragraphs = [' '.join(paragraph.split()) for paragraph in guide.split('\n\n')]
         recorded = [paragraph for paragraph in paragraphs if 'ENG-134' in paragraph]
         self.assertEqual(len(recorded), 1)
-        for phrase in ('300-second', '1800 seconds', 'standard error', 'ENG-134',
+        for phrase in ('--build-timeout 300', '1800 seconds', 'standard error', 'ENG-134',
                        '27 to 53 seconds', '72 seconds', 'never belongs in a pull request'):
             self.assertIn(phrase, recorded[0])
