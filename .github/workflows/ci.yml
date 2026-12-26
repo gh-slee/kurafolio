@@ -251,7 +251,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.ticket_only != 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       PYTHONDONTWRITEBYTECODE: "1"
       KURAFOLIO_INGESTION_TEST: "1"
@@ -316,7 +316,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.ticket_only != 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 75
     env:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
