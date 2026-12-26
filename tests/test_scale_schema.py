@@ -77,6 +77,47 @@ class ScaleSchemaTests(unittest.TestCase):
         self.assertEqual(set(old), set(new))
         self.assertEqual(len(old), 8)
 
+    def test_scale_shape_statements_are_fenced_and_replacement_is_unfenced(self):
+        renders = {
+            'plan': ingestion_schema.plan_validator_ddl(
+                closures=True, bounded=True, scale=True),
+            'prepare': ingestion_schema.prepare_preview_ddl(closures=True, scale=True),
+        }
+        statement = re.compile(
+            r'EXECUTE \$shape\$SELECT .*?\$shape\$ INTO shape_status USING [^;]+;', re.S)
+        for label, text in renders.items():
+            with self.subTest(render=label):
+                statements = statement.findall(text)
+                self.assertGreater(len(statements), 0, label)
+                for item in statements:
+                    self.assertIn('FROM (SELECT $1 OFFSET 0) AS shape_input(payload)', item, label)
+                self.assertEqual(text.count('FROM (SELECT $1'), len(statements), label)
+                self.assertEqual(text.count('(SELECT $1 OFFSET 0)'), len(statements), label)
+        for label, text in (
+            ('plan-0008', ingestion_schema.plan_validator_ddl(closures=True, bounded=True)),
+            ('prepare-0007', ingestion_schema.prepare_preview_ddl(closures=True)),
+            ('minimal-bounded', ingestion_schema.minimal_validator_ddl(bounded=True)),
+            ('minimal-r7', ingestion_schema.minimal_validator_ddl()),
+            ('plan-r7', ingestion_schema.plan_validator_ddl()),
+            ('prepare-r7', ingestion_schema.prepare_preview_ddl()),
+        ):
+            with self.subTest(render=label):
+                self.assertNotIn('(SELECT $1 OFFSET 0)', text, label)
+        plan_schema = contracts.definition('Plan', profile='live')
+        review_schema = contracts.definition('ReviewDocument', 'wire', profile='live')
+        for label, schema, namespace in (
+            ('plan', plan_schema, 'core'), ('review', review_schema, 'wire'),
+        ):
+            with self.subTest(expression=label):
+                fenced = ingestion_schema._MinimalErrorPredicate(
+                    profile='live', bounded=True, namespace=namespace,
+                    fenced=True).assignments(schema)
+                unfenced = ingestion_schema._MinimalErrorPredicate(
+                    profile='live', bounded=True, namespace=namespace).assignments(schema)
+                self.assertIn('(SELECT $1 OFFSET 0)', fenced)
+                self.assertEqual(
+                    fenced.replace('(SELECT $1 OFFSET 0)', '(SELECT $1)'), unfenced, label)
+
     def test_revision_constants_guards_inventory_and_phases(self):
         self.assertEqual((scale_schema.REVISION, scale_schema.PREDECESSOR),
                          ('0010_import_scale', '0009_market_prices'))

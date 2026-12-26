@@ -440,11 +440,13 @@ def _minimal_shape_predicate():
 
 class _MinimalErrorPredicate(_MinimalScalarPredicate):
 
-    def __init__(self, *, profile='r7', bounded=False, static_properties=frozenset(), namespace='core'):
+    def __init__(self, *, profile='r7', bounded=False, static_properties=frozenset(), namespace='core',
+                 fenced=False):
         super().__init__(profile=profile)
         self.bounded = bounded
         self.static_properties = frozenset(static_properties)
         self.namespace = namespace
+        self.fenced = fenced
 
     def first_error(self, expressions):
         if self.bounded and expressions:
@@ -479,8 +481,9 @@ class _MinimalErrorPredicate(_MinimalScalarPredicate):
         self._check_static_properties(schema)
         if not self.bounded:
             return 'shape_status:=' + self.status(schema=schema, namespace=self.namespace) + ';\n'
-        return self._bounded_assignments(schema, self._uncached_shape_statement,
-                                         self.static_properties)
+        return self._bounded_assignments(
+            schema, lambda expr: self._uncached_shape_statement(expr, fenced=self.fenced),
+            self.static_properties)
 
     def static_assignments(self, schema):
         """Render the split static checks used before uncached shape planning."""
@@ -488,14 +491,15 @@ class _MinimalErrorPredicate(_MinimalScalarPredicate):
         return self._bounded_assignments(schema, lambda expr: f'shape_status:={expr};')
 
     @staticmethod
-    def _uncached_shape_statement(expr):
+    def _uncached_shape_statement(expr, fenced=False):
         # Permit only the generated references to payload, never an alias
         # declaration that could shadow the wrapper's single input column.
         references = re.sub(r'pg_catalog\.jsonb_typeof\(payload\)|\(payload\)(?=\s*[?-])', '', expr)
         if ('$shape$' in expr or 'shape_input' in expr.casefold()
                 or re.search(r'\bpayload\b', references, re.IGNORECASE)):
             raise ValueError('Unsafe reference or delimiter in bounded shape expression')
-        return (f'EXECUTE $shape$SELECT {expr} FROM (SELECT $1) AS shape_input(payload)'
+        fence = ' OFFSET 0' if fenced else ''
+        return (f'EXECUTE $shape$SELECT {expr} FROM (SELECT $1{fence}) AS shape_input(payload)'
                 '$shape$ INTO shape_status USING payload;')
 
     def _bounded_assignments(self, schema, statement, static_properties=frozenset()):
@@ -1390,9 +1394,11 @@ _CLOSURE_PLAN_MEMBERS = r"""
 def _review_bundle_shape_sql(profile):
     """Bounded ReviewBundle shape: root keys, then Plan and ReviewDocument separately."""
     from ..ingestion.contracts import definition
-    plan_shape = _MinimalErrorPredicate(profile=profile, bounded=True, namespace='core').assignments(
+    plan_shape = _MinimalErrorPredicate(profile=profile, bounded=True, namespace='core',
+                                        fenced=True).assignments(
         definition('Plan', profile=profile)).replace('USING payload;', "USING (payload->'plan');")
-    review_shape = _MinimalErrorPredicate(profile=profile, bounded=True, namespace='wire').assignments(
+    review_shape = _MinimalErrorPredicate(profile=profile, bounded=True, namespace='wire',
+                                          fenced=True).assignments(
         definition('ReviewDocument', 'wire', profile=profile)).replace(
             'USING payload;', "USING (payload->'review');")
     root = (
@@ -1433,7 +1439,7 @@ BEGIN
         header = header.replace(' edit record;\nBEGIN\n',
             ' edit record;\n mappings_by_member jsonb;mapping_index jsonb;facts_by_member jsonb;facts_by_key jsonb;facts_by_revision jsonb;parents_by_key jsonb;material_digests jsonb:=\'{}\'::jsonb;source_key_order jsonb:=\'{}\'::jsonb;source_key_digests jsonb:=\'{}\'::jsonb;material_digest_bytes bytea;source_key_bytes bytea;material_keys text[]:=ARRAY[]::text[];material_entries jsonb[]:=ARRAY[]::jsonb[];previous_material_count integer;\nBEGIN\n', 1)
     profile = 'live' if scale else 'closures' if closures else 'r7'
-    checked = _MinimalErrorPredicate(profile=profile, bounded=bounded).assignments(
+    checked = _MinimalErrorPredicate(profile=profile, bounded=bounded, fenced=scale).assignments(
         definition('Plan', profile=profile))
     checked += "IF shape_status<>0 THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE=CASE WHEN shape_status=2 THEN 'import_limit' ELSE 'import_invalid' END; END IF;\n"
     if closures:

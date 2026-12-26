@@ -1278,6 +1278,308 @@ class IngestionScalePostgresTests(ClosureImportPostgresTests):
         self.assertLessEqual(peak, PEAK_KIB)
         self.assertLessEqual(reading['b_kib'], PEAK_KIB)
 
+    def _install_fence_pair_functions(self):
+        from kurafolio.persistence import ingestion_schema as schema
+        f = self.fixture
+        plan_sql = schema.plan_validator_ddl(closures=True, bounded=True, scale=True)
+        prepare_sql = schema.prepare_preview_ddl(closures=True, scale=True)
+        for text in (plan_sql, prepare_sql):
+            self.assertIn('(SELECT $1 OFFSET 0)', text)
+        unfenced_plan = plan_sql.replace('(SELECT $1 OFFSET 0)', '(SELECT $1)')
+        unfenced_prepare = prepare_sql.replace('(SELECT $1 OFFSET 0)', '(SELECT $1)')
+
+        def renamed(text, old, new):
+            self.assertIn(old, text)
+            return text.replace(old, new).replace(
+                'CREATE FUNCTION ', 'CREATE OR REPLACE FUNCTION ', 1)
+
+        statements = (
+            renamed(plan_sql, 'wl_ingestion._validate_plan_v1',
+                    'wl_ingestion._validate_plan_fenced_v1'),
+            renamed(unfenced_plan, 'wl_ingestion._validate_plan_v1',
+                    'wl_ingestion._validate_plan_unfenced_v1'),
+            renamed(prepare_sql, 'wl_ingestion.prepare_preview_v1',
+                    'wl_ingestion.prepare_preview_fenced_v1'),
+            renamed(unfenced_prepare, 'wl_ingestion.prepare_preview_v1',
+                    'wl_ingestion.prepare_preview_unfenced_v1'),
+        )
+        with f.owner.engine.begin() as conn:
+            for sql in statements:
+                conn.exec_driver_sql(sql.replace('%', '%%'))
+            for name, signature in (
+                ('_validate_plan_fenced_v1', 'uuid,uuid,uuid,bytea'),
+                ('_validate_plan_unfenced_v1', 'uuid,uuid,uuid,bytea'),
+                ('prepare_preview_fenced_v1', 'uuid,text,jsonb,bytea'),
+                ('prepare_preview_unfenced_v1', 'uuid,text,jsonb,bytea'),
+            ):
+                conn.exec_driver_sql(
+                    f'GRANT EXECUTE ON FUNCTION wl_ingestion.{name}({signature}) '
+                    f'TO "{f.worker_role}"')
+
+    def test_ac_imp_117_06_fence_equivalence(self):
+        """AC-IMP-117-06: fenced and unfenced shapes give identical results."""
+        import psycopg
+        from kurafolio.ingestion import contracts
+        from kurafolio.ingestion.codec import validate as codec_validate
+        from test_ingestion_review_bundle import ORACLE
+        from kurafolio.ingestion.worker_sql import WorkerCallError
+        from unittest.mock import patch
+        f = self.fixture
+        self._install_fence_pair_functions()
+
+        seed = deepcopy(ORACLE['snapshot-seed-t2-plan.json'])
+        codec_validate(deepcopy(seed), 'Plan')
+        seed_head = seed['heads'][0]
+        closure_plan = deepcopy(seed)
+        closure_plan['version'] = 2
+        closure_plan['mappings'] = []
+        closure_plan['new_entities'] = []
+        closure_plan['heads'] = [dict(seed_head)]
+        closure_plan['closures'] = [{
+            'account_id': 'c0000000-0000-4000-8000-000000000001',
+            'account_version': 'a' * 64,
+            'closing_member_id': seed['inputs'][0]['member_id'],
+            'connection_id': seed['pinned_sources'][0]['connection_id'],
+            'closing_time': {'tag': 'instant', 'token': '2026-02-02T13:00:00+00:00',
+                             'zone': None, 'fractional_digits': 0},
+            'heads': [{'key_digest': seed_head['key_digest'],
+                       'revision_id': seed_head['next_revision_id']}],
+        }]
+        codec_validate(deepcopy(closure_plan), 'Plan')
+        plan_definition = contracts.definition('Plan', profile='live')
+        plan_branches = {branch['properties']['version']['enum'][0]: branch
+                         for branch in plan_definition['anyOf']}
+        review_definition = contracts.definition('ReviewDocument', 'wire', profile='live')
+
+        def resolve(schema, namespace):
+            if '$ref' not in schema:
+                return schema
+            ref = schema['$ref']
+            if ref.startswith('codec-schema.json#/$defs/'):
+                return contracts.definition(ref.rsplit('/', 1)[1], 'core', profile='live')
+            if ref.startswith('#/$defs/'):
+                return contracts.definition(ref.rsplit('/', 1)[1], namespace, profile='live')
+            raise AssertionError(f'unexpected ref {ref}')
+
+        def wrong_value(schema, namespace):
+            resolved = resolve(schema, namespace)
+            if 'anyOf' in resolved:
+                return {'synthetic': 'wrong-type'}
+            kind = resolved.get('type')
+            if kind == 'string' or 'maxLength' in resolved or 'pattern' in resolved:
+                return 12345
+            if kind in ('integer', 'number'):
+                return 'not-a-number'
+            if kind == 'boolean':
+                return 'not-a-boolean'
+            if kind == 'array':
+                return {'not': 'an-array'}
+            if kind == 'object':
+                return ['not-an-object']
+            if 'enum' in resolved:
+                return 12345 if isinstance(resolved['enum'][0], str) else 'wrong-type'
+            return {'wrong': 'type'}
+
+        def over_value(value, schema, namespace):
+            resolved = resolve(schema, namespace)
+            if 'maxItems' in resolved and isinstance(value, list):
+                return [None] * (resolved['maxItems'] + 1)
+            if 'maxLength' in resolved and isinstance(value, str):
+                return 'a' * (resolved['maxLength'] + 1)
+            if ('maximum' in resolved and isinstance(value, int)
+                    and not isinstance(value, bool)):
+                return resolved['maximum'] + 1
+            if 'anyOf' in resolved:
+                for branch in resolved['anyOf']:
+                    replacement = over_value(value, branch, namespace)
+                    if replacement is not None:
+                        return replacement
+            if isinstance(value, dict):
+                for key, child in resolved.get('properties', {}).items():
+                    if key in value:
+                        replacement = over_value(value[key], child, namespace)
+                        if replacement is not None:
+                            copy = deepcopy(value)
+                            copy[key] = replacement
+                            return copy
+            return None
+
+        def mutated(base, prop, schema, namespace, kind):
+            obj = deepcopy(base)
+            if kind == 'missing':
+                del obj[prop]
+            elif kind == 'wrong_type':
+                obj[prop] = wrong_value(schema, namespace)
+            elif kind == 'null':
+                obj[prop] = None
+            elif kind == 'over':
+                replacement = over_value(obj[prop], schema, namespace)
+                if replacement is None:
+                    return None
+                obj[prop] = replacement
+            else:
+                raise AssertionError(kind)
+            return obj
+
+        def payload_bytes(value):
+            return json.dumps(value, ensure_ascii=False, sort_keys=True,
+                              separators=(',', ':'), allow_nan=False).encode('utf-8')
+
+        def capture_ready_bundle():
+            minimal = holdings_minimal('fence', [[('F', 'all', ('FT',))]], day=1)
+            set_id, _ = self.upload(minimal)
+            initial, _ = self.prepare(set_id)
+            self.assertEqual(initial['state'], 'NEEDS_MAPPING')
+            self.decide(set_id, initial)
+            captured = {}
+            call = self.sql.call
+
+            def intercept(name, request, raw=None, **kwargs):
+                if name == 'prepare_preview_v1':
+                    captured.update(request=deepcopy(request), raw=raw, token=kwargs['token'])
+                    raise WorkerCallError('import_invalid')
+                return call(name, request, raw, **kwargs)
+
+            with patch.object(self.sql, 'call', intercept):
+                with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+                    outcome = self.worker._prepare_once()
+            self.assertEqual(outcome, 'refused')
+            return json.loads(captured['raw']), captured['request'], captured['token']
+
+        stats = {'plan_cases': 0, 'review_cases': 0, 'comparisons': 0, 'diffs': []}
+
+        def compare(label, left, right):
+            stats['comparisons'] += 1
+            if left != right:
+                stats['diffs'].append((label, left, right))
+
+        def rebuild(bundle, request):
+            payload = payload_bytes(bundle)
+            changed = dict(request)
+            changed['payload_bytes'] = len(payload)
+            changed['bundle_digest'] = hashlib.sha256(payload).hexdigest()
+            return changed, payload
+
+        worker_options = dict(f.admin_target, user=f.worker_role,
+                              password='example-worker-only')
+        baseline = None
+        baseline_request = None
+        token = None
+
+        def call_plan(function, raw, tenant, portfolio, set_id):
+            try:
+                conn.execute("SET LOCAL statement_timeout = '30000'")
+                value = conn.execute(
+                    'SELECT wl_ingestion.' + function + '('
+                    'CAST(%s AS uuid),CAST(%s AS uuid),CAST(%s AS uuid),CAST(%s AS bytea))',
+                    (tenant, portfolio, set_id, raw)).fetchone()[0]
+                return {'value': value}
+            except psycopg.Error as error:
+                return {'sqlstate': error.sqlstate, 'message': error.diag.message_primary}
+            finally:
+                conn.rollback()
+
+        def call_prepare(function, request, raw):
+            try:
+                conn.execute("SET LOCAL statement_timeout = '30000'")
+                value = conn.execute(
+                    'SELECT wl_ingestion.' + function + '('
+                    'CAST(%s AS uuid),CAST(%s AS text),CAST(%s AS jsonb),CAST(%s AS bytea))',
+                    (self.sql.worker_id, token, json.dumps(request), raw)).fetchone()[0]
+                return {'value': value}
+            except psycopg.Error as error:
+                return {'sqlstate': error.sqlstate, 'message': error.diag.message_primary}
+            finally:
+                conn.rollback()
+
+        plan_cases = []
+        for label, base, branch in (
+            ('seed-v1', seed, plan_branches[1]),
+            ('closure-v2', closure_plan, plan_branches[2]),
+        ):
+            plan_cases.append((f'valid:{label}', base))
+            for prop, child in branch['properties'].items():
+                for kind in ('missing', 'wrong_type', 'null'):
+                    case = mutated(base, prop, child, 'core', kind)
+                    plan_cases.append((f'{label}:{prop}:{kind}', case))
+                case = mutated(base, prop, child, 'core', 'over')
+                if case is not None:
+                    plan_cases.append((f'{label}:{prop}:over', case))
+            dual = deepcopy(base)
+            del dual['tenant_id']
+            dual['preview_id'] = 12345
+            plan_cases.append((f'{label}:dual-invalid', dual))
+
+        huge = deepcopy(seed)
+        huge['heads'] = [dict(seed_head, key_digest=f'{i:064x}') for i in range(40_000)]
+        codec_validate(deepcopy(huge), 'Plan')
+        for position, tag in ((0, 'first'), (39_999, 'last')):
+            case = deepcopy(huge)
+            case['heads'] = list(huge['heads'])
+            case['heads'][position] = dict(case['heads'][position], next_revision_id=12345)
+            plan_cases.append((f'40000-heads:{tag}-invalid', case))
+
+        with psycopg.connect(**worker_options) as conn:
+            for label, plan in plan_cases:
+                raw = payload_bytes(plan)
+                tenant = seed['tenant_id']
+                portfolio = seed['portfolio_id']
+                set_id = seed['set_id']
+                left = call_plan('_validate_plan_fenced_v1', raw, tenant, portfolio, set_id)
+                right = call_plan('_validate_plan_unfenced_v1', raw, tenant, portfolio, set_id)
+                compare(f'plan-validate:{label}', left, right)
+                stats['plan_cases'] += 1
+                if label == 'valid:seed-v1':
+                    self.assertEqual(left, {'sqlstate': '22023', 'message': 'import_stale'})
+
+            # Capture a live READY lease only for prepare equivalence cases.
+            baseline, baseline_request, token = capture_ready_bundle()
+            started = time.monotonic()
+            review_base = baseline['review']
+
+            def prepare_pair(label, bundle):
+                request, raw = rebuild(bundle, baseline_request)
+                left = call_prepare('prepare_preview_fenced_v1', request, raw)
+                right = call_prepare('prepare_preview_unfenced_v1', request, raw)
+                compare(f'prepare:{label}', left, right)
+                return left, right
+
+            for label, plan in plan_cases:
+                bundle = deepcopy(baseline)
+                bundle['plan'] = deepcopy(plan)
+                raw_plan = payload_bytes(plan)
+                bundle['review']['plan_digest'] = hashlib.sha256(raw_plan).hexdigest()
+                prepare_pair(f'plan:{label}', bundle)
+
+            review_cases = [('review:valid', deepcopy(review_base))]
+            for prop, child in review_definition['properties'].items():
+                for kind in ('missing', 'wrong_type', 'null'):
+                    review_cases.append(
+                        (f'review:{prop}:{kind}',
+                         mutated(review_base, prop, child, 'wire', kind)))
+                over = mutated(review_base, prop, child, 'wire', 'over')
+                if over is not None:
+                    review_cases.append((f'review:{prop}:over', over))
+            dual = deepcopy(review_base)
+            del dual['id']
+            dual['set_id'] = 12345
+            review_cases.append(('review:dual-invalid', dual))
+            for label, review in review_cases:
+                bundle = deepcopy(baseline)
+                bundle['review'] = review
+                prepare_pair(label, bundle)
+                stats['review_cases'] += 1
+            prepare_seconds = time.monotonic() - started
+
+        print('FENCE summary plan_cases=%d review_cases=%d comparisons=%d '
+              'prepare_s=%.3f differences=%d' % (
+                  stats['plan_cases'], stats['review_cases'], stats['comparisons'],
+                  prepare_seconds, len(stats['diffs'])), flush=True)
+        if stats['diffs']:
+            for item in stats['diffs'][:20]:
+                print('FENCE diff ' + repr(item), flush=True)
+            self.fail(f'Fence equivalence differences: {len(stats["diffs"])}')
+
 for _name in tuple(name for name in dir(ClosureImportPostgresTests) if name.startswith('test_')):
     setattr(IngestionScalePostgresTests, _name, None)
 
