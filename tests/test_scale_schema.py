@@ -207,6 +207,35 @@ class ScaleSchemaTests(unittest.TestCase):
                         depth = max(0, depth - 1)
                 self.assertEqual(depth, 0, label)
 
+    def test_jit_off_only_on_the_two_scale_function_headers(self):
+        from kurafolio.persistence import scale_migration
+        self.assertEqual(scale_schema.JIT_OFF, ('_validate_plan_v1', 'prepare_preview_v1'))
+        rendered = scale_schema.function_ddl()
+        self.assertEqual(rendered.count('SET jit=off'), 2)
+        blocks = {match.group(1): match.group(0) for match in _FUNCTION.finditer(rendered)}
+        self.assertEqual(set(blocks), set(scale_schema.REPLACED))
+        for name, block in blocks.items():
+            header = block.split(' AS $', 1)[0]
+            self.assertEqual(header.count('SET jit=off'),
+                             1 if name in scale_schema.JIT_OFF else 0, name)
+        for text in (
+            ingestion_schema.immutable_ddl(closures=True),
+            ingestion_schema.minimal_validator_ddl(bounded=True),
+            ingestion_schema.admit_stage_ddl(),
+            ingestion_schema.plan_validator_ddl(closures=True, bounded=True),
+            ingestion_schema.reference_validator_ddl(closures=True),
+            ingestion_schema.effects_ddl(closures=True),
+            ingestion_schema.read_plan_basis_ddl(closures=True),
+            ingestion_schema.prepare_preview_ddl(closures=True),
+        ):
+            self.assertNotIn('jit=off', text)
+        expected = scale_migration._expected_replaced()
+        for name, item in expected.items():
+            if name in scale_schema.JIT_OFF:
+                self.assertEqual(item[5], ('search_path=pg_catalog,pg_temp', 'jit=off'), name)
+            else:
+                self.assertEqual(item[5], ('search_path=pg_catalog,pg_temp',), name)
+
     def test_live_basis_row_and_revision_tip_contract(self):
         from kurafolio.ingestion.codec import IngestionError, validate
         account_id = 'b5000000-0000-4000-8000-000000000001'

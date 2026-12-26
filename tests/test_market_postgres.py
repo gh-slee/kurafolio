@@ -1585,6 +1585,37 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
                 worker_role=roles['worker_role'], market_role=roles['market_role'])
         self.assertEqual(checked, {'schema_revision': '0010_import_scale', 'functions': 71})
 
+    def test_ac_imp_117_06_jit_inventory_in_0010(self):
+        """AC-IMP-117-06: 0010 inventory checks the two jit=off function settings."""
+        from kurafolio.persistence import scale_migration
+        roles = dict(runtime_role=self.fixture['runtime_role'], gateway_role=self.fixture['identity_role'],
+                     worker_role=self.worker_role, market_role=self.market_role)
+        with self.owner.engine.begin() as conn:
+            self.assertEqual(execute(conn,
+                "SELECT proname,proconfig FROM pg_catalog.pg_proc p"
+                " JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace"
+                " WHERE n.nspname='wl_ingestion' AND proname IN ('_validate_plan_v1',"
+                " 'prepare_preview_v1','accept_preview_v1') ORDER BY proname").all(),
+                [('_validate_plan_v1', ['search_path=pg_catalog, pg_temp', 'jit=off']),
+                 ('accept_preview_v1', ['search_path=pg_catalog, pg_temp']),
+                 ('prepare_preview_v1', ['search_path=pg_catalog, pg_temp', 'jit=off'])])
+        tamper = (
+            'ALTER FUNCTION wl_ingestion._validate_plan_v1(uuid,uuid,uuid,bytea) RESET jit',
+            'ALTER FUNCTION wl_ingestion.prepare_preview_v1(uuid,text,jsonb,bytea) RESET jit',
+            'ALTER FUNCTION wl_ingestion.accept_preview_v1(text,uuid,bigint,jsonb,text,jsonb) SET jit=off',
+        )
+        for statement in tamper:
+            with self.subTest(tamper=statement):
+                with self.owner.engine.connect() as conn:
+                    transaction = conn.begin()
+                    try:
+                        execute(conn, statement)
+                        with self.assertRaises(PersistenceError) as caught:
+                            scale_migration.verify_inventory(conn, **roles)
+                        self.assertEqual(caught.exception.code, 'migration_target_invalid')
+                    finally:
+                        transaction.rollback()
+
     def test_ac_imp_117_08_price_refresh_and_status_read_after_0010_upgrade(self):
         """AC-IMP-117-08: a price refresh and a status read work on the upgraded 0010 database."""
         from kurafolio.persistence import scale_migration

@@ -1525,6 +1525,12 @@ END $plan$;
 REVOKE ALL ON FUNCTION wl_ingestion._validate_plan_v1(uuid,uuid,uuid,bytea) FROM PUBLIC;
 """
     if scale:
+        plan_header = "RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $plan$"
+        if header.count(plan_header) != 1:
+            raise AssertionError('plan validator header count')
+        header = header.replace(
+            plan_header,
+            "RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET jit=off AS $plan$", 1)
         tenant_prefix = """
  IF p_tenant IS NULL OR p_portfolio IS NULL OR p_set IS NULL OR
   payload->>'tenant_id' IS DISTINCT FROM p_tenant::text OR
@@ -5960,6 +5966,12 @@ END $prepare$;
 REVOKE ALL ON FUNCTION wl_ingestion.prepare_preview_v1(uuid,text,jsonb,bytea) FROM PUBLIC;
 """
     if scale:
+        prepare_header = "RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $prepare$"
+        if sql.count(prepare_header) != 1:
+            raise AssertionError('prepare preview header count')
+        sql = sql.replace(
+            prepare_header,
+            "RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET jit=off AS $prepare$", 1)
         check = (" IF NOT BUNDLE_SHAPE THEN RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='import_invalid'; END IF;\n")
         if check not in sql:
             raise AssertionError('prepare bundle shape check missing')

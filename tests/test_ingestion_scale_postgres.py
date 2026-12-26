@@ -942,6 +942,112 @@ class IngestionScalePostgresTests(ClosureImportPostgresTests):
             'AND portfolio_id=:p AND set_id=:id',
             t=f.tenant, p=f.portfolio, id=created['id']), 0)
 
+    def test_ac_imp_117_06_jit_scope(self):
+        """AC-IMP-117-06: only two functions set jit=off; session jit stays on."""
+        import psycopg
+        from unittest.mock import patch
+        from test_ingestion_review_bundle import ORACLE
+        f = self.fixture
+        tickers = tuple(f'JT{i:02}' for i in range(4))
+        minimal = holdings_minimal('jit-scope', [
+            [('J', 'all', tickers)],
+        ], day=1)
+        set_id, _ = self.upload(minimal)
+        captured = {}
+        original = self.sql.call
+
+        def capture(name, request, raw=None, **kwargs):
+            result = original(name, request, raw, **kwargs)
+            if name == 'prepare_preview_v1':
+                captured.update(request=request, raw=raw, token=kwargs['token'])
+            return result
+
+        with patch.object(self.sql, 'call', capture):
+            initial, _ = self.prepare(set_id)
+            self.assertEqual(initial['state'], 'NEEDS_MAPPING')
+            self.decide(set_id, initial)
+            review, plan = self.prepare(set_id)
+        self.assertEqual(review['state'], 'READY')
+        self.assertIsNotNone(plan)
+        self.assertIn('raw', captured)
+        plan_bytes = self.scalar(
+            'SELECT plan_bytes FROM wl_ingestion.previews WHERE tenant_id=:t '
+            'AND portfolio_id=:p AND set_id=:id ORDER BY created_at DESC LIMIT 1',
+            t=f.tenant, p=f.portfolio, id=set_id)
+        plan_bytes = bytes(plan_bytes)
+
+        with psycopg.connect(**f.admin_target) as conn:
+            self.assertEqual(conn.execute("SELECT pg_catalog.current_setting('jit')").fetchone()[0], 'on')
+            self.assertEqual(conn.execute(
+                "SELECT count(*) FROM pg_catalog.pg_db_role_setting s "
+                "WHERE EXISTS (SELECT 1 FROM pg_catalog.unnest(s.setconfig) c "
+                "WHERE c LIKE 'jit=%')").fetchone()[0], 0)
+            rows = conn.execute("""
+                SELECT n.nspname,p.proname,p.proconfig
+                FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+                WHERE n.nspname IN ('wl_pg','wl_identity','wl_sources','wl_ingestion','wl_market')
+                 AND EXISTS (SELECT 1 FROM pg_catalog.unnest(p.proconfig) c WHERE c LIKE 'jit=%')
+                ORDER BY n.nspname,p.proname
+            """).fetchall()
+            self.assertEqual(rows, [
+                ('wl_ingestion', '_validate_plan_v1',
+                 ['search_path=pg_catalog, pg_temp', 'jit=off']),
+                ('wl_ingestion', 'prepare_preview_v1',
+                 ['search_path=pg_catalog, pg_temp', 'jit=off']),
+            ])
+
+        holder = psycopg.connect(**f.admin_target)
+        tester = psycopg.connect(**f.admin_target)
+        try:
+            holder.execute('BEGIN')
+            holder.execute('SELECT 1 FROM wl_pg.instance_state WHERE id=1 FOR UPDATE')
+            tester.execute('BEGIN')
+            self.assertEqual(tester.execute(
+                "SELECT pg_catalog.current_setting('jit')").fetchone()[0], 'on')
+            tester.execute('SAVEPOINT plan_raise')
+            with self.assertRaises(psycopg.Error) as raised:
+                tester.execute(
+                    'SELECT wl_ingestion._validate_plan_v1(%s::uuid,%s::uuid,%s::uuid,%s::bytea)',
+                    (f.tenant, f.portfolio, set_id, b'{}')).fetchone()
+            self.assertEqual(raised.exception.sqlstate, '22023')
+            tester.execute('ROLLBACK TO SAVEPOINT plan_raise')
+            self.assertEqual(tester.execute(
+                "SELECT pg_catalog.current_setting('jit')").fetchone()[0], 'on')
+            value = tester.execute(
+                'SELECT wl_ingestion._validate_plan_v1(%s::uuid,%s::uuid,%s::uuid,%s::bytea)',
+                (f.tenant, f.portfolio, set_id, plan_bytes)).fetchone()[0]
+            self.assertIsInstance(value, dict)
+            self.assertEqual(tester.execute(
+                "SELECT pg_catalog.current_setting('jit')").fetchone()[0], 'on')
+
+            tester.execute('SAVEPOINT prepare_return')
+            value = tester.execute(
+                'SELECT wl_ingestion.prepare_preview_v1(%s::uuid,%s::text,%s::jsonb,%s::bytea)',
+                (str(uuid.uuid4()), '0' * 64, json.dumps({'version': 1}), b'')).fetchone()[0]
+            self.assertEqual(value, {'ok': False, 'code': 'import_invalid'})
+            tester.execute('RELEASE SAVEPOINT prepare_return')
+            self.assertEqual(tester.execute(
+                "SELECT pg_catalog.current_setting('jit')").fetchone()[0], 'on')
+
+            tester.execute('SAVEPOINT prepare_raise')
+            tester.execute("SET LOCAL lock_timeout = '1ms'")
+            tester.execute("SET LOCAL statement_timeout = '5s'")
+            with self.assertRaises(psycopg.Error) as raised:
+                tester.execute(
+                    'SELECT wl_ingestion.prepare_preview_v1(%s::uuid,%s::text,%s::jsonb,%s::bytea)',
+                    (self.sql.worker_id, captured['token'],
+                     json.dumps(captured['request']), captured['raw'])).fetchone()
+            self.assertEqual(raised.exception.sqlstate, '55P03')
+            tester.execute('ROLLBACK TO SAVEPOINT prepare_raise')
+            self.assertEqual(tester.execute(
+                "SELECT pg_catalog.current_setting('jit')").fetchone()[0], 'on')
+            tester.execute('ROLLBACK')
+        finally:
+            holder.rollback()
+            tester.rollback()
+            holder.close()
+            tester.close()
+
     def _install_origin_scale_functions(self):
         """Install origin/main (0009) renders under temporary names for AC-06."""
         from kurafolio.persistence import ingestion_schema as schema

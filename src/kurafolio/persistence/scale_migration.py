@@ -56,10 +56,13 @@ def _expected_replaced():
     result = market_migration._expected_replaced()
     for name, parameters, header, _, body in rendered:
         declaration = declarations[name]
+        config = ("search_path=" + declaration["search_path"],)
+        if name in schema.JIT_OFF:
+            config += ("jit=off",)
         result[name] = (
             tuple(part.strip().split()[0] for part in parameters.split(",") if part.strip()),
             ", ".join(declaration["arguments"]), declaration["returns"], body,
-            declaration["security_definer"], ("search_path=" + declaration["search_path"],),
+            declaration["security_definer"], config,
             "sql" if "LANGUAGE sql" in header else "plpgsql", "STRICT" in header,
             "i" if "IMMUTABLE" in header else "s" if "STABLE" in header else "v",
             "s" if "PARALLEL SAFE" in header else "r" if "PARALLEL RESTRICTED" in header else "u",
