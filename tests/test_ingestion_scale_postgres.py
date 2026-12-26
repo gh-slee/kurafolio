@@ -949,7 +949,7 @@ class IngestionScalePostgresTests(ClosureImportPostgresTests):
             t=f.tenant, p=f.portfolio, id=created['id']), 0)
 
     def test_ac_imp_117_06_jit_scope(self):
-        """AC-IMP-117-06: only two functions set jit=off; session jit stays on."""
+        """AC-IMP-117-06: no project function sets jit; session jit stays on."""
         import psycopg
         from unittest.mock import patch
         from test_ingestion_review_bundle import ORACLE
@@ -995,12 +995,7 @@ class IngestionScalePostgresTests(ClosureImportPostgresTests):
                  AND EXISTS (SELECT 1 FROM pg_catalog.unnest(p.proconfig) c WHERE c LIKE 'jit=%')
                 ORDER BY n.nspname,p.proname
             """).fetchall()
-            self.assertEqual(rows, [
-                ('wl_ingestion', '_validate_plan_v1',
-                 ['search_path=pg_catalog, pg_temp', 'jit=off']),
-                ('wl_ingestion', 'prepare_preview_v1',
-                 ['search_path=pg_catalog, pg_temp', 'jit=off']),
-            ])
+            self.assertEqual(rows, [])
 
         holder = psycopg.connect(**f.admin_target)
         tester = psycopg.connect(**f.admin_target)

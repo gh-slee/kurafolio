@@ -754,9 +754,7 @@ revision-check literals to `0010_import_scale`, and returns
 every stored accepted input and every open set's stored stage once with the
 `0010` validator; a refusal aborts the transaction with
 `migration_target_invalid` and the refused counts, leaving `0009` and every row
-unchanged. Cancel an open import above the supported size before upgrading.
-`_validate_plan_v1` and `prepare_preview_v1` run with `jit=off` as function
-settings, and no server setting changes. The
+unchanged. Cancel an open import above the supported size before upgrading. The
 upgrade fills `revision_bookings` from the accepted plans in plan order, one row
 per source revision with account and instrument targets, and `head_effects` for
 every Plan head; it checks them against the stored plans and every current

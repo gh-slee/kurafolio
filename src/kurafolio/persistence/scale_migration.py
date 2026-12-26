@@ -57,8 +57,6 @@ def _expected_replaced():
     for name, parameters, header, _, body in rendered:
         declaration = declarations[name]
         config = ("search_path=" + declaration["search_path"],)
-        if name in schema.JIT_OFF:
-            config += ("jit=off",)
         result[name] = (
             tuple(part.strip().split()[0] for part in parameters.split(",") if part.strip()),
             ", ".join(declaration["arguments"]), declaration["returns"], body,

@@ -1586,7 +1586,7 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
         self.assertEqual(checked, {'schema_revision': '0010_import_scale', 'functions': 71})
 
     def test_ac_imp_117_06_jit_inventory_in_0010(self):
-        """AC-IMP-117-06: 0010 inventory checks the two jit=off function settings."""
+        """AC-IMP-117-06: 0010 inventory refuses any jit setting on project functions."""
         from kurafolio.persistence import scale_migration
         roles = dict(runtime_role=self.fixture['runtime_role'], gateway_role=self.fixture['identity_role'],
                      worker_role=self.worker_role, market_role=self.market_role)
@@ -1596,12 +1596,18 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
                 " JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace"
                 " WHERE n.nspname='wl_ingestion' AND proname IN ('_validate_plan_v1',"
                 " 'prepare_preview_v1','accept_preview_v1') ORDER BY proname").all(),
-                [('_validate_plan_v1', ['search_path=pg_catalog, pg_temp', 'jit=off']),
+                [('_validate_plan_v1', ['search_path=pg_catalog, pg_temp']),
                  ('accept_preview_v1', ['search_path=pg_catalog, pg_temp']),
-                 ('prepare_preview_v1', ['search_path=pg_catalog, pg_temp', 'jit=off'])])
+                 ('prepare_preview_v1', ['search_path=pg_catalog, pg_temp'])])
+            self.assertEqual(execute(conn,
+                "SELECT n.nspname,proname,proconfig FROM pg_catalog.pg_proc p"
+                " JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace"
+                " WHERE n.nspname IN ('wl_pg','wl_identity','wl_sources','wl_ingestion','wl_market')"
+                " AND EXISTS (SELECT 1 FROM pg_catalog.unnest(p.proconfig) c"
+                " WHERE c LIKE 'jit=%')").all(), [])
         tamper = (
-            'ALTER FUNCTION wl_ingestion._validate_plan_v1(uuid,uuid,uuid,bytea) RESET jit',
-            'ALTER FUNCTION wl_ingestion.prepare_preview_v1(uuid,text,jsonb,bytea) RESET jit',
+            'ALTER FUNCTION wl_ingestion._validate_plan_v1(uuid,uuid,uuid,bytea) SET jit=off',
+            'ALTER FUNCTION wl_ingestion.prepare_preview_v1(uuid,text,jsonb,bytea) SET jit=off',
             'ALTER FUNCTION wl_ingestion.accept_preview_v1(text,uuid,bigint,jsonb,text,jsonb) SET jit=off',
         )
         for statement in tamper:

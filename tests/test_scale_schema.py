@@ -248,17 +248,18 @@ class ScaleSchemaTests(unittest.TestCase):
                         depth = max(0, depth - 1)
                 self.assertEqual(depth, 0, label)
 
-    def test_jit_off_only_on_the_two_scale_function_headers(self):
+    def test_no_jit_settings_on_scale_functions(self):
+        """AC-IMP-117-06: no project function has a jit setting, every replaced one has one setting."""
         from kurafolio.persistence import scale_migration
-        self.assertEqual(scale_schema.JIT_OFF, ('_validate_plan_v1', 'prepare_preview_v1'))
+        self.assertFalse(hasattr(scale_schema, 'JIT_OFF'))
         rendered = scale_schema.function_ddl()
-        self.assertEqual(rendered.count('SET jit=off'), 2)
+        self.assertNotIn('SET jit=', rendered)
+        self.assertNotIn('jit=off', rendered)
         blocks = {match.group(1): match.group(0) for match in _FUNCTION.finditer(rendered)}
         self.assertEqual(set(blocks), set(scale_schema.REPLACED))
         for name, block in blocks.items():
             header = block.split(' AS $', 1)[0]
-            self.assertEqual(header.count('SET jit=off'),
-                             1 if name in scale_schema.JIT_OFF else 0, name)
+            self.assertNotIn('jit', header, name)
         for text in (
             ingestion_schema.immutable_ddl(closures=True),
             ingestion_schema.minimal_validator_ddl(bounded=True),
@@ -272,10 +273,7 @@ class ScaleSchemaTests(unittest.TestCase):
             self.assertNotIn('jit=off', text)
         expected = scale_migration._expected_replaced()
         for name, item in expected.items():
-            if name in scale_schema.JIT_OFF:
-                self.assertEqual(item[5], ('search_path=pg_catalog,pg_temp', 'jit=off'), name)
-            else:
-                self.assertEqual(item[5], ('search_path=pg_catalog,pg_temp',), name)
+            self.assertEqual(item[5], ('search_path=pg_catalog,pg_temp',), name)
 
     def test_live_basis_row_and_revision_tip_contract(self):
         from kurafolio.ingestion.codec import IngestionError, validate

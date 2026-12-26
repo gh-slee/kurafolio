@@ -12,7 +12,6 @@ GUARDED = market.GUARDED
 TABLES = ("revision_bookings", "head_effects")
 REPLACED = ("_immutable_v1", "_validate_minimal_v1", "admit_stage_v1", "_validate_plan_v1",
             "_references_v1", "_effects_v1", "read_plan_basis_v1", "prepare_preview_v1")
-JIT_OFF = ("_validate_plan_v1", "prepare_preview_v1")
 
 _SCOPE = ("tenant_id", "portfolio_id")
 _REVISION_PRIMARY = (*_SCOPE, "revision_id")
