@@ -270,6 +270,19 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn('PYTHONPATH=src python -m unittest discover -s tests -v --durations 25', guide)
         self.assertIn('40-minute', guide)
 
+    def test_slow_postgres_job_limits(self):
+        """AC-ENG-133-01, AC-ENG-133-02, AC-ENG-133-04: slow PostgreSQL job limits and guide."""
+        for job_name, limit in (('postgres-ingestion', '25'), ('imp-007g-acceptance', '75')):
+            with self.subTest(job=job_name):
+                timeout_lines = [line for line in workflow_jobs()[job_name] if 'timeout-minutes' in line]
+                self.assertEqual(timeout_lines, [f'    timeout-minutes: {limit}'])
+        guide = (ROOT / 'docs/development.md').read_text(encoding='utf-8')
+        paragraphs = [' '.join(paragraph.split()) for paragraph in guide.split('\n\n')]
+        recorded = [paragraph for paragraph in paragraphs if 'ENG-133' in paragraph]
+        self.assertEqual(len(recorded), 1)
+        for phrase in ('postgres-ingestion', '25-minute', 'imp-007g-acceptance', '75-minute'):
+            self.assertIn(phrase, recorded[0])
+
     def test_light_path_runs_every_ticket_reader(self):
         """AC-ENG-121-01: the light command runs both ticket-reading modules."""
         modules = light_test_modules()

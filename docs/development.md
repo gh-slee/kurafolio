@@ -72,6 +72,8 @@ A small `changes` job first decides whether the change is ticket-only (`scripts/
 
 `python-312-linux` has a 40-minute limit because its full suite took about 15 to 19.5 minutes on `main` in December 2026, and one slower runner took 1.38 times as long and hit the old 25-minute limit three times on one pull request. The 40 minutes cover a runner 1.5 times slower than the slowest measured run, plus the demos, with room for growth. `--durations 25` prints the 25 slowest tests after a completed run; a cancelled run prints no list, and `-v` still shows each failure as it happens. ENG-122 records the measurements, and ENG-105 covers splitting the suite into parallel jobs.
 
+`postgres-ingestion` has a 25-minute limit because its successful runs took 8m35s to 14m39s in December 2026, and a slow runner hit the old 15-minute limit on `main` while every test it reached passed. `imp-007g-acceptance` has a 75-minute limit because its successful runs took 33m25s to 49m50s, and a slow runner hit the old 50-minute limit on a pull request. ENG-133 records the measurements, and ENG-105 covers splitting jobs to shorten them.
+
 These commands use only synthetic/public-format inputs. Run relevant focused tests
 while iterating and the full suite before publication. For financial/report changes,
 verify affected identities, formula/cache agreement, three-currency totals, unknown
@@ -105,6 +107,16 @@ when runtime inputs are unchanged by a documentation edit, a fresh candidate tag
 records the current commit. Tags use `kurafolio:pr-<commit>-<unique-suffix>` and
 never replace a service tag. The receipt binds the exact commit, context hash and
 immutable image ID. Source/HEAD changes during the check invalidate success.
+
+The build limit is explicit: CI passes `--build-timeout 300`, and without the option
+the limit is 1800 seconds. ENG-134 measured successful CI steps of 27 to 53 seconds
+across the three jobs that run this gate, and local builds from 0.5 seconds with a
+warm cache to 72 seconds with an empty builder, so CI uses 300 seconds while slow
+machines keep 1800 seconds. On a build failure or timeout, the script prints the
+Docker build output collected so far to standard error and names which of the two
+happened; standard output carries only the
+JSON result, and a successful run prints no build output. That build output is
+local terminal or CI-log evidence and never belongs in a pull request.
 
 The smoke container runs that immutable image with read-only code, nonroot UID,
 no external network, host mounts or published ports. `/data` and `/tmp` are disposable
