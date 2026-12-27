@@ -17,6 +17,7 @@ from docker_context import prepare_context
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE_REF = 'origin/main'
+BUILD_TIMEOUT = 1800
 SMOKE = r'''
 import json, os, pathlib, platform, re, secrets, subprocess, time, urllib.error, urllib.request
 from kurafolio.web.auth import password_hash
@@ -84,14 +85,34 @@ def committed_head(root: Path) -> str:
     return git(root, 'rev-parse', '--verify', 'HEAD')
 
 
-def run(args: list[str], output: Path, *, source: str | None = None, timeout=1800) -> str:
-    # Output remains in ignored local evidence; never include build output in a PR.
-    with output.open('w', encoding='utf-8') as log:
-        result = subprocess.run(args, input=source, text=True, stdout=log,
-                                stderr=subprocess.STDOUT, timeout=timeout)
+def run(args: list[str], output: Path, *, source: str | None = None, timeout=1800,
+        show_output: bool = False) -> str:
+    # Output remains in ignored local evidence; a failed build also prints it to
+    # standard error, and it never goes into a pull request.
+    try:
+        with output.open('w', encoding='utf-8') as log:
+            result = subprocess.run(args, input=source, text=True, stdout=log,
+                                    stderr=subprocess.STDOUT, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if show_output:
+            print(output.read_text(encoding='utf-8', errors='replace'), file=sys.stderr)
+        raise RuntimeError(f'Candidate check exceeded its {timeout}-second limit; '
+                           f'inspect local {output.name}')
     if result.returncode:
+        if show_output:
+            print(output.read_text(encoding='utf-8', errors='replace'), file=sys.stderr)
         raise RuntimeError('Candidate check failed; inspect local ' + output.name)
     return output.read_text(encoding='utf-8')
+
+
+def positive_seconds(value: str) -> int:
+    try:
+        seconds = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError('must be a positive whole number of seconds')
+    if seconds <= 0:
+        raise argparse.ArgumentTypeError('must be a positive whole number of seconds')
+    return seconds
 
 
 def ticket_only_skip(root: Path, head: str) -> dict | None:
@@ -107,7 +128,7 @@ def ticket_only_skip(root: Path, head: str) -> dict | None:
                       'tickets/, which is not an image input, so no image was built.'}
 
 
-def check(root: Path) -> dict:
+def check(root: Path, build_timeout: int = BUILD_TIMEOUT) -> dict:
     root = root.resolve()
     head = committed_head(root)
     skipped = ticket_only_skip(root, head)
@@ -129,7 +150,7 @@ def check(root: Path) -> dict:
     run(['docker', 'info'], evidence / 'daemon.log', timeout=30)
     run(['docker', 'build', '--tag', image, '--label', 'org.opencontainers.image.revision=' + head,
          '--label', 'io.kurafolio.context-sha256=' + context_sha, str(evidence / 'context')],
-        evidence / 'build.log')
+        evidence / 'build.log', timeout=build_timeout, show_output=True)
     metadata = json.loads(run(['docker', 'image', 'inspect', image], evidence / 'image.json', timeout=30))[0]
     image_id = metadata['Id']
     if not re.fullmatch(r'sha256:[0-9a-f]{64}', image_id):
@@ -169,9 +190,11 @@ def check(root: Path) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=ROOT)
+    parser.add_argument('--build-timeout', type=positive_seconds, default=BUILD_TIMEOUT,
+                        metavar='SECONDS')
     args = parser.parse_args()
     try:
-        result = check(args.root)
+        result = check(args.root, build_timeout=args.build_timeout)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         print('PR image verification stopped: ' + str(exc), file=sys.stderr)
         return 2

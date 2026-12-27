@@ -108,6 +108,16 @@ records the current commit. Tags use `kurafolio:pr-<commit>-<unique-suffix>` and
 never replace a service tag. The receipt binds the exact commit, context hash and
 immutable image ID. Source/HEAD changes during the check invalidate success.
 
+The build limit is explicit: CI passes `--build-timeout 300`, and without the option
+the limit is 1800 seconds. ENG-134 measured successful CI steps of 27 to 53 seconds
+across the three jobs that run this gate, and local builds from 0.5 seconds with a
+warm cache to 72 seconds with an empty builder, so CI uses 300 seconds while slow
+machines keep 1800 seconds. On a build failure or timeout, the script prints the
+Docker build output collected so far to standard error and names which of the two
+happened; standard output carries only the
+JSON result, and a successful run prints no build output. That build output is
+local terminal or CI-log evidence and never belongs in a pull request.
+
 The smoke container runs that immutable image with read-only code, nonroot UID,
 no external network, host mounts or published ports. `/data` and `/tmp` are disposable
 tmpfs. An invented owner is created only there. It checks API health, bundled browser

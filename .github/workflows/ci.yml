@@ -280,7 +280,7 @@ jobs:
       - name: Build the source-only candidate child image
         run: |
           mkdir -p work
-          python scripts/check_pr_image.py > work/pr-image.json
+          python scripts/check_pr_image.py --build-timeout 300 > work/pr-image.json
           python -c 'import json;print("KURAFOLIO_LAUNCHER_CHILD_IMAGE="+json.load(open("work/pr-image.json"))["image_id"])' >> "$GITHUB_ENV"
       - name: Verify real ingestion SQL fragments, exactly-once booking, fencing and cleanup
         run: PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_postgres_migration.py'
@@ -342,7 +342,7 @@ jobs:
       - name: Build the source-only candidate child image
         run: |
           mkdir -p work
-          python scripts/check_pr_image.py > work/pr-image.json
+          python scripts/check_pr_image.py --build-timeout 300 > work/pr-image.json
           python -c 'import json;print("KURAFOLIO_LAUNCHER_CHILD_IMAGE="+json.load(open("work/pr-image.json"))["image_id"])' >> "$GITHUB_ENV"
       - name: Record the Docker engine
         run: docker version --format '{{.Server.Version}} {{.Server.Os}} {{.Server.Arch}}'
@@ -459,7 +459,7 @@ jobs:
       - name: Build the source-only candidate child image
         run: |
           mkdir -p work
-          python scripts/check_pr_image.py > work/pr-image.json
+          python scripts/check_pr_image.py --build-timeout 300 > work/pr-image.json
           python -c 'import json;print("KURAFOLIO_LAUNCHER_CHILD_IMAGE="+json.load(open("work/pr-image.json"))["image_id"])' >> "$GITHUB_ENV"
       - name: Record the Docker engine
         run: docker version --format '{{.Server.Version}} {{.Server.Os}} {{.Server.Arch}}'
