@@ -67,9 +67,10 @@ for tracking and reports. Existing Web/CLI workspaces remain on SQLite.
   launcher proof stays held until the set ends and cleanup runs. A set whose
   members all normalize, and a set whose user has answered the review's questions,
   now reach a preview without a human step. A set's supported size is 1,000 rows
-  (`records` plus `coverage` plus `snapshots`) and 64 snapshots. A larger set is
-  refused at stage admission with `import_limit` shown on the member (HTTP 413):
-  the member ends `rejected`, the set is rejected and the user starts a new import
+  (`records` plus `coverage` plus `snapshots`, plus one row when `membership` is
+  non-null) and 64 snapshots. A larger set is refused at stage admission with
+  `import_limit` (413 in the import error map), shown on the member result: the
+  member ends `rejected`, the set is rejected and the user starts a new import
   with a smaller file. Every `import_limit` refusal at admission ends the member
   `rejected` and stores no stage. A set the worker cannot prepare waits
   until the user cancels it or it expires; the worker logs a fixed code on each
@@ -754,7 +755,11 @@ revision-check literals to `0010_import_scale`, and returns
 every stored accepted input and every open set's stored stage once with the
 `0010` validator; a refusal aborts the transaction with
 `migration_target_invalid` and the refused counts, leaving `0009` and every row
-unchanged. Cancel an open import above the supported size before upgrading. The
+unchanged. An accepted input above the supported size also aborts the upgrade
+with `migration_target_invalid`. Accepted history is append-only, so the operator
+has no supported fix: nothing is changed and the instance stays on
+`0009_market_prices`. Open imports above the supported size can be cancelled
+before upgrading; accepted inputs cannot be cancelled or removed. The
 upgrade fills `revision_bookings` from the accepted plans in plan order, one row
 per source revision with account and instrument targets, and `head_effects` for
 every Plan head; it checks them against the stored plans and every current
