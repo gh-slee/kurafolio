@@ -26,7 +26,7 @@ import unittest
 import uuid
 
 from kurafolio.ingestion.codec import encode, validate
-from kurafolio.ingestion.worker_sql import WorkerCallError
+from kurafolio.ingestion.worker_sql import REQUEST_TIMEOUT_MS, WorkerCallError
 
 from test_account_closures_postgres import (
     ClosureImportPostgresTests, holdings_minimal,
@@ -34,8 +34,26 @@ from test_account_closures_postgres import (
 
 
 PEAK_KIB = 524_288
-WORKER_LIMIT_S = 15.0
-GATEWAY_LIMIT_S = 2.5
+LIMIT_MODE_ENV = 'KURAFOLIO_INGESTION_SCALE_LIMITS'
+DEFAULT_WORKER_LIMIT_S = 15.0
+DEFAULT_GATEWAY_LIMIT_S = 2.5
+SHIPPED_WORKER_LIMIT_S = REQUEST_TIMEOUT_MS / 1000.0
+# IngestionStore._run caps each gateway statement at min(5000, remaining) ms.
+SHIPPED_GATEWAY_LIMIT_S = 5.0
+
+
+def scale_limits(environ=None):
+    """Return (mode, worker limit seconds, gateway limit seconds)."""
+    environ = os.environ if environ is None else environ
+    mode = environ.get(LIMIT_MODE_ENV)
+    if mode is None:
+        return 'headroom', DEFAULT_WORKER_LIMIT_S, DEFAULT_GATEWAY_LIMIT_S
+    if mode == 'shipped':
+        return 'shipped', SHIPPED_WORKER_LIMIT_S, SHIPPED_GATEWAY_LIMIT_S
+    raise ValueError(f'{LIMIT_MODE_ENV} must be unset or "shipped", got {mode!r}')
+
+
+LIMIT_MODE, WORKER_LIMIT_S, GATEWAY_LIMIT_S = scale_limits()
 OLD_PREPARE_HEADS = 8_000
 D5_LIMIT_MIB = 1_792
 OPT_IN = os.environ.get('KURAFOLIO_INGESTION_TEST') == '1'
@@ -379,11 +397,15 @@ class IngestionScalePostgresTests(ClosureImportPostgresTests):
                           bound_kib=bound, basis_s=basis_s)
             print(f'IMP-117 row={self._testMethodName} phase={phase} rows={rows} '
                   f'snapshots={snapshots} max_s={max_s:.3f} peak_kib={peak} '
-                  f'bound_kib={bound} basis_s={basis_s:.3f} state={record.get("state", "-")} '
-                  f'http={record.get("http", "-")}', flush=True)
+                  f'bound_kib={bound} basis_s={basis_s:.3f} '
+                  f'limit_mode={LIMIT_MODE} worker_limit_s={WORKER_LIMIT_S:.1f} '
+                  f'gateway_limit_s={GATEWAY_LIMIT_S:.1f} '
+                  f'state={record.get("state", "-")} http={record.get("http", "-")}',
+                  flush=True)
 
     def assert_phase(self, record, *, peak=PEAK_KIB, worker_limit=None, gateway_limit=None):
         for role, name, call_peak, elapsed, sqlstate, closing, reading in record['calls']:
+            self.assertIsNone(sqlstate, f'{role}.{name} was cancelled or failed: {sqlstate}')
             self.assertLessEqual(call_peak, peak, f'{role}.{name} sampled peak {call_peak}')
             self.assertLessEqual(reading['bound_kib'], peak,
                                  f'{role}.{name} bound {reading["bound_kib"]} sampled {call_peak}')
@@ -1627,6 +1649,19 @@ class AcceptedContentComparatorTests(unittest.TestCase):
         changed_cost['cost_cad'] = {'amount': '88.0000', 'currency': 'CAD'}
         self.assertNotEqual(base_entry, normalized_source_entry(
             'records', 'r1', 'original', 'original', changed_cost, minimal))
+
+
+class ScaleLimitSelectionTests(unittest.TestCase):
+    """AC-IMP-117-01/02: limit mode is explicit and invalid values fail loudly."""
+
+    def test_scale_limit_selection(self):
+        self.assertEqual(scale_limits({}), ('headroom', 15.0, 2.5))
+        self.assertEqual(scale_limits({LIMIT_MODE_ENV: 'shipped'}),
+                         ('shipped', REQUEST_TIMEOUT_MS / 1000.0, 5.0))
+        for invalid in ('', '0', '1', 'headroom', 'SHIPPED'):
+            with self.subTest(value=invalid):
+                with self.assertRaisesRegex(ValueError, LIMIT_MODE_ENV):
+                    scale_limits({LIMIT_MODE_ENV: invalid})
 
 
 try:

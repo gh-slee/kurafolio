@@ -471,6 +471,8 @@ jobs:
           image="$(PYTHONPATH=src:tests python -c 'from test_postgres_migration import IngestionAppendOnlyPostgresTests as T; print(T.IMAGE)')"
           docker pull "$image"
       - name: Measure import scale
+        env:
+          KURAFOLIO_INGESTION_SCALE_LIMITS: "shipped"
         run: PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_ingestion_scale_postgres.py'
       - name: Verify the 0010 import scale revision and its upgrade
         run: PYTHONPATH=src python scripts/run_gated_tests.py --expect-skipped 0 -- discover -s tests -p 'test_import_scale_upgrade_postgres.py'
