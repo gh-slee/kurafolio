@@ -511,6 +511,8 @@ class InviteStatusHttpTests(unittest.TestCase):
         migrate_bounded_validators(database, *roles, key, empty)
         from kurafolio.persistence.market_migration import migrate_market
         migrate_market(database, *roles, self.market_role, key, empty)
+        from kurafolio.persistence.scale_migration import migrate_import_scale
+        migrate_import_scale(database, *roles, self.market_role, key, empty)
         client = TestClient(create_app(settings), base_url='http://localhost')
         client.__enter__()
         self.addCleanup(client.__exit__, None, None, None)

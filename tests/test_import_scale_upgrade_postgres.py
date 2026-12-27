@@ -338,10 +338,18 @@ class ImportScaleUpgradePostgresTests(unittest.TestCase):
                 hashlib.sha256(self.fixture_type.key).hexdigest(), catalog)
 
     def test_ac_imp_117_08_upgrade_keeps_history_backfills_and_reprepares(self):
+        import importlib.util
         from kurafolio.persistence import ingestion_schema, market_migration, scale_migration
         from kurafolio.persistence.context import Database, execute
         from kurafolio.persistence.errors import PersistenceError
 
+        migration_path = (ROOT / 'src/kurafolio/persistence/migrations/versions/'
+                          '0010_import_scale.py')
+        spec = importlib.util.spec_from_file_location('scale_migration_module', migration_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertEqual((module.revision, module.down_revision),
+                         ('0010_import_scale', '0009_market_prices'))
         booked = self.run_predecessor('history')
         dbname = booked['dbname']
         owner = self.owner_database(dbname)

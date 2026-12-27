@@ -132,13 +132,9 @@ class ScaleSchemaTests(unittest.TestCase):
         self.assertNotIn("'0009_market_prices'", guards)
         path = ROOT / 'src/kurafolio/persistence/migrations/versions/0010_import_scale.py'
         source = path.read_text()
-        import importlib.util
-        spec = importlib.util.spec_from_file_location('scale_migration_module', path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        self.assertEqual((module.revision, module.down_revision),
-                         ('0010_import_scale', '0009_market_prices'))
-        for text in ('Explicit import scale operator transaction required',
+        for text in ('revision = "0010_import_scale"',
+                     'down_revision = "0009_market_prices"',
+                     'Explicit import scale operator transaction required',
                      'scale_operator_roles', 'phases(runtime_role, market_role, owner_role)'):
             self.assertIn(text, source)
         self.assertIn('raise RuntimeError', source)
