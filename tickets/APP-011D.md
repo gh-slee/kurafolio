@@ -5,7 +5,7 @@ priority: P0
 status: ready
 type: feature
 parent: APP-011
-depends_on: [APP-011A, IMP-007E, IMP-007U, IMP-007T, IMP-117, IMP-119]
+depends_on: [APP-011A, IMP-007E, IMP-007U, IMP-007T, IMP-117, IMP-119, IMP-143, IMP-144]
 resources: [frontend-imports-ui]
 risk: medium
 size: M
@@ -17,7 +17,7 @@ branch:
 pr: 
 spec: docs/specs/v2-drafts/WL-P0-011.md
 spec_approved: sha256:0c597433e5a0769ec0d413329823746c94b9dc551ad54ea12123b036506476c5
-updated: 2026-12-27
+updated: 2026-12-28
 ---
 
 # APP-011D: Add V2 import upload, review and history UI
@@ -30,7 +30,7 @@ Upload, reconciled preview, decisions, confirmation and import history on the V2
 
 ### Current behaviour
 
-Checked on `main` at `9c0490c` (2026-12-27). All dependencies are done.
+Checked on `main` at `9c0490c` (2026-12-27). All dependencies are done except IMP-143 and IMP-144, which were filed with this plan and are not approved or built.
 
 - `/app/import` is a placeholder in `frontend/src/v2/shell.tsx` (`placeholder()`, used by the final branch of the route list). The V2 shell, Parser Plugin Store and analysis pages exist and already link to it.
 - The import routes, errors, limits and upload rules are in [web-v2-imports.md](../docs/web-v2-imports.md#authenticated-import-control-and-history). The closed request and response shapes are in `src/kurafolio/ingestion/contracts.py`; `ROUTES` lists the nine routes.
@@ -47,12 +47,16 @@ Checked on `main` at `9c0490c` (2026-12-27). All dependencies are done.
 
 ### What the merged API cannot supply
 
-| Requirement | Merged behaviour | Question |
+| Requirement | Merged behaviour | Supplied by |
 |---|---|---|
-| Each conflict with old and proposed values and allowed choices; AC-04 | A `fact` row has the incoming record only, and `accepted_revision_id` is null for a conflict (`review_bundle.py:753-756`). `ParentDecision` needs a `parent_revision_id` that no response supplies. A changed Bull Bitcoin order keeps its ID and gets a new content hash as revision (`source_builtin.py:188-205`), so it reaches this state (`reconciliation.py:166-181`). | 1 |
-| File name in history; AC-07 | `Create`, the raw upload and `SetResult` have no file name, and nothing stores one (`contracts.py`, `web_v2/api.py` upload route). | 2 |
-| Counts in history | `SetResult` has none. A receipt has them, one request per row, and its `new_facts` also counts coverage and snapshots. The read limit is 60 per 300 seconds. | 3 |
-| Recognising an account imported before | Existing account candidates match only `category` and `role` (`ingestion_schema.py`, `_BASIS_ENTITY_ROWS`). The earlier mapping is not in the preview. Wealthsimple sets both type and label from "Account Type" (`source_formats.py:142-143`), so two accounts of one type look the same. | 4 |
+| Each conflict with old and proposed values and allowed choices; AC-04 | A `fact` row has the incoming record only, and `accepted_revision_id` is null for a conflict (`review_bundle.py:753-756`). `ParentDecision` needs a `parent_revision_id` that no response supplies. A changed Bull Bitcoin order keeps its ID and gets a new content hash as revision (`source_builtin.py:188-205`), so it reaches this state (`reconciliation.py:166-181`). | IMP-143 |
+| File name in history; AC-07 | `Create`, the raw upload and `SetResult` have no file name, and nothing stores one (`contracts.py`, `web_v2/api.py` upload route). | IMP-144 |
+| Counts in history | `SetResult` has none. A receipt has them, one request per row, and its `new_facts` also counts coverage and snapshots. The read limit is 60 per 300 seconds. | IMP-144 |
+| Recognising an account imported before | Existing account candidates match only `category` and `role` (`ingestion_schema.py`, `_BASIS_ENTITY_ROWS`). The earlier mapping is not in the preview. Wealthsimple sets both type and label from "Account Type" (`source_formats.py:142-143`), so two accounts of one type look the same. | IMP-143 |
+
+### An ordinary repeat import conflicts
+
+A Bull Bitcoin export has one coverage row per kind, with a fixed ID and a revision made from its content (`source_builtin.py:205-216`). A later export with one more order therefore gets `required_decision: "parent"` on its `crypto_transactions` coverage row, although no order changed. A probe with the public synthetic example file confirmed this, and naming the saved revision as parent resolved it. AC-04 applies to this conflict too; see Decisions needed 6.
 
 ## Requirements
 
@@ -97,10 +101,12 @@ Checked on `main` at `9c0490c` (2026-12-27). All dependencies are done.
 - Browser spec `frontend/tests/browser/v2-import.spec.ts` against mocked import routes, including stale preview and retry.
 - Unit tests for step derivation and conflict completeness.
 
-## Build plan
+## Draft build plan
+
+**This is not a Build plan yet, so do not build from it.** The heading is deliberate: the board and the orchestrator look for a section named "Build plan", so this ticket counts as unplanned. It returns to the planning queue when IMP-143 and IMP-144 are done. A planner then checks this draft against `main`, fills in the waiting parts and renames the section.
 
 - Based on: `main` at `9c0490c` (2026-12-27).
-- **Do not start this build until Decisions needed 1 to 5 are answered and this plan is updated with the answers.** Parts that depend on an answer are marked (Q1) to (Q5). The rest uses merged interfaces only.
+- Parts marked (waits for IMP-143) or (waits for IMP-144) need interfaces that are not merged. Their field names are not known yet. The part marked (Q6) needs an owner answer. Everything else uses merged interfaces and follows the answers in Decisions needed 1 to 5.
 - Design: keep the existing identity in [DESIGN.md](../DESIGN.md) and follow [the design workflow](../docs/ui-design-workflow.md). Synthetic data only.
 
 ### Files
@@ -123,7 +129,7 @@ Checked on `main` at `9c0490c` (2026-12-27). All dependencies are done.
 
 | Call | Body | Answer |
 |---|---|---|
-| `POST /import-sets` | `{operation_id, members: [{connection_id, installation_id, format_version, declared_bytes}]}`, exactly one member here | 201 `SetResult` |
+| `POST /import-sets` | `{operation_id, members: [{connection_id, installation_id, format_version, declared_bytes}]}`, exactly one member here; also the file name (waits for IMP-144) | 201 `SetResult` |
 | `PUT /import-sets/{set}/members/{member}/raw` | the file, `application/octet-stream` | 202 `SetResult` |
 | `GET /import-sets?limit=20[&cursor=]` | | `{items: SetResult[], next_cursor}` |
 | `GET /import-sets/{set}` | | `SetResult` |
@@ -134,15 +140,16 @@ Checked on `main` at `9c0490c` (2026-12-27). All dependencies are done.
 | `GET /import-receipts/{receipt}` | | `Receipt` |
 
 - `SetResult`: `id, state, revision, created_at, expires_at, members[], preview_id, receipt_id, cleanup_state`. Times are `{tag: "instant", token, zone, fractional_digits}`; format `token` with `formatSourceTime` (`analysis-format.ts:86`).
+- (waits for IMP-144) The file name, and the counts of new and duplicate records of a saved import. Both can be missing; never show missing counts as zero.
 - `MemberResult`: `id, ordinal, connection_id, installation_id, format_version, state, error_code, cleanup_state`.
 - `PreviewPage`: `id, set_id, set_revision, state, preview_digest, expires_at, rows[], next_cursor, can_confirm` and four digests or generations the page does not use. `preview_digest` is null unless the state is `READY`.
 - `Receipt`: `id, operation_id, kind, preview_id, new_facts, historical_facts, duplicates, no_change, created_at` and origin fields. `new_facts` includes `historical_facts`.
 - Counters and decimals are strings. Never convert an amount or quantity to a JavaScript number; use the helpers in `lib/format.ts` and `analysis-format.ts`.
 - Preview rows used, by `type`:
   - `source_entity`: `member_id, entity_kind, local_id, source`. An account `source` has `category, role, label, masked_identifier`; an instrument has `kind, symbol, ticker, mic, currency, source_descriptor`.
-  - `target_candidate`: `candidate {member_id, entity_kind, local_id, target {mode, id, version}, body}`. Existing candidates come first, then exactly one with `mode: "proposed"`.
+  - `target_candidate`: `candidate {member_id, entity_kind, local_id, target {mode, id, version}, body}`. Existing candidates come first, then exactly one with `mode: "proposed"`. The mark on the account used last time: (waits for IMP-143).
   - `mapping`, `authority`, `parent`: the stored decisions, in `mapping`, `authority` and `parent`.
-  - `fact`: `collection, local_id, action, accepted_revision_id, record, scope, required_decision`.
+  - `fact`: `collection, local_id, action, accepted_revision_id, record, scope, required_decision`. The saved value and its revision ID on a conflict: (waits for IMP-143).
   - `absent_account`: `account_id, label, last_snapshot_at, position_count, head_count, choice`.
   - `closure_refused`: `closure {account_id, choice}`.
   - `diagnostic`: `diagnostic {code, severity, row_count, duplicate_count}`.
@@ -158,8 +165,10 @@ Checked on `main` at `9c0490c` (2026-12-27). All dependencies are done.
 - `isExpired(set, now: number): boolean`: state `EXPIRED`, or not final and `expires_at` has passed.
 - `pollDelay(attempt: number): number`: 3 s for the first two, 5 s for the next two, then 10 s.
 - `recordCounts(rows)`: counts `fact` rows with `collection === "records"` only. New is `append`, `historical`, `correction` and `void`; duplicate is `duplicate` and `mirror`; conflicting is `conflict`.
-- `conflicts(rows)`: one entry per question. A snapshot with `required_decision: "authority"` is one entry, and the positions and coverage listed in its `position_local_ids` and `coverage_local_ids` are not repeated, because they inherit it.
+- `conflicts(rows)`: one entry per question. A snapshot with `required_decision: "authority"` is one entry, and the positions and coverage listed in its `position_local_ids` and `coverage_local_ids` are not repeated, because they inherit it. A conflict with `required_decision: "parent"` is one entry, whether it is a record or a coverage row (Q6).
 - `conflictsAnswered(conflicts, answers): boolean`.
+- `autoMatches(entities, candidates)`: splits the matches into those sent without asking and those to ask about, by the matching rules in step 2.
+- `cleanFileName(name: string): string | null`: the rules and the limit wait for IMP-144.
 - `buildDecisions(state): Decide`: always `version: 2` with all of `operation_id, expected_set_revision, mappings, new_entities, authorities, parents, closures`. It is a complete replacement, not a patch.
 - `destination(roles): string`: all `investment` gives `/app/investments`; all `crypto`, or `crypto` with `funding`, gives `/app/crypto`; anything else gives `/app/total`.
 - `importFailure(code): Message`, following the error table below.
@@ -170,6 +179,7 @@ Checked on `main` at `9c0490c` (2026-12-27). All dependencies are done.
 - One `new_entities` entry `{kind, id, version, member_id, local_id}` for each proposed target, equal to its mapping; none for an existing target.
 - `expected_set_revision` is the `revision` of the last set read. Decide is allowed in `NEEDS_MAPPING`, `CONFLICT` and `READY`.
 - An older snapshot is accepted as history only with `{kind: "historical_only", left: {form: "incoming", member_id, collection: "snapshots", local_id}, right: null, evidence_reference: "owner-review"}`.
+- To replace a saved value, `parents` has `{member_id, collection, local_id, parent_revision_id, reason}`, with the saved revision ID of that conflict row (waits for IMP-143) and the reason `"owner-review"`.
 - `closures` has one `{account_id, choice}` per absent account the user answered. An account with `head_count` above 64 accepts only `keep`.
 - At most 128 entries in each list. If a file needs more, show the `import_limit` message and offer cancel.
 - After a reload, rebuild the body from the `mapping`, `authority`, `parent` and `absent_account` rows. Those previews hold only the chosen candidate, so offer "Change match" only while the first candidates are still in React state.
@@ -191,12 +201,20 @@ Checked on `main` at `9c0490c` (2026-12-27). All dependencies are done.
 
 **Step 2.** Read preview pages one after another. On `import_busy` keep the pages already read, wait 30 seconds and continue. On `import_stale`, read the set again and start from the first page. Show nothing as final until the last page has arrived, because absent accounts come last.
 
-1. `NEEDS_MAPPING`: show the detected accounts with label, type and masked number. (Q4, Q5) decide which matches the page asks about and which it sends by itself. Two source accounts cannot take the same existing account. Say plainly that a new account will be created when "proposed" is chosen.
+1. `NEEDS_MAPPING`: show the detected accounts with label, type and masked number, then settle the matches by these rules (answers 4 and 5):
+   - A security or issuer with one existing match takes it; with none, it is added as new. With several, ask.
+   - An account with no existing candidate is added as new.
+   - An account with a marked candidate has that one selected (waits for IMP-143). The user can change it.
+   - An account with existing candidates and no mark is asked about, with nothing selected.
+   - Two source accounts cannot take the same existing account. If the rules would do that, ask about both.
+   - When nothing needs an answer, send the `Decide` without a click. The review then lists every match the page made ("Matched automatically"), and says plainly which accounts and securities will be added as new. "Change match" reopens the choice. Nothing is booked before step 3.
 2. `CONFLICT` or `READY`: show accounts, the three counts, warnings from `diagnostic`, each conflict and each absent account. An absent account offers "Keep unchanged" (selected) and "Mark closed"; say when `head_count` allows only the first.
 3. A changed answer sends one `Decide` with all answers ("Apply decisions") and waits again. Show `closure_refused` beside its account.
 4. Conflicts by `required_decision`:
    - `authority` on a snapshot: "Add as history only".
-   - `parent`: old and proposed values and choices (Q1).
+   - `parent`: "Saved" and "In this file" side by side, and one choice, "Use the new value". Say that the saved value stays in history. The other way out is "Cancel import". There is no "keep the old value" (answer 1). The saved value's fields: (waits for IMP-143).
+   - `parent` on a coverage row: ask once, in plain words, for example "This file covers a longer period than the last import", with the saved and the new period (Q6).
+   - A `parent` conflict without a saved value: treat it like `unsupported` below.
    - `identity`, `unsupported`, or `authority` on anything else: explain that this file cannot be imported as it is, and offer "Cancel import". There is no decision for these in the API.
 5. "Continue" is enabled only when the preview is complete, `can_confirm` is true and no answer is unsent. A disabled button has a visible reason.
 
@@ -210,7 +228,7 @@ A repeated or older holdings file for an account the user closed shows an `unsup
 
 **Upload again.** For `import_stale`, `import_expired` or `isExpired`, say which happened, that nothing was saved and that the file is not kept. "Upload again" cancels the old set when it is not final, ignores a failed cancel, clears `?set` and returns to step 1 with the same source selected.
 
-**History.** `GET /import-sets?limit=20` with "Show more", in the shared `DataTable`. Columns: source (the catalog name and the connection's `display_label`, or "Source no longer listed"), file name (Q2), date and time, outcome and counts (Q3). A set that is not final has "Continue" (sets `?set`) and "Cancel" with a confirmation. Cancel sends the row's `revision`; on `import_stale`, read the set again and show its new state. Cancelling a set that was already committed returns it as `COMMITTED`: say it was already imported. Query key: `["v2", userId, portfolioId, "imports"]`.
+**History.** `GET /import-sets?limit=20` with "Show more", in the shared `DataTable`. Columns: source (the catalog name and the connection's `display_label`, or "Source no longer listed"), file name (waits for IMP-144; "Not recorded" when missing), date and time, outcome, and new and duplicate counts (waits for IMP-144; a dash with the text "Not saved" when missing). A set that is not final has "Continue" (sets `?set`) and "Cancel" with a confirmation. Cancel sends the row's `revision`; on `import_stale`, read the set again and show its new state. Cancelling a set that was already committed returns it as `COMMITTED`: say it was already imported. Query key: `["v2", userId, portfolioId, "imports"]`.
 
 **Errors.** Never show a raw code.
 
@@ -238,21 +256,24 @@ Name the acceptance ID in each test. The browser spec uses a stateful fake of th
 | 01 | One enabled source; valid CSV; one new investment account with 3 positions; confirm | `Create` has one member; Decide has a proposed account and its `new_entities` entry; the URL becomes `/app/investments`; no field for snapshot kind, timestamp or portfolio exists |
 | 02 | Open `/app/import` with 2 committed sets | Step 1 has `aria-current="step"`; both rows are listed |
 | 03 | Two installed sources, one enabled with an enabled connection | Only that one is offered; the link goes to `/app/sources`. With none enabled, the empty state has the same link |
-| 04 | A preview with 1 older snapshot (2 positions) and 1 changed order | 2 questions, not 4; old and proposed values visible (Q1); Continue disabled after one answer and enabled only after both are applied and `can_confirm` is true |
+| 04 | A preview with 1 older snapshot (2 positions) and 1 changed order | 2 questions, not 4; saved and proposed values visible (waits for IMP-143); Continue disabled after one answer and enabled only after both are applied and `can_confirm` is true |
 | 05 | Confirm returns 409 `import_stale`; separately 409 `import_expired` | A different reason for each, "Upload again", no navigation, no second confirm request |
 | 06 | The fake books the import, then drops the first answer; user presses "Check again" | 2 confirm requests with identical bodies; the fake booked 1 import; the user reaches the analysis page |
-| 07 | Two committed sets from different sources, files and dates | The visible text of the rows differs in source, file name (Q2) and date; each shows its outcome |
+| 07 | Two committed sets from different sources, files and dates | The visible text of the rows differs in source, file name (waits for IMP-144) and date; each shows its outcome |
 | 08 | A `.pdf`; a file of 10,485,761 bytes; a CSV the server rejects with member `import_invalid` | No request for the first two; each message names its problem and CSV; a file of 10,485,760 bytes is accepted |
 | 09 | The three locales, light and dark, 375 px and 1024 px, steps 1 to 3 | No axe violations; one `h1`; the whole flow works by keyboard; no horizontal page scroll; polling does not move focus |
 
 Also cover:
 
-- Unit: `importStep` for every state, `recordCounts` (coverage and snapshots not counted), `conflicts` with inherited children, `conflictsAnswered`, `buildDecisions` with a mix of existing and proposed targets, `destination` for each role mix, `isExpired` at the exact second and `pollDelay`.
+- Unit: `importStep` for every state, `recordCounts` (coverage and snapshots not counted), `conflicts` with inherited children, `conflictsAnswered`, `autoMatches` for each matching rule, `buildDecisions` with a mix of existing and proposed targets, `destination` for each role mix, `isExpired` at the exact second and `pollDelay`.
+- Browser: a file whose matches are all clear sends one `Decide` by itself and lists the matches; two accounts of one type have the marked one selected (waits for IMP-143) and ask when none is marked; a coverage-only conflict is one question (Q6).
 - Browser: "Mark closed" is sent in `closures`; `import_busy` while reading preview pages continues without losing pages; a lost upload answer is followed by a set read and no second upload; reload with `?set` returns to the review; cancel of a running import.
 
 ### Working beside PR #221 (APP-011F)
 
-That unmerged branch also changes `api.ts`, `shell.tsx`, `v2-shell.spec.ts` and the three locale files. This plan uses none of its interfaces. Keep edits to those files additive. If #221 merges first, rebase, keep its `ShellLayout` and its 401 rule, and add only the import branch and `upload`.
+That unmerged branch also changes `api.ts`, `shell.tsx`, `v2-shell.spec.ts` and the three locale files. This plan uses none of its interfaces. Keep edits to those files additive. If #221 merges first, bring it in with `git merge origin/main`, never a rebase. Keep its `ShellLayout` and its 401 rule, and add only the import branch and `upload`.
+
+The Implementation notes say "rebase before the PR". The merge rule in [tickets/README.md](README.md#rules-that-keep-the-board-consistent) governs that phrase: read it as "bring in the newest `main` before the PR". The gated text itself is unchanged.
 
 ### Do not touch
 
@@ -260,15 +281,16 @@ Python code, SQL, contracts, the V1 import page, the analysis pages, `importable
 
 ### Stop and ask if
 
-- An answer to Decisions needed 1 to 5 is missing here, or the backend it relies on is not on `main`.
+- Any part of this plan is still marked as waiting or (Q6), or the backend it relies on is not on `main`.
 - A route, field or error on `main` differs from this plan.
 - A conflict appears that none of the rules in step 2 covers.
 - Meeting a criterion would need a backend change or a change to a gated section.
 
 ## Plan
 
-Each step fits one session. Do not start before Decisions needed 1 to 5 are answered.
+Each build step fits one session.
 
+- [ ] 0. Before any build: IMP-143 and then IMP-144 merge, the owner answers Decisions needed 6, and a planner completes the draft and renames it "Build plan".
 - [ ] 1. `imports-model.ts` with its unit tests, `upload`, the route in `shell.tsx` and the first locale keys.
 - [ ] 2. Step 1, waiting and re-upload, with browser cases 01 (up to the review), 03 and 08.
 - [ ] 3. Step 2: accounts, counts, conflicts and absent accounts, with case 04.
@@ -278,37 +300,40 @@ Each step fits one session. Do not start before Decisions needed 1 to 5 are answ
 
 ## Decisions needed
 
-None is answered yet. The recommended answers leave the gated text unchanged, but need two backend tickets, not filed yet:
+Items 1 to 5 are answered. On 2026-12-27, in the orchestrator session, the owner answered all of them with "go rec", which takes the recommended option of each. The same answer added the two backend tickets to `depends_on`:
 
-- **A, import review values:** accepted values and parent for a conflict, and the remembered account match, in the preview.
-- **B, import history fields:** file name and record counts in `SetResult`.
+- **A is [IMP-143](IMP-143.md):** the saved value and its revision ID on a conflict, and the mark on the account used last time.
+- **B is [IMP-144](IMP-144.md):** the file name and the record counts.
 
-APP-011D would then add both to `depends_on`, which also needs the owner's confirmation.
+Item 6 is open.
 
-1. **How should the page handle a record that changed since the last import?** AC-04 asks for old and proposed values, and the API gives only the proposed one and no way to accept it.
+1. **How should the page handle a record that changed since the last import?** **Answered: (a), owner "go rec", 2026-12-27. IMP-143 supplies the saved value and its revision ID; the user takes the new value or cancels.** AC-04 asks for old and proposed values, and the API gives only the proposed one and no way to accept it.
    - (a) Recommended: ticket A adds the accepted record and its revision ID to the conflict row. The user can use the new value, which keeps the old revision in history, or cancel the import. This meets AC-04 and delays this page.
    - (b) As (a), and also "keep the old value" for a single record. This needs a new kind of decision in the contract and the database, so it is larger.
    - (c) Ship first with the proposed value and cancel only. A Bull Bitcoin export with one changed order then cannot be imported. AC-04 must be changed and approved again.
-2. **Where does the file name in history come from?** Nothing stores it.
+2. **Where does the file name in history come from?** **Answered: (a), owner "go rec", 2026-12-27. IMP-144 stores a cleaned name that only its owner can see. The owner was told that this needs a migration and stores private data, because a name can contain an account number.** Nothing stores it.
    - (a) Recommended: ticket B stores the name with the import, limited in length and cleaned of control characters, visible only to its owner. A name can contain an account number, so it becomes stored private data. It needs a migration.
    - (b) Leave it out and tell rows apart by source, connection, date and time, outcome and counts. No backend work or new private data; the Requirements and AC-07 must be changed and approved again.
-3. **Where do history counts come from?**
+3. **Where do history counts come from?** **Answered: (a), owner "go rec", 2026-12-27. IMP-144 adds new and duplicate counts to `SetResult`.**
    - (a) Recommended: ticket B adds counts of new and duplicate records to `SetResult`. They then match the review step, and history needs one request.
    - (b) Read one receipt per committed row. No backend work, but 20 rows use a third of the read limit, and "new" also counts coverage and snapshots, so it is higher than in the review.
-4. **How does the page recognise an account it has imported before?** With two accounts of the same type, the preview offers both and does not say which was used last time. A wrong choice puts holdings in the wrong account; choosing "new" creates a duplicate.
+4. **How does the page recognise an account it has imported before?** **Answered: (a), owner "go rec", 2026-12-27. IMP-143 marks the candidate, and the page selects it.** With two accounts of the same type, the preview offers both and does not say which was used last time. A wrong choice puts holdings in the wrong account; choosing "new" creates a duplicate.
    - (a) Recommended: ticket A marks the candidate used by the last accepted import of the same connection and source account. The page selects it and the user can change it.
    - (b) Ask on every import, showing the masked number of the file's account. No backend work, but the existing accounts carry no number to compare with.
-5. **May the page send unambiguous matches without asking?** The merged rule says the owner chooses explicitly ([IMP-007 spec](../docs/specs/imp-007-r7/spec.md)), but a first holdings file can hold dozens of securities.
+5. **May the page send unambiguous matches without asking?** **Answered: (a), owner "go rec", 2026-12-27. The owner was told that this relaxes the merged IMP-007 rule "The owner explicitly chooses existing entities or proposes new entities". The relaxation covers only the matches listed in (a); the server still never chooses.** The merged rule says the owner chooses explicitly ([IMP-007 spec](../docs/specs/imp-007-r7/spec.md)), but a first holdings file can hold dozens of securities.
    - (a) Recommended: the page sends a match by itself only for a security or issuer with one existing match or none, and for an account when no existing account is offered. It lists what it matched, and nothing is booked before confirmation. It always asks about an account that has an existing candidate, unless answer 4 (a) marks one.
    - (b) Ask about every item. This follows the rule literally and makes a first import long.
+6. **How should the page treat a Bull Bitcoin file that only covers a longer period?** Found on 2026-12-28. Every later Bull Bitcoin export with a new order gets a conflict on its coverage row, although no saved order changed. The user would see it on almost every repeat import.
+   - (a) Recommended: show it as one question in plain words, with the saved and the new period, answered with one click. This follows AC-04 as approved, at the cost of an extra click on most Bull Bitcoin imports.
+   - (b) Answer it automatically when only the period or basis of the coverage changed, and list it as a notice. Smoother, but AC-04 says each conflict needs a decision, so its text must be changed and approved again.
 
 ## Handoff
 
-- State: Gate A is recorded and all dependencies are done. The Build plan is written from `main` at `9c0490c`. Not started. The build waits on Decisions needed 1 to 5.
-- Next step: The owner answers Decisions needed. A planner then files the backend tickets the answers require, updates the (Q1) to (Q5) parts from merged code and publishes the plan.
+- State: Gate A is recorded. A draft of the Build plan is written from `main` at `9c0490c`; it is not complete and not buildable. Answers 1 to 5 are in it. Not started.
+- Next step: The owner answers Decisions needed 6 and those of IMP-143 and IMP-144. After both merge, a planner completes the draft and renames it "Build plan".
 - Verify: `npm --prefix frontend run build`; `npm --prefix frontend test`; `npm --prefix frontend run check:source`; `npm --prefix frontend run format:check`; `npm --prefix frontend run test:e2e`
 - Gotchas: The browser suite needs local port binding and a headless browser; set `KURAFOLIO_E2E_PORT` to the claim's `port_base`. If your sandbox has neither (see ENG-102), say so here and leave browser criteria unchecked. PR #221 changes some of the same files.
-- Open questions: Decisions needed 1 to 5.
+- Open questions: Decisions needed 6.
 
 ## Log
 
@@ -325,3 +350,4 @@ APP-011D would then add both to `depends_on`, which also needs the owner's confi
 - 2026-12-24 opencode/opus-5.6: added IMP-119 to depends_on on planning branch `plan/imp-119-decisions-body-limit`. IMP-119 lets the decisions route accept a request as large as the contract allows. Without it, the 77 mappings of the approved AC-IMP-117-01 set (about 19,400 bytes) exceed the 16,384-byte limit, so this page could not submit them. The owner confirmed on 2026-12-24 in the orchestrator session: to IMP-119 Decisions needed item 3 ("P0, and add IMP-119 to APP-011D's `depends_on`") the owner answered "go rec". Also corrected the dependency statements in Context and Handoff. Goal, Requirements and Acceptance criteria are unchanged; the spec hash still matches `spec_approved` (sha256:0c597433e5a0769ec0d413329823746c94b9dc551ad54ea12123b036506476c5).
 - 2026-12-24 opencode/opus-5.6: plan pull request opened: https://github.com/gh-slee/kurafolio/pull/233 (branch `plan/imp-119-decisions-body-limit`, pushed at `ddc0f23` by the orchestrator after the owner approved publication with "approve"). It carries the IMP-119 dependency. `spec` still MATCHES sha256:0c597433e5a0769ec0d413329823746c94b9dc551ad54ea12123b036506476c5.
 - 2026-12-27 opencode/opus-5.6: wrote the Build plan from `main` at `9c0490c` on planning branch `plan/app-011d`, refreshed Context and Handoff, and recorded five owner questions. The merged import API does not supply the old value of a conflict, a file name, history counts or the account match of an earlier import, so the build waits on the answers. Gated sections, `gate_approval`, `spec_approved` and `depends_on` are unchanged.
+- 2026-12-28 opencode/opus-5.6: recorded the owner's answers to Decisions needed 1 to 5. The owner answered "go rec" on 2026-12-27 in the orchestrator session, which chose option (a) of each. Filed IMP-143 (review values) and IMP-144 (history fields) and added both to `depends_on`, which the same answer confirmed. Neither has Gate A. Added Decisions needed 6 after a synthetic probe showed that a repeat Bull Bitcoin import conflicts on its coverage row. Renamed the section to "Draft build plan", because `next --plan` and the orchestrator treat any text under "Build plan" as a finished plan. Corrected the advice for PR #221 to a merge instead of a rebase. Gated sections, `gate_approval` and `spec_approved` are unchanged (sha256:0c597433e5a0769ec0d413329823746c94b9dc551ad54ea12123b036506476c5).
