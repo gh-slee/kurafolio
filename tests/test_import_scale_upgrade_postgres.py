@@ -339,7 +339,7 @@ class ImportScaleUpgradePostgresTests(unittest.TestCase):
 
     def test_ac_imp_117_08_upgrade_keeps_history_backfills_and_reprepares(self):
         import importlib.util
-        from kurafolio.persistence import ingestion_schema, market_migration, scale_migration
+        from kurafolio.persistence import ingestion_schema, market_migration, scale_migration, streams_migration
         from kurafolio.persistence.context import Database, execute
         from kurafolio.persistence.errors import PersistenceError
 
@@ -485,6 +485,11 @@ class ImportScaleUpgradePostgresTests(unittest.TestCase):
             self.assertEqual(stored, legacy_rows)
             self.assertGreater(len(stored), 0)
 
+        # The current image serves 0011; upgrading leaves this 0010 preview stale
+        # and keeps its bytes and history unchanged.
+        streams_result = streams_migration.migrate_competing_streams(
+            *self.migration_arguments(SimpleNamespace(owner=owner), dbname, catalog))
+        self.assertEqual(streams_result['schema_revision'], '0011_competing_streams')
         env = self.attach(dbname, booked['realm_digest'])
         set_id = booked['set_id']
         with env.owner.engine.begin() as conn:

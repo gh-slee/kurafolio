@@ -1842,11 +1842,16 @@ class ImportReferenceScopePostgresTests(_ReferenceScopeBase):
         set_result, review, plan, response, _ = self.accept_set(
             minimal=minimal, raw=raw, discovery=discovery, connection=connection2,
             existing=existing)
-        self.assertEqual('RECONCILING', review['state'], review)
-        self.assertTrue(any('code=import_conflict' in line for line in review['refused']),
-                        review['refused'])
+        self.assertEqual('CONFLICT', review['state'], review)
         self.assertIsNone(plan)
         self.assertIsNone(response)
+        rows = review['content']['rows']
+        conflict = [r for r in rows if r['type'] == 'fact' and r['collection'] == 'records']
+        self.assertEqual([(r['action'], r['required_decision']) for r in conflict],
+                         [('conflict', 'authority')])
+        competing = [r for r in rows if r['type'] == 'competing_streams']
+        self.assertEqual(len(competing), 1)
+        self.assertEqual(competing[0]['pair_count'], '1')
         with self.owner_db.engine.begin() as conn:
             self.assertEqual(0, int(execute(conn, """SELECT count(*) FROM wl_ingestion.previews
                 WHERE set_id=:id AND plan_bytes IS NOT NULL""", id=set_result['id']).scalar_one()))
@@ -1897,11 +1902,15 @@ class ImportReferenceScopePostgresTests(_ReferenceScopeBase):
         set_result, review, plan, response, _ = self.accept_set(
             minimal=minimal, raw=raw, discovery=discovery, connection=connection2,
             existing=existing)
-        self.assertEqual('RECONCILING', review['state'], review)
-        self.assertTrue(any('code=import_conflict' in line for line in review['refused']),
-                        review['refused'])
+        self.assertEqual('CONFLICT', review['state'], review)
         self.assertIsNone(plan)
         self.assertIsNone(response)
+        rows = review['content']['rows']
+        conflict = [r for r in rows if r['type'] == 'fact' and r['collection'] == 'records']
+        self.assertEqual([(r['action'], r['required_decision']) for r in conflict],
+                         [('conflict', 'authority')])
+        competing = [r for r in rows if r['type'] == 'competing_streams']
+        self.assertEqual((len(competing), competing[0]['pair_count']), (1, '1'))
 
         # 5. Incoming claim naming exactly one accepted activity with no shared key.
         row, existing, accepted = self._first_pair()
