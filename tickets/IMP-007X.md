@@ -2,7 +2,7 @@
 id: IMP-007X
 title: Extend the prepare basis so the review can ask for a choice between competing source streams
 priority: P1
-status: ready
+status: in_progress
 type: feature
 parent: IMP-007
 depends_on: [IMP-007P, IMP-117, IMP-119]
@@ -13,7 +13,7 @@ agent_tier: frontier
 gate: owner
 gate_approval: "owner 2026-12-24, \"approved\" to Gate A on the Goal, Requirements and Acceptance criteria as written at sha256:306fe8c5eaef9ab4f58d0b9a38c48bd77e6a619fe54ad840006af437fffd5d36 and the competing-streams-v1 fields in the Build plan, in the orchestrator session"
 review: independent
-branch: 
+branch: ticket/imp-007x-extend-the-prepare-basis-so-the-review-c
 pr: 
 spec: docs/specs/imp-007-r7/spec.md
 spec_approved: sha256:306fe8c5eaef9ab4f58d0b9a38c48bd77e6a619fe54ad840006af437fffd5d36
@@ -329,3 +329,4 @@ Only the owner answers. On 2026-12-24 the owner answered items 1 to 7 in the orc
 - 2026-12-27 opencode/opus-5.6: rechecked the Build plan on branch `plan/imp-007x-recheck` from `origin/main` at `9c0490c` at the owner's request "pick up IMP-007X", because IMP-117 and IMP-119 have merged. Corrected the Context, line numbers, predecessor, file and test lists. Changed the plan where merged code made it wrong: the builder follows the narrower `needed` rule for duplicates, a frozen `scale` contract profile protects `0010`'s SQL, the upgrade validates stored documents instead of making previews stale, two IMP-117 test cases change instead of one, and the PostgreSQL tests get their own CI job. Added Decisions needed items 10 and 11. No gated section, amendment field, `gate_approval` or `spec_approved` changed. By reading only; nothing was run on PostgreSQL. Plan pull request not opened (ready-to-push).
 - 2026-12-27 opencode/opus-5.6: the owner answered Decisions needed items 10 and 11 in the orchestrator session with "go rec", accepting the recommended option of each: 10 (a) and 11 (a). Marked both Resolved, kept the options not chosen, and updated the Build plan, Plan and Handoff to match; the substance of the plan did not change. This is not a new Gate A and not publication approval. No gated section, amendment field, `gate_approval` or `spec_approved` changed. Plan pull request not opened (ready-to-push).
 - 2026-12-28 opencode/opus-5.6: plan pull request opened: https://github.com/gh-slee/kurafolio/pull/240 (branch `plan/imp-007x-recheck`, pushed at `72b9db6` by the orchestrator after the owner approved the publication scope with "approve").
+- 2026-12-28 opencode/deepseek-flash: claimed for build on branch `ticket/imp-007x-extend-the-prepare-basis-so-the-review-c`; worktree `work/worktrees/imp-007x`, isolation `wl-imp-007x-a7a7`, port base 22500. Predecessor on origin/main remains `0010_import_scale`.
