@@ -6,7 +6,7 @@ status: ready
 type: feature
 parent: MKT-009
 depends_on: [MKT-009B, OPS-107, IMP-007X]
-resources: [currency-policy, market-contract, migration-order, postgres-schema, ingestion-schema-sql, calculation-contract, projection-policy, identity-api, frontend-analysis, container-distribution]
+resources: [currency-policy, market-contract, migration-order, postgres-schema, ingestion-schema-sql, calculation-contract, projection-policy, identity-api, frontend-analysis, container-distribution, ingestion-operator]
 risk: high
 size: L
 agent_tier: frontier
@@ -110,13 +110,13 @@ This section corrects the plan merged in #242, which left the one-command deploy
 
 - Based on: `origin/main` at `9c0490c`; from there to `b0445e3` only files under `tickets/` changed. The deployment part (H) builds on OPS-107, which is not merged. Line numbers move; find code by name.
 - Tier: `frontier`, `risk: high`, `review: independent`. Fresh-context QA and Architect reviews are required before the owner's review.
-- Status: the owner answered Decisions needed items 1 to 7 on 2026-12-27 and this plan follows the answers. The gated text changed with them; the owner approved the new text on 2026-12-28 and `spec_approved` records its hash. Decisions needed items 8 and 9 are open; item 9 must be answered before the build.
+- Status: the owner answered Decisions needed items 1 to 7 on 2026-12-27 and this plan follows the answers. The gated text changed with them; the owner approved the new text on 2026-12-28 and `spec_approved` records its hash. The owner answered items 8 and 9 on 2026-12-28; they change no gated text.
 - Shape: one pull request. A registry and paths; B source adapters; C storage, migration and store; D daily refresh; E conversion; F route; G documentation, contracts and CI; H one-command deployment.
 
 ### Before you claim
 
 1. `git fetch origin`, then `python3 scripts/tickets.py spec MKT-009C --base origin/main`. It must report `MATCHES` and no gated change.
-2. OPS-107 and IMP-007X are merged, and Decisions needed item 9 is answered. Otherwise do not claim.
+2. OPS-107 and IMP-007X are merged. Otherwise do not claim. Recheck Part H against the merged OPS-107 and "Stored documents" in Part C against the merged IMP-007X migration: both were written from unmerged branches, and IMP-007X was `blocked` on its own item 12 on 2026-12-28.
 3. `git log 9c0490c..origin/main -- src/kurafolio/persistence src/kurafolio/projection src/kurafolio/market src/kurafolio/web_v2 frontend/src/v2 scripts compose.v2.yaml tests docs`. Read what moved, first of all the merged OPS-107 script and tests and the merged IMP-007X migration.
 4. Fix the revision number and the predecessor: the next free number after the Alembic head on `origin/main`, with that head as `down_revision`. Expect `0012_market_fx` after `0011_competing_streams`. This plan writes `00NN_market_fx` and "the predecessor".
 
@@ -166,11 +166,17 @@ New `src/kurafolio/persistence/fx_schema.py`, `fx_migration.py` and `migrations/
 - Neither table holds a user identifier. Row-level security is forced, with the `market_read` and `operator_scope` policies of `market_schema.policies_ddl`. The runtime and market roles get SELECT only.
 - `wl_market.record_fx_v1(p_holder uuid, p_token bigint, p_results jsonb)`: SECURITY DEFINER, EXECUTE for the market role only. It checks the live lease and token and never reads or changes `running_round`. Input: 1 to 3 items, at most 262144 bytes, 1 to 200 rates per successful item, exact keys. Rates use `ON CONFLICT DO NOTHING`, so the first stored value for a date stays. A failed item updates only `fx_checks`.
 - Re-render the inherited revision guards. The guarded function count rises by one, from 38 to 39 if IMP-007X merges as on its branch. This ticket does not change `FUNCTIONS` (71) and the ingestion structure digests do not move; only the `wl_market` digests get new frozen values, taken from a synthetic PostgreSQL 18 installation.
-- Stored documents: IMP-117's approved rule trusts a stored document only when the serving revision validated it. Decisions needed item 9 decides how this migration meets it.
+- **Stored documents** (Decisions needed item 9 (a)). IMP-117's approved rule trusts a stored document only when the serving revision validated it. The migration therefore validates once, with the unchanged validators, everything the new revision will read:
+  - every accepted input and every stage of a set that is not in a final state, with `_validate_minimal_v1`;
+  - every stored Plan that can still be confirmed (set `READY`, current preview revision, equal generations, not expired), with `_validate_plan_v1`. An expired Plan, or one refused with `import_stale`, is counted and left as it is, because confirmation refuses it anyway. Any other refusal of a Plan is a refusal of the upgrade.
+  - Call the step that IMP-007X merges; do not copy its SQL. On its unmerged branch at `815a1df` that is `validation_ddl()` in `persistence/streams_schema.py`, run as the last phase, after the functions carry the new revision name, with `_counts` in `streams_migration.py` reading the result. Do not use the preview step of `0010` (`stale_ddl`).
+  - It runs inside the migration's one transaction, under advisory lock `1950174004` and the source operator lock. It writes no row and moves no generation counter, so documents, previews and digests keep their bytes and an open READY preview can still be confirmed.
+  - A refusal raises `migration_target_invalid`. The whole transaction rolls back, including the FX tables and the revision guards, and the database stays at the predecessor. The operator prints the code and the counts `refused_stages`, `refused_accepted_inputs`, `stale_plans`, `expired_plans` and `validated_plans`, never document content. When a Plan is refused, both refused counts can be zero.
+  - On success the command returns the same five counts with the revision, the function count and `ready`. A second run only verifies the inventory.
 - Served revision and inventory, the same places as commit `9c0490c` and the merged IMP-007X commit: `persistence/context.py`, `ingestion_activation.py`, `ingestion_restore.py` (new profile, `fx_rates` and `fx_checks` row evidence, older profiles still restore), `projection/accepted.py` `SUPPORTED_REVISIONS`, `web_v2/auth.py`, `web_v2/operator.py`, `web_v2/__main__.py` (`operator migrate-market-fx --market-role`, `verify_market_runtime`), `tests/fixtures/ingestion/oracle.json` and the revision pins in the tests of those commits.
 - `market/store.py`: `MarketStore.record_fx(holder, token, results)` and `fx_checks()`; `MarketReader.fx(connection, day) -> StoredFx(rates, checks)`, which returns the newest row per source and pair with `day - 10 <= effective_date <= day`.
 
-**Migration and rollback.** Stop the services, run `operator backup-ingestion`, then `migrate-market-fx` in one transaction under advisory lock `1950174004`. An instance that is already active stays active, because the migration does not change `wl_ingestion.instance_state.ready`; only one that was never activated needs `activate-ingestion` next. A project of the one-command deployment runs `backup` and `export-key` with its old checkout, then `upgrade` with the new one (Part H). A failure rolls the whole transaction back and leaves the predecessor working. `downgrade()` raises, as in earlier revisions. To go back after the commit, restore the backup into an empty target and run the previous image. In the one-command deployment that is a new project, which stays quarantined until IMP-109. Stored rates written since the backup are lost; the next refresh fetches the last ten days again.
+**Migration and rollback.** Stop the services, run `operator backup-ingestion`, then `migrate-market-fx` in one transaction under advisory lock `1950174004`. An instance that is already active stays active, because the migration does not change `wl_ingestion.instance_state.ready`; only one that was never activated needs `activate-ingestion` next. A project of the one-command deployment runs `backup` and `export-key` with its old checkout, then `upgrade` with the new one (Part H). A failure, including a refused stored document, rolls the whole transaction back and leaves the database at the predecessor. The validation makes the upgrade longer on a large database. `downgrade()` raises, as in earlier revisions. To go back after the commit, restore the backup into an empty target and run the previous image. In the one-command deployment that is a new project, which stays quarantined until IMP-109. Stored rates written since the backup are lost; the next refresh fetches the last ten days again.
 
 ### Part D: daily refresh
 
@@ -212,7 +218,8 @@ Use the names that OPS-107 merged. The names below are those of its branch.
 - `scripts/v2_bootstrap.py`: append `00NN_market_fx` to `MARKET_REVISIONS`, so that `backup` and `restore` pass the market role.
 - Add nothing else to the script: no new login, secret, mount, network, service or option. `start` already refuses images built for another target and names `upgrade`; `upgrade` already runs the remaining steps and leaves an active project active.
 - `RefreshSettings.fx` is true by default and the deployment stores `{}` as its refresh configuration. After `upgrade`, a project whose refresh service is on therefore contacts the three FX sources. `--refresh-config` with `{"fx": false}` stops the daily fetch only. `--no-reference-fetch` stops the refresh service and the request-time fetch. Before this ticket the API already contacts the Bank of Canada and the Taiwan central bank at request time; Frankfurter is new.
-- `docs/web-v2-deploy.md`: the new target revision; FX in the list of outbound requests, with the two ways to turn it off and what each one stops; the backup to take before `upgrade`; and, if item 9 is answered with (a), the refused counts for `migrate-market-fx`, naming the predecessor as the revision the database stays at.
+- `docs/web-v2-deploy.md`: the new target revision; FX in the list of outbound requests, with the two ways to turn it off and what each one stops; the backup to take before `upgrade`; and the refused upgrade. For the last one, the existing entry `migration_target_invalid (refused_stages=N, refused_accepted_inputs=M)` must also name `migrate-market-fx` and say that the database stays at the predecessor, that nothing was changed, that the project stays stopped, and that two zero counts mean a stored preview was refused. Keep its advice to seek assistance and not to edit the database. Also say that the upgrade checks stored imports first and can take longer with many of them, and that open previews can still be confirmed afterwards.
+- The script needs no change for the refusal: on the OPS-107 branch it already prints the code with the two counts for any migration step. It does not print the Plan counts.
 
 ### Test oracle
 
@@ -259,12 +266,17 @@ Negative and failure cases:
 - Schedule (`test_market_refresh.py`): a Bank of Canada check on Friday 2026-01-09 at 21:59Z is due again at 22:00Z; a successful check then is not due until Monday 2026-01-12 at 22:00Z. A failure is retried after 60 minutes, not 59, and keeps retrying hourly. A successful check on Friday at 22:00Z whose newest date is 2026-01-08 is due at 23:00Z, and again hourly up to 2026-01-10 02:00Z; after a check at 02:00Z it is not due at 03:00Z but on Monday at 22:00Z. A case on each side of the March 2026 Toronto clock change.
 - Runner: one source fails and the others and the price round still finish; a lost lease writes nothing; two runners fetch once; `fx: false` makes no request.
 - Store (`test_market_postgres.py`): direct INSERT, UPDATE and DELETE refused for the runtime and market roles; the runtime role cannot execute `record_fx_v1`; stale token, disallowed pair, extra key and oversized payload refused; a second value for a stored date is ignored; a failure keeps earlier rates.
-- Migration: a fault before the commit leaves the predecessor intact; backup and restore keep both tables; a predecessor backup still restores.
+- Stored documents (PostgreSQL, in the module that holds the migration tests; use IMP-007X's merged upgrade test as the model):
+  - Success: a predecessor database with accepted history, an open stage, an open READY preview, an expired one and a stale one upgrades. Refused counts are 0, `validated_plans`, `expired_plans` and `stale_plans` are 1 each. Every ingestion row, digest and generation counter is identical before and after. The open READY preview is then confirmed through the product path and books its facts once. A second run changes nothing.
+  - Refusal, one case each for an altered accepted input, open stage and confirmable Plan: `migration_target_invalid` with `refused_accepted_inputs` 1, `refused_stages` 1, or both 0 for the Plan. The revision is still the predecessor, its inventory verifies, neither FX table nor `record_fx_v1` exists, and every row is unchanged. After the document is restored, the same command succeeds.
+  - The output of a refusal contains the code and counts only, checked with a marker placed in the altered document.
+- Migration: a fault at each phase, including after the validation and before the commit, leaves the predecessor intact; backup and restore keep both tables; a predecessor backup still restores.
 - Request-time rates: with an empty store and injected live rates, G07 gives the oracle totals and `fx_rates` stays empty; with only `USD/TWD` missing from the store, only the Taiwan central bank source is called; with `NoReferences`, nothing is called and the pair is unavailable; a second read within 60 seconds of a failure makes no new request.
 - Currencies route: one case for each `reason`, with `rate_date` null.
 - Deployment, offline (`test_v2_mvp_script.py`, for OPS-107 Requirement 11):
   - The merged drift and parser tests pass with the new step, and still fail for a synthetic later migration. Give that synthetic migration a number after this ticket's, because OPS-107's `0011_synthetic` will clash with a real one.
   - Resume from the predecessor runs `migrate-market-fx` only, with `--market-role`. On an active project it does not run `activate-ingestion`. A failed step leaves `schema_step` at the predecessor, and the next `start` runs it again.
+  - A refusal by `migrate-market-fx` prints `migration_target_invalid` with the two counts, also when both are zero, and nothing else from the operator. `schema_step` stays at the predecessor and no later service starts.
   - A project whose `schema_target` is the predecessor is refused by `start` before any change.
   - Backup and restore arguments contain the market role at the new revision.
   - `market-config` accepts `{"fx": false}` and refuses `{"fx": "no"}` with `invalid_config`, keeping the stored file.
@@ -292,7 +304,9 @@ V1 `src/kurafolio/fx.py`; the order of `DISPLAY_CURRENCIES`; the preferences API
 Set the ticket to `blocked` with the question when:
 
 - the spec does not report `MATCHES`;
-- OPS-107 or IMP-007X is not merged, or Decisions needed item 9 is not answered;
+- OPS-107 or IMP-007X is not merged;
+- IMP-007X's merged validation step cannot be called from this migration without changing it, or differs from "Stored documents" in Part C: other documents, a moved counter, previews made stale, or another refusal result;
+- a validator differs between the predecessor and this revision in more than the revision name;
 - a migration other than IMP-007X's merged after `0010_import_scale`, or one merges after your claim (a new number alone, taken before the claim, is not a reason to stop);
 - the merged OPS-107 no longer has one list of steps, one target and one list of market revisions, or this ticket seems to need a change in `compose.v2.yaml`;
 - a source has changed its URL, response shape, key requirement or currency coverage;
@@ -306,7 +320,7 @@ Set the ticket to `blocked` with the question when:
 - [x] Owner Gate A, including the currency list.
 - [x] Owner answers Decisions needed items 1 to 7 (2026-12-27).
 - [x] Owner approves the changed gated text; `spec_approved` records its hash (2026-12-28).
-- [ ] Owner answers Decisions needed items 8 and 9.
+- [x] Owner answers Decisions needed items 8 and 9 (2026-12-28).
 - [ ] OPS-107 and IMP-007X are merged.
 - [ ] A: registry and conversion paths.
 - [ ] B: source adapters.
@@ -320,7 +334,7 @@ Set the ticket to `blocked` with the question when:
 
 ## Decisions needed
 
-Items 8 and 9 are open. Items 1 to 7 were answered by the owner on 2026-12-27: option (a) of all seven, selected in a question form (translated from Traditional Chinese). The owner approved the changed gated text and its hash on 2026-12-28 (Log).
+Nothing is open. Items 8 and 9 were answered by the owner on 2026-12-28 with "go rec", which accepts the recommended option (a) of both. Items 1 to 7 were answered on 2026-12-27: option (a) of all seven, selected in a question form (translated from Traditional Chinese). The owner approved the changed gated text and its hash on 2026-12-28 (Log).
 
 1. **Pairs with TWD and without CAD (gated text).** The Requirements send these through ECB rates, but the ECB publishes no TWD rate, and Frankfurter's TWD rate is a blend from other providers.
    - (a) Recommended: the Taiwan central bank's USD/TWD rate, joined at USD with ECB rates. Keeps official rates and gives the G07 value; three sources can carry different dates.
@@ -354,21 +368,23 @@ Items 8 and 9 are open. Items 1 to 7 were answered by the owner on 2026-12-27: o
    - (a) Recommended: `size: L` and `resources: [currency-policy, market-contract, migration-order, postgres-schema, ingestion-schema-sql, calculation-contract, projection-policy, identity-api, frontend-analysis]`. This keeps the ticket from running beside IMP-007X, RPT-013B, ETF-010B and MKT-009D.
    - (b) The same without `frontend-analysis`. More parallel work, with a risk of conflicts in the generated schema files.
    - `depends_on`, `risk`, `review` and `agent_tier` stay as they are. Item 8 changes `depends_on` later.
-8. **Metadata for the deployment part.** Open. `depends_on` now also lists OPS-107 and IMP-007X, and `resources` also lists `container-distribution`; both take effect if the owner merges this change. OPS-107 is needed because Part H edits its code. IMP-007X follows the owner's build order and fixes the predecessor revision. The resource follows OPS-107 Decisions needed item 7 (a). One choice is left: should `resources` also list `ingestion-operator`?
+8. **Metadata for the deployment part.** `depends_on` now also lists OPS-107 and IMP-007X, and `resources` also lists `container-distribution`; both take effect if the owner merges this change. OPS-107 is needed because Part H edits its code. IMP-007X follows the owner's build order and fixes the predecessor revision. The resource follows OPS-107 Decisions needed item 7 (a). One choice is left: should `resources` also list `ingestion-operator`?
    - (a) Recommended: yes. This ticket adds an operator command and changes backup and restore, as IMP-007X, IMP-143 and IMP-144 do, and they hold it. It then cannot run beside any other ticket that holds it, for example IMP-109.
    - (b) No, as MKT-009B did. More parallel work, with a risk of conflicts in the operator and restore code.
-9. **Documents stored before the upgrade.** Open; needed before the build. IMP-117's approved rule trusts a stored import document only when the revision that serves it validated it. This migration changes no import validator, but it changes the served revision, and the merged plan did not say what happens to accepted inputs, open stages and open previews.
+   - Answer: (a), applied to the front matter. The answer covers `ingestion-operator` only; the owner has not separately confirmed the other entries, which take effect as stated above.
+9. **Documents stored before the upgrade.** IMP-117's approved rule trusts a stored import document only when the revision that serves it validated it. This migration changes no import validator, but it changes the served revision, and the merged plan did not say what happens to accepted inputs, open stages and open previews.
    - (a) Recommended: validate them once during the upgrade with the unchanged validators, reusing the step that IMP-007X merges, and abort on a refusal. This is the answer the owner gave for IMP-007X (its item 11). Open previews can still be confirmed. The upgrade takes longer on a large database, and one bad document blocks it.
    - (b) Trust them without validating again, because the validators are the same. Faster, and no document can block a currency upgrade, but it is an exception to the approved rule and needs the owner's explicit words.
    - (c) Validate accepted inputs and open stages, and make open previews stale, as `0010` did. It meets the rule, but users must prepare open imports again for a change that has nothing to do with imports.
+   - Answer: (a). Part C, Part H and the tests now say so.
 
 ## Handoff
 
-- State: Build plan merged in #242 and corrected on 2026-12-28 to include the one-command deployment (Part H). The gated text and its approval are unchanged. Not ready to claim: OPS-107 and IMP-007X are not merged and Decisions needed item 9 is open.
-- Next step: The owner answers items 8 and 9 and merges the correction. After OPS-107 and IMP-007X merge, a builder follows "Before you claim".
+- State: Build plan merged in #242 and corrected on 2026-12-28 to include the one-command deployment (Part H). The gated text and its approval are unchanged. The owner's answers to items 8 and 9 are included. Do not claim yet: OPS-107 and IMP-007X are not merged.
+- Next step: The owner merges the correction. After OPS-107 and IMP-007X merge, a builder follows "Before you claim".
 - Verify: See Build plan, "Verify".
-- Gotchas: Use Frankfurter version 2 with `providers=ECB`; without it the rates are blended. Recheck the sources in Context before coding. The revision number is fixed at claim time. OPS-107's offline test fails until Part H is done. Set `"fx": false` in every Docker test that runs the refresh service.
-- Open questions: Decisions needed items 8 and 9.
+- Gotchas: Use Frankfurter version 2 with `providers=ECB`; without it the rates are blended. Recheck the sources in Context before coding. The revision number is fixed at claim time. OPS-107's offline test fails until Part H is done. The validation step of Part C comes from IMP-007X's unmerged branch; recheck it. Set `"fx": false` in every Docker test that runs the refresh service.
+- Open questions: None.
 
 ## Log
 
@@ -381,3 +397,4 @@ Items 8 and 9 are open. Items 1 to 7 were answered by the owner on 2026-12-27: o
 - 2026-12-28 opencode/opus-5.6: the owner approved Gate A for the changed spec text in the orchestrator conversation. Asked "Do you approve the new MKT-009C spec (including all 9 changes in the table above), hash sha256:dde223e781428a342c40bd834d511bca2feb47ba0d511328a0e88290daa0c697?" the owner selected "Approve this hash" (both translated from Traditional Chinese), described as covering the full spec text including changes 6 (division wording) and 9 (AC-MKT-009C-02). Recorded in `gate_approval` and `spec_approved`, replacing sha256:2dc1a259f993cec292fb8cf63ead552d0051c0801f722a3dde1121d7570ff55f. No gated section changed in this commit.
 - 2026-12-28 opencode/opus-5.6: the plan pull request, https://github.com/gh-slee/kurafolio/pull/242, is merged.
 - 2026-12-28 opencode/opus-5.6: corrected the merged plan, which excluded `scripts/v2_mvp.py` although this ticket adds a migration. The owner asked for the correction with "go rec" to the orchestrator's recommendation. Checked against OPS-107 as merged (Requirement 11, Decisions needed item 7 (a)) and its unmerged branch at `6c5b0c1`. Added Part H with tests and documentation, the claim preconditions, `depends_on` OPS-107 and IMP-007X and the resource `container-distribution`; reworded the revision and stop rules. Opened Decisions needed items 8 and 9. No gated section, approval or status changed.
+- 2026-12-28 opencode/opus-5.6: the owner answered Decisions needed items 8 and 9 in the orchestrator session with "go rec", after the orchestrator presented both with their options, consequences and recommendations. Item 8 (a): added `ingestion-operator` to `resources`. Item 9 (a): the upgrade validates stored documents once with the unchanged validators, reusing the step IMP-007X merges, and aborts on a refusal; open previews can still be confirmed. Wrote this into Part C, Part H, the tests and the stop rules. The answer is not a Gate A, and it does not separately confirm `depends_on` or `container-distribution`. No gated section, approval or status changed.
