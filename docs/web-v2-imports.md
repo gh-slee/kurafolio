@@ -1230,6 +1230,8 @@ account labels.
 - Review-repair local verification (2026-12-24, pre-merge test code at `1f96c26`): changed A07-34 gated tests 3 run/0 skipped/0 failed/0 errors/1 expected failure (55.626 s); full gated `test_imp007g_pg.py` 72 run/0 skipped/0 failed/0 errors/14 expected failures (1218.309 s); core-only `.venv-core` and web-venv IMP-007G ungated subsets each 102 tests/93 skipped/9 passed; `tickets.py check` 188 tickets/0 errors, `tickets.py pr-check --branch ticket/imp-007g-ci-repair` passed at final `done` state, `tickets.py spec IMP-007G --base origin/main` MATCHES approved with gated sections unchanged, `check_language.py` and `check_publication.py --worktree` passed, and `check_pr_image.py` passed on the final clean commit (image details recorded in PR #229 body).
 - Merged-base local verification (2026-12-25, final merged code): changed A07-34 gated tests 3 run/0 skipped/0 failed/0 errors/1 expected failure (46.552 s); full gated `test_imp007g_pg.py` 72 run/0 skipped/0 failed/0 errors/14 expected failures (1153.262 s); full gated `test_imp007g_http.py` 16 run/0 skipped/0 failed/0 errors/3 expected failures (472.708 s); gated containment on Docker Desktop Apple Silicon 5 run/0 skipped/0 failed/0 errors (36.689 s; candidate image `sha256:28ccb0fb853d22967befc4a0f0df0b9b15e3e9c4f196716cacb471b9b05780e4`); ungated IMP-007G subset core-only `16 tests/7 skipped/9 passed` and web venv `102 tests/93 skipped/9 passed`; full web-venv core suite 2145 tests/541 skipped/0 failed/0 errors (875.793 s); `tickets.py check` 189 tickets/0 errors, `tickets.py pr-check --branch ticket/imp-007g-ci-repair` passed, `tickets.py spec IMP-007G --base origin/main` MATCHES approved with gated sections unchanged, `check_language.py`/`check_publication.py --worktree`/`git diff --check` passed, and `check_pr_image.py` passed on the final clean commit (image details in PR #229 body).
 
+- IMP-133 supplement verification (2026-12-28, base `origin/main` `1be2164f6b6f7f483c5dfd29c39f71dc71fd4aaf`): fast `PYTHONPATH=src:tests .venv/bin/python -m unittest test_imp007g_oracle test_publication -v` 86 tests, 0 skipped, 0 failed (oracle 11, including the three AC-IMP-133 cases); focused disposable PostgreSQL (isolation `wl-imp-133-f9f6`, port base `44900`) 3 run, 0 skipped, 0 failed (31.179 s) with observed Part 1 and Part 2 rows matching the combined-sets section; full gated `test_imp007g_pg.py` via `scripts/run_gated_tests.py --expect-skipped 0` 72 run, 0 skipped, 0 failed, 13 expected failures (1555.285 s); full web-venv core suite `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v` 2194 tests, 560 skipped, 0 failed, 0 errors (831.353 s); `check_language.py` 721 files 0 violations, `check_publication.py --worktree` 914 files 0 violations, `tickets.py spec IMP-133 --base origin/main` MATCHES with gated sections unchanged, `tickets.py check` 194 tickets 0 errors, and `git diff --check` empty.
+
 ### Product results
 
 Verdicts follow Decisions needed item 1 (a): a product response other than the
@@ -1240,7 +1242,7 @@ worst branch verdict (`FAIL` over `NOT RUN` over `PASS`). Table summary:
 
 | Case | Result | Test / observed |
 |---|---|---|
-| A07-01 | FAIL | Parser2 first use, public Wealthsimple/Bull examples, native SQL admission and catalog-file worker PASS (`test_a07_01_parser2_first_use_books_expected_counts`, `test_a07_01_public_examples_book_expected_counts`, `test_a07_01_native_first_use_sql_admission_books_expected_counts`, `test_a07_01_catalog_file_worker_admits_public_example`). Public examples assert observed WS positions `6`, Bull eligible_BUYs `2`, `NEEDS_MAPPING`→`READY`, and no invented BTC/valuation row (zero WS crypto instruments, zero Bull snapshot revisions/heads). Fifth-member refusal PASS independently of IMP-133 via plain `test_a07_01_fifth_member_refused_with_delta_zero` (observed 422 `import_invalid`, delta zero). Part 1 mixed set and Part 2 four-member cap set FAIL under IMP-133: this is an r7 mixed-set fixture versus frozen catalog v1 specification conflict (`src/kurafolio/data_sources/catalog_v1.py:53-61`, one ACTIVE installation per plugin/capability, versus `mixed-set-plan.json` `pinned_sources` needing two ACTIVE installations of plugin `synthetic.qa`); owner decision pending: r7 revision under Gate A or a catalog contract change. Observed through the real product entry point `migrate_sources` with the exact combined catalog: `ContractError('source_context_invalid')`, inserted rows `{}` (plain defect test `test_defect_a07_01_exact_combined_catalog_observed_imp_133`); no builder alias. The expectedFailure test continues past migration through combined provisioning (per-member synthetic sealed proofs supplied to product `migrate_sources`) and booking of both parts with literal expected counts and generation deltas; its helper `combined_exact_members` follows whichever side the owner chooses. Part 2's four-member input composition is planner-authored (Build plan Amendment 3), not an r7-frozen vector. Native upload branch FAIL (IMP-125, IMP-007Z; HTTP 202 then observed member state `rejected`, error `import_evidence_unsupported`). |
+| A07-01 | FAIL | Parser2 first use, public Wealthsimple/Bull examples, native SQL admission and catalog-file worker PASS (`test_a07_01_parser2_first_use_books_expected_counts`, `test_a07_01_public_examples_book_expected_counts`, `test_a07_01_native_first_use_sql_admission_books_expected_counts`, `test_a07_01_catalog_file_worker_admits_public_example`). Public examples assert observed WS positions `6`, Bull eligible_BUYs `2`, `NEEDS_MAPPING`→`READY`, and no invented BTC/valuation row (zero WS crypto instruments, zero Bull snapshot revisions/heads). Fifth-member refusal PASS via plain `test_a07_01_fifth_member_refused_with_delta_zero` (observed 422 `import_invalid`, delta zero). Part 1 mixed set and Part 2 four-member cap set PASS through `test_a07_01_combined_mixed_and_four_member_sets_imp_133` with the approved supplement at `docs/specs/imp-007-r7-catalog-identity/README.md`: `synthetic.qa.snapshot` gives the snapshot importer its own plugin identity, all four installations are ACTIVE and enabled, and both parts book the expected inserted rows and generation deltas. The permanent regression test `test_a07_01_two_active_installations_of_one_plugin_refused` keeps catalog v1's one-ACTIVE-installation rule for the two sealed `synthetic.qa` descriptors. Part 2's four-member input composition is planner-authored (Build plan Amendment 3), not an r7-frozen vector. Native upload branch FAIL (IMP-125, IMP-007Z; HTTP 202 then observed member state `rejected`, error `import_evidence_unsupported`). |
 | A07-02 | PASS | `test_a07_02_exact_replay_books_nothing` patches the real parser/worker paths (`discovery.admit_parser2`, `source_v2.decode_batch`, `ImportWorker.handoff`/`_run_child`) with zero parser calls, asserts original response bytes, `COMMITTED` set state and row-for-row financial prestate unchanged; `test_a07_02_new_duplicate_only_books_one_receipt_no_facts` asserts one receipt/audit, zero accepted-financial/generation deltas, one permanent accepted input/plan and three lineage rows, zero outbox, response `kind=ACCEPT`, `no_change=true`, `new_facts=0`, `duplicates=3`, O07-03 active head target `trade-x-r1` and `COMMITTED` state. Replay after source disable is covered by `test_a07_16_re_enable_accept_and_historical_replay` with row prestate; same-operation retry after preview expiry is covered by `test_a07_21_lost_commit_ack_retry_returns_original_bytes` with row prestate. |
 | A07-03 | PASS | `test_a07_03_overlap_books_x_y_z_once` passes the matrix sequential two-set action with mappings established first on the same connection by a prior accepted set with the same source keys: heads x/y/z once with targets `x-r1`/`y-r1`/`z-r1`, future quantity `0.03500000`, responses `4/0` then `1/3`, and each confirm has ACCEPT receipt/audit/accepted-generation/outbox deltas 1 with mapping-generation delta 0. O07-01 single two-member set `[[x,y],[y,z]]` with the same pre-mapped setup reaches READY and confirms 200 COMMITTED with exact deltas `(1,1,1,1,0)` and unique active heads `x-r1`/`y-r1`/`z-r1`; the same-connection non-overlap control `[x],[z]` with identical setup also confirms with heads `x-r1`/`z-r1` and mapping delta 0. This uses the owner's 2026-12-22 pre-map setup decision (recorded in IMP-007G Log/Handoff, translated from Traditional Chinese); the tenth-round IMP-137 defect was setup-dependent and is withdrawn. Contradiction recorded: O07-01/O07-04 expect `mapping_generation` delta 0 while `fixture-appendix.md:11` and `expected-first-use.json` say first-use parser2 ACCEPT inserts 4 mappings and advances `mapping_generation` 0->1; planning ticket IMP-134 records this tension. |
 | A07-04 | PASS | `test_a07_04_equal_time_quantity_distinct_ids_books_two` establishes mappings first on the same connection via a prior accepted set with the same source keys (owner 2026-12-22 pre-map decision recorded in IMP-007G Log/Handoff, translated from Traditional Chinese): first confirm of x/y has O07-04 deltas accept_receipts 1, accept_audits 1, accepted_generation 1, financial_outbox 1, mapping_generation 0, two active heads `x-r1`/`y-r1`, two record source revisions counted directly with keys `x-r1`/`y-r1`, and observed future quantity `0.02000000`; duplicate-only reimport adds no fact/head/generation/outbox row and only its permanent input/plan/lineage/receipt evidence (accounted explicitly). Same mapping-generation contradiction as A07-03 is recorded in IMP-134. |
@@ -1282,19 +1284,33 @@ worst branch verdict (`FAIL` over `NOT RUN` over `PASS`). Table summary:
 Part 1 is the two-member mixed set built from the frozen `minimal-parser2` and
 `snapshot-t2-complete-minimal` fixtures; Part 2 is the planner-authored four-member
 cap set (Build plan Amendment 3) using the same two mixed-set fixtures, public
-Wealthsimple and Bull CSVs, each on its own connection, plus a fifth-member refusal.
-Both stay `FAIL` under IMP-133 as an r7 mixed-set fixture versus frozen catalog v1
-specification conflict (`catalog_v1.py:53-61` one ACTIVE installation per
-plugin/capability versus `mixed-set-plan.json` `pinned_sources` needing two ACTIVE
-installations of plugin `synthetic.qa`); owner decision pending: r7 revision under
-Gate A or a catalog contract change. The refusal is observed through the real
-product entry point `migrate_sources` with the exact combined catalog
-(`ContractError('source_context_invalid')`); no builder alias is used and observed
-inserted rows are `{}`. The expectedFailure test continues past migration into full
-combined provisioning and booking: it asserts `expected('A07-01','mixed')` and
-`expected('A07-01','four')` inserted-row literals and generation deltas for the two
-and four-member sets, and a fifth-member create refusal with delta zero. The helper
-`combined_exact_members` follows whichever IMP-133 resolution the owner chooses.
+Wealthsimple and Bull CSVs, each on its own connection. Both parts PASS through the
+real product entry points and `test_a07_01_combined_mixed_and_four_member_sets_imp_133`.
+The approved supplement `docs/specs/imp-007-r7-catalog-identity/README.md` replaces
+only the snapshot importer's `plugin_id` (`synthetic.qa.snapshot`), its
+`installation_id` and its `profile_digest`, scoped to catalogs that hold both
+synthetic importers (A07-01 Part 1 and Part 2). `provider_id` stays `synthetic.qa`
+for both importers; the parser v2 descriptor and profile stay sealed, and every other
+case keeps the sealed snapshot descriptor. The sealed r7 bundle, its
+`mixed-set-plan.json` and dependent digests remain byte and codec vectors for the
+sealed identity. The combined booking is compared against the inserted rows and
+generation deltas of `mixed-set-expected.json`, not against sealed plan or receipt
+digests. Observed Part 1 rows: accepted_inputs 2, accepted_plans 1, activity_heads
+1, snapshot_heads 1, foundation_accounts 3, foundation_instruments 4,
+foundation_issuers 0, mappings 7, lineage 6, source_revisions 6, authority_links 0,
+receipts 1, audit 1, outbox 1, accepted_generation_delta 1, mapping_generation_delta
+1. Observed Part 2 rows: accepted_inputs 4, accepted_plans 1, activity_heads 4,
+snapshot_heads 4, foundation_accounts 8, foundation_instruments 12,
+foundation_issuers 0, mappings 20, lineage 23, source_revisions 23, authority_links
+0, receipts 1, audit 1, outbox 1, accepted_generation_delta 1,
+mapping_generation_delta 1. Part 1 and Part 2 each check four ACTIVE availability
+entries and ENABLED `FILE_IMPORT` capabilities with one connection each. A separate
+test, `test_a07_01_fifth_member_refused_with_delta_zero`, sends the fifth member and
+observes 422 `import_invalid` with no financial row change;
+`test_a07_01_two_active_installations_of_one_plugin_refused` confirms catalog v1
+still refuses the two sealed `synthetic.qa` descriptors with
+`source_context_invalid` and writes no source row. Part 2's four-member composition
+is planner-authored (Build plan Amendment 3), not an r7-frozen vector.
 
 #### A07-06 variants
 
@@ -1338,8 +1354,8 @@ relabeled as native Linux.
 
 - Provisioning uses direct SQL migrations and `activate_ingestion()` in disposable
   databases instead of `ActivationPostgresTests.provision()`/`run_cli()`, so that
-  the r7 fixture descriptors, isolated wrappers and combined-catalog probes can be
-  inspected directly; all resources are nonce-named and disposable. Single-family
+  the r7 fixture descriptors, isolated wrappers and combined catalog identities can
+  be inspected directly; all resources are nonce-named and disposable. Single-family
   provisioning now calls product `migrate_sources(..., catalog, proofs=...)` with
   the declared single-family catalog (the same migration path as the combined
   probe). Single-family and combined provision forge the private `_PROOF_SEAL`
@@ -1612,7 +1628,10 @@ applies (native Linux `amd64` passed in CI on `0b001eb`, and Docker Desktop Appl
 Silicon passed), so isolation is not fully proven for OPS-015 under the r7
 `acceptance.md` mandatory-groups rule.
 Findings are filed as IMP-133 (r7 combined catalog/plugin identity specification
-conflict, owner decision pending), IMP-131 (overlap scopes, IMP-007X; spec-level
+conflict, resolved by the approved supplement at
+`docs/specs/imp-007-r7-catalog-identity/README.md`; A07-01 stays FAIL only because of
+its native upload branch under IMP-125 and IMP-007Z), IMP-131 (overlap scopes,
+IMP-007X; spec-level
 overlap tension recorded for planning ticket IMP-134), IMP-125 (native upload,
 IMP-007Z), IMP-126 (restore finalize, IMP-109), IMP-128 (mirror, IMP-007Y), IMP-129
 (competing streams, IMP-007X), IMP-130 (disabled source code with possible
