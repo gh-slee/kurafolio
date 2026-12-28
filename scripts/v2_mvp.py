@@ -460,6 +460,10 @@ class Project:
         if configuration:
             payload = {"market": configuration.get("market"), "refresh": configuration.get("refresh")}
             self.operator("market-config", full=True, data=json.dumps(payload).encode())
+        if reference_fetch is not None and reference_fetch != self.settings["reference_fetch"]:
+            self.settings["reference_fetch"] = reference_fetch
+            self.persist()
+        if configuration or not self.settings["reference_fetch"]:
             self.compose("stop", MARKET_SERVICE)
         remaining = INGESTION_CHAIN[current + 1:]
         if remaining:
@@ -488,11 +492,7 @@ class Project:
                               "--instance-id", self.settings["instance_id"], "--worker-id", self.settings["worker_id"],
                               "--credential-epoch", self.settings["credential_epoch"], readiness=True)
             self.update_state(activated=True)
-        if reference_fetch is not None and reference_fetch != self.settings["reference_fetch"]:
-            self.settings["reference_fetch"] = reference_fetch
-            self.persist()
         if not self.settings["reference_fetch"]:
-            self.compose("stop", MARKET_SERVICE)
             config = parsed(self.compose("config", "--format", "json"))
             overlay = {"api": {"command": config["services"]["api"]["command"] + ["--no-reference-fetch"]}}
             services = ACTIVE_SERVICES
@@ -518,7 +518,7 @@ class Project:
         print(json.dumps(dict(services=running, health=health, schema_revision=revision,
                               reference_fetch=self.settings["reference_fetch"])))
 
-    def upgrade(self):
+    def upgrade(self, reference_fetch=None):
         child = self.settings["images"]["child"]
         if child is None:
             raise DeploymentError("Restored instance is quarantined.")
@@ -541,6 +541,8 @@ class Project:
         # Keep the context manifest that attests the child installed at init.
         self.settings["context_manifest"] = previous_manifest
         self.compose("stop")
+        if reference_fetch is not None:
+            self.settings["reference_fetch"] = reference_fetch
         self.persist()
         self.start()
 
@@ -656,10 +658,11 @@ def parser():
         if name in ("init", "restore"):
             item.add_argument("--port", type=int, default=PORT)
             item.add_argument("--db-subnet", default=SUBNET)
-        if name == "start":
+        if name in ("start", "upgrade"):
             reference = item.add_mutually_exclusive_group()
             reference.add_argument("--reference-fetch", action="store_true", default=None)
             reference.add_argument("--no-reference-fetch", action="store_false", dest="reference_fetch")
+        if name == "start":
             item.add_argument("--market-config", type=Path)
             item.add_argument("--refresh-config", type=Path)
         if name in ("backup", "export-key"):
@@ -698,7 +701,7 @@ def main(argv=None):
             case "status":
                 project.status()
             case "upgrade":
-                project.upgrade()
+                project.upgrade(args.reference_fetch)
                 print(project.origin)
             case "backup":
                 project.backup(args.output)

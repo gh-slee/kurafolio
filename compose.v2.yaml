@@ -198,10 +198,59 @@ services:
         - CMD
         - python
         - -c
-        - >-
-          import pathlib, psycopg; c=psycopg.connect(pathlib.Path('/run/kurafolio/market/market.conninfo').read_text());
-          c.read_only=True;
-          assert c.execute('SELECT lease_expires_at > pg_catalog.clock_timestamp() FROM wl_market.runner WHERE id=1').fetchone()[0]
+        - |
+          import json, pathlib, psycopg
+          STAT = pathlib.Path('/proc/1/stat')
+          MARKET = pathlib.Path('/run/kurafolio/market/market.conninfo')
+          STATE = pathlib.Path('/tmp/kurafolio-refresh-health.json')
+          def save_state(value):
+              temp = STATE.with_name(STATE.name + '.tmp')
+              temp.write_text(json.dumps(value, sort_keys=True, separators=(',', ':')))
+              temp.replace(STATE)
+          def check():
+              stat = STAT.read_text()
+              start = stat[stat.rindex(')') + 1:].split()[19]
+              with psycopg.connect(MARKET.read_text()) as connection:
+                  connection.read_only = True
+                  row = connection.execute(
+                      "SELECT holder::text, "
+                      "pg_catalog.to_char(lease_expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US'), "
+                      "COALESCE(lease_expires_at > pg_catalog.clock_timestamp(), false) "
+                      "FROM wl_market.runner WHERE id=1"
+                  ).fetchone()
+              if not row:
+                  return 1
+              holder, expires, live = row
+              live = bool(live) and expires is not None
+              state = None
+              try:
+                  candidate = json.loads(STATE.read_text())
+                  if (isinstance(candidate, dict)
+                          and set(candidate) == {'pid_start', 'holder', 'lease_expires_at', 'pinned'}
+                          and candidate.get('pid_start') == start
+                          and all(candidate.get(key) is None or isinstance(candidate.get(key), str)
+                                  for key in ('holder', 'lease_expires_at', 'pinned'))):
+                      state = candidate
+              except Exception:
+                  state = None
+              if state is None:
+                  save_state({'pid_start': start, 'holder': holder,
+                              'lease_expires_at': expires, 'pinned': None})
+                  return 1
+              pinned = state['pinned']
+              if pinned is None:
+                  if live and holder is not None and (holder, expires) != (
+                          state['holder'], state['lease_expires_at']):
+                      save_state({'pid_start': start, 'holder': holder,
+                                  'lease_expires_at': expires, 'pinned': holder})
+                      return 0
+                  return 1
+              return 0 if live and holder == pinned else 1
+          try:
+              result = check()
+          except BaseException:
+              result = 1
+          raise SystemExit(result)
       interval: 10s
       timeout: 5s
       retries: 12

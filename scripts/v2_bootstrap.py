@@ -118,9 +118,15 @@ def market_directory():
     try:
         info = os.lstat(directory)
     except FileNotFoundError:
-        directory.mkdir(mode=0o700)
-        os.chmod(directory, 0o700)
-        os.chown(directory, 10001, 10001)
+        temporary = SECRETS / ".market.tmp"
+        try:
+            os.rmdir(temporary)
+        except FileNotFoundError:
+            pass
+        temporary.mkdir(mode=0o700)
+        os.chmod(temporary, 0o700)
+        os.chown(temporary, 10001, 10001)
+        temporary.rename(directory)
         return
     if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 10001
             or stat.S_IMODE(info.st_mode) != 0o700):
@@ -218,6 +224,7 @@ def market_provision():
             value = make_conninfo(host=state["settings"]["postgres_ip"], port=5432, dbname=DATABASE,
                                   user=role, sslmode="disable", password=role_secret)
             private(path, value.encode())
+            credential = conninfo_to_dict(value)
         else:
             role_secret = credential.get("password")
             if not isinstance(role_secret, str) or not role_secret:
@@ -225,6 +232,18 @@ def market_provision():
         if not exists:
             create_role(connection, role, role_secret)
         if not state["quarantined"]:
+            if credential.get("user") != role or credential.get("dbname") != DATABASE:
+                raise ValueError("migration_role_required")
+            options = dict(credential)
+            options["dbname"] = "postgres"
+            options["connect_timeout"] = 5
+            try:
+                with psycopg.connect(**options) as verified:
+                    row = verified.execute("SELECT current_user").fetchone()
+                if not row or row[0] != role:
+                    raise ValueError()
+            except Exception:
+                raise ValueError("migration_role_required") from None
             connection.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
                 sql.Identifier(DATABASE), sql.Identifier(role)))
     if not state["quarantined"]:

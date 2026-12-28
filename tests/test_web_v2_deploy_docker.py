@@ -11,6 +11,7 @@ import secrets
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -104,6 +105,9 @@ class V2DeploymentTests(unittest.TestCase):
         settings = ROOT / "work/v2" / project
         if settings.is_dir() and not settings.is_symlink():
             shutil.rmtree(settings)
+        for build in sorted((ROOT / "work").glob(project + "-build-*")):
+            if build.is_dir() and not build.is_symlink():
+                shutil.rmtree(build)
 
     def cli(self, action, *args, project=None, failure=None, private_failure=False):
         result = subprocess.run(
@@ -149,6 +153,7 @@ class V2DeploymentTests(unittest.TestCase):
         original = resources(self.a)
         self.cli("init", "--port", self.port, "--db-subnet", self.subnet_a, failure="already exists")
         self.assertEqual(resources(self.a), original)
+        self.assert_wrong_password_refused()
         self.cli("migrate")
         self.cli("migrate")
         link = self.cli("admin")
@@ -230,6 +235,120 @@ for label, path in (('runtime', '/run/kurafolio/api/runtime.conninfo'),
 print(json.dumps(results))
 """
         return json.loads(project.operator("-c", program, entrypoint="python", full=True).stdout)
+
+    def assert_wrong_password_refused(self):
+        project = Project(self.a)
+        project.load()
+        setup_program = r'''
+import hashlib, json, os, pathlib, secrets, psycopg
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
+market = pathlib.Path('/run/kurafolio/market')
+original = (market / 'market.conninfo').read_bytes()
+original_path = market / 'market.conninfo.test-orig'
+fd = os.open(original_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+with os.fdopen(fd, 'wb') as stream:
+    stream.write(original)
+values = conninfo_to_dict(original.decode())
+wrong = make_conninfo(**dict(values, password='wrong-' + secrets.token_urlsafe(24))).encode()
+temp = market / '.market.conninfo.test.tmp'
+fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+with os.fdopen(fd, 'wb') as stream:
+    stream.write(wrong)
+temp.replace(market / 'market.conninfo')
+state = json.loads(pathlib.Path('/run/kurafolio/operator/state.json').read_text())
+options = dict(host=state['settings']['postgres_ip'], port=5432, sslmode='disable', user='postgres', dbname='postgres', connect_timeout=5)
+options['password'] = pathlib.Path('/run/kurafolio/operator/bootstrap.secret').read_text()
+with psycopg.connect(**options, autocommit=True) as connection:
+    connection.execute('REVOKE CONNECT ON DATABASE kurafolio_v2 FROM kf_market')
+    privilege = connection.execute("SELECT pg_catalog.has_database_privilege('kf_market','kurafolio_v2','CONNECT')").fetchone()[0]
+    role_digest = connection.execute("SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.row_to_json(r)::text,'UTF8')),'hex') FROM (SELECT rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb, rolcanlogin, rolreplication, rolbypassrls, rolconnlimit, rolpassword, rolvaliduntil FROM pg_catalog.pg_authid WHERE rolname='kf_market') r").fetchone()[0]
+print(json.dumps({'original_digest': hashlib.sha256(original).hexdigest(), 'wrong_digest': hashlib.sha256(wrong).hexdigest(), 'role_digest': role_digest, 'privilege': bool(privilege)}))
+'''
+        first = json.loads(project.operator("-c", setup_program, entrypoint="python", full=True).stdout)
+        self.assertIs(first["privilege"], False)
+        result = project.operator("market-provision", full=True, ok=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stderr.decode().strip(), "migration_role_required")
+        probe_program = r'''
+import hashlib, json, pathlib, psycopg
+market_file = pathlib.Path('/run/kurafolio/market/market.conninfo').read_bytes()
+state = json.loads(pathlib.Path('/run/kurafolio/operator/state.json').read_text())
+options = dict(host=state['settings']['postgres_ip'], port=5432, sslmode='disable', user='postgres', dbname='postgres', connect_timeout=5)
+options['password'] = pathlib.Path('/run/kurafolio/operator/bootstrap.secret').read_text()
+with psycopg.connect(**options) as connection:
+    connection.read_only = True
+    privilege = connection.execute("SELECT pg_catalog.has_database_privilege('kf_market','kurafolio_v2','CONNECT')").fetchone()[0]
+    role_digest = connection.execute("SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.row_to_json(r)::text,'UTF8')),'hex') FROM (SELECT rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb, rolcanlogin, rolreplication, rolbypassrls, rolconnlimit, rolpassword, rolvaliduntil FROM pg_catalog.pg_authid WHERE rolname='kf_market') r").fetchone()[0]
+print(json.dumps({'file_digest': hashlib.sha256(market_file).hexdigest(), 'role_digest': role_digest, 'privilege': bool(privilege)}))
+'''
+        second = json.loads(project.operator("-c", probe_program, entrypoint="python", full=True).stdout)
+        self.assertEqual(second, {"file_digest": first["wrong_digest"],
+                                  "role_digest": first["role_digest"], "privilege": False})
+        restore_program = r'''
+import os, pathlib
+market = pathlib.Path('/run/kurafolio/market')
+original = (market / 'market.conninfo.test-orig').read_bytes()
+(market / 'market.conninfo').write_bytes(original)
+os.unlink(market / 'market.conninfo.test-orig')
+'''
+        project.operator("-c", restore_program, entrypoint="python", full=True)
+        restored = project.operator("market-provision", full=True)
+        self.assertEqual(restored.returncode, 0)
+        third = json.loads(project.operator("-c", probe_program, entrypoint="python", full=True).stdout)
+        self.assertEqual(third, {"file_digest": first["original_digest"],
+                                 "role_digest": first["role_digest"], "privilege": True})
+
+    def lease_state(self):
+        project = Project(self.a)
+        project.load()
+        program = r'''
+import json, pathlib, psycopg
+state = json.loads(pathlib.Path('/run/kurafolio/operator/state.json').read_text())
+options = dict(host=state['settings']['postgres_ip'], port=5432, sslmode='disable', user='postgres', dbname='postgres', connect_timeout=5)
+options['password'] = pathlib.Path('/run/kurafolio/operator/bootstrap.secret').read_text()
+with psycopg.connect(**options) as connection:
+    connection.read_only = True
+    row = connection.execute("SELECT holder::text, extract(epoch FROM lease_expires_at)::text, COALESCE(lease_expires_at > pg_catalog.clock_timestamp(), false), COALESCE(extract(epoch FROM lease_expires_at - pg_catalog.clock_timestamp()), 0) FROM wl_market.runner WHERE id=1").fetchone()
+print(json.dumps({'holder': row[0], 'expires_at': row[1], 'live': bool(row[2]), 'remaining': float(row[3])}))
+'''
+        return json.loads(project.operator("-c", program, entrypoint="python").stdout)
+
+    def refresh_container(self):
+        ids = docker("ps", "-aq", "--filter", f"label=com.docker.compose.project={self.a}",
+                     "--filter", "label=com.docker.compose.service=refresh-market").splitlines()
+        if not ids:
+            return None
+        return json.loads(docker("container", "inspect", ids[0]))[0]
+
+    def observed_start(self, args, old_holder, *, expect_success):
+        process = subprocess.Popen(
+            [sys.executable, "scripts/v2_mvp.py", "start", "--project", self.a, *map(str, args)],
+            cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        started = time.monotonic()
+        observations = []
+        while process.poll() is None:
+            container = self.refresh_container()
+            if container and container.get("State", {}).get("Running"):
+                lease = self.lease_state()
+                if lease["live"] and lease["holder"] == old_holder:
+                    status = container.get("State", {}).get("Health", {}).get("Status")
+                    if status == "healthy":
+                        process.kill()
+                        process.communicate()
+                        self.fail("refresh-market became healthy while a dead holder's lease was live")
+                    entry = (status, lease["holder"])
+                    if entry not in observations:
+                        observations.append(entry)
+            time.sleep(1)
+        stdout, stderr = process.communicate()
+        elapsed = time.monotonic() - started
+        if expect_success:
+            self.assertEqual(process.returncode, 0, stderr.strip())
+        else:
+            self.assertNotEqual(process.returncode, 0, "start unexpectedly succeeded")
+            self.assertIn("Services did not become healthy", stderr)
+        self.assertTrue(observations, "did not observe the replacement while the dead lease was live")
+        return elapsed, observations, stderr
 
     def setup_instance(self):
         self.prepare_instance()
@@ -325,6 +444,59 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
 """
         return json.loads(project.operator("-c", program, entrypoint="python").stdout)
 
+    def measure_refresh_timing(self, configured, clean_start):
+        default_lease = self.lease_state()
+        self.assertTrue(default_lease["live"])
+        self.assertIsNotNone(default_lease["holder"])
+        self.assertEqual(self.refresh_container()["State"]["Health"]["Status"], "healthy")
+        docker("kill", self.refresh_container()["Id"])
+        default_crash, default_observations, _ = self.observed_start(
+            (), default_lease["holder"], expect_success=True)
+        self.assertTrue(default_observations)
+        self.assertEqual(self.refresh_container()["State"]["Health"]["Status"], "healthy")
+        recovered = self.lease_state()
+        self.assertTrue(recovered["live"])
+        self.assertNotEqual(recovered["holder"], default_lease["holder"])
+
+        long_refresh_text = '{"btc":false,"lease_seconds":180}'
+        long_file = configured / "long-refresh.json"
+        long_file.write_text(long_refresh_text)
+        long_config_started = time.monotonic()
+        self.cli("start", "--reference-fetch", "--refresh-config", long_file)
+        long_clean = time.monotonic() - long_config_started
+        self.assertEqual(self.refresh_container()["State"]["Health"]["Status"], "healthy")
+        long_lease = self.lease_state()
+        self.assertTrue(long_lease["live"])
+        self.assertGreater(long_lease["remaining"], 150)
+        docker("kill", self.refresh_container()["Id"])
+        long_failed, long_observations, _ = self.observed_start(
+            ("--reference-fetch",), long_lease["holder"], expect_success=False)
+        self.assertTrue(long_observations)
+        waiting = time.monotonic()
+        while True:
+            current = self.lease_state()
+            if not current["live"] or current["holder"] != long_lease["holder"]:
+                break
+            time.sleep(2)
+        waited = time.monotonic() - waiting
+        rerun_started = time.monotonic()
+        self.cli("start", "--reference-fetch")
+        rerun = time.monotonic() - rerun_started
+        self.assertEqual(self.refresh_container()["State"]["Health"]["Status"], "healthy")
+        final = self.lease_state()
+        self.assertTrue(final["live"])
+        self.assertNotEqual(final["holder"], long_lease["holder"])
+        timings = {
+            "clean_start_seconds": round(clean_start, 2),
+            "default_lease_crash_start_seconds": round(default_crash, 2),
+            "long_lease_config_start_seconds": round(long_clean, 2),
+            "long_lease_crash_start_seconds": round(long_failed, 2),
+            "long_lease_wait_seconds": round(waited, 2),
+            "long_lease_rerun_start_seconds": round(rerun, 2),
+        }
+        print("REFRESH_TIMINGS " + json.dumps(timings, sort_keys=True), flush=True)
+        return long_refresh_text, timings
+
     @contextmanager
     def sqlite_project(self):
         import httpx
@@ -401,8 +573,10 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
         refresh_text = '{"btc":false}'
         market_file.write_text(market_text)
         refresh_file.write_text(refresh_text)
+        clean_started = time.monotonic()
         self.cli("start", "--reference-fetch", "--market-config", market_file,
                  "--refresh-config", refresh_file)
+        clean_start = time.monotonic() - clean_started
         self.assertEqual(self.get("/healthz").status_code, 200)
         self.assertEqual(self.get("/readyz").status_code, 200)
         self.assertTrue(self.get("/api/v2/market/status").json()["refresh_available"])
@@ -427,6 +601,9 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
                 self.assertEqual(self.running_container_ids(), running)
                 self.assertEqual(self.stored_config(), stored)
                 self.assertEqual(set(json.loads(self.cli("status"))["services"]), running_services)
+        long_refresh_text, _ = self.measure_refresh_timing(configured, clean_start)
+        stored = {"market.json": market_text, "refresh.json": long_refresh_text}
+        self.assertEqual(self.stored_config(), stored)
         self.cli("stop")
         self.assertEqual(self.stored_config(), stored)
         self.cli("start")
@@ -493,74 +670,90 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
         self.assertEqual(self.get(receipt_path).json(), receipt)
 
     def test_legacy_project_upgrade_to_latest_migration(self):
-        """AC-OPS-107-03: a stuck 0007 project refuses start and upgrade repairs it to 0010."""
-        self.prepare_instance()
+        """AC-OPS-107-03, AC-OPS-107-06, AC-OPS-107-08: a real c95e544 project is repaired and imports."""
+        archived = subprocess.run(
+            ["git", "-C", str(ROOT), "cat-file", "-e", "c95e544^{commit}"],
+            capture_output=True, text=True)
+        if archived.returncode:
+            self.fail("Local commit c95e544 is required for the legacy project test; it was not fetched")
+        old_root = self.work / "old-checkout"
+        archive = self.work / "old-checkout.tar"
+        subprocess.run(["git", "-C", str(ROOT), "archive", "--format=tar",
+                        "-o", str(archive), "c95e544"], check=True, timeout=120)
+        old_root.mkdir()
+        with tarfile.open(archive) as bundle:
+            bundle.extractall(old_root, filter="data")
+        env = dict(os.environ)
+        env.pop("PYTHONPATH", None)
+
+        def old_cli(action, *args, project=None, failure=None):
+            result = subprocess.run(
+                [sys.executable, "scripts/v2_mvp.py", action, "--project", project or self.a,
+                 *map(str, args)],
+                cwd=old_root, env=env, capture_output=True, text=True, timeout=1800)
+            if failure is None:
+                self.assertEqual(result.returncode, 0,
+                                 f"old {action}: {result.stderr.strip()}")
+            else:
+                self.assertNotEqual(result.returncode, 0, f"old {action} unexpectedly succeeded")
+                self.assertIn(failure, result.stderr)
+            return result.stdout.strip()
+
+        old_cli("init", "--port", self.port, "--db-subnet", self.subnet_a)
+        old_cli("migrate")
+        link = old_cli("admin")
+        self.assertTrue(bool(re.fullmatch(re.escape(self.origin) + r"/setup\?token=[A-Za-z0-9_-]+", link)),
+                        "Old admin did not return a valid private setup link")
+        self.assertEqual(json.loads(old_cli("status"))["schema_revision"], "0003_source_lifecycle")
+        old_cli("start", "--no-reference-fetch", failure="Finish setup first")
+        markup = self.get("/setup")
+        self.assertIn("text/html", markup.headers["Content-Type"])
+        asset = re.search(r'(?:src|href)="(/assets/[^"]+)"', markup.text)[1]
+        self.get(asset)
+        self.change("POST", "/api/v2/auth/setup", status=201, headers=self.auth_headers(),
+                    body=self.credentials | {"setup_token": parse_qs(urlsplit(link).query)["token"][0]})
+        old_cli("start", "--no-reference-fetch", failure="schema_unsupported")
+        old_status = json.loads(old_cli("status"))
+        self.assertEqual(old_status["schema_revision"], "0007_account_closures")
+        self.assertEqual(old_status["services"], ["postgres"])
+        old_settings_path = old_root / "work/v2" / self.a / "settings.json"
+        self.assertTrue(old_settings_path.is_file())
+        old_settings = json.loads(old_settings_path.read_text())
+        old_child = old_settings["images"]["child"]
+        self.assertNotIn("schema_target", old_settings)
+        self.assertIs(old_settings["reference_fetch"], True)
+        current_settings_path = ROOT / "work/v2" / self.a / "settings.json"
+        v2_mvp.save_settings(current_settings_path, old_settings, new=True)
         project = Project(self.a)
         project.load()
-        child_id = project.settings["images"]["child"]["id"]
-        project.compose("stop", *v2_mvp.SETUP_SERVICES)
-        project.compose("rm", "--force", *v2_mvp.SETUP_SERVICES)
-        for target, migration in (("0004_ingestion", "migrate-ingestion"),
-                                  ("0005_invite_status", "migrate-invite-status"),
-                                  ("0006_user_preferences", "migrate-preferences"),
-                                  ("0007_account_closures", "migrate-account-closures")):
-            project.migrate_step(migration, *v2_mvp.WORKER_FLAG, *v2_mvp.CATALOG_FLAG)
-            project.update_state(schema_step=target)
-        project.update_state(ingestion_installed=True)
-        drop_role = """
-import json, pathlib, psycopg
-state = json.loads(pathlib.Path('/run/kurafolio/operator/state.json').read_text())
-options = dict(host=state['settings']['postgres_ip'], port=5432, sslmode='disable', user='postgres',
-               dbname='postgres', connect_timeout=5)
-options['password'] = pathlib.Path('/run/kurafolio/operator/bootstrap.secret').read_text()
-with psycopg.connect(**options, autocommit=True) as connection:
-    connection.execute('REVOKE ALL ON DATABASE kurafolio_v2 FROM kf_market')
-    connection.execute('DROP ROLE kf_market')
-"""
-        project.operator("-c", drop_role, entrypoint="python")
-        docker("run", "--rm", "--pull", "never", "--name", self.a + "-legacy-market-rm",
-               "--label", f"{PROJECT_LABEL}={self.a}", "--network", "none", "--read-only",
-               "--user", "0:0", "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "FOWNER",
-               "--cap-add", "DAC_OVERRIDE", "--security-opt", "no-new-privileges:true",
-               "--mount", f"type=volume,source={self.a}_secrets,target=/run/kurafolio",
-               "--entrypoint", "python", project.settings["images"]["operator"]["id"], "-c",
-               "import shutil; shutil.rmtree('/run/kurafolio/market')")
-        project.settings.pop("schema_target", None)
-        project.settings["reference_fetch"] = False
-        v2_mvp.save_settings(project.path, project.settings, new=False)
-        strip_state = """
-import json, os, pathlib, tempfile
-path = pathlib.Path('/run/kurafolio/operator/state.json')
-data = json.loads(path.read_text())
-data['settings'].pop('schema_target', None)
-data['settings']['reference_fetch'] = False
-data.pop('market_provisioned', None)
-with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
-    temp = pathlib.Path(stream.name)
-    try:
-        stream.write(json.dumps(data, sort_keys=True, separators=(',', ':')).encode())
-        stream.flush()
-        os.fsync(stream.fileno())
-        temp.replace(path)
-    finally:
-        temp.unlink(missing_ok=True)
-"""
-        project.operator("-c", strip_state, entrypoint="python")
-        state = project.state()
-        self.assertNotIn("schema_target", project.settings)
-        self.assertNotIn("market_provisioned", state)
-        before = resources(self.a)
-        self.cli("start", failure="Images do not match this checkout; run upgrade.")
-        self.assertEqual(resources(self.a), before)
-        self.cli("upgrade")
+        self.assertEqual(project.settings, old_settings)
+        state_before = project.state()
+        self.assertEqual(state_before["settings"], old_settings)
+        self.assertIs(state_before["ingestion_installed"], True)
+        self.assertIs(state_before["activated"], False)
+        self.assertEqual(state_before["schema_step"], "0007_account_closures")
+        host_before = current_settings_path.read_bytes()
+        self.cli("start", "--no-reference-fetch",
+                 failure="Images do not match this checkout; run upgrade.")
+        self.assertEqual(current_settings_path.read_bytes(), host_before)
+        self.assertEqual(project.state(), state_before)
+
+        self.cli("upgrade", "--no-reference-fetch")
         project.load()
-        self.assertEqual(project.settings["images"]["child"]["id"], child_id)
-        self.assertEqual(project.settings["schema_target"], v2_mvp.REVISION)
+        self.assertEqual(project.settings["images"]["child"], old_child)
+        self.assertIs(project.settings["reference_fetch"], False)
         state = project.state()
-        self.assertTrue(state["activated"])
-        self.assertTrue(state["market_provisioned"])
+        self.assertEqual(state["settings"], project.settings)
+        self.assertIs(state["activated"], True)
         status = json.loads(self.cli("status"))
         self.assertEqual(status["schema_revision"], "0010_import_scale")
         self.assertEqual(status["health"], {"/healthz": 200, "/readyz": 200})
-        self.login()
-        self.assertEqual(self.get("/healthz").status_code, 200)
+        self.assertEqual(set(status["services"]),
+                         {"postgres", "api", "api-forward", "import-worker", "import-launcher"})
+        self.assertFalse(docker("ps", "-aq", "--filter", f"label=com.docker.compose.project={self.a}",
+                                "--filter", "label=com.docker.compose.service=refresh-market").strip())
+        by_service = self.container_state()
+        self.assertIn("--no-reference-fetch", by_service["api"]["Config"].get("Cmd") or [])
+        receipt = self.imported_receipt()
+        self.assertTrue(receipt.get("id"))
+        self.assertEqual(self.get("/api/v2/import-receipts/" + receipt["id"]).json(), receipt)

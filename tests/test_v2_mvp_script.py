@@ -2,6 +2,7 @@
 
 import ast
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
+import copy
 import hashlib
 import io
 import json
@@ -41,6 +42,27 @@ def compose_command(block):
             break
         values.append(line[8:].strip())
     return values
+
+
+def compose_healthcheck_program():
+    block = compose_services((ROOT / "compose.v2.yaml").read_text())["refresh-market"]
+    lines = block.splitlines()
+    start = next(index for index, line in enumerate(lines) if line == "    healthcheck:")
+    marker = next(index for index in range(start, len(lines)) if lines[index].strip() == "- |")
+    content_indent = None
+    values = []
+    for line in lines[marker + 1:]:
+        if not line.strip():
+            if content_indent is not None:
+                values.append("")
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if content_indent is None:
+            content_indent = indent
+        if indent < content_indent:
+            break
+        values.append(line[content_indent:])
+    return "\n".join(values).rstrip() + "\n"
 
 
 def migration_order(root=ROOT):
@@ -123,6 +145,7 @@ class FakeDatabase:
         self.roles = {}
         self.grants = set()
         self.log = []
+        self.connections = []
         self.fail_after = None
         self.current_user = None
 
@@ -130,18 +153,23 @@ class FakeDatabase:
         from psycopg.conninfo import conninfo_to_dict
         options = conninfo_to_dict(args[0]) if args else dict(kwargs)
         user, password = options.get("user"), options.get("password")
+        dbname = options.get("dbname", "kurafolio_v2")
         if user == "postgres":
             if password != "super-secret":
                 raise RuntimeError("authentication failed")
-        elif user not in self.roles or self.roles[user] != password or user not in self.grants:
+        elif user not in self.roles or self.roles[user] != password:
             raise RuntimeError("connection refused")
-        return FakeConnection(self, user)
+        elif dbname != "postgres" and user not in self.grants:
+            raise RuntimeError("permission denied")
+        self.connections.append((user, dbname))
+        return FakeConnection(self, user, dbname)
 
 
 class FakeConnection:
-    def __init__(self, database, user):
+    def __init__(self, database, user, dbname="postgres"):
         self.database = database
         self.user = user
+        self.dbname = dbname
 
     def __enter__(self):
         return self
@@ -174,6 +202,9 @@ class FakeConnection:
                 raise RuntimeError("injected stop")
             return _Result(None)
         if text == "SELECT current_user":
+            if self.user != "postgres" and self.database.fail_after == "verify":
+                self.database.fail_after = None
+                raise RuntimeError("injected stop")
             return _Result((self.database.current_user or self.user,))
         raise AssertionError("unexpected SQL: " + text)
 
@@ -230,14 +261,25 @@ class MarketBootstrapTests(unittest.TestCase):
         self.assertEqual((reference_secrets / "market/refresh.json").read_bytes(), b"{}")
         self.assertEqual(stat.S_IMODE((reference_secrets / "market/market.conninfo").stat().st_mode), 0o600)
         self.assertNotIn("ALTER ROLE", "\n".join(text for _, text in reference_database.log).upper())
+        log = list(reference_database.log)
+        grant_index = next(index for index, (_, text) in enumerate(log)
+                           if "GRANT CONNECT" in text.upper())
+        verify_index = next(index for index, (user, text) in enumerate(log)
+                            if user == "kf_market" and text == "SELECT current_user")
+        self.assertLess(verify_index, grant_index)
+        self.assertEqual(reference_database.connections,
+                         [("postgres", "postgres"), ("kf_market", "postgres"),
+                          ("kf_market", "kurafolio_v2")])
 
-        for step in range(1, 7):
+        for step in range(1, 8):
             with self.subTest(step=step):
                 secrets, operator = self.make_secrets()
                 database = FakeDatabase()
                 if step == 3:
                     database.fail_after = "create_role"
                 elif step == 4:
+                    database.fail_after = "verify"
+                elif step == 5:
                     database.fail_after = "grant"
                 fault = {"step": step}
                 real_private = v2_bootstrap.private
@@ -254,11 +296,11 @@ class MarketBootstrapTests(unittest.TestCase):
                         raise RuntimeError("injected stop")
 
                 def write_state_hook(value):
-                    if fault["step"] == 5:
+                    if fault["step"] == 6:
                         fault["step"] = None
                         raise RuntimeError("injected stop")
                     real_write_state(value)
-                    if fault["step"] == 6:
+                    if fault["step"] == 7:
                         fault["step"] = None
                         raise RuntimeError("injected stop")
 
@@ -270,7 +312,7 @@ class MarketBootstrapTests(unittest.TestCase):
                     redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()),
                 ):
                     self.assertEqual(v2_bootstrap.main(["market-provision"]), 1)
-                    if step in (1, 2, 5, 6):
+                    if step in (1, 2, 6, 7):
                         self.assertIsNone(fault["step"])
                     self.assertEqual(v2_bootstrap.main(["market-provision"]), 0)
                 self.assertEqual(set(database.roles), set(reference_database.roles))
@@ -337,6 +379,7 @@ class MarketBootstrapTests(unittest.TestCase):
             self.assertEqual(v2_bootstrap.main(["market-provision"]), 1)
         self.assertEqual(stderr.getvalue(), "migration_role_required\n")
         self.assertEqual(database.roles, {"kf_market": "right-password", "kf_worker": "worker-password"})
+        self.assertEqual(database.grants, set())
         self.assertEqual((secrets / "market/market.conninfo").read_bytes(), wrong.encode())
         self.assertEqual((secrets / "market/market.json").read_bytes(), b'{"provider":"none","cache_seconds":42}')
         self.assertEqual((secrets / "market/refresh.json").read_bytes(), b'{"btc":false}')
@@ -462,6 +505,7 @@ class MarketBootstrapTests(unittest.TestCase):
             self.assertEqual(v2_bootstrap.main(["market-provision"]), 1)
         self.assertEqual(stderr.getvalue(), "migration_role_required\n")
         self.assertNotIn("market_provisioned", self.read_state_file(operator))
+        self.assertEqual(database.grants, set())
         self.assertTrue(any(text == "SELECT current_user" for _, text in database.log))
 
     def test_market_provision_quarantined_skips_grant_and_verification(self):
@@ -486,44 +530,122 @@ class MarketBootstrapTests(unittest.TestCase):
         self.assertEqual({path.name for path in (secrets / "market").iterdir()},
                          {"market.json", "market.conninfo", "refresh.json"})
 
-    def test_market_directory_creates_and_validates_root_directory(self):
-        """AC-OPS-107-06: the root helper creates market/ once and accepts only the owner and mode."""
+    def test_market_directory_creates_by_rename_and_recovers_mid_create(self):
+        """AC-OPS-107-06: creates market through a temporary sibling and repeats after each stop."""
+        for stopped_after in ("create", "chmod", "chown"):
+            with self.subTest(stopped_after=stopped_after):
+                with tempfile.TemporaryDirectory() as temporary:
+                    secrets = Path(temporary)
+                    temporary_dir = secrets / ".market.tmp"
+                    target = secrets / "market"
+                    chown = Mock(side_effect=RuntimeError("injected stop") if stopped_after == "chmod"
+                                 else None)
+                    chmod = Mock(side_effect=RuntimeError("injected stop") if stopped_after == "create"
+                                  else None)
+                    renaming = Mock(side_effect=RuntimeError("injected stop"))
+                    fake_os = SimpleNamespace(lstat=os.lstat, rmdir=os.rmdir,
+                                              chmod=chmod, chown=chown)
+                    if stopped_after in ("chown",):
+                        fake_os.chmod = os.chmod
+                    with (
+                        patch.object(v2_bootstrap, "SECRETS", secrets),
+                        patch.object(v2_bootstrap, "os", fake_os),
+                        redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()),
+                    ):
+                        if stopped_after == "chown":
+                            # Let chmod and chown complete, then stop the rename.
+                            with patch.object(Path, "rename", renaming):
+                                self.assertEqual(v2_bootstrap.main(["market-directory"]), 1)
+                        else:
+                            self.assertEqual(v2_bootstrap.main(["market-directory"]), 1)
+                    self.assertTrue(temporary_dir.is_dir())
+                    self.assertFalse(target.exists())
+                    chown = Mock()
+                    fake_os = SimpleNamespace(lstat=os.lstat, rmdir=os.rmdir,
+                                              chmod=os.chmod, chown=chown)
+                    with (
+                        patch.object(v2_bootstrap, "SECRETS", secrets),
+                        patch.object(v2_bootstrap, "os", fake_os),
+                        redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()),
+                    ):
+                        self.assertEqual(v2_bootstrap.main(["market-directory"]), 0)
+                    self.assertTrue(target.is_dir() and not target.is_symlink())
+                    self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o700)
+                    self.assertFalse(temporary_dir.exists())
+                    chown.assert_called_once_with(temporary_dir, 10001, 10001)
+                    valid = SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_uid=10001)
+                    chown = Mock()
+                    with (
+                        patch.object(v2_bootstrap, "SECRETS", secrets),
+                        patch.object(v2_bootstrap, "os",
+                                     SimpleNamespace(lstat=lambda path: valid, chown=chown,
+                                                     rmdir=Mock(), chmod=Mock())),
+                        redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()),
+                    ):
+                        self.assertEqual(v2_bootstrap.main(["market-directory"]), 0)
+                    chown.assert_not_called()
+
+    def test_market_directory_rejects_leftovers_and_bad_existing_directory(self):
+        """AC-OPS-107-06: stale temp content, wrong owner, wrong mode and symlinks are refused."""
         with tempfile.TemporaryDirectory() as temporary:
             secrets = Path(temporary)
-            valid = SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_uid=10001)
+            temporary_dir = secrets / ".market.tmp"
+            temporary_dir.mkdir(mode=0o700)
+            (temporary_dir / "content").write_text("synthetic")
+            stderr = io.StringIO()
             with (
                 patch.object(v2_bootstrap, "SECRETS", secrets),
-                patch.object(v2_bootstrap.os, "chown") as chown,
-                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()),
+                patch.object(v2_bootstrap, "os",
+                             SimpleNamespace(lstat=os.lstat, rmdir=os.rmdir, chmod=os.chmod,
+                                             chown=Mock())),
+                redirect_stdout(io.StringIO()), redirect_stderr(stderr),
             ):
-                self.assertEqual(v2_bootstrap.main(["market-directory"]), 0)
-                directory = secrets / "market"
-                self.assertTrue(directory.is_dir() and not directory.is_symlink())
-                self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
-                chown.assert_called_once_with(directory, 10001, 10001)
-            chown = Mock()
-            fake_os = SimpleNamespace(lstat=lambda path: valid, chown=chown)
+                self.assertEqual(v2_bootstrap.main(["market-directory"]), 1)
+            self.assertEqual(stderr.getvalue(), "operator_bootstrap_failed\n")
+            self.assertEqual((temporary_dir / "content").read_text(), "synthetic")
+            self.assertFalse((secrets / "market").exists())
+
+        for label, mode in (("owner", 0o700), ("mode", 0o755)):
+            with self.subTest(label=label):
+                with tempfile.TemporaryDirectory() as temporary:
+                    secrets = Path(temporary)
+                    target = secrets / "market"
+                    target.mkdir(mode=mode)
+                    os.chmod(target, mode)
+                    info = target.stat()
+                    uid = 501 if label == "owner" else 10001
+                    valid = SimpleNamespace(st_mode=info.st_mode, st_uid=uid)
+                    chown = Mock()
+                    stderr = io.StringIO()
+                    with (
+                        patch.object(v2_bootstrap, "SECRETS", secrets),
+                        patch.object(v2_bootstrap, "os",
+                                     SimpleNamespace(lstat=lambda path: valid, chown=chown,
+                                                     rmdir=Mock(), chmod=Mock())),
+                        redirect_stdout(io.StringIO()), redirect_stderr(stderr),
+                    ):
+                        self.assertEqual(v2_bootstrap.main(["market-directory"]), 1)
+                    self.assertEqual(stderr.getvalue(), "operator_bootstrap_failed\n")
+                    chown.assert_not_called()
+                    self.assertTrue(target.is_dir())
+        with tempfile.TemporaryDirectory() as temporary:
+            secrets = Path(temporary)
+            target = secrets / "target"
+            target.mkdir(mode=0o700)
+            link = secrets / "market"
+            link.symlink_to(target, target_is_directory=True)
+            stderr = io.StringIO()
             with (
                 patch.object(v2_bootstrap, "SECRETS", secrets),
-                patch.object(v2_bootstrap, "os", fake_os),
-                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()),
+                patch.object(v2_bootstrap, "os",
+                             SimpleNamespace(lstat=os.lstat, rmdir=Mock(), chmod=Mock(),
+                                             chown=Mock())),
+                redirect_stdout(io.StringIO()), redirect_stderr(stderr),
             ):
-                self.assertEqual(v2_bootstrap.main(["market-directory"]), 0)
-            chown.assert_not_called()
-            for fields in (
-                dict(st_mode=stat.S_IFLNK | 0o700, st_uid=10001),
-                dict(st_mode=stat.S_IFDIR | 0o755, st_uid=10001),
-                dict(st_mode=stat.S_IFDIR | 0o700, st_uid=501),
-            ):
-                fake_os = SimpleNamespace(lstat=lambda path, fields=fields: SimpleNamespace(**fields))
-                stderr = io.StringIO()
-                with (
-                    patch.object(v2_bootstrap, "SECRETS", secrets),
-                    patch.object(v2_bootstrap, "os", fake_os),
-                    redirect_stdout(io.StringIO()), redirect_stderr(stderr),
-                ):
-                    self.assertEqual(v2_bootstrap.main(["market-directory"]), 1)
-                self.assertEqual(stderr.getvalue(), "operator_bootstrap_failed\n")
+                self.assertEqual(v2_bootstrap.main(["market-directory"]), 1)
+            self.assertEqual(stderr.getvalue(), "operator_bootstrap_failed\n")
+            self.assertTrue(link.is_symlink())
+            self.assertTrue(target.is_dir())
 
     def test_market_config_validates_the_pair_and_replaces_only_supplied_files(self):
         """AC-OPS-107-09: invalid files leave stored bytes unchanged; valid pairs update supplied files."""
@@ -1001,8 +1123,12 @@ class HostTests(unittest.TestCase):
         self.assertIn("target: /run/kurafolio/market", volumes)
         self.assertIn("subpath: market", volumes)
         self.assertIn("read_only: true", volumes)
-        self.assertIn("SELECT lease_expires_at > pg_catalog.clock_timestamp() FROM wl_market.runner WHERE id=1",
-                      refresh)
+        program = compose_healthcheck_program()
+        self.assertIn("wl_market.runner WHERE id=1", program)
+        self.assertIn("lease_expires_at > pg_catalog.clock_timestamp()", program)
+        self.assertIn("/proc/1/stat", program)
+        self.assertIn("/run/kurafolio/market/market.conninfo", program)
+        self.assertIn("/tmp/kurafolio-refresh-health.json", program)
         self.assertIn("interval: 10s", refresh)
         self.assertIn("timeout: 5s", refresh)
         self.assertIn("retries: 12", refresh)
@@ -1031,6 +1157,101 @@ class HostTests(unittest.TestCase):
                 key.chmod(0o644)
                 self.assertEqual(v2_mvp.main(args + [str(key)]), 1)
                 initialize.assert_not_called()
+
+
+class HealthcheckTests(unittest.TestCase):
+    def test_compose_healthcheck_tracks_renewal_and_takeover(self):
+        """AC-OPS-107-08: the Compose health program passes only after the live lease changes or stays pinned."""
+        source = compose_healthcheck_program()
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            stat_path = base / "stat"
+            market_path = base / "market.conninfo"
+            state_path = base / "refresh-health.json"
+            market_path.write_text("host=synthetic user=kf_market dbname=kurafolio_v2")
+            for original, replacement in (
+                ("/proc/1/stat", stat_path),
+                ("/run/kurafolio/market/market.conninfo", market_path),
+                ("/tmp/kurafolio-refresh-health.json", state_path),
+            ):
+                literal = f"pathlib.Path('{original}')"
+                self.assertEqual(source.count(literal), 1)
+                source = source.replace(literal, f"pathlib.Path({str(replacement)!r})")
+
+            def write_stat(start):
+                tokens = ["S"] + ["0"] * 18 + [str(start)]
+                stat_path.write_text("123 (py) name) " + " ".join(tokens) + "\n")
+
+            def run(row):
+                connections = []
+
+                class Connection:
+                    def __init__(self):
+                        self.read_only = False
+                        self.query = None
+
+                    def __enter__(self):
+                        return self
+
+                    def __exit__(self, *exc):
+                        return False
+
+                    def execute(self, query):
+                        self.query = query
+                        return SimpleNamespace(fetchone=lambda: row)
+
+                def connect(dsn):
+                    self.assertEqual(dsn, market_path.read_text())
+                    connection = Connection()
+                    connections.append(connection)
+                    return connection
+
+                out, err = io.StringIO(), io.StringIO()
+                fake = SimpleNamespace(connect=connect)
+                with (
+                    patch.dict(sys.modules, {"psycopg": fake}),
+                    redirect_stdout(out), redirect_stderr(err),
+                ):
+                    with self.assertRaises(SystemExit) as raised:
+                        exec(compile(source, "<healthcheck>", "exec"), {"__name__": "__main__"})
+                self.assertEqual((out.getvalue(), err.getvalue()), ("", ""))
+                self.assertEqual(len(connections), 1)
+                self.assertIs(connections[0].read_only, True)
+                self.assertIn("wl_market.runner WHERE id=1", connections[0].query)
+                self.assertIn("clock_timestamp()", connections[0].query)
+                return raised.exception.code
+
+            write_stat("11111")
+            self.assertEqual(run(("holder-a", "2026-01-01T00:00:00.000000", True)), 1)
+            state = json.loads(state_path.read_text())
+            self.assertEqual((state["pid_start"], state["holder"], state["pinned"]),
+                             ("11111", "holder-a", None))
+            for _ in range(2):
+                self.assertEqual(run(("holder-a", "2026-01-01T00:00:00.000000", True)), 1)
+            self.assertIsNone(json.loads(state_path.read_text())["pinned"])
+            self.assertEqual(run(("holder-a", "2026-01-01T00:00:10.000000", True)), 0)
+            self.assertEqual(json.loads(state_path.read_text())["pinned"], "holder-a")
+            self.assertEqual(run(("holder-a", "2026-01-01T00:00:20.000000", True)), 0)
+            self.assertEqual(run(("holder-a", "2026-01-01T00:00:20.000000", False)), 1)
+            self.assertEqual(run(("holder-a", None, True)), 1)
+            self.assertEqual(run(("holder-b", "2026-01-01T00:00:30.000000", True)), 1)
+            self.assertEqual(json.loads(state_path.read_text())["pinned"], "holder-a")
+            write_stat("22222")
+            self.assertEqual(run(("holder-c", "2026-01-01T00:00:40.000000", True)), 1)
+            state = json.loads(state_path.read_text())
+            self.assertEqual((state["pid_start"], state["holder"], state["pinned"]),
+                             ("22222", "holder-c", None))
+            self.assertEqual(run(("holder-d", "2026-01-01T00:00:50.000000", True)), 0)
+            self.assertEqual(json.loads(state_path.read_text())["pinned"], "holder-d")
+            state_path.write_text("{broken")
+            self.assertEqual(run(("holder-e", "2026-01-01T00:01:00.000000", True)), 1)
+            state = json.loads(state_path.read_text())
+            self.assertEqual((state["holder"], state["pinned"]), ("holder-e", None))
+            state_path.write_text('{"unexpected": true}')
+            self.assertEqual(run(("holder-f", "2026-01-01T00:01:10.000000", True)), 1)
+            self.assertEqual(json.loads(state_path.read_text())["holder"], "holder-f")
+            self.assertEqual(run(("holder-e", "2026-01-01T00:01:20.000000", True)), 0)
+            self.assertEqual(json.loads(state_path.read_text())["pinned"], "holder-e")
 
 
 class StartTests(unittest.TestCase):
@@ -1515,6 +1736,336 @@ class UpgradeTests(unittest.TestCase):
                 result = v2_mvp.build("synthetic-test-v2")
         self.assertEqual(result["schema_target"], v2_mvp.REVISION)
         self.assertEqual(set(result["images"]), {"api", "ingestion", "child", "operator"})
+
+
+class ReferenceChoiceTests(unittest.TestCase):
+    def make_project(self, *, reference_fetch=True, revision="0004_ingestion", installed=False,
+                     activated=False, settings_overrides=None, state_overrides=None):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        settings = dict(
+            instance_id="instance", worker_id="worker", credential_epoch="1",
+            reference_fetch=reference_fetch, port=39200, schema_target=v2_mvp.REVISION,
+            images={
+                "child": {"tag": "child", "id": "sha256:" + "c" * 64},
+                "operator": {"tag": "operator", "id": "sha256:" + "b" * 64},
+            },
+            context_manifest="/synthetic/context-manifest.json",
+        )
+        if settings_overrides:
+            settings.update(settings_overrides)
+        project = v2_mvp.Project("synthetic-test-v2", settings)
+        project.path = root / "project" / "settings.json"
+        v2_mvp.save_settings(project.path, settings, new=True)
+        state = dict(migrated=True, ingestion_installed=installed, quarantined=False, activated=activated,
+                     market_provisioned=True, settings=copy.deepcopy(settings))
+        if state_overrides:
+            state.update(state_overrides)
+        events = Mock()
+        for action in ("check_images", "operator", "web", "compose", "migrate_step",
+                       "update_state", "detect_socket", "up"):
+            setattr(project, action, getattr(events, action))
+
+        def state_call(*, check=True):
+            if check and state["settings"] != project.settings:
+                raise v2_mvp.DeploymentError("Host settings differ from the volume state.")
+            return copy.deepcopy(state)
+
+        project.state = Mock(side_effect=state_call)
+        events.update_state.side_effect = lambda **fields: state.update(
+            {key: copy.deepcopy(value) for key, value in fields.items()})
+
+        def operator(*args, **kwargs):
+            if args[:1] == ("revision",):
+                return SimpleNamespace(returncode=0,
+                                       stdout=json.dumps({"schema_revision": revision}).encode(),
+                                       stderr=b"")
+            return SimpleNamespace(returncode=0, stdout=b"{}", stderr=b"")
+
+        events.operator.side_effect = operator
+        events.web.return_value = SimpleNamespace(returncode=0, stdout=b'{"bootstrap_closed": true}', stderr=b"")
+
+        def compose(*args, **kwargs):
+            if args[:1] == ("config",):
+                return SimpleNamespace(returncode=0,
+                                       stdout=b'{"services":{"api":{"command":["serve"]}}}', stderr=b"")
+            return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+        events.compose.side_effect = compose
+        return project, state, events
+
+    def settings_updates(self, project):
+        return [entry for entry in project.update_state.call_args_list if "settings" in entry.kwargs]
+
+    def assert_not_saved(self, project, state, initial):
+        host = v2_mvp.read_settings(project.path)
+        self.assertIs(host["reference_fetch"], initial)
+        self.assertEqual(state["settings"], host)
+        self.assertEqual(project.settings, host)
+        self.assertEqual(self.settings_updates(project), [])
+
+    def test_start_refusals_do_not_save_reference_choice(self):
+        """AC-OPS-107-08: refusals at steps 1 to 7 save no choice and stop no refresh service."""
+        cases = ("quarantine", "migrated", "schema_target", "config_file",
+                 "revision", "setup", "provision", "market_config")
+        for initial, choice in ((True, False), (False, True)):
+            for case in cases:
+                with self.subTest(initial=initial, choice=choice, case=case):
+                    kwargs = {}
+                    if case == "quarantine":
+                        kwargs = dict(revision=v2_mvp.REVISION, installed=True, activated=True,
+                                      state_overrides={"quarantined": True})
+                        expected = "^Restored instance is quarantined\\.$"
+                    elif case == "migrated":
+                        kwargs = dict(revision=v2_mvp.REVISION, installed=True, activated=True,
+                                      state_overrides={"migrated": False})
+                        expected = "^Run migrate and finish setup first\\.$"
+                    elif case == "schema_target":
+                        kwargs = dict(revision=v2_mvp.REVISION, installed=True, activated=True,
+                                      settings_overrides={"schema_target": "0009_market_prices"})
+                        expected = "^Images do not match this checkout; run upgrade\\.$"
+                    elif case == "config_file":
+                        kwargs = dict(revision=v2_mvp.REVISION, installed=True, activated=True)
+                        expected = "^invalid_config$"
+                    elif case == "revision":
+                        kwargs = dict(revision="0011_synthetic", installed=True, activated=True)
+                        expected = "^Unexpected schema revision; no migration was run\\.$"
+                    elif case == "setup":
+                        kwargs = dict(revision="0003_source_lifecycle", installed=True, activated=True)
+                        expected = "^Finish setup first\\.$"
+                    elif case == "provision":
+                        kwargs = dict(revision=v2_mvp.REVISION, installed=True, activated=True,
+                                      state_overrides={"market_provisioned": False})
+                        expected = "^market provisioning failed$"
+                    else:
+                        kwargs = dict(revision=v2_mvp.REVISION, installed=True, activated=True)
+                        expected = "^invalid_config$"
+                    project, state, events = self.make_project(reference_fetch=initial, **kwargs)
+                    before_host = project.path.read_bytes()
+                    config = None
+                    if case == "config_file":
+                        config = project.path.parent / "missing.json"
+                    elif case == "setup":
+                        events.web.return_value = SimpleNamespace(
+                            returncode=0, stdout=b'{"bootstrap_closed": false}', stderr=b"")
+                    elif case == "provision":
+                        project.ensure_market = Mock(side_effect=v2_mvp.DeploymentError(
+                            "market provisioning failed"))
+                    elif case == "market_config":
+                        config = project.path.parent / "market.json"
+                        config.write_text('{"provider":"none"}')
+                        base_operator = events.operator.side_effect
+
+                        def fail_config(*args, **kwargs):
+                            if args[:1] == ("market-config",):
+                                raise v2_mvp.DeploymentError("invalid_config")
+                            return base_operator(*args, **kwargs)
+
+                        events.operator.side_effect = fail_config
+                    with self.assertRaisesRegex(v2_mvp.DeploymentError, expected):
+                        project.start(reference_fetch=choice, market_config=config)
+                    self.assertEqual(project.path.read_bytes(), before_host)
+                    self.assert_not_saved(project, state, initial)
+                    self.assertNotIn(call("stop", v2_mvp.MARKET_SERVICE),
+                                     project.compose.call_args_list)
+                    project.migrate_step.assert_not_called()
+
+    def check_plain_commands(self, choice):
+        project, state, events = self.make_project(
+            reference_fetch=choice, revision=v2_mvp.REVISION, installed=True, activated=True)
+        project.start()
+        if choice:
+            self.assertEqual(project.up.call_args_list[-1],
+                             call(*v2_mvp.ACTIVE_SERVICES, v2_mvp.MARKET_SERVICE, overlay=None))
+            self.assertNotIn(call("stop", v2_mvp.MARKET_SERVICE), project.compose.call_args_list)
+        else:
+            self.assertEqual(project.up.call_args_list[-1],
+                             call(*v2_mvp.ACTIVE_SERVICES,
+                                  overlay={"api": {"command": ["serve", "--no-reference-fetch"]}}))
+            self.assertIn(call("stop", v2_mvp.MARKET_SERVICE), project.compose.call_args_list)
+            self.assertNotIn(v2_mvp.MARKET_SERVICE, project.up.call_args_list[-1].args)
+        self.assertEqual(self.settings_updates(project), [])
+
+        project, state, events = self.make_project(
+            reference_fetch=choice, revision=v2_mvp.REVISION, installed=True, activated=True)
+        project.start = Mock()
+
+        def fake_build(name, *, restore=False, child=None):
+            self.assertIsNotNone(child)
+            return dict(
+                images={
+                    "api": {"tag": "new-api", "id": "sha256:" + "1" * 64},
+                    "ingestion": {"tag": "new-ingestion", "id": "sha256:" + "2" * 64},
+                    "operator": {"tag": "new-operator", "id": "sha256:" + "3" * 64},
+                    "child": dict(child),
+                },
+                source_context="/new/source", operator_context="/new/operator",
+                context_manifest="/new/context-manifest.json", schema_target=v2_mvp.REVISION)
+
+        with (
+            patch.object(v2_mvp, "image_id", return_value=project.settings["images"]["child"]["id"]),
+            patch.object(v2_mvp, "build", side_effect=fake_build),
+        ):
+            project.upgrade()
+        project.start.assert_called_once_with()
+        self.assertIs(project.settings["reference_fetch"], choice)
+        self.assertIs(v2_mvp.read_settings(project.path)["reference_fetch"], choice)
+        self.assertIs(state["settings"]["reference_fetch"], choice)
+
+    def test_start_failures_save_choice_before_work_and_plain_commands_keep_it(self):
+        """AC-OPS-107-08: failures save the reference choice before later work and plain commands keep it."""
+        for initial, choice in ((True, False), (False, True)):
+            for failure in ("migration", "worker", "readiness", "activation", "up"):
+                with self.subTest(initial=initial, choice=choice, failure=failure):
+                    if failure == "migration":
+                        kwargs = dict(revision="0004_ingestion", installed=False, activated=False)
+                    elif failure == "worker":
+                        kwargs = dict(revision=v2_mvp.REVISION, installed=True, activated=True)
+                    elif failure == "readiness":
+                        kwargs = dict(revision=v2_mvp.REVISION, installed=True, activated=False)
+                    elif failure == "activation":
+                        kwargs = dict(revision=v2_mvp.REVISION, installed=True, activated=False)
+                    else:
+                        kwargs = dict(revision=v2_mvp.REVISION, installed=True, activated=True)
+                    project, state, events = self.make_project(reference_fetch=initial, **kwargs)
+                    captured = {}
+
+                    def record():
+                        captured["host"] = v2_mvp.read_settings(project.path)
+                        captured["volume"] = copy.deepcopy(state["settings"])
+
+                    if failure == "migration":
+                        def fail_migration(*args, **kwargs):
+                            record()
+                            raise v2_mvp.DeploymentError("migration failed")
+
+                        project.migrate_step.side_effect = fail_migration
+                    elif failure == "worker":
+                        base_operator = events.operator.side_effect
+
+                        def fail_worker(*args, **kwargs):
+                            if args[:1] == ("worker",):
+                                record()
+                                raise v2_mvp.DeploymentError("worker failed")
+                            return base_operator(*args, **kwargs)
+
+                        events.operator.side_effect = fail_worker
+                    elif failure == "readiness":
+                        base_compose = events.compose.side_effect
+
+                        def fail_readiness(*args, **kwargs):
+                            if args[:1] == ("run",):
+                                record()
+                                return SimpleNamespace(returncode=1, stdout=b"", stderr=b"")
+                            return base_compose(*args, **kwargs)
+
+                        events.compose.side_effect = fail_readiness
+                    elif failure == "activation":
+                        def fail_activation(name, *args, **kwargs):
+                            if name == "activate-ingestion":
+                                record()
+                                raise v2_mvp.DeploymentError("activation failed")
+
+                        project.migrate_step.side_effect = fail_activation
+                    else:
+                        calls = {"count": 0}
+
+                        def fail_up(*args, **kwargs):
+                            calls["count"] += 1
+                            if calls["count"] == 2:
+                                record()
+                                raise v2_mvp.DeploymentError("services failed")
+
+                        project.up.side_effect = fail_up
+                    with self.assertRaisesRegex(v2_mvp.DeploymentError, "(failed|Launcher readiness failed)"):
+                        project.start(reference_fetch=choice)
+                    self.assertEqual(captured["host"], captured["volume"])
+                    self.assertIs(captured["host"]["reference_fetch"], choice)
+                    self.assertIs(project.settings["reference_fetch"], choice)
+                    self.assertEqual(len(self.settings_updates(project)), 1)
+                    self.check_plain_commands(choice)
+
+    def test_upgrade_reference_option_and_failures(self):
+        """AC-OPS-107-08: upgrade saves the choice only after build succeeds and plain upgrade keeps it."""
+        for initial in (True, False):
+            for option in (None, True, False):
+                with self.subTest(initial=initial, option=option):
+                    project, state, events = self.make_project(
+                        reference_fetch=initial, revision=v2_mvp.REVISION, installed=True, activated=True)
+                    project.start = Mock()
+
+                    def fake_build(name, *, restore=False, child=None):
+                        return dict(
+                            images={
+                                "api": {"tag": "new-api", "id": "sha256:" + "1" * 64},
+                                "ingestion": {"tag": "new-ingestion", "id": "sha256:" + "2" * 64},
+                                "operator": {"tag": "new-operator", "id": "sha256:" + "3" * 64},
+                                "child": dict(child),
+                            },
+                            source_context="/new/source", operator_context="/new/operator",
+                            context_manifest="/new/context-manifest.json", schema_target=v2_mvp.REVISION)
+
+                    with (
+                        patch.object(v2_mvp, "image_id", return_value=project.settings["images"]["child"]["id"]),
+                        patch.object(v2_mvp, "build", side_effect=fake_build),
+                    ):
+                        project.upgrade(option)
+                    expected = initial if option is None else option
+                    self.assertIs(project.settings["reference_fetch"], expected)
+                    self.assertIs(v2_mvp.read_settings(project.path)["reference_fetch"], expected)
+                    self.assertIs(state["settings"]["reference_fetch"], expected)
+                    self.assertEqual(len(self.settings_updates(project)), 1)
+                    project.start.assert_called_once_with()
+
+        refusal, state, events = self.make_project(
+            reference_fetch=True, revision=v2_mvp.REVISION, installed=True, activated=True,
+            state_overrides={"migrated": False})
+        refusal.start = Mock()
+        with (
+            patch.object(v2_mvp, "image_id", return_value=refusal.settings["images"]["child"]["id"]),
+            patch.object(v2_mvp, "build") as build,
+        ):
+            with self.assertRaisesRegex(v2_mvp.DeploymentError, "^Run migrate and finish setup first\\.$"):
+                refusal.upgrade(False)
+        build.assert_not_called()
+        refusal.start.assert_not_called()
+        self.assertEqual(self.settings_updates(refusal), [])
+        host = v2_mvp.read_settings(refusal.path)
+        self.assertIs(host["reference_fetch"], True)
+        self.assertEqual(state["settings"], host)
+
+        failed, state, events = self.make_project(
+            reference_fetch=True, revision=v2_mvp.REVISION, installed=True, activated=True)
+        failed.start = Mock()
+        with (
+            patch.object(v2_mvp, "image_id", return_value=failed.settings["images"]["child"]["id"]),
+            patch.object(v2_mvp, "build", side_effect=v2_mvp.DeploymentError("build failed")),
+        ):
+            with self.assertRaisesRegex(v2_mvp.DeploymentError, "^build failed$"):
+                failed.upgrade(False)
+        failed.start.assert_not_called()
+        self.assertEqual(self.settings_updates(failed), [])
+        host = v2_mvp.read_settings(failed.path)
+        self.assertIs(host["reference_fetch"], True)
+        self.assertEqual(state["settings"], host)
+        self.assertIs(failed.settings["reference_fetch"], True)
+
+    def test_upgrade_reference_flags_parser_and_main(self):
+        """AC-OPS-107-08: upgrade parser accepts reference flags and main passes the choice."""
+        parser = v2_mvp.parser()
+        self.assertIsNone(parser.parse_args(["upgrade"]).reference_fetch)
+        self.assertIs(parser.parse_args(["upgrade", "--reference-fetch"]).reference_fetch, True)
+        self.assertIs(parser.parse_args(["upgrade", "--no-reference-fetch"]).reference_fetch, False)
+        with self.assertRaises(SystemExit):
+            parser.parse_args(["upgrade", "--reference-fetch", "--no-reference-fetch"])
+        for flag, expected in (([], None), (["--reference-fetch"], True), (["--no-reference-fetch"], False)):
+            with self.subTest(flag=flag):
+                project = SimpleNamespace(load=Mock(), upgrade=Mock(),
+                                          origin="http://127.0.0.1:39200")
+                with patch.object(v2_mvp, "Project", return_value=project), redirect_stdout(io.StringIO()):
+                    self.assertEqual(v2_mvp.main(["upgrade", *flag]), 0)
+                project.upgrade.assert_called_once_with(expected)
 
 
 class DriftAndParserTests(unittest.TestCase):
