@@ -907,7 +907,6 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
         from unittest.mock import patch
         from kurafolio.persistence import ingestion_restore, scale_migration, streams_migration
         from kurafolio.persistence.context import Database, execute
-        from test_invite_status_postgres import InviteStatusPostgresTests
         roles = dict(runtime_role=self.roles['runtime'], gateway_role=self.roles['gateway'],
                      worker_role=self.roles['worker'], market_role=self.roles['market'])
         backup_dir = Path(self.path) / ('backup-' + uuid.uuid4().hex[:8])
@@ -2399,8 +2398,7 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
                         'accepted': 'A',
                         'connection': rng.choice([conn1, conn2]),
                         'account_target': rng.choice([account_t, account_alt]),
-                        'instrument_targets': 'base',
-                        'connection_label': 'same' if False else ''}
+                        'instrument_targets': 'base'}
             elif index < 145:
                 # Voided accepted head.
                 time_choice = rng.choice(times)
@@ -2489,10 +2487,8 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
                     cursor.execute(
                         "SELECT wl_ingestion._references_v1(%s,%s,%s)",
                         (plan['tenant_id'], plan['portfolio_id'], plan['preview_id']))
-                    actual = 'READY'
                     code = None
                 except Exception as error:
-                    actual = 'CONFLICT'
                     code = getattr(error, 'sqlstate', None)
                     primary = None
                     diag = getattr(error, 'diag', None)
@@ -2510,7 +2506,7 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
                     db_outcomes['CONFLICT'] += 1
                 if state != actual_label:
                     mismatches.append((case['index'], state, actual_label,
-                                       case.get('type'), case.get('connection_label', '')))
+                                       case.get('type')))
             finally:
                 cursor.execute('ROLLBACK TO SAVEPOINT diff_case')
                 cursor.execute('RELEASE SAVEPOINT diff_case')

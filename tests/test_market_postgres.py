@@ -1569,7 +1569,7 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
         self.assertEqual(scale_migration.migrate_import_scale(*arguments), result)
         with owner.engine.begin() as conn:
             self.assertEqual(scale_migration.verify_inventory(conn, **roles),
-                             {'schema_revision': '0011_competing_streams', 'functions': 71})
+                             {'schema_revision': '0010_import_scale', 'functions': 71})
             execute(conn, 'GRANT SELECT ON wl_ingestion.revision_bookings TO "'
                     + roles['runtime_role'] + '"')
         try:
@@ -1588,9 +1588,9 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
                 worker_role=roles['worker_role'], market_role=roles['market_role'])
         self.assertEqual(checked, {'schema_revision': '0010_import_scale', 'functions': 71})
 
-    def test_ac_imp_117_06_jit_inventory_in_0010(self):
-        """AC-IMP-117-06: 0010 inventory refuses any jit setting on project functions."""
-        from kurafolio.persistence import scale_migration
+    def test_ac_imp_117_06_jit_inventory_in_0011(self):
+        """AC-IMP-117-06: 0011 inventory refuses any jit setting on project functions."""
+        from kurafolio.persistence import streams_migration as scale_migration
         roles = dict(runtime_role=self.fixture['runtime_role'], gateway_role=self.fixture['identity_role'],
                      worker_role=self.worker_role, market_role=self.market_role)
         with self.owner.engine.begin() as conn:
@@ -1625,15 +1625,18 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
                     finally:
                         transaction.rollback()
 
-    def test_ac_imp_117_08_price_refresh_and_status_read_after_0010_upgrade(self):
-        """AC-IMP-117-08: a price refresh and a status read work on the upgraded 0010 database."""
-        from kurafolio.persistence import scale_migration
+    def test_ac_imp_117_08_price_refresh_and_status_read_after_0011_upgrade(self):
+        """AC-IMP-117-08: a price refresh and a status read work on the upgraded 0011 database."""
+        from kurafolio.persistence import scale_migration, streams_migration
         data = self.provision_database(scale=False)
         roles = dict(runtime_role=self.fixture['runtime_role'], gateway_role=self.fixture['identity_role'],
                      worker_role=self.worker_role, market_role=self.market_role)
         scale_migration.migrate_import_scale(data['owner'], roles['runtime_role'], roles['gateway_role'],
                                              roles['worker_role'], roles['market_role'],
                                              data['key_digest'], data['catalog'])
+        streams_migration.migrate_competing_streams(
+            data['owner'], roles['runtime_role'], roles['gateway_role'],
+            roles['worker_role'], roles['market_role'], data['key_digest'], data['catalog'])
         self.bind_fixture(data)
         veqt, vti = self.instruments()
         self.seed_user('U', (pure.head((self.position('veqt', veqt, '100', '4100', '3000'),
