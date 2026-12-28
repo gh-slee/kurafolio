@@ -10,6 +10,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BUNDLE = ROOT / 'docs/specs/imp-007-r7'
 VECTORS_FILE = ROOT / 'tests/fixtures/ingestion/oracle.json'
+CATALOG_IDENTITY_FILE = ROOT / 'docs/specs/imp-007-r7-catalog-identity/README.md'
+_CATALOG_IDENTITY_FIELDS = {
+    'descriptor-snapshot.json': {'plugin_id'},
+    'wrapper-snapshot.json': {'installation_id', 'profile_digest'},
+}
 INDEX_DIGEST = '75a859f65d7ee4564a20220b756b88ff44cf4449644167e2df2a87fd081e7fe7'
 DELTA_ZERO = {
     'ACCEPT_audit': 0, 'ACCEPT_receipts': 0, 'accepted_financial_rows': 0,
@@ -58,6 +63,67 @@ def bundle_hashes():
 
 def load_vectors():
     return json.loads(VECTORS_FILE.read_bytes())
+
+
+def _supplement_json_block(text):
+    if type(text) is not str:
+        raise ValueError('Supplement text must be a string')
+    lines = text.splitlines()
+    fences = [index for index, line in enumerate(lines) if line.startswith('```')]
+    if len(fences) != 2:
+        raise ValueError('Supplement must contain exactly one fenced json block')
+    start, end = fences
+    if lines[start] != '```json' or lines[end] != '```' or end <= start:
+        raise ValueError('Supplement must contain exactly one fenced json block')
+    return '\n'.join(lines[start + 1:end])
+
+
+def _reject_duplicate_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f'Duplicate JSON key: {key}')
+        result[key] = value
+    return result
+
+
+def catalog_identity(text=None):
+    """Return the supplement's {vector: {field: {'sealed', 'supplement'}}} table."""
+    if text is None:
+        text = CATALOG_IDENTITY_FILE.read_text(encoding='utf-8')
+    table = json.loads(_supplement_json_block(text), object_pairs_hook=_reject_duplicate_keys)
+    if type(table) is not dict or set(table) != set(_CATALOG_IDENTITY_FIELDS):
+        raise ValueError('Unexpected catalog identity vectors')
+    for vector, fields in _CATALOG_IDENTITY_FIELDS.items():
+        entries = table[vector]
+        if type(entries) is not dict or set(entries) != fields:
+            raise ValueError('Unexpected catalog identity fields')
+        for field, pair in entries.items():
+            if type(pair) is not dict or set(pair) != {'sealed', 'supplement'}:
+                raise ValueError('Catalog identity entry must have sealed and supplement')
+            if type(pair['sealed']) is not str or type(pair['supplement']) is not str:
+                raise ValueError('Catalog identity values must be text')
+    return table
+
+
+def combined_snapshot_vectors(text=None):
+    """Return (descriptor, profile) dicts with the supplement identity applied."""
+    table = catalog_identity(text)
+    vectors = load_vectors()
+    descriptor = vectors['descriptor-snapshot.json']
+    profile = vectors['wrapper-snapshot.json']
+    for name, value in (('descriptor-snapshot.json', descriptor),
+                        ('wrapper-snapshot.json', profile)):
+        for field, pair in table[name].items():
+            if value.get(field) != pair['sealed']:
+                raise ValueError(f'Sealed value mismatch: {name} {field}')
+            value[field] = pair['supplement']
+    if profile['installation_id'] != digest(canonical(descriptor)):
+        raise ValueError('Supplement installation_id does not match descriptor')
+    body = {key: value for key, value in profile.items() if key != 'profile_digest'}
+    if profile['profile_digest'] != digest(canonical(body)):
+        raise ValueError('Supplement profile_digest does not match profile')
+    return descriptor, profile
 
 
 def matrix():

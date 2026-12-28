@@ -316,6 +316,7 @@ create_pr = true
                   'WL-P2-002')
         expected = {'docs/specs/imp-007-r7/' + name for name in r7} | {f'docs/specs/v2-drafts/{d}.md' for d in drafts}
         expected.add('docs/specs/imp-007-r7-image-identity/README.md')
+        expected.add('docs/specs/imp-007-r7-catalog-identity/README.md')
         self.assertEqual(guard.PUBLIC_SPEC_DOCS, expected)
         for relative in sorted(guard.PUBLIC_SPEC_DOCS):
             self.assertTrue(guard.path_allowed(relative), relative)
@@ -332,6 +333,10 @@ create_pr = true
                          'docs/specs/imp-007-r7-image-identity/',
                          'docs/specs/imp-007-r7-image-identity/README.md/',
                          'docs/specs/IMP-007-R7-IMAGE-IDENTITY/README.md',
+                         'docs/specs/imp-007-r7-catalog-identity/notes.md',
+                         'docs/specs/imp-007-r7-catalog-identity/',
+                         'docs/specs/imp-007-r7-catalog-identity/README.md/',
+                         'docs/specs/IMP-007-R7-CATALOG-IDENTITY/README.md',
                          'docs/specs/wealth-ledger-v2/P0/WL-P0-008.md',
                          'docs/specs/wealth-ledger-v2/quality/GOLDEN_CASES.md',
                          'docs/golden-cases.local.md', './docs/specs/imp-007-r7/spec.md',
