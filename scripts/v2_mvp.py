@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -371,7 +372,7 @@ class Project:
                 "schema_unsupported", "invalid_config", "setup_required", "restore_required",
                 "migration_role_required", "migration_target_invalid", "operation_failed",
                 "native_readiness_failed", "realm_mismatch", "restore_key_mismatch",
-                "readiness_receipt_invalid",
+                "readiness_receipt_invalid", "market_login_unavailable",
             ) if re.search(r"\b" + code + r"\b", text)), None)
             if documented == "migration_target_invalid":
                 for line in text.splitlines():
@@ -420,9 +421,161 @@ class Project:
         self.update_state(settings=self.settings)
         save_settings(self.path, self.settings, new=False)
 
+    def _container_reading(self):
+        try:
+            listed = docker("ps", "-a", "--no-trunc", "-q",
+                            "--filter", f"label=com.docker.compose.project={self.name}",
+                            capture_output=True, timeout=10)
+        except (subprocess.TimeoutExpired, OSError):
+            return None
+        if getattr(listed, "returncode", 1) != 0:
+            return None
+        stdout = getattr(listed, "stdout", None)
+        if isinstance(stdout, bytes):
+            try:
+                stdout = stdout.decode()
+            except UnicodeDecodeError:
+                return None
+        if not isinstance(stdout, str):
+            return None
+        ids = []
+        for line in stdout.splitlines():
+            value = line.strip()
+            if not value:
+                continue
+            if not re.fullmatch(r"[0-9a-fA-F]+", value):
+                return None
+            ids.append(value)
+        if len(set(ids)) != len(ids) or not ids:
+            return [] if not ids else None
+        try:
+            inspected = docker("container", "inspect", *ids, capture_output=True, timeout=10)
+        except (subprocess.TimeoutExpired, OSError):
+            return None
+        if getattr(inspected, "returncode", 1) != 0:
+            return None
+        stdout = getattr(inspected, "stdout", None)
+        if isinstance(stdout, bytes):
+            try:
+                stdout = stdout.decode()
+            except UnicodeDecodeError:
+                return None
+        if not isinstance(stdout, str):
+            return None
+        try:
+            data = json.loads(stdout)
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(data, list) or len(data) != len(ids):
+            return None
+        containers = []
+        seen_ids = set()
+        for item in data:
+            if not isinstance(item, dict):
+                return None
+            container_id = item.get("Id")
+            config = item.get("Config")
+            state = item.get("State")
+            restarts = item.get("RestartCount")
+            if (not isinstance(container_id, str) or container_id not in ids
+                    or container_id in seen_ids
+                    or not isinstance(config, dict) or not isinstance(state, dict)
+                    or not isinstance(state.get("Status"), str)
+                    or type(restarts) is not int or restarts < 0):
+                return None
+            seen_ids.add(container_id)
+            labels = config.get("Labels")
+            if not isinstance(labels, dict):
+                return None
+            if str(labels.get("com.docker.compose.oneoff", "")).lower() == "true":
+                continue
+            service = labels.get("com.docker.compose.service")
+            if not isinstance(service, str):
+                return None
+            health = state.get("Health")
+            health_status = None
+            if isinstance(health, dict):
+                health_status = health.get("Status")
+                if health_status is not None and not isinstance(health_status, str):
+                    return None
+            elif health is not None:
+                return None
+            containers.append({
+                "id": container_id, "service": service, "status": state["Status"],
+                "health": health_status, "restarts": restarts,
+            })
+        if seen_ids != set(ids):
+            return None
+        return containers
+
+    def _health_message(self, names):
+        return ("Services did not become healthy: " + ", ".join(names)
+                + ". Check fixed project logs and retry.")
+
+    def _wait_healthy(self, awaited, deadline, tracker):
+        while True:
+            containers = self._container_reading()
+            now = time.monotonic()
+            if containers is None:
+                tracker["exited"].clear()
+                unhealthy = list(awaited)
+            else:
+                by_service = {name: [] for name in awaited}
+                for item in containers:
+                    if item["service"] in by_service:
+                        by_service[item["service"]].append(item)
+                unhealthy = []
+                fail_now = False
+                for name in awaited:
+                    items = by_service[name]
+                    if len(items) != 1:
+                        unhealthy.append(name)
+                        tracker["exited"].pop(name, None)
+                        continue
+                    item = items[0]
+                    lowest = tracker["restarts"].get(item["id"])
+                    if lowest is None or item["restarts"] < lowest:
+                        tracker["restarts"][item["id"]] = item["restarts"]
+                        lowest = item["restarts"]
+                    if item["restarts"] - lowest >= 3:
+                        unhealthy.append(name)
+                        fail_now = True
+                        tracker["exited"].pop(name, None)
+                        continue
+                    if item["status"] == "running" and item["health"] == "healthy":
+                        tracker["exited"].pop(name, None)
+                        continue
+                    unhealthy.append(name)
+                    if item["status"] in ("exited", "dead"):
+                        if tracker["exited"].get(name) == item["id"]:
+                            fail_now = True
+                        else:
+                            tracker["exited"][name] = item["id"]
+                    else:
+                        tracker["exited"].pop(name, None)
+                if fail_now:
+                    raise DeploymentError(self._health_message(unhealthy))
+                if not unhealthy:
+                    return
+            if now >= deadline:
+                raise DeploymentError(self._health_message(unhealthy))
+            delay = min(1.0, deadline - now)
+            if delay > 0:
+                time.sleep(delay)
+
     def up(self, *services, overlay=None):
-        self.compose("up", "-d", "--wait", "--wait-timeout", "120", *services, overlay=overlay,
-                     message="Services did not become healthy. Check fixed project logs and retry.")
+        others = tuple(service for service in services if service != "postgres")
+        result = self.compose("up", "-d", "postgres", ok=False)
+        if result.returncode:
+            raise DeploymentError("Services could not be started. Check fixed project logs and retry.")
+        deadline = time.monotonic() + 120
+        tracker = {"exited": {}, "restarts": {}}
+        self._wait_healthy(("postgres",), deadline, tracker)
+        if others:
+            result = self.compose("up", "-d", "--no-deps", *others, overlay=overlay, ok=False)
+            if result.returncode:
+                raise DeploymentError("Services could not be started. Check fixed project logs and retry.")
+            self._wait_healthy(("postgres", *others), deadline, tracker)
 
     def migrate_step(self, name, *extra, **kwargs):
         return self.web("operator", name, *ROLE_FLAGS, *KEY_FLAG, *extra, **kwargs)

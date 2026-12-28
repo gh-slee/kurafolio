@@ -249,12 +249,27 @@ fd = os.open(original_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
 with os.fdopen(fd, 'wb') as stream:
     stream.write(original)
 values = conninfo_to_dict(original.decode())
-wrong = make_conninfo(**dict(values, password='wrong-' + secrets.token_urlsafe(24))).encode()
+wrong_password = 'wrong-' + secrets.token_urlsafe(24)
+wrong = make_conninfo(**dict(values, password=wrong_password)).encode()
 temp = market / '.market.conninfo.test.tmp'
 fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
 with os.fdopen(fd, 'wb') as stream:
     stream.write(wrong)
 temp.replace(market / 'market.conninfo')
+try:
+    with psycopg.connect(**dict(values, password=wrong_password, dbname='postgres', connect_timeout=5)) as probe:
+        probe.execute('SELECT 1')
+    wrong_text_class = 'connected'
+except psycopg.OperationalError as error:
+    text = str(error)
+    if 'password authentication failed for user' in text:
+        wrong_text_class = 'password_authentication_failed'
+    elif 'is not permitted to log in' in text:
+        wrong_text_class = 'not_permitted_to_log_in'
+    else:
+        wrong_text_class = 'other_operational_error'
+except Exception:
+    wrong_text_class = 'other_exception'
 state = json.loads(pathlib.Path('/run/kurafolio/operator/state.json').read_text())
 options = dict(host=state['settings']['postgres_ip'], port=5432, sslmode='disable', user='postgres', dbname='postgres', connect_timeout=5)
 options['password'] = pathlib.Path('/run/kurafolio/operator/bootstrap.secret').read_text()
@@ -262,10 +277,12 @@ with psycopg.connect(**options, autocommit=True) as connection:
     connection.execute('REVOKE CONNECT ON DATABASE kurafolio_v2 FROM kf_market')
     privilege = connection.execute("SELECT pg_catalog.has_database_privilege('kf_market','kurafolio_v2','CONNECT')").fetchone()[0]
     role_digest = connection.execute("SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.row_to_json(r)::text,'UTF8')),'hex') FROM (SELECT rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb, rolcanlogin, rolreplication, rolbypassrls, rolconnlimit, rolpassword, rolvaliduntil FROM pg_catalog.pg_authid WHERE rolname='kf_market') r").fetchone()[0]
-print(json.dumps({'original_digest': hashlib.sha256(original).hexdigest(), 'wrong_digest': hashlib.sha256(wrong).hexdigest(), 'role_digest': role_digest, 'privilege': bool(privilege)}))
+print(json.dumps({'original_digest': hashlib.sha256(original).hexdigest(), 'wrong_digest': hashlib.sha256(wrong).hexdigest(), 'role_digest': role_digest, 'privilege': bool(privilege), 'wrong_text_class': wrong_text_class}))
 '''
         first = json.loads(project.operator("-c", setup_program, entrypoint="python", full=True).stdout)
         self.assertIs(first["privilege"], False)
+        self.assertEqual(first["wrong_text_class"], "password_authentication_failed")
+        print("WRONG_PASSWORD_TEXT_CLASS " + first["wrong_text_class"], flush=True)
         result = project.operator("market-provision", full=True, ok=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("migration_role_required", result.stderr.decode())
@@ -324,6 +341,26 @@ print(json.dumps({'holder': row[0], 'expires_at': row[1], 'live': bool(row[2]), 
         if not ids:
             return None
         return json.loads(docker("container", "inspect", ids[0]))[0]
+
+    def timed_start(self, args, *, expect_success=True, expected_message=None,
+                    exact_exit_message=False):
+        started = time.monotonic()
+        result = subprocess.run(
+            [sys.executable, "scripts/v2_mvp.py", "start", "--project", self.a, *map(str, args)],
+            cwd=ROOT, capture_output=True, text=True, timeout=900)
+        elapsed = time.monotonic() - started
+        if expect_success:
+            self.assertEqual(result.returncode, 0, result.stderr.strip())
+            self.assertEqual(result.stdout.strip(), self.origin)
+        else:
+            self.assertNotEqual(result.returncode, 0, "start unexpectedly succeeded")
+            self.assertEqual(result.stdout, "")
+            if expected_message is not None:
+                if exact_exit_message:
+                    self.assertEqual(result.stderr.strip(), expected_message)
+                else:
+                    self.assertIn(expected_message, result.stderr)
+        return result, elapsed
 
     def observed_start(self, args, old_holder, *, expect_success):
         process = subprocess.Popen(
@@ -449,57 +486,163 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
         return json.loads(project.operator("-c", program, entrypoint="python").stdout)
 
     def measure_refresh_timing(self, configured, clean_start):
+        expected_name = "Services did not become healthy: refresh-market. Check fixed project logs and retry."
+        results = {}
+        clean_lease = self.lease_state()
+        self.assertTrue(clean_lease["live"])
+        self.assertIsNotNone(clean_lease["holder"])
+        results["case1_clean_start"] = {
+            "outcome": "success", "elapsed_seconds": round(clean_start, 2),
+            "holder": clean_lease["holder"],
+        }
+
+        # Case 2: default lease crash, new holder, no healthy while dead lease live.
         default_lease = self.lease_state()
         self.assertTrue(default_lease["live"])
         self.assertIsNotNone(default_lease["holder"])
         self.assertEqual(self.refresh_container()["State"]["Health"]["Status"], "healthy")
         docker("kill", self.refresh_container()["Id"])
+        self.assertTrue(self.lease_state()["live"], "host too slow for this case")
         default_crash, default_observations, _ = self.observed_start(
             (), default_lease["holder"], expect_success=True)
-        self.assertTrue(default_observations)
         self.assertEqual(self.refresh_container()["State"]["Health"]["Status"], "healthy")
         recovered = self.lease_state()
         self.assertTrue(recovered["live"])
         self.assertNotEqual(recovered["holder"], default_lease["holder"])
+        results["case2_default_lease_crash"] = {
+            "outcome": "success", "elapsed_seconds": round(default_crash, 2),
+            "observations": default_observations,
+            "holder_before": default_lease["holder"], "holder_after": recovered["holder"],
+        }
 
+        # Case 3: 180-second lease, plain start must fail at 120s with only refresh-market named.
         long_refresh_text = '{"btc":false,"lease_seconds":180}'
         long_file = configured / "long-refresh.json"
         long_file.write_text(long_refresh_text)
-        long_config_started = time.monotonic()
-        self.cli("start", "--reference-fetch", "--refresh-config", long_file)
-        long_clean = time.monotonic() - long_config_started
+        _, long_config = self.timed_start(
+            ["--reference-fetch", "--refresh-config", long_file], expect_success=True)
         self.assertEqual(self.refresh_container()["State"]["Health"]["Status"], "healthy")
         long_lease = self.lease_state()
         self.assertTrue(long_lease["live"])
         self.assertGreater(long_lease["remaining"], 150)
+        results["case3_long_config_start"] = {
+            "outcome": "success", "elapsed_seconds": round(long_config, 2),
+            "remaining_seconds": round(long_lease["remaining"], 2),
+        }
+        killed = self.refresh_container()
+        docker("kill", killed["Id"])
+        self.assertTrue(self.lease_state()["live"], "host too slow for this case")
+        long_failure, long_failed = self.timed_start(
+            (), expect_success=False, expected_message=expected_name, exact_exit_message=True)
+        after_failure = self.refresh_container()
+        self.assertIsNotNone(after_failure)
+        after_case3_lease = self.lease_state()
+        self.assertTrue(after_case3_lease["live"], "host too slow for this case")
+        self.assertEqual(after_case3_lease["holder"], long_lease["holder"])
+        results["case3_long_crash_start"] = {
+            "outcome": "failed_as_required", "elapsed_seconds": round(long_failed, 2),
+            "returncode": long_failure.returncode, "stdout": long_failure.stdout,
+            "message": long_failure.stderr.strip(),
+            "remaining_seconds_after_exit": round(after_case3_lease["remaining"], 2),
+            "dead_lease_still_live_after_exit": True,
+        }
+
+        # Case 4: rerun before expiry succeeds, same container ID/StartedAt, new holder.
+        before_case4 = self.lease_state()
+        self.assertTrue(before_case4["live"] and before_case4["holder"] == long_lease["holder"],
+                        "host too slow for this case")
+        _, case4 = self.timed_start([], expect_success=True)
+        after_case4 = self.refresh_container()
+        case4_lease = self.lease_state()
+        self.assertTrue(case4_lease["live"])
+        self.assertNotEqual(case4_lease["holder"], long_lease["holder"])
+        self.assertEqual(after_case4["Id"], after_failure["Id"])
+        self.assertEqual(after_case4["State"]["StartedAt"], after_failure["State"]["StartedAt"])
+        results["case4_rerun_before_expiry"] = {
+            "outcome": "success", "elapsed_seconds": round(case4, 2),
+            "remaining_seconds_before_start": round(before_case4["remaining"], 2),
+            "holder_before": long_lease["holder"], "holder_after": case4_lease["holder"],
+            "same_container": True,
+        }
+
+        # Case 5: repeat case 3, then rerun right after holder changes; record Docker health.
+        case5_old = self.lease_state()
+        self.assertTrue(case5_old["live"])
+        self.assertEqual(self.refresh_container()["State"]["Health"]["Status"], "healthy")
         docker("kill", self.refresh_container()["Id"])
-        long_failed, long_observations, _ = self.observed_start(
-            ("--reference-fetch",), long_lease["holder"], expect_success=False)
-        self.assertTrue(long_observations)
+        self.assertTrue(self.lease_state()["live"], "host too slow for this case")
+        case5_failure, case5_failed = self.timed_start(
+            (), expect_success=False, expected_message=expected_name, exact_exit_message=True)
+        case5_remaining = self.lease_state()
+        self.assertTrue(case5_remaining["live"], "host too slow for this case")
+        self.assertEqual(case5_remaining["holder"], case5_old["holder"])
         waiting = time.monotonic()
         while True:
             current = self.lease_state()
-            if not current["live"] or current["holder"] != long_lease["holder"]:
+            if current["holder"] != case5_old["holder"]:
                 break
             time.sleep(2)
         waited = time.monotonic() - waiting
-        rerun_started = time.monotonic()
-        self.cli("start", "--reference-fetch")
-        rerun = time.monotonic() - rerun_started
+        health_at_rerun = self.refresh_container()["State"]["Health"]["Status"]
+        self.assertIn(health_at_rerun, ("unhealthy", "healthy"))
+        _, case5_rerun = self.timed_start([], expect_success=True)
         self.assertEqual(self.refresh_container()["State"]["Health"]["Status"], "healthy")
-        final = self.lease_state()
-        self.assertTrue(final["live"])
-        self.assertNotEqual(final["holder"], long_lease["holder"])
-        timings = {
-            "clean_start_seconds": round(clean_start, 2),
-            "default_lease_crash_start_seconds": round(default_crash, 2),
-            "long_lease_config_start_seconds": round(long_clean, 2),
-            "long_lease_crash_start_seconds": round(long_failed, 2),
-            "long_lease_wait_seconds": round(waited, 2),
-            "long_lease_rerun_start_seconds": round(rerun, 2),
+        case5_after = self.lease_state()
+        self.assertTrue(case5_after["live"])
+        self.assertNotEqual(case5_after["holder"], case5_old["holder"])
+        results["case5_rerun_after_expiry"] = {
+            "crash_outcome": "failed_as_required", "crash_elapsed_seconds": round(case5_failed, 2),
+            "crash_message": case5_failure.stderr.strip(),
+            "crash_remaining_seconds_after_exit": round(case5_remaining["remaining"], 2),
+            "wait_for_holder_change_seconds": round(waited, 2),
+            "health_at_rerun": health_at_rerun,
+            "rerun_outcome": "success", "rerun_elapsed_seconds": round(case5_rerun, 2),
+            "holder_before": case5_old["holder"], "holder_after": case5_after["holder"],
         }
-        print("REFRESH_TIMINGS " + json.dumps(timings, sort_keys=True), flush=True)
-        return long_refresh_text, timings
+
+        # Case 6: once healthy, rerun later leaves container ID and StartedAt unchanged.
+        before_case6 = self.refresh_container()
+        self.assertEqual(before_case6["State"]["Health"]["Status"], "healthy")
+        _, case6 = self.timed_start([], expect_success=True)
+        after_case6 = self.refresh_container()
+        self.assertEqual(after_case6["Id"], before_case6["Id"])
+        self.assertEqual(after_case6["State"]["StartedAt"], before_case6["State"]["StartedAt"])
+        self.assertEqual(after_case6["State"]["Health"]["Status"], "healthy")
+        results["case6_rerun_later"] = {
+            "outcome": "success", "elapsed_seconds": round(case6, 2),
+            "unchanged_container_id_and_started_at": True,
+        }
+
+        # Case 7: docker stop releases or wait out lease, then restore default lease.
+        stopped_at = time.monotonic()
+        docker("stop", self.refresh_container()["Id"])
+        stop_elapsed = time.monotonic() - stopped_at
+        stopped_lease = self.lease_state()
+        release_wait = 0.0
+        if stopped_lease["live"]:
+            release_started = time.monotonic()
+            while self.lease_state()["live"]:
+                time.sleep(2)
+            release_wait = time.monotonic() - release_started
+        default_refresh_file = configured / "refresh.json"
+        default_refresh_text = default_refresh_file.read_text()
+        self.assertEqual(default_refresh_text, '{"btc":false}')
+        _, case7 = self.timed_start(
+            ["--reference-fetch", "--refresh-config", default_refresh_file], expect_success=True)
+        self.assertEqual(self.refresh_container()["State"]["Health"]["Status"], "healthy")
+        case7_lease = self.lease_state()
+        self.assertTrue(case7_lease["live"])
+        self.assertGreater(case7_lease["remaining"], 30)
+        self.assertLessEqual(case7_lease["remaining"], 60)
+        results["case7_default_lease_restore"] = {
+            "stop_elapsed_seconds": round(stop_elapsed, 2),
+            "lease_was_live_after_stop": bool(stopped_lease["live"]),
+            "lease_expiry_wait_seconds": round(release_wait, 2),
+            "outcome": "success", "elapsed_seconds": round(case7, 2),
+            "remaining_seconds": round(case7_lease["remaining"], 2),
+        }
+        print("REFRESH_TIMING " + json.dumps(results, sort_keys=True), flush=True)
+        return default_refresh_text, results
 
     @contextmanager
     def sqlite_project(self):
@@ -605,8 +748,9 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
                 self.assertEqual(self.running_container_ids(), running)
                 self.assertEqual(self.stored_config(), stored)
                 self.assertEqual(set(json.loads(self.cli("status"))["services"]), running_services)
-        long_refresh_text, _ = self.measure_refresh_timing(configured, clean_start)
-        stored = {"market.json": market_text, "refresh.json": long_refresh_text}
+        final_refresh_text, _ = self.measure_refresh_timing(configured, clean_start)
+        self.assertEqual(final_refresh_text, refresh_text)
+        stored = {"market.json": market_text, "refresh.json": final_refresh_text}
         self.assertEqual(self.stored_config(), stored)
         self.cli("stop")
         self.assertEqual(self.stored_config(), stored)

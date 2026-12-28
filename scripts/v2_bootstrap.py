@@ -230,6 +230,22 @@ def market_provision():
             pass
     role = ROLES[4]
     path = directory / "market.conninfo"
+
+    def check_login(*args, **options):
+        try:
+            with psycopg.connect(*args, **options) as verified:
+                row = verified.execute("SELECT current_user").fetchone()
+        except psycopg.OperationalError as error:
+            text = str(error)
+            if ("password authentication failed for user" in text
+                    or "is not permitted to log in" in text):
+                raise ValueError("migration_role_required") from None
+            raise ValueError("market_login_unavailable") from None
+        except Exception:
+            raise ValueError("operator_bootstrap_failed") from None
+        if not row or row[0] != role:
+            raise ValueError("migration_role_required")
+
     with psycopg.connect(**superuser_options(state), autocommit=True) as connection:
         exists = connection.execute(
             "SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = %s", (role,)).fetchone() is not None
@@ -255,23 +271,12 @@ def market_provision():
             options = dict(credential)
             options["dbname"] = "postgres"
             options["connect_timeout"] = 5
-            try:
-                with psycopg.connect(**options) as verified:
-                    row = verified.execute("SELECT current_user").fetchone()
-                if not row or row[0] != role:
-                    raise ValueError()
-            except Exception:
-                raise ValueError("migration_role_required") from None
+            check_login(**options)
             connection.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
                 sql.Identifier(DATABASE), sql.Identifier(role)))
     if not state["quarantined"]:
-        try:
-            with psycopg.connect(read_owned_private(path, 4096).decode()) as connection:
-                row = connection.execute("SELECT current_user").fetchone()
-            if not row or row[0] != role:
-                raise ValueError()
-        except Exception:
-            raise ValueError("migration_role_required") from None
+        stored = read_owned_private(path, 4096).decode()
+        check_login(stored, connect_timeout=5)
     write_state(state | {"market_provisioned": True})
 
 
@@ -665,7 +670,8 @@ def main(argv=None):
         code = "operator_bootstrap_failed" if args.command == "revision" else str(error)
         if code not in {"invalid_instance_key", "realm_mismatch", "restore_key_mismatch",
                         "schema_unsupported", "invalid_config", "restore_required", "setup_required",
-                        "migration_role_required", "readiness_receipt_invalid"}:
+                        "migration_role_required", "market_login_unavailable",
+                        "readiness_receipt_invalid"}:
             code = "operator_bootstrap_failed"
         print(code, file=sys.stderr)
         return 1

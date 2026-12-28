@@ -92,16 +92,27 @@ or an `upgrade` whose image build fails, saves no choice; repeat the option. Use
 `refresh-market` or making a reference request.
 
 After a crash, `start` waits until the dead refresh process's lease has expired
-and the new process holds its own. The wait grows with `lease_seconds`; it can
-pass the 120-second service limit when the lease, poll interval and health check
-time together approach that limit. When `start` then fails that way, wait until
-the old lease has expired and rerun `start`. On the reference Docker Desktop
-engine on 2026-12-28 the opt-in journey measured a clean `start` at 29.7
-seconds, a `start` after killing `refresh-market` with the default lease at
-68.2 seconds, and with `lease_seconds` set to 180 a clean `start` at 28.5
-seconds. After the same crash with that long lease, `start` failed at the
-120-second limit (125.1 seconds with command overhead), the old lease expired
-54.2 seconds later, and the rerun succeeded in 4.7 seconds.
+and the new process holds its own. The wait grows with `lease_seconds` and can
+pass the 120-second service limit. When `start` then fails that way, it names
+`refresh-market` and leaves that service running. The advice is one step: run
+plain `start` again, at any time, without configuration options. There is no
+need to wait for the lease to expire, because the replacement keeps running and
+takes the lease when it can. The largest accepted `lease_seconds` (300) with the
+largest poll interval can need up to three runs in total (calculated: 300 + 30 +
+about 15 seconds). Do not use `upgrade` or a configuration option for this
+rerun, because both stop the replacement. A planned stop normally releases the
+lease, but a stop during a long price refresh can exceed Docker's 10-second
+grace period, and the next `start` then waits as after a crash.
+On the reference Docker Desktop engine on 2026-12-28 the opt-in journey
+measured a clean `start` at about 28 seconds, a `start` after killing
+`refresh-market` with the default lease at about 69 seconds, and a
+`lease_seconds` 180 clean start at about 26 seconds. The long-lease crash
+`start` failed at the 120-second limit (about 124 seconds with command
+overhead) with about 53 seconds of the old lease left; a rerun before expiry
+succeeded in about 55 seconds, and a rerun right after the holder changed
+succeeded in about 6 seconds from an `unhealthy` container. A later rerun took
+about 2 seconds. A planned `docker stop` released the lease at once, and
+starting with the default lease again took about 24 seconds.
 
 Before updating the source checkout, take a backup with the existing checkout and
 images:
@@ -185,6 +196,16 @@ private file modes. Do not paste setup links, keys or backups into issue reports
   do not edit `settings.json`.
 - `invalid_config`: a configuration file was not a valid, bounded JSON file for
   the merged market or refresh settings. The stored files were not changed.
+- `Services could not be started. Check fixed project logs and retry.` A
+  `docker compose up -d` command failed, for example because a port is in use or
+  an image is missing. No container was killed; inspect the fixed project logs
+  and retry.
+- `Services did not become healthy: <names>. Check fixed project logs and retry.`
+  The script read container health directly and the named services (with
+  `postgres` first when it was awaited) were not all running and healthy before
+  the 120-second limit. The names come from the script, never from Docker
+  output. Inspect the fixed project logs and retry; for a refresh lease wait,
+  see the rerun advice under "Daily operation and upgrade".
 - `Launcher readiness failed (controls=<names>).` One or more launcher readiness
   controls failed; the listed control names are printed in fixed order. A failed
   control means the Docker engine does not enforce the listed limits. Leave the
@@ -207,8 +228,14 @@ private file modes. Do not paste setup links, keys or backups into issue reports
   and inspect the project settings, pinned addresses and readiness controls.
 - `migration_role_required`: the operator connection or a configured role is
   not the distinct unprivileged role this migration expects, including a
-  `kf_market` login that does not match its stored connection file. Do not grant
-  extra privileges or edit roles; leave the project stopped and seek assistance.
+  `kf_market` login that does not match its stored connection file or whose
+  authentication is refused. Do not grant extra privileges or edit roles; leave
+  the project stopped and seek assistance.
+- `market_login_unavailable`: the script could not check the market login
+  because the database connection was unavailable or transiently failed, or the
+  database server was starting, refusing connections or out of connection
+  slots. Nothing needs repair. Rerun the same command; if it repeats, leave the
+  project stopped and inspect the PostgreSQL logs.
 - `migration_target_invalid`: the database schema, functions or grants
   do not match the expected revision. Do not repair tables or grants by hand;
   leave the project stopped and seek assistance.

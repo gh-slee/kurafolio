@@ -148,19 +148,26 @@ class FakeDatabase:
         self.connections = []
         self.fail_after = None
         self.current_user = None
+        self.connect_hook = None
 
     def connect(self, *args, **kwargs):
+        import psycopg
         from psycopg.conninfo import conninfo_to_dict
         options = conninfo_to_dict(args[0]) if args else dict(kwargs)
+        if self.connect_hook is not None:
+            self.connect_hook(options)
         user, password = options.get("user"), options.get("password")
         dbname = options.get("dbname", "kurafolio_v2")
         if user == "postgres":
             if password != "super-secret":
-                raise RuntimeError("authentication failed")
+                raise psycopg.OperationalError(
+                    'connection failed: FATAL: password authentication failed for user "postgres"')
         elif user not in self.roles or self.roles[user] != password:
-            raise RuntimeError("connection refused")
+            raise psycopg.OperationalError(
+                f'connection failed: FATAL: password authentication failed for user "{user}"')
         elif dbname != "postgres" and user not in self.grants:
-            raise RuntimeError("permission denied")
+            raise psycopg.OperationalError(
+                f'connection failed: FATAL: permission denied for database "{dbname}"')
         self.connections.append((user, dbname))
         return FakeConnection(self, user, dbname)
 
@@ -537,6 +544,170 @@ class MarketBootstrapTests(unittest.TestCase):
                 self.assertEqual(v2_bootstrap.read_owned_private(owned, 64), b"complete-value")
             self.assertEqual(owned.stat().st_nlink, 1)
             self.assertFalse(temp.exists())
+
+    def test_market_provision_login_failure_codes_and_transient_retry(self):
+        """AC-OPS-107-06: classify login failures in steps 4 and 6 without leaking driver text."""
+        try:
+            import psycopg
+        except ImportError:
+            self.skipTest("psycopg is not installed")
+        from psycopg.conninfo import make_conninfo
+
+        def run_with(database, secrets, operator):
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with (
+                self.patched_secrets(secrets),
+                patch.object(psycopg, "connect", side_effect=database.connect),
+                redirect_stdout(stdout), redirect_stderr(stderr),
+            ):
+                code = v2_bootstrap.main(["market-provision"])
+            return code, stdout.getvalue(), stderr.getvalue()
+
+        def make_valid_file(secrets):
+            value = make_conninfo(
+                **{"host": "10.20.30.10", "port": 5432, "dbname": "kurafolio_v2",
+                   "user": "kf_market", "sslmode": "disable", "password": "right-password"})
+            v2_bootstrap.private(secrets / "market/market.conninfo", value.encode())
+            return value
+
+        # Role/file match cases in the terminal code.
+        for case in ("no_password", "wrong_user", "wrong_dbname"):
+            with self.subTest(case=case):
+                secrets, operator = self.make_secrets()
+                database = FakeDatabase()
+                database.roles = {"kf_market": "right-password"}
+                values = dict(host="10.20.30.10", port=5432, dbname="kurafolio_v2",
+                              user="kf_market", sslmode="disable", password="right-password")
+                if case == "no_password":
+                    values.pop("password")
+                elif case == "wrong_user":
+                    values["user"] = "other"
+                else:
+                    values["dbname"] = "other"
+                value = make_conninfo(**values)
+                v2_bootstrap.private(secrets / "market/market.conninfo", value.encode())
+                code, stdout, stderr = run_with(database, secrets, operator)
+                self.assertEqual((code, stdout, stderr), (1, "", "migration_role_required\n"))
+                self.assertEqual(database.grants, set())
+                self.assertNotIn("market_provisioned", self.read_state_file(operator))
+
+        # Current-user mismatch in steps 4 and 6.
+        for step in ("verify", "stored"):
+            with self.subTest(step=step, mismatch=True):
+                secrets, operator = self.make_secrets()
+                database = FakeDatabase()
+                database.roles = {"kf_market": "right-password"}
+                make_valid_file(secrets)
+                seen = {"rows": 0}
+
+                def mismatch_hook(options):
+                    if options.get("user") == "kf_market" and options.get("dbname") == (
+                            "postgres" if step == "verify" else "kurafolio_v2"):
+                        seen["rows"] += 1
+                        database.current_user = "kf_other"
+
+                database.connect_hook = mismatch_hook
+                code, stdout, stderr = run_with(database, secrets, operator)
+                self.assertEqual((code, stdout, stderr), (1, "", "migration_role_required\n"))
+                self.assertEqual(seen["rows"], 1)
+                self.assertEqual(database.grants, set() if step == "verify" else {"kf_market"})
+                self.assertNotIn("market_provisioned", self.read_state_file(operator))
+
+        # OperationalError text classification in steps 4 and 6.
+        classes = (
+            ("password authentication failed for user", "migration_role_required"),
+            ("is not permitted to log in", "migration_role_required"),
+            ("connection refused", "market_login_unavailable"),
+            ("timeout expired", "market_login_unavailable"),
+            ("the database system is starting up", "market_login_unavailable"),
+            ("too many connections", "market_login_unavailable"),
+            ("server closed the connection unexpectedly", "market_login_unavailable"),
+        )
+        for step in ("verify", "stored"):
+            for text, expected in classes:
+                with self.subTest(step=step, text=text):
+                    secrets, operator = self.make_secrets()
+                    database = FakeDatabase()
+                    database.roles = {"kf_market": "right-password"}
+                    make_valid_file(secrets)
+                    marker = "MARKER-DO-NOT-PRINT"
+                    calls = {"count": 0}
+
+                    def failure_hook(options):
+                        target = "postgres" if step == "verify" else "kurafolio_v2"
+                        if options.get("user") == "kf_market" and options.get("dbname") == target:
+                            calls["count"] += 1
+                            raise psycopg.OperationalError(f"connection failed: {text}: {marker}")
+
+                    database.connect_hook = failure_hook
+                    code, stdout, stderr = run_with(database, secrets, operator)
+                    self.assertEqual((code, stdout, stderr), (1, "", expected + "\n"))
+                    self.assertNotIn(marker, stdout + stderr)
+                    self.assertEqual(calls["count"], 1)
+                    self.assertEqual(database.grants, set() if step == "verify" else {"kf_market"})
+                    self.assertNotIn("market_provisioned", self.read_state_file(operator))
+
+        # Malformed file and non-driver exception become operator_bootstrap_failed.
+        secrets, operator = self.make_secrets()
+        database = FakeDatabase()
+        database.roles = {"kf_market": "right-password"}
+        v2_bootstrap.private(secrets / "market/market.conninfo", b"not-a-conninfo")
+        code, stdout, stderr = run_with(database, secrets, operator)
+        self.assertEqual((code, stdout, stderr), (1, "", "operator_bootstrap_failed\n"))
+        self.assertEqual(database.grants, set())
+
+        for step in ("verify", "stored"):
+            with self.subTest(step=step, other_exception=True):
+                secrets, operator = self.make_secrets()
+                database = FakeDatabase()
+                database.roles = {"kf_market": "right-password"}
+                make_valid_file(secrets)
+                marker = "MARKER-OTHER"
+
+                def other_hook(options):
+                    target = "postgres" if step == "verify" else "kurafolio_v2"
+                    if options.get("user") == "kf_market" and options.get("dbname") == target:
+                        raise RuntimeError(marker)
+
+                database.connect_hook = other_hook
+                code, stdout, stderr = run_with(database, secrets, operator)
+                self.assertEqual((code, stdout, stderr), (1, "", "operator_bootstrap_failed\n"))
+                self.assertNotIn(marker, stdout + stderr)
+                self.assertEqual(database.grants, set() if step == "verify" else {"kf_market"})
+
+        # Rerun after a transient failure succeeds.
+        for step in ("verify", "stored"):
+            with self.subTest(step=step, retry=True):
+                secrets, operator = self.make_secrets()
+                database = FakeDatabase()
+                database.roles = {"kf_market": "right-password"}
+                make_valid_file(secrets)
+                target = "postgres" if step == "verify" else "kurafolio_v2"
+                state = {"failed": False}
+                marker = "MARKER-TRANSIENT"
+
+                def transient_hook(options):
+                    if (not state["failed"] and options.get("user") == "kf_market"
+                            and options.get("dbname") == target):
+                        state["failed"] = True
+                        raise psycopg.OperationalError(f"connection refused: {marker}")
+
+                database.connect_hook = transient_hook
+                self.assertEqual(run_with(database, secrets, operator),
+                                 (1, "", "market_login_unavailable\n"))
+                self.assertEqual(database.grants, set() if step == "verify" else {"kf_market"})
+                self.assertEqual(run_with(database, secrets, operator), (0, "", ""))
+                self.assertEqual(database.grants, {"kf_market"})
+                self.assertTrue(self.read_state_file(operator)["market_provisioned"])
+
+    def test_market_login_unavailable_is_visible_to_host_operator(self):
+        """AC-OPS-107-06: Project.operator surfaces the retryable code without driver text."""
+        project = v2_mvp.Project("synthetic-test-v2")
+        marker = "MARKER-HOST"
+        with patch.object(project, "compose", return_value=SimpleNamespace(
+                returncode=1, stdout=b"", stderr=f"{marker}\nmarket_login_unavailable\n".encode())):
+            with self.assertRaisesRegex(v2_mvp.DeploymentError, "^market_login_unavailable$"):
+                project.operator("market-provision", full=True)
 
     def test_market_provision_requires_matching_current_user(self):
         """AC-OPS-107-06: the verified connection must be the kf_market role."""
@@ -1668,6 +1839,574 @@ class HostTests(unittest.TestCase):
                     finally:
                         key_directory.chmod(0o700)
                         backup.chmod(0o700)
+
+
+NO_HEALTH = object()
+
+
+def up_id(service, suffix="1"):
+    return hashlib.sha256(f"{service}:{suffix}".encode()).hexdigest()
+
+
+def up_container(service, *, id=None, status="running", health="healthy", restarts=0,
+                 oneoff="False"):
+    return {
+        "id": id or up_id(service), "service": service, "status": status,
+        "health": health, "restarts": restarts, "oneoff": oneoff,
+    }
+
+
+def up_inspect_item(spec, project_name="synthetic-test-v2"):
+    labels = {
+        "com.docker.compose.project": project_name,
+        "com.docker.compose.service": spec["service"],
+    }
+    if spec.get("oneoff") is not None:
+        labels["com.docker.compose.oneoff"] = spec["oneoff"]
+    state = {"Status": spec["status"]}
+    if spec.get("health") is not NO_HEALTH:
+        state["Health"] = {"Status": spec["health"]}
+    return {
+        "Id": spec["id"], "Config": {"Labels": labels}, "State": state,
+        "RestartCount": spec["restarts"],
+    }
+
+
+class FakeUpClock:
+    def __init__(self):
+        self.value = 0.0
+        self.sleeps = []
+
+    def monotonic(self):
+        return self.value
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.value += seconds
+
+    def advance(self, seconds):
+        self.value += seconds
+
+
+class FakeUpHarness:
+    def __init__(self, testcase, readings, compose_actions=None):
+        self.clock = FakeUpClock()
+        self.readings = readings
+        self.compose_actions = list(compose_actions or [])
+        self.compose_calls = []
+        self.ps_calls = []
+        self.inspect_calls = []
+        self.all_calls = []
+        self.reading_index = 0
+        self.pending = None
+        temporary = tempfile.TemporaryDirectory()
+        testcase.addCleanup(temporary.cleanup)
+        self.project = v2_mvp.Project("synthetic-test-v2", dict(
+            port=39200, db_subnet="10.0.0.0/24", postgres_ip="10.0.0.10",
+            postgres_uid="999", postgres_gid="999", instance_id="instance",
+            socket_gid=65534, reference_fetch=True,
+        ))
+        self.project.path = Path(temporary.name) / "settings.json"
+
+    def next_descriptor(self):
+        index = self.reading_index
+        self.reading_index += 1
+        if callable(self.readings):
+            return self.readings(index, self)
+        if index >= len(self.readings):
+            raise AssertionError("unexpected extra container reading")
+        return self.readings[index]
+
+    def docker(self, *args, **kwargs):
+        args = tuple(args)
+        self.all_calls.append((args, kwargs))
+        if args and args[0] == "compose":
+            self.compose_calls.append((args, kwargs))
+            action = self.compose_actions.pop(0) if self.compose_actions else None
+            if action is None:
+                return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+            if callable(action):
+                return action(self, args, kwargs)
+            if action.get("advance"):
+                self.clock.advance(action["advance"])
+            return SimpleNamespace(returncode=action.get("returncode", 0),
+                                   stdout=action.get("stdout", b""),
+                                   stderr=action.get("stderr", b""))
+        if args and args[0] == "ps":
+            self.ps_calls.append((args, kwargs))
+            descriptor = self.next_descriptor()
+            self.pending = descriptor
+            kind = descriptor[0]
+            if kind == "containers":
+                ids = [spec["id"] for spec in descriptor[1]]
+                return SimpleNamespace(returncode=0, stdout="\n".join(ids).encode(), stderr=b"")
+            if kind == "ps_timeout":
+                raise subprocess.TimeoutExpired("docker", 10)
+            if kind == "ps_result":
+                return SimpleNamespace(returncode=descriptor[1], stdout=descriptor[2], stderr=b"marker")
+            if kind in ("inspect_timeout", "inspect_result"):
+                ids = [spec["id"] for spec in descriptor[1]]
+                return SimpleNamespace(returncode=0, stdout="\n".join(ids).encode(), stderr=b"")
+            raise AssertionError(f"unknown descriptor {descriptor!r}")
+        if len(args) >= 2 and args[0] == "container" and args[1] == "inspect":
+            self.inspect_calls.append((args, kwargs))
+            descriptor = self.pending
+            kind = descriptor[0]
+            if kind == "containers":
+                payload = [up_inspect_item(spec, self.project.name) for spec in descriptor[1]]
+                return SimpleNamespace(returncode=0, stdout=json.dumps(payload).encode(), stderr=b"")
+            if kind == "inspect_timeout":
+                raise subprocess.TimeoutExpired("docker", 10)
+            if kind == "inspect_result":
+                return SimpleNamespace(returncode=descriptor[2], stdout=descriptor[3], stderr=b"marker")
+            raise AssertionError(f"unexpected inspect descriptor {descriptor!r}")
+        raise AssertionError(f"unexpected docker call {args!r}")
+
+
+class ServiceHealthTests(unittest.TestCase):
+    def harness(self, readings, compose_actions=None):
+        return FakeUpHarness(self, readings, compose_actions)
+
+    @contextmanager
+    def run_up(self, harness):
+        with (
+            patch.object(v2_mvp, "docker", harness.docker),
+            patch.object(v2_mvp, "time", harness.clock),
+        ):
+            yield harness
+
+    def compose_tails(self, harness):
+        result = []
+        for args, _ in harness.compose_calls:
+            index = args.index("up")
+            result.append(args[index:])
+        return result
+
+    def assert_safe_calls(self, harness):
+        for args, kwargs in harness.all_calls:
+            if args[0] == "compose":
+                index = args.index("up")
+                tail = args[index:]
+                self.assertEqual(tail[0], "up")
+                for forbidden in ("--wait", "--wait-timeout", "stop", "restart",
+                                  "--force-recreate"):
+                    self.assertNotIn(forbidden, tail)
+            elif args[0] == "ps" or args[:2] == ("container", "inspect"):
+                self.assertEqual(kwargs.get("timeout"), 10)
+                self.assertIs(kwargs.get("capture_output"), True)
+            else:
+                self.fail(f"unsafe docker call {args!r}")
+
+    def assert_health_message(self, names):
+        return ("Services did not become healthy: " + ", ".join(names)
+                + ". Check fixed project logs and retry.")
+
+    def test_up_runs_postgres_then_other_services_with_no_deps_and_overlay(self):
+        """AC-OPS-107-01, AC-OPS-107-08: two compose commands, one wait, no wait flags."""
+        readings = [
+            ("containers", [up_container("postgres")]),
+            ("containers", [up_container("postgres"), up_container("api")]),
+        ]
+        harness = self.harness(readings)
+        with self.run_up(harness):
+            harness.project.up("postgres", "api")
+        self.assertEqual(self.compose_tails(harness), [
+            ("up", "-d", "postgres"),
+            ("up", "-d", "--no-deps", "api"),
+        ])
+        self.assert_safe_calls(harness)
+        self.assertEqual(harness.clock.sleeps, [])
+        self.assertEqual(len(harness.inspect_calls), 2)
+        self.assertEqual(harness.inspect_calls[0][1].get("timeout"), 10)
+
+        readings = [("containers", [up_container("postgres")])]
+        harness = self.harness(readings)
+        with self.run_up(harness):
+            harness.project.up("postgres")
+        self.assertEqual(self.compose_tails(harness), [("up", "-d", "postgres")])
+        self.assert_safe_calls(harness)
+
+        readings = [
+            ("containers", [up_container("postgres")]),
+            ("containers", [up_container("postgres"), up_container("api")]),
+        ]
+        harness = self.harness(readings)
+        overlay = {"api": {"command": ["serve", "--no-reference-fetch"]}}
+        with self.run_up(harness):
+            harness.project.up("postgres", "api", overlay=overlay)
+        self.assertEqual(self.compose_tails(harness), [
+            ("up", "-d", "postgres"),
+            ("up", "-d", "--no-deps", "api"),
+        ])
+        first_args = harness.compose_calls[0][0]
+        second_args = harness.compose_calls[1][0]
+        self.assertEqual(list(first_args).count("-f"), 1)
+        self.assertEqual(list(second_args).count("-f"), 2)
+
+    def test_up_waits_through_unhealthy_and_accepts_healthy_at_deadline(self):
+        """AC-OPS-107-08: unhealthy is not final; a last-reading pass succeeds."""
+        for first in ("unhealthy", "starting"):
+            with self.subTest(first=first):
+                readings = [
+                    ("containers", [up_container("postgres", health=first)]),
+                    ("containers", [up_container("postgres", health="healthy")]),
+                ]
+                harness = self.harness(readings)
+                with self.run_up(harness):
+                    harness.project.up("postgres")
+                self.assertEqual(harness.clock.value, 1.0)
+                self.assertEqual(harness.clock.sleeps, [1.0])
+                self.assert_safe_calls(harness)
+
+        def last_reading(index, harness):
+            if index == 120:
+                return ("containers", [up_container("postgres")])
+            return ("containers", [up_container("postgres", health="unhealthy")])
+
+        harness = self.harness(last_reading)
+        with self.run_up(harness):
+            harness.project.up("postgres")
+        self.assertEqual(harness.clock.value, 120.0)
+        self.assertEqual(len(harness.clock.sleeps), 120)
+        self.assertEqual(set(harness.clock.sleeps), {1.0})
+
+    def test_up_deadline_names_only_unhealthy_services(self):
+        """AC-OPS-107-08: starting, unhealthy, missing, duplicate, one-off and no Health time out."""
+        failing = {
+            "starting": ("containers", [up_container("postgres"), up_container("api", health="starting")]),
+            "unhealthy": ("containers", [up_container("postgres"), up_container("api", health="unhealthy")]),
+            "missing": ("containers", [up_container("postgres")]),
+            "duplicate": ("containers", [up_container("postgres"),
+                                          up_container("api", id=up_id("api", "1")),
+                                          up_container("api", id=up_id("api", "2"))]),
+            "oneoff": ("containers", [up_container("postgres"),
+                                       up_container("api", oneoff="TRUE")]),
+            "no-health": ("containers", [up_container("postgres"), up_container("api", health=NO_HEALTH)]),
+        }
+        for label, failing_reading in failing.items():
+            with self.subTest(case=label):
+                def readings(index, harness, failing_reading=failing_reading):
+                    if index == 0:
+                        return ("containers", [up_container("postgres")])
+                    return failing_reading
+
+                harness = self.harness(readings)
+                with self.run_up(harness):
+                    with self.assertRaises(v2_mvp.DeploymentError) as failed:
+                        harness.project.up("postgres", "api")
+                self.assertEqual(str(failed.exception), self.assert_health_message(["api"]))
+                self.assertEqual(harness.clock.value, 120.0)
+                self.assert_safe_calls(harness)
+                self.assertEqual(self.compose_tails(harness), [
+                    ("up", "-d", "postgres"),
+                    ("up", "-d", "--no-deps", "api"),
+                ])
+
+    def test_up_unknown_readings_are_not_final_and_name_all_when_never_readable(self):
+        """AC-OPS-107-08: every unknown read keeps waiting and names all awaited services."""
+        unknown = {
+            "ps-timeout": ("ps_timeout",),
+            "ps-nonzero": ("ps_result", 1, b""),
+            "ps-bad-bytes": ("ps_result", 0, b"\xff"),
+            "ps-bad-id": ("ps_result", 0, b"not-an-id\n"),
+            "inspect-timeout": ("inspect_timeout", [up_container("postgres"), up_container("api")]),
+            "inspect-nonzero": ("inspect_result", [up_container("postgres"), up_container("api")], 1, b""),
+            "inspect-bad-json": ("inspect_result", [up_container("postgres"), up_container("api")], 0, b"{"),
+            "inspect-wrong-count": ("inspect_result", [up_container("postgres"), up_container("api")],
+                                    0, json.dumps([up_inspect_item(up_container("postgres"))]).encode()),
+            "inspect-malformed": ("inspect_result", [up_container("postgres"), up_container("api")],
+                                  0, json.dumps([{"Id": "bad"}]).encode()),
+        }
+        for label, bad in unknown.items():
+            with self.subTest(case=label):
+                def readings(index, harness, bad=bad):
+                    if index == 0:
+                        return ("containers", [up_container("postgres")])
+                    return bad
+
+                harness = self.harness(readings)
+                with self.run_up(harness):
+                    with self.assertRaises(v2_mvp.DeploymentError) as failed:
+                        harness.project.up("postgres", "api")
+                self.assertEqual(str(failed.exception),
+                                 self.assert_health_message(["postgres", "api"]))
+                self.assertEqual(harness.clock.value, 120.0)
+                self.assert_safe_calls(harness)
+
+        # Unknown is not final: the next valid reading can succeed.
+        readings = [
+            ("containers", [up_container("postgres")]),
+            ("ps_result", 1, b""),
+            ("containers", [up_container("postgres"), up_container("api")]),
+        ]
+        harness = self.harness(readings)
+        with self.run_up(harness):
+            harness.project.up("postgres", "api")
+        self.assertEqual(harness.clock.value, 1.0)
+
+    def test_up_requires_one_reading_with_every_service_healthy(self):
+        """AC-OPS-107-08: split readings never pass; postgres unhealthy in step 2 fails."""
+        def alternating(index, harness):
+            if index == 0:
+                return ("containers", [up_container("postgres"), up_container("api", health="unhealthy")])
+            if index % 2 == 1:
+                return ("containers", [up_container("postgres"), up_container("api", health="unhealthy")])
+            return ("containers", [up_container("postgres", health="unhealthy"), up_container("api")])
+
+        harness = self.harness(alternating)
+        with self.run_up(harness):
+            with self.assertRaises(v2_mvp.DeploymentError) as failed:
+                harness.project.up("postgres", "api")
+        self.assertEqual(str(failed.exception), self.assert_health_message(["api"]))
+        self.assertEqual(harness.clock.value, 120.0)
+
+        def postgres_fails_in_step2(index, harness):
+            if len(harness.compose_calls) < 2:
+                return ("containers", [up_container("postgres"), up_container("api")])
+            return ("containers", [up_container("postgres", health="unhealthy"), up_container("api")])
+
+        harness = self.harness(postgres_fails_in_step2)
+        with self.run_up(harness):
+            with self.assertRaises(v2_mvp.DeploymentError) as failed:
+                harness.project.up("postgres", "api")
+        self.assertEqual(str(failed.exception), self.assert_health_message(["postgres"]))
+        self.assertEqual(harness.clock.value, 120.0)
+        self.assertEqual(harness.clock.sleeps, [1.0] * 120)
+
+    def test_up_uses_one_deadline_across_both_compose_steps(self):
+        """AC-OPS-107-08: the 120-second deadline is set once and never extended."""
+        def readings(index, harness):
+            if harness.clock.value < 30:
+                return ("containers", [up_container("postgres", health="starting")])
+            if harness.clock.value == 30 and len(harness.compose_calls) < 2:
+                return ("containers", [up_container("postgres"), up_container("api")])
+            return ("containers", [up_container("postgres"), up_container("api", health="unhealthy")])
+
+        harness = self.harness(readings)
+        with self.run_up(harness):
+            with self.assertRaises(v2_mvp.DeploymentError) as failed:
+                harness.project.up("postgres", "api")
+        self.assertEqual(str(failed.exception), self.assert_health_message(["api"]))
+        self.assertEqual(harness.clock.value, 120.0)
+        self.assertEqual(len(harness.clock.sleeps), 120)
+
+    def test_up_exited_twice_and_crash_loop_fail_before_deadline(self):
+        """AC-OPS-107-08: exited/dead twice and 3 restarts above the lowest fail early."""
+        readings = [
+            ("containers", [up_container("postgres", status="exited")]),
+            ("containers", [up_container("postgres")]),
+        ]
+        harness = self.harness(readings)
+        with self.run_up(harness):
+            harness.project.up("postgres")
+        self.assertEqual(harness.clock.value, 1.0)
+
+        for second in ("exited", "dead"):
+            with self.subTest(second=second):
+                same = up_id("postgres")
+                readings = [
+                    ("containers", [up_container("postgres", id=same, status="exited")]),
+                    ("containers", [up_container("postgres", id=same, status=second)]),
+                ]
+                harness = self.harness(readings)
+                with self.run_up(harness):
+                    with self.assertRaises(v2_mvp.DeploymentError) as failed:
+                        harness.project.up("postgres")
+                self.assertEqual(str(failed.exception), self.assert_health_message(["postgres"]))
+                self.assertEqual(harness.clock.value, 1.0)
+                self.assertEqual(harness.clock.sleeps, [1.0])
+
+        # Different container IDs reset the exited pair; a healthy replacement succeeds.
+        readings = [
+            ("containers", [up_container("postgres", id=up_id("postgres", "old"), status="exited")]),
+            ("containers", [up_container("postgres", id=up_id("postgres", "new"), status="exited")]),
+            ("containers", [up_container("postgres", id=up_id("postgres", "new"))]),
+        ]
+        harness = self.harness(readings)
+        with self.run_up(harness):
+            harness.project.up("postgres")
+        self.assertEqual(harness.clock.value, 2.0)
+
+        same = up_id("postgres")
+        readings = [("containers", [up_container("postgres", id=same, health="starting",
+                                                  restarts=value)]) for value in (2, 3, 4, 5)]
+        harness = self.harness(readings)
+        with self.run_up(harness):
+            with self.assertRaises(v2_mvp.DeploymentError) as failed:
+                harness.project.up("postgres")
+        self.assertEqual(str(failed.exception), self.assert_health_message(["postgres"]))
+        self.assertEqual(harness.clock.value, 3.0)
+        self.assertEqual(harness.clock.sleeps, [1.0, 1.0, 1.0])
+
+    def test_up_compose_failure_and_late_compose_return(self):
+        """AC-OPS-107-08: compose nonzero fails at once; a post-deadline compose still reads once."""
+        for actions in ([{"returncode": 1, "stderr": b"MARKER-COMPOSE"}],
+                        [{"returncode": 0}, {"returncode": 2, "stderr": b"MARKER-COMPOSE"}]):
+            with self.subTest(actions=actions):
+                readings = [("containers", [up_container("postgres")])]
+                harness = self.harness(readings, actions)
+                with self.run_up(harness):
+                    with self.assertRaises(v2_mvp.DeploymentError) as failed:
+                        harness.project.up("postgres", "api")
+                self.assertEqual(str(failed.exception),
+                                 "Services could not be started. Check fixed project logs and retry.")
+                self.assertNotIn("MARKER", str(failed.exception))
+                self.assertEqual(harness.clock.sleeps, [])
+                self.assert_safe_calls(harness)
+
+        for api_health in ("healthy", "unhealthy"):
+            with self.subTest(api_health=api_health):
+                readings = [
+                    ("containers", [up_container("postgres")]),
+                    ("containers", [up_container("postgres"),
+                                    up_container("api", health=api_health)]),
+                ]
+                harness = self.harness(readings, [{"returncode": 0}, {"returncode": 0, "advance": 121}])
+                with self.run_up(harness):
+                    if api_health == "healthy":
+                        harness.project.up("postgres", "api")
+                    else:
+                        with self.assertRaises(v2_mvp.DeploymentError) as failed:
+                            harness.project.up("postgres", "api")
+                        self.assertEqual(str(failed.exception), self.assert_health_message(["api"]))
+                self.assertEqual(harness.clock.value, 121.0)
+                self.assertEqual(harness.clock.sleeps, [])
+                self.assert_safe_calls(harness)
+
+    def test_every_up_caller_aborts_without_address_or_later_mutation(self):
+        """AC-OPS-107-01, AC-OPS-107-08: init, restore, migrate, admin, start and upgrade stop on health failure."""
+        message = self.assert_health_message(["postgres"])
+        failure = v2_mvp.DeploymentError(message)
+
+        # migrate and admin through main.
+        project = v2_mvp.Project("synthetic-test-v2", dict(
+            port=39200, instance_id="instance", worker_id="worker", credential_epoch="1",
+            schema_target=v2_mvp.REVISION, reference_fetch=True,
+        ))
+        project.load = Mock()
+        project.check_images = Mock()
+        project.state = Mock(return_value=dict(
+            migrated=False, ingestion_installed=False, quarantined=False, activated=False))
+        project.up = Mock(side_effect=failure)
+        project.update_state = Mock()
+        project.operator = Mock()
+        project.web = Mock()
+        for action in ("migrate", "admin"):
+            project.state.return_value = dict(
+                migrated=True if action == "admin" else False,
+                ingestion_installed=False, quarantined=False, activated=False,
+                schema_step=None,
+            )
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with (
+                patch.object(v2_mvp, "Project", return_value=project),
+                redirect_stdout(stdout), redirect_stderr(stderr),
+            ):
+                self.assertEqual(v2_mvp.main([action, "--project", project.name]), 1)
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertIn(message, stderr.getvalue())
+            self.assertEqual(project.update_state.call_args_list, [])
+            self.assertEqual(project.operator.call_args_list, [])
+            self.assertEqual(project.web.call_args_list, [])
+
+        # init and restore via initialize.
+        for restore in (False, True):
+            with self.subTest(restore=restore):
+                project = v2_mvp.Project("synthetic-test-v2")
+                args = v2_mvp.parser().parse_args(["init" if not restore else "restore",
+                                                   "--project", project.name, "--port", "39200",
+                                                   *(["--from", "backup", "--key-file", "key"] if restore else [])])
+                project.up = Mock(side_effect=failure)
+                project.operator = Mock()
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with (
+                    patch.object(v2_mvp, "command", return_value=SimpleNamespace(returncode=0, stdout=b"")),
+                    patch.object(v2_mvp, "bind_available"),
+                    patch.object(v2_mvp, "select_subnet", return_value=("10.20.30.0/24", "10.20.30.10")),
+                    patch.object(v2_mvp, "engine_info"),
+                    patch.object(v2_mvp, "require_postgres"),
+                    patch.object(v2_mvp, "pg_user", return_value=("999", "999")),
+                    patch.object(v2_mvp, "build", return_value={
+                        "images": {"operator": {"id": "sha256:" + "a" * 64}}}),
+                    patch.object(v2_mvp, "save_settings"),
+                    patch.object(v2_mvp, "root_bootstrap"),
+                    redirect_stdout(stdout), redirect_stderr(stderr),
+                    self.assertRaises(v2_mvp.DeploymentError) as failed,
+                ):
+                    v2_mvp.initialize(project, args, restore=restore)
+                self.assertEqual(str(failed.exception), message)
+                self.assertEqual(stdout.getvalue(), "")
+                project.operator.assert_called_once_with(
+                    "secrets", *(("--restore",) if restore else ()),
+                    full=True, data=json.dumps(project.settings).encode())
+
+        # start: both up calls fail without later mutations or output.
+        for when in ("postgres", "final"):
+            with self.subTest(start=when):
+                project = v2_mvp.Project("synthetic-test-v2", dict(
+                    instance_id="instance", worker_id="worker", credential_epoch="1",
+                    schema_target=v2_mvp.REVISION, reference_fetch=True, images={
+                        "child": {"tag": "child", "id": "sha256:" + "c" * 64}}))
+                project.load = Mock()
+                project.settings = project.settings
+                project.check_images = Mock()
+                state = dict(migrated=True, ingestion_installed=True, quarantined=False,
+                             activated=True, market_provisioned=True)
+                project.state = Mock(side_effect=lambda **_: dict(state))
+                project.update_state = Mock()
+                project.operator = Mock(return_value=SimpleNamespace(
+                    returncode=0, stdout=json.dumps({"schema_revision": v2_mvp.REVISION}).encode(),
+                    stderr=b""))
+                project.web = Mock()
+                project.detect_socket = Mock()
+                project.compose = Mock(return_value=SimpleNamespace(
+                    returncode=0, stdout=b'{"services":{"api":{"command":["serve"]}}}', stderr=b""))
+                project.persist = Mock()
+                calls = {"count": 0}
+
+                def fail_up(*args, **kwargs):
+                    calls["count"] += 1
+                    if (when == "postgres" and calls["count"] == 1) or (
+                            when == "final" and calls["count"] == 2):
+                        raise failure
+
+                project.up = Mock(side_effect=fail_up)
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with (
+                    patch.object(v2_mvp, "Project", return_value=project),
+                    redirect_stdout(stdout), redirect_stderr(stderr),
+                ):
+                    self.assertEqual(v2_mvp.main(["start", "--project", project.name]), 1)
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertIn(message, stderr.getvalue())
+                self.assertEqual(project.update_state.call_args_list, [])
+                if when == "postgres":
+                    self.assertEqual(project.operator.call_args_list, [])
+
+        # upgrade fails at its postgres up before build or start.
+        project = v2_mvp.Project("synthetic-test-v2", dict(
+            instance_id="instance", worker_id="worker", credential_epoch="1",
+            schema_target=v2_mvp.REVISION, reference_fetch=True,
+            images={"child": {"tag": "child", "id": "sha256:" + "c" * 64}}))
+        project.load = Mock()
+        project.state = Mock(return_value=dict(migrated=True, quarantined=False))
+        project.up = Mock(side_effect=failure)
+        project.update_state = Mock()
+        project.start = Mock()
+        project.build = Mock()
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (
+            patch.object(v2_mvp, "Project", return_value=project),
+            patch.object(v2_mvp, "image_id", return_value="sha256:" + "c" * 64),
+            patch.object(v2_mvp, "build") as build,
+            redirect_stdout(stdout), redirect_stderr(stderr),
+        ):
+            self.assertEqual(v2_mvp.main(["upgrade", "--project", project.name]), 1)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn(message, stderr.getvalue())
+        build.assert_not_called()
+        project.start.assert_not_called()
+        project.update_state.assert_not_called()
 
 
 class HealthcheckTests(unittest.TestCase):
