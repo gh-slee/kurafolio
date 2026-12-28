@@ -104,15 +104,15 @@ rerun, because both stop the replacement. A planned stop normally releases the
 lease, but a stop during a long price refresh can exceed Docker's 10-second
 grace period, and the next `start` then waits as after a crash.
 On the reference Docker Desktop engine on 2026-12-28 the opt-in journey
-measured a clean `start` at about 28 seconds, a `start` after killing
-`refresh-market` with the default lease at about 69 seconds, and a
-`lease_seconds` 180 clean start at about 26 seconds. The long-lease crash
-`start` failed at the 120-second limit (about 124 seconds with command
-overhead) with about 53 seconds of the old lease left; a rerun before expiry
-succeeded in about 55 seconds, and a rerun right after the holder changed
-succeeded in about 6 seconds from an `unhealthy` container. A later rerun took
-about 2 seconds. A planned `docker stop` released the lease at once, and
-starting with the default lease again took about 24 seconds.
+measured a clean `start` at about 26 to 29 seconds, a `start` after killing
+`refresh-market` with the default lease at about 65 to 69 seconds, and a
+`lease_seconds` 180 clean start at about 24 to 26 seconds. The long-lease crash
+`start` failed at the 120-second limit (about 122 to 124 seconds with command
+overhead) with about 53 to 56 seconds of the old lease left; a rerun before
+expiry succeeded in about 55 to 66 seconds, and a rerun right after the holder
+changed succeeded in about 6 to 10 seconds from an `unhealthy` container. A
+later rerun took about 2 seconds. A planned `docker stop` released the lease at
+once, and starting with the default lease again took about 24 seconds.
 
 Before updating the source checkout, take a backup with the existing checkout and
 images:
