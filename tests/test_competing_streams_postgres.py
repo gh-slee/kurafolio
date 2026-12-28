@@ -16,7 +16,9 @@ if not all(importlib.util.find_spec(name) for name in ('sqlalchemy', 'psycopg', 
 
 from kurafolio.ingestion.codec import encode, digest
 from kurafolio.persistence.context import execute
-from test_imp007g_pg import Imp007gBookingPostgresTests, ORACLE, _instant_dict
+import test_imp007g_pg as impg
+ORACLE = impg.ORACLE
+_instant_dict = impg._instant_dict
 
 OPT_IN = os.environ.get('KURAFOLIO_INGESTION_TEST') == '1'
 OWN_TESTS = {
@@ -39,7 +41,7 @@ def window(start='2026-01-01T00:00:00+00:00', end='2026-02-01T00:00:00+00:00',
 
 
 @unittest.skipUnless(OPT_IN, 'Opt-in isolated ingestion PostgreSQL acceptance')
-class CompetingStreamsPostgresTests(Imp007gBookingPostgresTests):
+class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
     def trade_row(self, source_id, completed='2026-01-20T12:00:00+00:00'):
         created = completed.replace('T12:', 'T11:')
         return dict(id=source_id, created_at=created, completed_at=completed,
@@ -444,7 +446,7 @@ class CompetingStreamsPostgresTests(Imp007gBookingPostgresTests):
 
 
 # Hide inherited IMP-007G tests; this module runs only the IMP-007X cases.
-for _name in dir(Imp007gBookingPostgresTests):
+for _name in dir(impg.Imp007gBookingPostgresTests):
     if _name.startswith('test_') and _name not in OWN_TESTS:
         setattr(CompetingStreamsPostgresTests, _name, None)
 
