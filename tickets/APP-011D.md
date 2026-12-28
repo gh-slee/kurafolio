@@ -30,7 +30,7 @@ Upload, reconciled preview, decisions, confirmation and import history on the V2
 
 ### Current behaviour
 
-Checked on `main` at `5ced227` (2026-12-28). Since `9c0490c`, where the code was read, `main` has changed only files under `tickets/`. All dependencies are done except IMP-143 and IMP-144, which were filed with this plan and are not approved or built.
+Checked on `main` at `5ced227` (2026-12-28). Since `9c0490c`, where the code was read, `main` has changed only files under `tickets/`. All dependencies are done except IMP-143 and IMP-144, which were filed with this plan. Both have Gate A since 2026-12-28 but no Build plan and no code.
 
 - `/app/import` is a placeholder in `frontend/src/v2/shell.tsx` (`placeholder()`, used by the final branch of the route list). The V2 shell, Parser Plugin Store and analysis pages exist and already link to it.
 - The import routes, errors, limits and upload rules are in [web-v2-imports.md](../docs/web-v2-imports.md#authenticated-import-control-and-history). The closed request and response shapes are in `src/kurafolio/ingestion/contracts.py`; `ROUTES` lists the nine routes.
@@ -56,7 +56,7 @@ Checked on `main` at `5ced227` (2026-12-28). Since `9c0490c`, where the code was
 
 ### An ordinary repeat import conflicts
 
-A Bull Bitcoin export has one coverage row per kind, with a fixed ID and a revision made from its content (`source_builtin.py:205-216`). A later export with one more order therefore gets `required_decision: "parent"` on its `crypto_transactions` coverage row, although no order changed. A probe with the public synthetic example file confirmed this, and naming the saved revision as parent resolved it. AC-04 applies to this conflict too; see Decisions needed 6.
+A Bull Bitcoin export has one coverage row per kind, with a fixed ID and a revision made from its content (`source_builtin.py:205-216`). A later export with one more order therefore gets `required_decision: "parent"` on its `crypto_transactions` coverage row, although no order changed. A probe with the public synthetic example file confirmed this, and naming the saved revision as parent resolved it. AC-04 applies to this conflict too, so the page asks one plain question (Decisions needed 6).
 
 ## Requirements
 
@@ -106,7 +106,7 @@ A Bull Bitcoin export has one coverage row per kind, with a fixed ID and a revis
 **This is not a Build plan yet, so do not build from it.** The heading is deliberate: the board and the orchestrator look for a section named "Build plan", so this ticket counts as unplanned. It returns to the planning queue when IMP-143 and IMP-144 are done. A planner then checks this draft against `main`, fills in the waiting parts and renames the section.
 
 - Based on: `main` at `5ced227` (2026-12-28); the code is the same as at `9c0490c`, where it was read.
-- Parts marked (waits for IMP-143) or (waits for IMP-144) need interfaces that are not merged. Their field names are not known yet. The part marked (Q6) needs an owner answer. Everything else uses merged interfaces and follows the answers in Decisions needed 1 to 5.
+- Parts marked (waits for IMP-143) or (waits for IMP-144) need interfaces that are not merged. Their field names are not known yet. Everything else uses merged interfaces and follows the answers in Decisions needed 1 to 6.
 - Design: keep the existing identity in [DESIGN.md](../DESIGN.md) and follow [the design workflow](../docs/ui-design-workflow.md). Synthetic data only.
 
 ### Files
@@ -165,7 +165,7 @@ A Bull Bitcoin export has one coverage row per kind, with a fixed ID and a revis
 - `isExpired(set, now: number): boolean`: state `EXPIRED`, or not final and `expires_at` has passed.
 - `pollDelay(attempt: number): number`: 3 s for the first two, 5 s for the next two, then 10 s.
 - `recordCounts(rows)`: counts `fact` rows with `collection === "records"` only. New is `append`, `historical`, `correction` and `void`; duplicate is `duplicate` and `mirror`; conflicting is `conflict`.
-- `conflicts(rows)`: one entry per question. A snapshot with `required_decision: "authority"` is one entry, and the positions and coverage listed in its `position_local_ids` and `coverage_local_ids` are not repeated, because they inherit it. A conflict with `required_decision: "parent"` is one entry, whether it is a record or a coverage row (Q6).
+- `conflicts(rows)`: one entry per question. A snapshot with `required_decision: "authority"` is one entry, and the positions and coverage listed in its `position_local_ids` and `coverage_local_ids` are not repeated, because they inherit it. A conflict with `required_decision: "parent"` is one entry, whether it is a record or a coverage row.
 - `conflictsAnswered(conflicts, answers): boolean`.
 - `autoMatches(entities, candidates)`: splits the matches into those sent without asking and those to ask about, by the matching rules in step 2.
 - `cleanFileName(name: string): string | null`: the rules and the limit wait for IMP-144.
@@ -213,7 +213,7 @@ A Bull Bitcoin export has one coverage row per kind, with a fixed ID and a revis
 4. Conflicts by `required_decision`:
    - `authority` on a snapshot: "Add as history only".
    - `parent`: "Saved" and "In this file" side by side, and one choice, "Use the new value". Say that the saved value stays in history. The other way out is "Cancel import". There is no "keep the old value" (answer 1). The saved value's fields: (waits for IMP-143).
-   - `parent` on a coverage row: ask once, in plain words, for example "This file covers a longer period than the last import", with the saved and the new period (Q6).
+   - `parent` on a coverage row: ask once, in plain words, for example "This file covers a longer period than the last import", with the saved and the new period, answered with one click. Never answer it automatically.
    - A `parent` conflict without a saved value: treat it like `unsupported` below.
    - `identity`, `unsupported`, or `authority` on anything else: explain that this file cannot be imported as it is, and offer "Cancel import". There is no decision for these in the API today. IMP-007X, which merges before IMP-143, adds a `competing_streams` preview row for activities that a second connection also reports, and that conflict can be answered in `authorities`. The planner who completes this draft adds that question from the merged code.
 5. "Continue" is enabled only when the preview is complete, `can_confirm` is true and no answer is unsent. A disabled button has a visible reason.
@@ -266,7 +266,7 @@ Name the acceptance ID in each test. The browser spec uses a stateful fake of th
 Also cover:
 
 - Unit: `importStep` for every state, `recordCounts` (coverage and snapshots not counted), `conflicts` with inherited children, `conflictsAnswered`, `autoMatches` for each matching rule, `buildDecisions` with a mix of existing and proposed targets, `destination` for each role mix, `isExpired` at the exact second and `pollDelay`.
-- Browser: a file whose matches are all clear sends one `Decide` by itself and lists the matches; two accounts of one type have the marked one selected (waits for IMP-143) and ask when none is marked; a coverage-only conflict is one question (Q6).
+- Browser: a file whose matches are all clear sends one `Decide` by itself and lists the matches; two accounts of one type have the marked one selected (waits for IMP-143) and ask when none is marked; a coverage-only conflict is one question, and nothing is sent before the user answers it.
 - Browser: "Mark closed" is sent in `closures`; `import_busy` while reading preview pages continues without losing pages; a lost upload answer is followed by a set read and no second upload; reload with `?set` returns to the review; cancel of a running import.
 
 ### Working beside PR #221 (APP-011F)
@@ -281,7 +281,7 @@ Python code, SQL, contracts, the V1 import page, the analysis pages, `importable
 
 ### Stop and ask if
 
-- Any part of this plan is still marked as waiting or (Q6), or the backend it relies on is not on `main`.
+- Any part of this plan is still marked as waiting, or the backend it relies on is not on `main`.
 - A route, field or error on `main` differs from this plan.
 - A conflict appears that none of the rules in step 2 covers.
 - Meeting a criterion would need a backend change or a change to a gated section.
@@ -290,7 +290,7 @@ Python code, SQL, contracts, the V1 import page, the analysis pages, `importable
 
 Each build step fits one session.
 
-- [ ] 0. Before any build: IMP-143 and then IMP-144 merge (IMP-143 waits for OPS-107 and IMP-007X; the order with MKT-009C is IMP-143 Decisions needed 5), the owner answers Decisions needed 6, and a planner completes the draft and renames it "Build plan".
+- [ ] 0. Before any build: IMP-143 and then IMP-144 merge (the owner's order is OPS-107, IMP-007X, MKT-009C, IMP-143, IMP-144), and a planner completes the draft and renames it "Build plan".
 - [ ] 1. `imports-model.ts` with its unit tests, `upload`, the route in `shell.tsx` and the first locale keys.
 - [ ] 2. Step 1, waiting and re-upload, with browser cases 01 (up to the review), 03 and 08.
 - [ ] 3. Step 2: accounts, counts, conflicts and absent accounts, with case 04.
@@ -300,12 +300,10 @@ Each build step fits one session.
 
 ## Decisions needed
 
-Items 1 to 5 are answered. On 2026-12-27, in the orchestrator session, the owner answered all of them with "go rec", which takes the recommended option of each. The same answer added the two backend tickets to `depends_on`:
+None open. On 2026-12-28 the owner answered item 6. Items 1 to 5 were answered earlier: on 2026-12-27, in the orchestrator session, the owner answered all of them with "go rec", which takes the recommended option of each. The same answer added the two backend tickets to `depends_on`:
 
 - **A is [IMP-143](IMP-143.md):** the saved value and its revision ID on a conflict, and the mark on the account used last time.
 - **B is [IMP-144](IMP-144.md):** the file name and the record counts.
-
-Item 6 is open.
 
 1. **How should the page handle a record that changed since the last import?** **Answered: (a), owner "go rec", 2026-12-27. IMP-143 supplies the saved value and its revision ID; the user takes the new value or cancels.** AC-04 asks for old and proposed values, and the API gives only the proposed one and no way to accept it.
    - (a) Recommended: ticket A adds the accepted record and its revision ID to the conflict row. The user can use the new value, which keeps the old revision in history, or cancel the import. This meets AC-04 and delays this page.
@@ -323,17 +321,17 @@ Item 6 is open.
 5. **May the page send unambiguous matches without asking?** **Answered: (a), owner "go rec", 2026-12-27. The owner was told that this relaxes the merged IMP-007 rule "The owner explicitly chooses existing entities or proposes new entities". The relaxation covers only the matches listed in (a); the server still never chooses.** The merged rule says the owner chooses explicitly ([IMP-007 spec](../docs/specs/imp-007-r7/spec.md)), but a first holdings file can hold dozens of securities.
    - (a) Recommended: the page sends a match by itself only for a security or issuer with one existing match or none, and for an account when no existing account is offered. It lists what it matched, and nothing is booked before confirmation. It always asks about an account that has an existing candidate, unless answer 4 (a) marks one.
    - (b) Ask about every item. This follows the rule literally and makes a first import long.
-6. **How should the page treat a Bull Bitcoin file that only covers a longer period?** Found on 2026-12-28. Every later Bull Bitcoin export with a new order gets a conflict on its coverage row, although no saved order changed. The user would see it on almost every repeat import.
+6. **How should the page treat a Bull Bitcoin file that only covers a longer period?** **Answered: (a), owner "go rec", 2026-12-28. The page asks one plain question; AC-04 stays as approved.** Found on 2026-12-28. Every later Bull Bitcoin export with a new order gets a conflict on its coverage row, although no saved order changed. The user would see it on almost every repeat import.
    - (a) Recommended: show it as one question in plain words, with the saved and the new period, answered with one click. This follows AC-04 as approved, at the cost of an extra click on most Bull Bitcoin imports.
    - (b) Answer it automatically when only the period or basis of the coverage changed, and list it as a notice. Smoother, but AC-04 says each conflict needs a decision, so its text must be changed and approved again.
 
 ## Handoff
 
-- State: Gate A is recorded. A draft of the Build plan is written from `main` at `5ced227`; it is not complete and not buildable. Answers 1 to 5 are in it. Not started.
-- Next step: The owner answers Decisions needed 6 and those of IMP-143 and IMP-144. After both merge, a planner completes the draft and renames it "Build plan".
+- State: Gate A is recorded. A draft of the Build plan is written from `main` at `5ced227`; it is not complete and not buildable. Answers 1 to 6 are in it. Not started.
+- Next step: IMP-143 and then IMP-144 are planned, built and merged. After both merge, a planner completes the draft and renames it "Build plan".
 - Verify: `npm --prefix frontend run build`; `npm --prefix frontend test`; `npm --prefix frontend run check:source`; `npm --prefix frontend run format:check`; `npm --prefix frontend run test:e2e`
 - Gotchas: The browser suite needs local port binding and a headless browser; set `KURAFOLIO_E2E_PORT` to the claim's `port_base`. If your sandbox has neither (see ENG-102), say so here and leave browser criteria unchecked. PR #221 changes some of the same files.
-- Open questions: Decisions needed 6.
+- Open questions: none.
 
 ## Log
 
@@ -352,3 +350,4 @@ Item 6 is open.
 - 2026-12-27 opencode/opus-5.6: wrote the Build plan from `main` at `9c0490c` on planning branch `plan/app-011d`, refreshed Context and Handoff, and recorded five owner questions. The merged import API does not supply the old value of a conflict, a file name, history counts or the account match of an earlier import, so the build waits on the answers. Gated sections, `gate_approval`, `spec_approved` and `depends_on` are unchanged.
 - 2026-12-28 opencode/opus-5.6: recorded the owner's answers to Decisions needed 1 to 5. The owner answered "go rec" on 2026-12-27 in the orchestrator session, which chose option (a) of each. Filed IMP-143 (review values) and IMP-144 (history fields) and added both to `depends_on`, which the same answer confirmed. Neither has Gate A. Added Decisions needed 6 after a synthetic probe showed that a repeat Bull Bitcoin import conflicts on its coverage row. Renamed the section to "Draft build plan", because `next --plan` and the orchestrator treat any text under "Build plan" as a finished plan. Corrected the advice for PR #221 to a merge instead of a rebase. Gated sections, `gate_approval` and `spec_approved` are unchanged (sha256:0c597433e5a0769ec0d413329823746c94b9dc551ad54ea12123b036506476c5).
 - 2026-12-28 opencode/opus-5.6: merged `origin/main` at `5ced227`, which changed only ticket files, and rechecked the order of the backend tickets. IMP-143 now waits for OPS-107 and IMP-007X. Noted that IMP-007X adds a preview row and a conflict this page must ask about. Gated sections, `gate_approval`, `spec_approved` and `depends_on` are unchanged.
+- 2026-12-28 opencode/opus-5.6: recorded the owner's answer to Decisions needed 6. In the orchestrator session the orchestrator listed the open questions of this ticket, IMP-143 and IMP-144 and said that "go rec" means option (a) for each; the owner replied "go rec". Updated the draft plan to match. The owner also gave Gate A for IMP-143 and IMP-144, recorded in those tickets. The draft still waits for their merged interfaces. Gated sections, `gate_approval`, `spec_approved` and `depends_on` are unchanged.
