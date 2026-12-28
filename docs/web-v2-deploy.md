@@ -130,8 +130,8 @@ and no Docker socket. It mounts only its own private `market` secret directory,
 read-only, and connects as the separate `kf_market` login. The API, worker and
 launcher containers do not mount that directory. Its health check tracks the
 running container's own process and passes only after the lease is renewed or
-taken over while that process is alive; an expired lease left by a dead process
-does not make the replacement healthy. The accepted limit is that a second
+taken over while that process is alive; a lease that is still live but left by a
+dead process does not make the replacement healthy. The accepted limit is that a second
 `refresh-market` process started by hand while this container starts cannot be
 distinguished until it takes over the lease later.
 

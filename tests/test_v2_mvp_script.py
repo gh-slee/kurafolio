@@ -468,7 +468,13 @@ class MarketBootstrapTests(unittest.TestCase):
                     v2_bootstrap.private(target, b"complete-value")
                     temp = v2_bootstrap.temporary_path(target)
                     os.link(target, temp)
-                    self.assertEqual(v2_bootstrap.read_private(target, 64), b"complete-value")
+                    with patch.object(v2_bootstrap, "SECRETS", directory):
+                        with self.assertRaisesRegex(ValueError, "invalid_private_file"):
+                            v2_bootstrap.read_private(target, 64)
+                        self.assertEqual(target.stat().st_nlink, 2)
+                        self.assertTrue(temp.exists())
+                        self.assertEqual(v2_bootstrap.read_owned_private(target, 64),
+                                         b"complete-value")
                     self.assertEqual(target.stat().st_nlink, 1)
                     self.assertFalse(temp.exists())
                     os.link(target, temp)
@@ -481,6 +487,56 @@ class MarketBootstrapTests(unittest.TestCase):
                         v2_bootstrap.private(target, b"different-value")
                     self.assertEqual(v2_bootstrap.read_private(target, 64), b"complete-value")
                     self.assertEqual(target.stat().st_nlink, 1)
+
+    def test_read_private_is_side_effect_free_and_owned_reads_clear_temporaries(self):
+        """AC-OPS-107-06: only secrets-volume temporaries are cleared when reading."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            outside = root / "outside"
+            outside.mkdir(mode=0o700)
+            key = outside / "key"
+            key.write_bytes(b"x" * 32)
+            os.chmod(key, 0o600)
+            sibling = v2_bootstrap.temporary_path(key)
+            sibling.write_bytes(b"keep-sibling")
+            self.assertEqual(v2_bootstrap.read_private(key, 32), b"x" * 32)
+            self.assertEqual(sibling.read_bytes(), b"keep-sibling")
+
+            secrets = root / "secrets"
+            secrets.mkdir(mode=0o700)
+            with patch.object(v2_bootstrap, "SECRETS", secrets):
+                with self.assertRaisesRegex(ValueError, "invalid_private_file"):
+                    v2_bootstrap.read_owned_private(key, 32)
+                with self.assertRaisesRegex(ValueError, "invalid_private_file"):
+                    v2_bootstrap.read_owned_private(secrets / ".." / "outside" / "key", 32)
+            self.assertEqual(sibling.read_bytes(), b"keep-sibling")
+
+            owned = secrets / "owned"
+            owned.write_bytes(b"complete-value")
+            os.chmod(owned, 0o600)
+            temp = v2_bootstrap.temporary_path(owned)
+            temp.write_bytes(b"partial")
+            os.chmod(temp, 0o600)
+            with patch.object(v2_bootstrap, "SECRETS", secrets):
+                self.assertEqual(v2_bootstrap.read_owned_private(owned, 64), b"complete-value")
+            self.assertFalse(temp.exists())
+
+            absent = secrets / "absent"
+            temp = v2_bootstrap.temporary_path(absent)
+            temp.write_bytes(b"partial")
+            os.chmod(temp, 0o600)
+            with patch.object(v2_bootstrap, "SECRETS", secrets):
+                with self.assertRaises(FileNotFoundError):
+                    v2_bootstrap.read_owned_private(absent, 64)
+            self.assertFalse(temp.exists())
+
+            temp = v2_bootstrap.temporary_path(owned)
+            os.link(owned, temp)
+            self.assertEqual(owned.stat().st_nlink, 2)
+            with patch.object(v2_bootstrap, "SECRETS", secrets):
+                self.assertEqual(v2_bootstrap.read_owned_private(owned, 64), b"complete-value")
+            self.assertEqual(owned.stat().st_nlink, 1)
+            self.assertFalse(temp.exists())
 
     def test_market_provision_requires_matching_current_user(self):
         """AC-OPS-107-06: the verified connection must be the kf_market role."""
@@ -1538,6 +1594,80 @@ class HostTests(unittest.TestCase):
                 key.chmod(0o644)
                 self.assertEqual(v2_mvp.main(args + [str(key)]), 1)
                 initialize.assert_not_called()
+
+    def test_restore_reads_unwritable_directories_without_touching_siblings(self):
+        """AC-OPS-021-03, AC-OPS-107-06: restore reads preserve sibling files in read-only media."""
+        for directory_mode in (0o700, 0o500):
+            with self.subTest(directory_mode=oct(directory_mode)):
+                with tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    key_directory = root / "key-directory"
+                    backup = root / "backup"
+                    key_directory.mkdir(mode=0o700)
+                    backup.mkdir(mode=0o700)
+                    key = key_directory / "instance.key"
+                    key.write_bytes(b"k" * 32)
+                    key.chmod(0o600)
+                    manifest = backup / "manifest.json"
+                    manifest.write_text('{"revision": "0010_import_scale"}')
+                    manifest.chmod(0o600)
+                    receipt = backup / "receipt.json"
+                    receipt.write_text(json.dumps({
+                        "manifest_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest(),
+                    }))
+                    receipt.chmod(0o600)
+                    dump = backup / "ingestion.dump"
+                    dump.write_bytes(b"synthetic backup stream")
+                    dump.chmod(0o600)
+                    siblings = {
+                        v2_bootstrap.temporary_path(key): key_directory,
+                        v2_bootstrap.temporary_path(receipt): backup,
+                        v2_bootstrap.temporary_path(manifest): backup,
+                    }
+                    for path in siblings:
+                        path.write_bytes(b"keep-" + path.name.encode())
+                        path.chmod(0o600)
+                    try:
+                        key_directory.chmod(directory_mode)
+                        backup.chmod(directory_mode)
+                        project = v2_mvp.Project("synthetic-target")
+                        project.operator = Mock()
+
+                        @contextmanager
+                        def stream_operator(action, *, stdin=None, stdout=None):
+                            self.assertEqual(action, "restore-stream")
+                            result = SimpleNamespace(
+                                stdin=io.BytesIO(),
+                                stdout=io.BytesIO(b'{"schema_revision": "0010_import_scale"}'))
+                            yield result
+
+                        project.stream_operator = Mock(side_effect=stream_operator)
+                        args = SimpleNamespace(source=backup, key_file=key)
+                        output, error = io.StringIO(), io.StringIO()
+                        with (
+                            patch.object(v2_mvp, "initialize") as initialize,
+                            redirect_stdout(output), redirect_stderr(error),
+                        ):
+                            project.restore(args)
+                        initialize.assert_called_once_with(project, args, restore=True)
+                        project.operator.assert_called_once()
+                        self.assertEqual(project.operator.call_args.args, ("import-key",))
+                        self.assertEqual(project.operator.call_args.kwargs,
+                                         {"data": b"k" * 32, "full": True})
+                        self.assertEqual(json.loads(output.getvalue()),
+                                         {"schema_revision": "0010_import_scale"})
+                        self.assertEqual(error.getvalue(), "")
+                        for path, parent in siblings.items():
+                            self.assertEqual(path.read_bytes(), b"keep-" + path.name.encode())
+                            self.assertEqual(path.parent, parent)
+                        self.assertEqual(key.read_bytes(), b"k" * 32)
+                        self.assertEqual(receipt.read_bytes(), json.dumps({
+                            "manifest_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest(),
+                        }).encode())
+                        self.assertEqual(manifest.read_text(), '{"revision": "0010_import_scale"}')
+                    finally:
+                        key_directory.chmod(0o700)
+                        backup.chmod(0o700)
 
 
 class HealthcheckTests(unittest.TestCase):

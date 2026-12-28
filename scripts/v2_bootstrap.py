@@ -61,9 +61,27 @@ def private(path, data, *, unchanged=False):
         temp.unlink(missing_ok=True)
 
 
+def owned_secrets_path(path):
+    path = Path(path)
+    if ".." in path.parts:
+        raise ValueError("invalid_private_file")
+    try:
+        path.relative_to(SECRETS)
+    except ValueError:
+        raise ValueError("invalid_private_file") from None
+    if path == SECRETS:
+        raise ValueError("invalid_private_file")
+    return path
+
+
+def read_owned_private(path, maximum):
+    path = owned_secrets_path(path)
+    clear_temporary(path)
+    return read_private(path, maximum)
+
+
 def read_private(path, maximum):
     path = Path(path)
-    clear_temporary(path)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
@@ -81,7 +99,7 @@ def json_bytes(value):
 
 
 def read_state():
-    return json.loads(read_private(OPERATOR / "state.json", 65536))
+    return json.loads(read_owned_private(OPERATOR / "state.json", 65536))
 
 
 def replace_private(path, data):
@@ -168,7 +186,7 @@ def init_secrets(settings, *, restore):
 
 def superuser_options(state):
     return dict(host=state["settings"]["postgres_ip"], port=5432, sslmode="disable",
-                user="postgres", password=read_private(OPERATOR / "bootstrap.secret", 128).decode(),
+                user="postgres", password=read_owned_private(OPERATOR / "bootstrap.secret", 128).decode(),
                 dbname="postgres", connect_timeout=5)
 
 
@@ -187,7 +205,7 @@ def create_roles():
     state = read_state()
     with psycopg.connect(**superuser_options(state), autocommit=True) as connection:
         for name, role, directory in zip(CONFIGS, ROLES, CONFIG_DIRECTORIES, strict=True):
-            credential = conninfo_to_dict(read_private(SECRETS / directory / (name + ".conninfo"), 4096).decode())
+            credential = conninfo_to_dict(read_owned_private(SECRETS / directory / (name + ".conninfo"), 4096).decode())
             create_role(connection, role, credential["password"])
         connection.execute(sql.SQL("CREATE DATABASE {} OWNER {} ENCODING 'UTF8' TEMPLATE template0").format(
             sql.Identifier(DATABASE), sql.Identifier(ROLES[0])))
@@ -216,7 +234,7 @@ def market_provision():
         exists = connection.execute(
             "SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = %s", (role,)).fetchone() is not None
         try:
-            credential = conninfo_to_dict(read_private(path, 4096).decode())
+            credential = conninfo_to_dict(read_owned_private(path, 4096).decode())
         except FileNotFoundError:
             if exists:
                 raise ValueError("migration_role_required") from None
@@ -248,7 +266,7 @@ def market_provision():
                 sql.Identifier(DATABASE), sql.Identifier(role)))
     if not state["quarantined"]:
         try:
-            with psycopg.connect(read_private(path, 4096).decode()) as connection:
+            with psycopg.connect(read_owned_private(path, 4096).decode()) as connection:
                 row = connection.execute("SELECT current_user").fetchone()
             if not row or row[0] != role:
                 raise ValueError()
@@ -270,7 +288,7 @@ def market_config():
         for key, name in (("market", "market.json"), ("refresh", "refresh.json")):
             value = payload[key]
             if value is None:
-                value = read_private(SECRETS / "market" / name, 4096).decode()
+                value = read_owned_private(SECRETS / "market" / name, 4096).decode()
             elif not isinstance(value, str):
                 raise ValueError()
             texts[name] = value
@@ -416,7 +434,7 @@ def prepare_proof(manifest):
 
 def publish_catalog():
     for name, readers in (("source-catalog.json", ("api", "worker")), ("profiles.json", ("worker", "launcher"))):
-        value = read_private(OPERATOR / name, 4 * 1024 * 1024)
+        value = read_owned_private(OPERATOR / name, 4 * 1024 * 1024)
         for reader in readers:
             private(SECRETS / reader / name, value, unchanged=True)
 
@@ -425,7 +443,7 @@ def realm():
     import psycopg
     from kurafolio.persistence.identity_schema import realm as realm_sql
 
-    with psycopg.connect(read_private(OPERATOR / "operator.conninfo", 4096).decode()) as connection:
+    with psycopg.connect(read_owned_private(OPERATOR / "operator.conninfo", 4096).decode()) as connection:
         return connection.execute(
             "SELECT pg_catalog.encode(pg_catalog.sha256(wl_ingestion._canonical_v1("
             + realm_sql() + ")), 'hex') FROM wl_pg.instance_state AS st WHERE id=1"
@@ -435,7 +453,7 @@ def realm():
 def revision():
     import psycopg
 
-    with psycopg.connect(read_private(OPERATOR / "operator.conninfo", 4096).decode()) as connection:
+    with psycopg.connect(read_owned_private(OPERATOR / "operator.conninfo", 4096).decode()) as connection:
         connection.read_only = True
         rows = connection.execute("SELECT version_num FROM wl_pg.alembic_version").fetchmany(2)
         if len(rows) != 1 or not isinstance(rows[0][0], str):
@@ -460,7 +478,7 @@ def prepare_worker():
     path = SECRETS / "worker/worker.json"
     data = json_bytes(config)
     try:
-        existing = read_private(path, len(data))
+        existing = read_owned_private(path, len(data))
     except FileNotFoundError:
         private(path, data, unchanged=True)
     else:
@@ -477,8 +495,8 @@ def verify_key():
     import psycopg
     import hmac
 
-    expected = hashlib.sha256(read_private(OPERATOR / "instance.key", 32)).hexdigest()
-    with psycopg.connect(read_private(OPERATOR / "operator.conninfo", 4096).decode()) as connection:
+    expected = hashlib.sha256(read_owned_private(OPERATOR / "instance.key", 32)).hexdigest()
+    with psycopg.connect(read_owned_private(OPERATOR / "operator.conninfo", 4096).decode()) as connection:
         actual = connection.execute("SELECT key_digest FROM wl_identity.instance_auth_state WHERE id=1").fetchone()[0]
     if not hmac.compare_digest(expected, actual):
         raise ValueError("restore_key_mismatch")
@@ -624,7 +642,7 @@ def main(argv=None):
             case "worker":
                 prepare_worker()
             case "export-key":
-                sys.stdout.buffer.write(read_private(OPERATOR / "instance.key", 32))
+                sys.stdout.buffer.write(read_owned_private(OPERATOR / "instance.key", 32))
             case "import-key":
                 import_key(sys.stdin.buffer.read(33))
             case "verify-key":
