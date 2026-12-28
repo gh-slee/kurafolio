@@ -2,7 +2,7 @@
 id: APP-011F
 title: Add the V2 App Settings and Profile pages
 priority: P0
-status: done
+status: in_review
 type: feature
 parent: APP-011
 depends_on: [APP-011A, APP-011E]
@@ -17,7 +17,7 @@ branch: ticket/app-011f-add-the-v2-app-settings-and-profile-page
 pr: https://github.com/gh-slee/kurafolio/pull/221
 spec:
 spec_approved: sha256:d5ad3972d46a3b9c06b503d92c39cfc5bd5ff9874c528b8a894de73dac3bed7d
-updated: 2026-12-23
+updated: 2026-12-28
 ---
 
 # APP-011F: Add the V2 App Settings and Profile pages
@@ -469,3 +469,4 @@ the recommended option (a) for each. The Build plan follows these answers.
 - 2026-12-22 opencode/deepseek-flash: done. Pull request https://github.com/gh-slee/kurafolio/pull/221. Outcome: implemented by opencode/deepseek-flash, reviewed by opencode/opus-5.5, 2 review repair rounds; round 2 fixed N1 (focus returns to the Profile language select after a pending save finishes, keeping the pending-save disable that prevents stale-revision double saves; keyboard browser test asserts one save with expected_revision 0 and focus restoration); M1, L1-L5, I1 and I2 remain resolved/answered. No spec or Build plan behaviour gap found; first-build test-only deviations remain the scoped invitation alert locator in `v2-identity.spec.ts` and the stateful preference PUT plus reload wait in `v2-shell.spec.ts`.
 - 2026-12-23 opencode/opus-5.5: independent check of PR #221 repair round 2 at 498e13d: N1 resolved, L1 holds; AC-APP-011F-01..06 pass; 1 new Low (O1: Save button disabled during pending save drops keyboard focus to body, from code reading, not run in a browser) and 1 Info (O2: Retry unmount drops focus, predates this round); spec matches, pr-check, build, unit 95/95, check:source, format and 27/27 browser tests (v2-settings, v2-shell) pass; full browser suite, Python suite, PR image check and CI not checked.
 - 2026-12-23 opencode/deepseek-flash: done. Pull request https://github.com/gh-slee/kurafolio/pull/221. Outcome: implemented by opencode/deepseek-flash, reviewed by opencode/opus-5.5, 3 review repair rounds; round 3 fixed O1 and O2 with one shared focus-return hook restoring Save/language/Retry focus and falling back to focusable section headings when the starting control unmounts; M1, L1-L5, N1, I1 and I2 remain resolved/answered. No spec or Build plan behaviour gap found; first-build test-only deviations remain the scoped invitation alert locator in `v2-identity.spec.ts` and the stateful preference PUT plus reload wait in `v2-shell.spec.ts`.
+- 2026-12-28 opencode/deepseek-flash: took over the stale opencode/deepseek-flash claim (last heartbeat 2026-12-23) with no process writing in the worktree; review repair round 4 in progress (P1 pending-save disabling for time zone and currency with focus retention, P2 keyboard focus after a failed password submit, P3 PR body and Handoff refresh).

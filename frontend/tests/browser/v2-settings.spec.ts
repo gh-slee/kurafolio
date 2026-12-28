@@ -50,6 +50,7 @@ type Fake = {
   beforePreferencesRead?: () => Promise<void>;
   beforePut?: (body: Record<string, unknown>) => Promise<void>;
   putFailures: Failure[];
+  passwordFailures: Failure[];
   passwords: Record<string, string>;
 };
 
@@ -66,6 +67,7 @@ function newFake(overrides: Partial<Fake> = {}): Fake {
       revision: 0,
     },
     putFailures: [],
+    passwordFailures: [],
     passwords: {
       "example-admin": EXAMPLE_PASSWORD,
       "example-member": EXAMPLE_PASSWORD,
@@ -158,6 +160,9 @@ async function mockV2(page: Page, fake: Fake) {
       }
       case "POST /auth/password": {
         if (!fake.signedIn) return error(route, 401, "authentication_required");
+        const nextFailure = fake.passwordFailures.shift();
+        if (nextFailure)
+          return error(route, nextFailure.status, nextFailure.code);
         if (body?.current_password !== fake.passwords[fake.signedIn.username])
           return error(route, 401, "invalid_credentials");
         fake.passwords[fake.signedIn.username] = body.new_password as string;
@@ -320,7 +325,7 @@ test("AC-APP-011F-01: a language change on Profile applies before the response a
   });
 });
 
-test("AC-APP-011F-01: language select and Save are disabled while a save is pending", async ({
+test("AC-APP-011F-01: preference controls are disabled while a save is pending and the draft is not overwritten", async ({
   page,
 }) => {
   const hold = gate();
@@ -328,21 +333,139 @@ test("AC-APP-011F-01: language select and Save are disabled while a save is pend
   await mockV2(page, fake);
   await page.goto("/app/profile");
   const language = main(page).locator("#profile-language");
+  const zone = main(page).locator("#profile-time-zone");
+  const currency = main(page).locator("#profile-currency");
   const save = main(page).locator("form").first().getByRole("button");
+  await currency.selectOption("EUR");
+  await expect(currency).toBeEnabled();
+  await save.click();
+  try {
+    await expect.poll(() => fake.puts.length).toBe(1);
+    await expect(language).toBeDisabled();
+    await expect(zone).toBeDisabled();
+    await expect(currency).toBeDisabled();
+    await expect(save).toBeDisabled();
+    expect(currency).toHaveValue("EUR");
+  } finally {
+    hold.resolve();
+  }
+  await expect(main(page).locator(".v2-settings-status")).toHaveText(
+    catalogs["en-CA"]["wlP0011f.preferences.saved"],
+  );
   await expect(language).toBeEnabled();
+  await expect(zone).toBeEnabled();
+  await expect(currency).toBeEnabled();
+  await expect(save).toBeEnabled();
+  await expect(currency).toHaveValue("EUR");
+  expect(fake.puts).toHaveLength(1);
+  expect(fake.puts[0]).toMatchObject({
+    locale: "en-CA",
+    time_zone: "UTC",
+    reporting_currency: "EUR",
+    expected_revision: 0,
+  });
+});
+
+test("AC-APP-011F-05: unsaved time zone and currency edits survive a pending language save", async ({
+  page,
+}) => {
+  const hold = gate();
+  const fake = newFake({ signedIn: member, beforePut: () => hold.promise });
+  await mockV2(page, fake);
+  await page.goto("/app/profile");
+  const zone = main(page).locator("#profile-time-zone");
+  const currency = main(page).locator("#profile-currency");
+  const language = main(page).locator("#profile-language");
+  await zone.selectOption("America/Toronto");
+  await currency.selectOption("EUR");
   await language.selectOption("zh-TW");
   try {
     await expect.poll(() => fake.puts.length).toBe(1);
     await expect(language).toBeDisabled();
-    await expect(save).toBeDisabled();
+    await expect(zone).toBeDisabled();
+    await expect(currency).toBeDisabled();
+    expect(fake.puts[0]).toMatchObject({
+      locale: "zh-TW",
+      time_zone: "UTC",
+      reporting_currency: "CAD",
+      expected_revision: 0,
+    });
   } finally {
     hold.resolve();
   }
   await expect(main(page).locator(".v2-settings-status")).toHaveText(
     catalogs["zh-TW"]["wlP0011f.preferences.languageSaved"],
   );
+  await expect(zone).toHaveValue("America/Toronto");
+  await expect(currency).toHaveValue("EUR");
+  expect(fake.puts).toHaveLength(1);
+});
+
+test("AC-APP-011F-06: a pending language save keeps focus on the control the user moved to", async ({
+  page,
+}) => {
+  const hold = gate();
+  const fake = newFake({
+    signedIn: member,
+    preferences: {
+      locale: "zh-TW",
+      time_zone: "UTC",
+      reporting_currency: "CAD",
+      revision: 0,
+    },
+    beforePut: () => hold.promise,
+  });
+  await mockV2(page, fake);
+  await page.goto("/app/profile");
+  const language = main(page).locator("#profile-language");
+  const appearance = main(page).locator("#profile-theme");
+  await language.focus();
+  await page.keyboard.press("e");
+  try {
+    await expect.poll(() => fake.puts.length).toBe(1);
+    await expect(language).toBeDisabled();
+    await expect(page.locator("#profile-time-zone")).toBeDisabled();
+    await expect(page.locator("#profile-currency")).toBeDisabled();
+    // The user moves on to an enabled control while the save is pending.
+    await appearance.focus();
+    await expect(appearance).toBeFocused();
+  } finally {
+    hold.resolve();
+  }
+  await expect(main(page).locator(".v2-settings-status")).toHaveText(
+    catalogs["en-CA"]["wlP0011f.preferences.languageSaved"],
+  );
+  await expect(appearance).toBeFocused();
   await expect(language).toBeEnabled();
-  await expect(save).toBeEnabled();
+  expect(fake.puts).toHaveLength(1);
+});
+
+test("AC-APP-011F-06: a save started from a focused select returns focus to that select", async ({
+  page,
+}) => {
+  const hold = gate();
+  const fake = newFake({ signedIn: member, beforePut: () => hold.promise });
+  await mockV2(page, fake);
+  await page.goto("/app/profile");
+  const zone = main(page).locator("#profile-time-zone");
+  const currency = main(page).locator("#profile-currency");
+  await currency.selectOption("EUR");
+  // A save submitted from the select's form while the select still has focus.
+  await currency.focus();
+  await currency.evaluate((select) => {
+    (select as HTMLSelectElement).form?.requestSubmit();
+  });
+  try {
+    await expect.poll(() => fake.puts.length).toBe(1);
+    await expect(zone).toBeDisabled();
+    await expect(currency).toBeDisabled();
+  } finally {
+    hold.resolve();
+  }
+  await expect(main(page).locator(".v2-settings-status")).toHaveText(
+    catalogs["en-CA"]["wlP0011f.preferences.saved"],
+  );
+  await expect(currency).toBeFocused();
   expect(fake.puts).toHaveLength(1);
 });
 
@@ -605,6 +728,44 @@ test("AC-APP-011F-02: a wrong current password stays signed in on the Profile pa
   );
   await expect(current).toBeFocused();
   expect(fake.signedIn).toEqual(member);
+});
+
+test("AC-APP-011F-06: a failed password submit keeps keyboard focus on the submit button", async ({
+  page,
+}) => {
+  for (const failure of [
+    { status: 500, code: "internal_error", message: "wlP0011b.failed" },
+    { status: 429, code: "rate_limited", message: "wlP0011b.rateLimited" },
+  ] as const) {
+    const fake = newFake({
+      signedIn: member,
+      passwordFailures: [{ status: failure.status, code: failure.code }],
+    });
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await mockV2(page, fake);
+    await page.goto("/app/profile");
+    await main(page)
+      .getByLabel("Current password", { exact: true })
+      .fill(EXAMPLE_PASSWORD);
+    await main(page)
+      .getByLabel("New password", { exact: true })
+      .fill(NEW_PASSWORD);
+    await main(page)
+      .getByLabel("Repeat new password", { exact: true })
+      .fill(NEW_PASSWORD);
+    const submit = main(page).getByRole("button", {
+      name: "Update password",
+    });
+    await submit.focus();
+    await page.keyboard.press("Enter");
+    await expect(main(page).getByRole("alert")).toHaveText(
+      catalogs["en-CA"][failure.message],
+    );
+    await expect(submit).toBeEnabled();
+    await expect(submit).toBeFocused();
+    await expect(page).toHaveURL(/\/app\/profile$/);
+    expect(fake.signedIn).toEqual(member);
+  }
 });
 
 test("AC-APP-011F-03: a successful password change ends every session and explains it", async ({

@@ -67,12 +67,27 @@ export function ProfilePage({
   const [statusKey, setStatusKey] = useState<Message | null>(null);
   const [retry, setRetry] = useState<Retry | null>(null);
   const preferencesHeading = useRef<HTMLHeadingElement>(null);
+  const preferencesForm = useRef<HTMLFormElement>(null);
   const languageSelect = useRef<HTMLSelectElement>(null);
   const saveButton = useRef<HTMLButtonElement>(null);
   const readRetry = useRef<HTMLButtonElement>(null);
   const saveRetry = useRef<HTMLButtonElement>(null);
   const rememberSaveFocus = useFocusReturn(savePreferences.isPending);
   const rememberReadFocus = useFocusReturn(preferences.isFetching);
+
+  // The control the user is actually on when a save starts, so a pending save
+  // that disables it returns focus there instead of to the trigger.
+  function activePreferencesControl(fallback: HTMLElement | null) {
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      active !== preferencesForm.current &&
+      preferencesForm.current?.contains(active)
+    ) {
+      return active;
+    }
+    return fallback;
+  }
 
   const saved = preferences.data;
   const loading = !saved && preferences.isPending;
@@ -138,7 +153,10 @@ export function ProfilePage({
     setRetry(null);
     const current = preferences.data;
     if (!current) return;
-    rememberSaveFocus(languageSelect.current, preferencesHeading.current);
+    rememberSaveFocus(
+      activePreferencesControl(languageSelect.current),
+      preferencesHeading.current,
+    );
     void submitPreferences(
       current,
       {
@@ -153,7 +171,10 @@ export function ProfilePage({
   function saveForm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!preferences.data || !values) return;
-    rememberSaveFocus(saveButton.current, preferencesHeading.current);
+    rememberSaveFocus(
+      activePreferencesControl(saveButton.current),
+      preferencesHeading.current,
+    );
     void submitPreferences(
       preferences.data,
       {
@@ -178,6 +199,9 @@ export function ProfilePage({
   const currentRef = useRef<HTMLInputElement>(null);
   const nextRef = useRef<HTMLInputElement>(null);
   const repeatRef = useRef<HTMLInputElement>(null);
+  const passwordButton = useRef<HTMLButtonElement>(null);
+  const passwordHeading = useRef<HTMLHeadingElement>(null);
+  const rememberPasswordFocus = useFocusReturn(passwordBusy);
 
   async function submitPassword(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -207,6 +231,7 @@ export function ProfilePage({
       refs[first].current?.focus();
       return;
     }
+    rememberPasswordFocus(passwordButton.current, passwordHeading.current);
     setPasswordBusy(true);
     try {
       await mutate("/auth/password", {
@@ -298,7 +323,12 @@ export function ProfilePage({
                 {t("wlP0011f.preferences.loading")}
               </p>
             )}
-            <form className="v2-settings-form" onSubmit={saveForm} noValidate>
+            <form
+              ref={preferencesForm}
+              className="v2-settings-form"
+              onSubmit={saveForm}
+              noValidate
+            >
               <div className="v2-settings-grid">
                 <label htmlFor="profile-language">
                   {t("language")}
@@ -325,7 +355,7 @@ export function ProfilePage({
                   <select
                     id="profile-time-zone"
                     value={loading ? "" : (values?.time_zone ?? "")}
-                    disabled={loading}
+                    disabled={loading || savePreferences.isPending}
                     onChange={(event) =>
                       setDraft({
                         time_zone: event.target.value,
@@ -346,7 +376,7 @@ export function ProfilePage({
                   <select
                     id="profile-currency"
                     value={loading ? "" : (values?.reporting_currency ?? "")}
-                    disabled={loading}
+                    disabled={loading || savePreferences.isPending}
                     onChange={(event) =>
                       setDraft({
                         time_zone: values?.time_zone ?? "",
@@ -434,7 +464,9 @@ export function ProfilePage({
         className="v2-settings-section"
         aria-labelledby="profile-password-heading"
       >
-        <h2 id="profile-password-heading">{t("wlP0011f.password.title")}</h2>
+        <h2 id="profile-password-heading" ref={passwordHeading} tabIndex={-1}>
+          {t("wlP0011f.password.title")}
+        </h2>
         {passwordFailure && <Alert message={t(passwordFailure)} />}
         <form className="v2-settings-form" onSubmit={submitPassword} noValidate>
           <Field
@@ -477,7 +509,7 @@ export function ProfilePage({
             value={repeatPassword}
             onChange={(event) => setRepeatPassword(event.target.value)}
           />
-          <Button type="submit" disabled={passwordBusy}>
+          <Button ref={passwordButton} type="submit" disabled={passwordBusy}>
             {passwordBusy ? t("loading") : t("wlP0011f.password.submit")}
           </Button>
         </form>
