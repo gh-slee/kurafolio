@@ -104,15 +104,15 @@ rerun, because both stop the replacement. A planned stop normally releases the
 lease, but a stop during a long price refresh can exceed Docker's 10-second
 grace period, and the next `start` then waits as after a crash.
 On the reference Docker Desktop engine on 2026-12-28 the opt-in journey
-measured a clean `start` at about 26 to 29 seconds, a `start` after killing
-`refresh-market` with the default lease at about 65 to 69 seconds, and a
-`lease_seconds` 180 clean start at about 24 to 26 seconds. The long-lease crash
-`start` failed at the 120-second limit (about 122 to 124 seconds with command
-overhead) with about 53 to 56 seconds of the old lease left; a rerun before
+measured a clean `start` at about 25 to 29 seconds, a `start` after killing
+`refresh-market` with the default lease at about 64 to 69 seconds, and a
+`lease_seconds` 180 clean start at about 23 to 26 seconds. The long-lease crash
+`start` failed at the 120-second limit (about 121 to 124 seconds with command
+overhead) with about 52 to 57 seconds of the old lease left; a rerun before
 expiry succeeded in about 55 to 66 seconds, and a rerun right after the holder
-changed succeeded in about 6 to 10 seconds from an `unhealthy` container. A
+changed succeeded in about 4 to 10 seconds from an `unhealthy` container. A
 later rerun took about 2 seconds. A planned `docker stop` released the lease at
-once, and starting with the default lease again took about 24 seconds.
+once, and starting with the default lease again took about 23 to 24 seconds.
 
 Before updating the source checkout, take a backup with the existing checkout and
 images:
@@ -130,8 +130,12 @@ the project if needed. It works for an activated project and for a project stuck
 at `0007_account_closures` with `ingestion_installed: true` and `activated:
 false`. Do not prune the recorded child image. Running `upgrade` again after
 success migrates nothing and keeps the child image, accounts, imports, receipts,
-instance key and existing passwords. If services fail their health checks,
-inspect the project logs and rerun `upgrade`; there is no automatic rollback.
+instance key and existing passwords. `upgrade` saves its settings before it
+calls `start`. If it fails while building images or before saving its settings,
+or a service other than only `refresh-market` fails its health check, inspect
+the project logs and rerun `upgrade`; there is no automatic rollback. If the
+health failure message names only `refresh-market`, do not rerun `upgrade`:
+run plain `start` as described above for a refresh lease wait.
 
 ### Market configuration and the refresh service
 
@@ -203,9 +207,12 @@ private file modes. Do not paste setup links, keys or backups into issue reports
 - `Services did not become healthy: <names>. Check fixed project logs and retry.`
   The script read container health directly and the named services (with
   `postgres` first when it was awaited) were not all running and healthy before
-  the 120-second limit. The names come from the script, never from Docker
-  output. Inspect the fixed project logs and retry; for a refresh lease wait,
-  see the rerun advice under "Daily operation and upgrade".
+  the 120-second limit. A named service that stopped (`exited` or `dead` in two
+  consecutive readings) or kept restarting (a restart count at least three above
+  its lowest value seen during the wait) fails before the 120-second limit with
+  the same message. The names come from the script, never from Docker output.
+  Inspect the fixed project logs and retry; for a refresh lease wait, see the
+  rerun advice under "Daily operation and upgrade".
 - `Launcher readiness failed (controls=<names>).` One or more launcher readiness
   controls failed; the listed control names are printed in fixed order. A failed
   control means the Docker engine does not enforce the listed limits. Leave the

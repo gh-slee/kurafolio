@@ -2238,6 +2238,60 @@ class ServiceHealthTests(unittest.TestCase):
         self.assertEqual(harness.clock.value, 3.0)
         self.assertEqual(harness.clock.sleeps, [1.0, 1.0, 1.0])
 
+    def test_up_created_paused_and_restarting_keep_waiting(self):
+        """AC-OPS-107-08: created, paused and restarting statuses keep waiting."""
+        for status in ("created", "paused", "restarting"):
+            with self.subTest(status=status):
+                readings = [
+                    ("containers", [up_container("postgres", status=status)]),
+                    ("containers", [up_container("postgres")]),
+                ]
+                harness = self.harness(readings)
+                with self.run_up(harness):
+                    harness.project.up("postgres")
+                self.assertEqual(harness.clock.value, 1.0)
+                self.assertEqual(harness.clock.sleeps, [1.0])
+                self.assert_safe_calls(harness)
+
+    def test_up_exited_unknown_exited_then_healthy_succeeds(self):
+        """AC-OPS-107-08: an unknown reading breaks the exited pair before a healthy reading."""
+        same = up_id("postgres")
+        readings = [
+            ("containers", [up_container("postgres", id=same, status="exited")]),
+            ("ps_result", 1, b""),
+            ("containers", [up_container("postgres", id=same, status="exited")]),
+            ("containers", [up_container("postgres", id=same)]),
+        ]
+        harness = self.harness(readings)
+        with self.run_up(harness):
+            harness.project.up("postgres")
+        self.assertEqual(harness.clock.value, 3.0)
+        self.assertEqual(harness.clock.sleeps, [1.0, 1.0, 1.0])
+        self.assert_safe_calls(harness)
+
+    def test_up_without_postgres_requested_still_awaits_postgres(self):
+        """AC-OPS-107-08: admin-style up requests still wait for postgres and name it."""
+        def readings(index, harness):
+            if index == 0:
+                return ("containers", [up_container("postgres")])
+            return ("containers", [
+                up_container("postgres", health="unhealthy"),
+                up_container("api-setup"),
+                up_container("api-setup-forward"),
+            ])
+
+        harness = self.harness(readings)
+        with self.run_up(harness):
+            with self.assertRaises(v2_mvp.DeploymentError) as failed:
+                harness.project.up("api-setup", "api-setup-forward")
+        self.assertEqual(str(failed.exception), self.assert_health_message(["postgres"]))
+        self.assertEqual(harness.clock.value, 120.0)
+        self.assertEqual(self.compose_tails(harness), [
+            ("up", "-d", "postgres"),
+            ("up", "-d", "--no-deps", "api-setup", "api-setup-forward"),
+        ])
+        self.assert_safe_calls(harness)
+
     def test_up_compose_failure_and_late_compose_return(self):
         """AC-OPS-107-08: compose nonzero fails at once; a post-deadline compose still reads once."""
         for actions in ([{"returncode": 1, "stderr": b"MARKER-COMPOSE"}],
