@@ -90,6 +90,7 @@ services:
       - --key-file=/run/kurafolio/api/instance.key
       - --source-catalog-file=/run/kurafolio/api/source-catalog.json
       - --worker-role=kf_worker
+      - --market-role=kf_market
       - --handoff-url=https://import-worker:9443
       - --handoff-peer-dns=import-worker
       - --handoff-instance-id=${KURAFOLIO_V2_INSTANCE_ID}
@@ -173,6 +174,37 @@ services:
         target: /run/kurafolio/operator
         volume: {subpath: operator}
       - backups:/var/lib/kurafolio-backups
+  refresh-market:
+    <<: *hardening
+    image: ${KURAFOLIO_V2_IMAGE_PREFIX}-api:local
+    pull_policy: never
+    depends_on:
+      postgres: {condition: service_healthy}
+    entrypoint: ["python", "-m", "kurafolio.web_v2"]
+    command:
+      - refresh-market
+      - --market-file=/run/kurafolio/market/market.conninfo
+      - --market-config=/run/kurafolio/market/market.json
+      - --refresh-config=/run/kurafolio/market/refresh.json
+    networks: [db, edge]
+    volumes:
+      - type: volume
+        source: secrets
+        target: /run/kurafolio/market
+        volume: {subpath: market}
+        read_only: true
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import pathlib, psycopg; c=psycopg.connect(pathlib.Path('/run/kurafolio/market/market.conninfo').read_text());
+          c.read_only=True;
+          assert c.execute('SELECT lease_expires_at > pg_catalog.clock_timestamp() FROM wl_market.runner WHERE id=1').fetchone()[0]
+      interval: 10s
+      timeout: 5s
+      retries: 12
 
 networks:
   db:

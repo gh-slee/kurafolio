@@ -20,6 +20,7 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from docker_context import prepare_context
+import v2_mvp
 from v2_mvp import PROJECT_LABEL, Project
 
 
@@ -141,7 +142,7 @@ class V2DeploymentTests(unittest.TestCase):
         logged = self.change("POST", "/api/v2/auth/login", status=200, body=self.credentials)
         self.headers["X-CSRF-Token"] = logged["csrf_token"]
 
-    def setup_instance(self):
+    def prepare_instance(self):
         self.cli("init", "--port", self.port, "--db-subnet", self.subnet_a)
         original = resources(self.a)
         self.cli("init", "--port", self.port, "--db-subnet", self.subnet_a, failure="already exists")
@@ -165,17 +166,76 @@ class V2DeploymentTests(unittest.TestCase):
             self.assertEqual(error["error"]["code"], "not_found")
         self.change("POST", "/api/v2/auth/setup", status=201, headers=self.auth_headers(),
                     body=self.credentials | {"setup_token": parse_qs(urlsplit(link).query)["token"][0]})
-        self.cli("start", "--no-reference-fetch")
-        state = json.loads(self.cli("status"))
-        self.assertEqual(state["schema_revision"], "0007_account_closures")
-        self.assertEqual(set(state["services"]), {"postgres", "api", "api-forward", "import-worker", "import-launcher"})
-        self.assertEqual(state["health"], {"/healthz": 200, "/readyz": 200})
+        return link
+
+    def container_state(self):
         inspect = json.loads(docker("container", "inspect", *resources(self.a)["containers"]))
+        return {item["Config"]["Labels"]["com.docker.compose.service"]: item for item in inspect}
+
+    def assert_container_isolation(self, *, refresh_expected=False):
+        by_service = self.container_state()
         socket_services = {
-            item["Config"]["Labels"]["com.docker.compose.service"] for item in inspect
+            name for name, item in by_service.items()
             if any(m["Destination"] == "/var/run/docker.sock" for m in item["Mounts"])
         }
         self.assertEqual(socket_services, {"import-launcher"})
+        for name in ("api", "api-forward", "import-worker", "import-launcher"):
+            if name not in by_service:
+                continue
+            destinations = {m["Destination"] for m in by_service[name]["Mounts"]}
+            self.assertNotIn("/run/kurafolio", destinations)
+            self.assertNotIn("/run/kurafolio/market", destinations)
+        if refresh_expected:
+            refresh = by_service["refresh-market"]
+            volume_destinations = {m["Destination"] for m in refresh["Mounts"] if m["Type"] == "volume"}
+            self.assertEqual(volume_destinations, {"/run/kurafolio/market"})
+            self.assertNotIn("/var/run/docker.sock", {m["Destination"] for m in refresh["Mounts"]})
+            self.assertFalse(refresh["NetworkSettings"].get("Ports") or {})
+            self.assertFalse(refresh["HostConfig"].get("PortBindings") or {})
+            self.assertEqual(refresh["State"]["Health"]["Status"], "healthy")
+        return by_service
+
+    def stored_config(self):
+        program = """
+import json, pathlib
+print(json.dumps({name: pathlib.Path('/run/kurafolio/market/' + name).read_text()
+                  for name in ('market.json', 'refresh.json')}))
+"""
+        project = Project(self.a)
+        project.load()
+        return json.loads(project.operator("-c", program, entrypoint="python", full=True).stdout)
+
+    def running_container_ids(self):
+        return set(docker("ps", "-q", "--filter", f"label=com.docker.compose.project={self.a}").splitlines())
+
+    def connect_probe(self, name):
+        project = Project(name)
+        project.load()
+        program = """
+import json, pathlib, psycopg
+results = {}
+for label, path in (('runtime', '/run/kurafolio/api/runtime.conninfo'),
+                    ('identity', '/run/kurafolio/api/identity.conninfo'),
+                    ('worker', '/run/kurafolio/worker/worker.conninfo'),
+                    ('market', '/run/kurafolio/market/market.conninfo')):
+    try:
+        with psycopg.connect(pathlib.Path(path).read_text(), connect_timeout=3) as connection:
+            connection.execute('SELECT 1')
+        results[label] = True
+    except Exception:
+        results[label] = False
+print(json.dumps(results))
+"""
+        return json.loads(project.operator("-c", program, entrypoint="python", full=True).stdout)
+
+    def setup_instance(self):
+        self.prepare_instance()
+        self.cli("start", "--no-reference-fetch")
+        state = json.loads(self.cli("status"))
+        self.assertEqual(state["schema_revision"], "0010_import_scale")
+        self.assertEqual(set(state["services"]), {"postgres", "api", "api-forward", "import-worker", "import-launcher"})
+        self.assertEqual(state["health"], {"/healthz": 200, "/readyz": 200})
+        self.assert_container_isolation()
 
     def poll(self, path, needed):
         for _ in range(44):
@@ -303,7 +363,8 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
             self.assertTrue(set(resources(self.a)["volumes"]).isdisjoint(before["volumes"]))
 
     def test_first_run_import_restart_upgrade_and_restore(self):
-        """AC-OPS-021-01, AC-OPS-021-02, AC-OPS-021-03, AC-OPS-021-04, AC-OPS-021-05."""
+        """AC-OPS-021-01, AC-OPS-021-02, AC-OPS-021-03, AC-OPS-021-04, AC-OPS-021-05,
+        AC-OPS-107-01, AC-OPS-107-04, AC-OPS-107-07, AC-OPS-107-08, AC-OPS-107-09, AC-OPS-107-10."""
         proof_filter = "label=kurafolio.test=source-content-proof"
         proofs = set(docker("ps", "-aq", "--filter", proof_filter).splitlines())
         self.setup_instance()
@@ -328,11 +389,63 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
         self.login()
         self.assertEqual(self.get(receipt_path).json(), receipt)
         self.assertEqual(self.securities(), analysis)
+
+        configured = self.work / "config"
+        configured.mkdir(mode=0o700)
+        market_file = configured / "market.json"
+        refresh_file = configured / "refresh.json"
+        market_text = '{"provider":"none","cache_seconds":120}'
+        refresh_text = '{"btc":false}'
+        market_file.write_text(market_text)
+        refresh_file.write_text(refresh_text)
+        self.cli("start", "--reference-fetch", "--market-config", market_file,
+                 "--refresh-config", refresh_file)
+        self.assertEqual(self.get("/healthz").status_code, 200)
+        self.assertEqual(self.get("/readyz").status_code, 200)
+        self.assertTrue(self.get("/api/v2/market/status").json()["refresh_available"])
+        self.assert_container_isolation(refresh_expected=True)
+        stored = {"market.json": market_text, "refresh.json": refresh_text}
+        self.assertEqual(self.stored_config(), stored)
+        invalid_files = {
+            "unknown.json": ("market", b'{"unknown": true}'),
+            "range.json": ("refresh", b'{"lease_seconds": 10}'),
+            "terms.json": ("market", b'{"provider":"unofficial-yahoo-chart"}'),
+            "large.json": ("market", b'{"provider":"none"}' + b" " * 4096),
+        }
+        running = self.running_container_ids()
+        running_services = set(json.loads(self.cli("status"))["services"])
+        self.assertIn("refresh-market", running_services)
+        for filename, (kind, payload) in invalid_files.items():
+            with self.subTest(invalid=filename):
+                path = configured / filename
+                path.write_bytes(payload)
+                option = "--market-config" if kind == "market" else "--refresh-config"
+                self.cli("start", option, path, failure="invalid_config")
+                self.assertEqual(self.running_container_ids(), running)
+                self.assertEqual(self.stored_config(), stored)
+                self.assertEqual(set(json.loads(self.cli("status"))["services"]), running_services)
+        self.cli("stop")
+        self.assertEqual(self.stored_config(), stored)
+        self.cli("start")
+        self.assertEqual(self.stored_config(), stored)
+        self.cli("start", "--no-reference-fetch")
+        stopped = json.loads(self.cli("status"))
+        self.assertEqual(stopped["schema_revision"], "0010_import_scale")
+        self.assertNotIn("refresh-market", stopped["services"])
+        self.assertEqual(self.stored_config(), stored)
+        self.cli("start")
+        self.assertNotIn("refresh-market", json.loads(self.cli("status"))["services"])
+        self.assertEqual(self.stored_config(), stored)
+
         self.cli("upgrade")
         project.load()
         self.assertEqual(project.settings["images"]["child"], child)
         self.assertFalse(project.settings["reference_fetch"])
-        self.assertEqual(json.loads(self.cli("status"))["schema_revision"], "0007_account_closures")
+        status = json.loads(self.cli("status"))
+        self.assertEqual(status["schema_revision"], "0010_import_scale")
+        self.assertEqual(status["health"], {"/healthz": 200, "/readyz": 200})
+        self.assertNotIn("refresh-market", status["services"])
+        self.assertEqual(self.stored_config(), stored)
         self.login()
         self.assertEqual(self.get(receipt_path).json(), receipt)
         backup, key = self.work / "backup", self.work / "instance.key"
@@ -353,10 +466,12 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
         self.assertFalse(any(resources(self.b).values()))
         receipt_file.write_bytes(original)
         restored = json.loads(self.cli("restore", *restore, project=self.b))
-        self.assertEqual(restored, {"schema_revision": "0007_account_closures", "ready": False, "quarantined": True})
+        self.assertEqual(restored, {"schema_revision": "0010_import_scale", "ready": False, "quarantined": True})
         target = self.sql_state(self.b)
         self.assertNotEqual(target[0], source[0])
         self.assertEqual(target[1:], [source[1] + 1, 0, source[3]])
+        self.assertEqual(self.connect_probe(self.b),
+                         {"runtime": False, "identity": False, "worker": False, "market": False})
         before = resources(self.b)
         self.cli("restore", *restore, project=self.b, failure="already exists")
         self.assertEqual(resources(self.b), before)
@@ -372,3 +487,76 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
         self.cli("upgrade", failure="Pinned child image missing")
         self.assertEqual(resources(self.a), before)
         self.assertEqual(self.get(receipt_path).json(), receipt)
+
+    def test_legacy_project_upgrade_to_latest_migration(self):
+        """AC-OPS-107-03: a stuck 0007 project refuses start and upgrade repairs it to 0010."""
+        self.prepare_instance()
+        project = Project(self.a)
+        project.load()
+        child_id = project.settings["images"]["child"]["id"]
+        project.compose("stop", *v2_mvp.SETUP_SERVICES)
+        project.compose("rm", "--force", *v2_mvp.SETUP_SERVICES)
+        for target, migration in (("0004_ingestion", "migrate-ingestion"),
+                                  ("0005_invite_status", "migrate-invite-status"),
+                                  ("0006_user_preferences", "migrate-preferences"),
+                                  ("0007_account_closures", "migrate-account-closures")):
+            project.migrate_step(migration, *v2_mvp.WORKER_FLAG, *v2_mvp.CATALOG_FLAG)
+            project.update_state(schema_step=target)
+        project.update_state(ingestion_installed=True)
+        drop_role = """
+import json, pathlib, psycopg
+state = json.loads(pathlib.Path('/run/kurafolio/operator/state.json').read_text())
+options = dict(host=state['settings']['postgres_ip'], port=5432, sslmode='disable', user='postgres',
+               dbname='postgres', connect_timeout=5)
+options['password'] = pathlib.Path('/run/kurafolio/operator/bootstrap.secret').read_text()
+with psycopg.connect(**options, autocommit=True) as connection:
+    connection.execute('REVOKE ALL ON DATABASE kurafolio_v2 FROM kf_market')
+    connection.execute('DROP ROLE kf_market')
+"""
+        project.operator("-c", drop_role, entrypoint="python")
+        docker("run", "--rm", "--pull", "never", "--name", self.a + "-legacy-market-rm",
+               "--label", f"{PROJECT_LABEL}={self.a}", "--network", "none", "--read-only",
+               "--user", "0:0", "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "FOWNER",
+               "--cap-add", "DAC_OVERRIDE", "--security-opt", "no-new-privileges:true",
+               "--mount", f"type=volume,source={self.a}_secrets,target=/run/kurafolio",
+               "--entrypoint", "python", project.settings["images"]["operator"]["id"], "-c",
+               "import shutil; shutil.rmtree('/run/kurafolio/market')")
+        project.settings.pop("schema_target", None)
+        project.settings["reference_fetch"] = False
+        v2_mvp.save_settings(project.path, project.settings, new=False)
+        strip_state = """
+import json, os, pathlib, tempfile
+path = pathlib.Path('/run/kurafolio/operator/state.json')
+data = json.loads(path.read_text())
+data['settings'].pop('schema_target', None)
+data['settings']['reference_fetch'] = False
+data.pop('market_provisioned', None)
+with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+    temp = pathlib.Path(stream.name)
+    try:
+        stream.write(json.dumps(data, sort_keys=True, separators=(',', ':')).encode())
+        stream.flush()
+        os.fsync(stream.fileno())
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+"""
+        project.operator("-c", strip_state, entrypoint="python")
+        state = project.state()
+        self.assertNotIn("schema_target", project.settings)
+        self.assertNotIn("market_provisioned", state)
+        before = resources(self.a)
+        self.cli("start", failure="Images do not match this checkout; run upgrade.")
+        self.assertEqual(resources(self.a), before)
+        self.cli("upgrade")
+        project.load()
+        self.assertEqual(project.settings["images"]["child"]["id"], child_id)
+        self.assertEqual(project.settings["schema_target"], v2_mvp.REVISION)
+        state = project.state()
+        self.assertTrue(state["activated"])
+        self.assertTrue(state["market_provisioned"])
+        status = json.loads(self.cli("status"))
+        self.assertEqual(status["schema_revision"], "0010_import_scale")
+        self.assertEqual(status["health"], {"/healthz": 200, "/readyz": 200})
+        self.login()
+        self.assertEqual(self.get("/healthz").status_code, 200)

@@ -28,13 +28,16 @@ PROJECT = "kurafolio-v2"
 SUBNET = "172.30.231.0/24"
 PORT = 8100
 POSTGRES = "postgres@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6"
-REVISION = "0007_account_closures"
+REVISION = "0010_import_scale"
 INGESTION_CHAIN = (
-    ("0003_source_lifecycle", None),
-    ("0004_ingestion", "migrate-ingestion"),
-    ("0005_invite_status", "migrate-invite-status"),
-    ("0006_user_preferences", "migrate-preferences"),
-    (REVISION, "migrate-account-closures"),
+    ("0003_source_lifecycle", None, False),
+    ("0004_ingestion", "migrate-ingestion", False),
+    ("0005_invite_status", "migrate-invite-status", False),
+    ("0006_user_preferences", "migrate-preferences", False),
+    ("0007_account_closures", "migrate-account-closures", False),
+    ("0008_bounded_validators", "migrate-bounded-validators", False),
+    ("0009_market_prices", "migrate-market", True),
+    (REVISION, "migrate-import-scale", True),
 )
 SECRETS = "/run/kurafolio"
 OPERATOR = SECRETS + "/operator"
@@ -43,9 +46,11 @@ PROJECT_LABEL = "kurafolio.v2.project"
 VOLUMES = ("pg-data", "secrets", "backups", "import-worker-journal", "import-launcher-journal")
 WARNING = "Warning: the containerd image store is not yet verified."
 ACTIVE_SERVICES = ("postgres", "import-launcher", "import-worker", "api", "api-forward")
+MARKET_SERVICE = "refresh-market"
 SETUP_SERVICES = ("api-setup", "api-setup-forward")
 ROLE_FLAGS = ("--runtime-role", "kf_runtime", "--identity-role", "kf_identity")
 WORKER_FLAG = ("--worker-role", "kf_worker")
+MARKET_FLAG = ("--market-role", "kf_market")
 KEY_FLAG = ("--key-file", OPERATOR + "/instance.key")
 CATALOG_FLAG = ("--source-catalog-file", OPERATOR + "/source-catalog.json")
 
@@ -215,7 +220,31 @@ def build(project, *, restore=False, child=None):
         images["child"] = None
     one("operator", operator, operator / "Dockerfile.operator", inherited, derived=True)
     return dict(images=images, source_context=str(source), operator_context=str(operator),
-                context_manifest=str(source / "context-manifest.json"))
+                context_manifest=str(source / "context-manifest.json"), schema_target=REVISION)
+
+
+def read_config_file(path):
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
+                raise ValueError()
+            data = stream.read(4097)
+            if len(data) > 4096:
+                raise ValueError()
+            return data.decode("utf-8")
+    except (OSError, ValueError, UnicodeDecodeError):
+        raise DeploymentError("invalid_config") from None
+
+
+def root_bootstrap(project, image, name, *args):
+    command("run", "--rm", "--pull", "never", "--name", name,
+            "--label", f"{PROJECT_LABEL}={project.name}", "--network", "none", "--read-only",
+            "--user", "0:0", "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "FOWNER",
+            "--cap-add", "DAC_OVERRIDE", "--security-opt", "no-new-privileges:true",
+            "--mount", f"type=volume,source={project.name}_secrets,target={SECRETS}",
+            "--entrypoint", "python", image, "/app/scripts/v2_bootstrap.py", *args)
 
 
 class Project:
@@ -308,6 +337,22 @@ class Project:
                 "migration_role_required", "migration_target_invalid", "operation_failed",
                 "native_readiness_failed", "realm_mismatch", "restore_key_mismatch",
             ) if re.search(r"\b" + code + r"\b", text)), None)
+            if documented == "migration_target_invalid":
+                for line in text.splitlines():
+                    try:
+                        value = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(value, dict):
+                        continue
+                    stages = value.get("refused_stages")
+                    accepted = value.get("refused_accepted_inputs")
+                    if (type(stages) is int and type(accepted) is int
+                            and stages >= 0 and accepted >= 0):
+                        raise DeploymentError(
+                            f"migration_target_invalid (refused_stages={stages}, "
+                            f"refused_accepted_inputs={accepted})")
+                raise DeploymentError("migration_target_invalid")
             raise DeploymentError(documented or "Operator command failed.")
         return result
 
@@ -374,35 +419,59 @@ class Project:
         self.update_state(setup_armed=True)
         print(self.origin + "/setup?token=" + token)
 
-    def start(self, reference_fetch=None):
+    def ensure_market(self, state):
+        if state.get("market_provisioned"):
+            return
+        image = self.settings["images"]["operator"]["id"]
+        root_bootstrap(self, image, self.name + "-market-directory", "market-directory")
+        self.operator("market-provision", full=True)
+
+    def start(self, reference_fetch=None, market_config=None, refresh_config=None):
         self.check_images()
         state = self.state()
         if state["quarantined"]:
             raise DeploymentError("Restored instance is quarantined.")
         if not state["migrated"]:
             raise DeploymentError("Run migrate and finish setup first.")
+        if self.settings.get("schema_target") != REVISION:
+            raise DeploymentError("Images do not match this checkout; run upgrade.")
+        configuration = {}
+        if market_config is not None:
+            configuration["market"] = read_config_file(market_config)
+        if refresh_config is not None:
+            configuration["refresh"] = read_config_file(refresh_config)
         self.up("postgres")
-        if not state["ingestion_installed"]:
-            revision = self.revision()
-            positions = {target: index for index, (target, _) in enumerate(INGESTION_CHAIN)}
-            if revision not in positions:
-                raise DeploymentError("Unexpected schema revision; no migration was run.")
-            current = positions[revision]
-            recorded = state.get("schema_step")
-            if recorded is not None:
-                if recorded not in positions:
-                    raise DeploymentError("Recorded schema step is not in the ingestion chain.")
-                if positions[recorded] > current:
-                    raise DeploymentError("Recorded schema step is ahead of the database.")
-            if current == 0:
-                status = parsed(self.web("identity", "status", "--schema-profile", "sources"))
-                if not status["bootstrap_closed"]:
-                    raise DeploymentError("Finish setup first.")
+        revision = self.revision()
+        positions = {target: index for index, (target, _, _) in enumerate(INGESTION_CHAIN)}
+        if revision not in positions:
+            raise DeploymentError("Unexpected schema revision; no migration was run.")
+        current = positions[revision]
+        recorded = state.get("schema_step")
+        if recorded is not None:
+            if recorded not in positions:
+                raise DeploymentError("Recorded schema step is not in the ingestion chain.")
+            if positions[recorded] > current:
+                raise DeploymentError("Recorded schema step is ahead of the database.")
+        if current == 0:
+            status = parsed(self.web("identity", "status", "--schema-profile", "sources"))
+            if not status["bootstrap_closed"]:
+                raise DeploymentError("Finish setup first.")
+        self.ensure_market(state)
+        if configuration:
+            payload = {"market": configuration.get("market"), "refresh": configuration.get("refresh")}
+            self.operator("market-config", full=True, data=json.dumps(payload).encode())
+            self.compose("stop", MARKET_SERVICE)
+        remaining = INGESTION_CHAIN[current + 1:]
+        if remaining:
             self.compose("stop", *SETUP_SERVICES)
             self.compose("rm", "--force", *SETUP_SERVICES)
-            for target, migration in INGESTION_CHAIN[current + 1:]:
-                self.migrate_step(migration, *WORKER_FLAG, *CATALOG_FLAG)
+            for target, migration, market in remaining:
+                extra = (*WORKER_FLAG, *CATALOG_FLAG, *(MARKET_FLAG if market else ()))
+                self.migrate_step(migration, *extra)
                 self.update_state(schema_step=target)
+            if not state["ingestion_installed"]:
+                self.update_state(ingestion_installed=True)
+        elif current == len(INGESTION_CHAIN) - 1 and not state["ingestion_installed"]:
             self.update_state(ingestion_installed=True)
         self.operator("worker", full=True)
         self.detect_socket()
@@ -414,7 +483,7 @@ class Project:
                                   "/run/readiness/receipt.json", overlay=overlay, ok=False)
             if result.returncode:
                 raise DeploymentError("Launcher readiness failed; inspect the receipt controls.")
-            self.migrate_step("activate-ingestion", *WORKER_FLAG, "--wrapper-profiles-file",
+            self.migrate_step("activate-ingestion", *WORKER_FLAG, *MARKET_FLAG, "--wrapper-profiles-file",
                               OPERATOR + "/profiles.json", "--native-readiness-file", "/run/readiness/receipt.json",
                               "--instance-id", self.settings["instance_id"], "--worker-id", self.settings["worker_id"],
                               "--credential-epoch", self.settings["credential_epoch"], readiness=True)
@@ -422,11 +491,15 @@ class Project:
         if reference_fetch is not None and reference_fetch != self.settings["reference_fetch"]:
             self.settings["reference_fetch"] = reference_fetch
             self.persist()
-        overlay = None
         if not self.settings["reference_fetch"]:
+            self.compose("stop", MARKET_SERVICE)
             config = parsed(self.compose("config", "--format", "json"))
             overlay = {"api": {"command": config["services"]["api"]["command"] + ["--no-reference-fetch"]}}
-        self.up(*ACTIVE_SERVICES, overlay=overlay)
+            services = ACTIVE_SERVICES
+        else:
+            overlay = None
+            services = (*ACTIVE_SERVICES, MARKET_SERVICE)
+        self.up(*services, overlay=overlay)
 
     def status(self):
         running = self.compose("ps", "--services", "--status", "running").stdout.decode().splitlines()
@@ -451,16 +524,24 @@ class Project:
             raise DeploymentError("Restored instance is quarantined.")
         if image_id(child["id"], required=False) is None:
             raise DeploymentError("Pinned child image missing.")
-        if not self.state()["activated"]:
-            raise DeploymentError("Run start before upgrade.")
+        state = self.state()
+        if not state["migrated"]:
+            raise DeploymentError("Run migrate and finish setup first.")
+        self.up("postgres")
+        revision = self.revision()
+        positions = {target: index for index, (target, _, _) in enumerate(INGESTION_CHAIN)}
+        if revision not in positions:
+            raise DeploymentError("Unexpected schema revision; no migration was run.")
+        if revision == INGESTION_CHAIN[0][0]:
+            status = parsed(self.web("identity", "status", "--schema-profile", "sources"))
+            if not status["bootstrap_closed"]:
+                raise DeploymentError("Finish setup first.")
         previous_manifest = self.settings["context_manifest"]
         self.settings.update(build(self.name, child=child))
         # Keep the context manifest that attests the child installed at init.
         self.settings["context_manifest"] = previous_manifest
         self.compose("stop")
         self.persist()
-        self.up("postgres")
-        self.migrate_step("migrate-account-closures", *WORKER_FLAG, *CATALOG_FLAG)
         self.start()
 
     @contextmanager
@@ -553,13 +634,8 @@ def initialize(project, args, *, restore=False):
             command("volume", "create", "--label", "com.docker.compose.project=" + project.name,
                     "--label", "com.docker.compose.volume=" + volume, project.name + "_" + volume)
         image = project.settings["images"]["operator"]["id"]
-        command("run", "--rm", "--pull", "never", "--name", project.name + "-secrets-init",
-                "--label", f"{PROJECT_LABEL}={project.name}", "--network", "none", "--read-only",
-                "--user", "0:0", "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "FOWNER",
-                "--cap-add", "DAC_OVERRIDE", "--security-opt", "no-new-privileges:true",
-                "--mount", f"type=volume,source={project.name}_secrets,target={SECRETS}",
-                "--entrypoint", "python", image, "/app/scripts/v2_bootstrap.py", "directories",
-                "--pg-uid", postgres_uid, "--pg-gid", postgres_gid)
+        root_bootstrap(project, image, project.name + "-secrets-init", "directories",
+                       "--pg-uid", postgres_uid, "--pg-gid", postgres_gid)
         project.operator("secrets", *(("--restore",) if restore else ()), full=True,
                          data=json.dumps(project.settings).encode())
         project.up("postgres")
@@ -584,6 +660,8 @@ def parser():
             reference = item.add_mutually_exclusive_group()
             reference.add_argument("--reference-fetch", action="store_true", default=None)
             reference.add_argument("--no-reference-fetch", action="store_false", dest="reference_fetch")
+            item.add_argument("--market-config", type=Path)
+            item.add_argument("--refresh-config", type=Path)
         if name in ("backup", "export-key"):
             item.add_argument("--output", type=Path, required=True)
         if name == "restore":
@@ -613,7 +691,7 @@ def main(argv=None):
             case "admin":
                 project.admin()
             case "start":
-                project.start(args.reference_fetch)
+                project.start(args.reference_fetch, args.market_config, args.refresh_config)
                 print(project.origin)
             case "stop":
                 project.compose("stop")
