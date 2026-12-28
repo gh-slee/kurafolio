@@ -22,6 +22,9 @@ _instant_dict = impg._instant_dict
 
 OPT_IN = os.environ.get('KURAFOLIO_INGESTION_TEST') == '1'
 OWN_TESTS = {
+    'test_ac_imp_007x_02_two_local_accounts_between_members',
+    'test_ac_imp_007x_02_two_local_accounts_target_control',
+    'test_ac_imp_007x_02_two_local_accounts_target',
     'test_ac_imp_007x_02_base_conflict_and_independent_accept',
     'test_ac_imp_007x_02_authority_choice',
     'test_ac_imp_007x_02_two_activities_and_one_decision',
@@ -378,6 +381,119 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
                 WHERE active""").scalar_one(), 2)
             self.assertEqual(execute(conn, """SELECT count(*) FROM wl_ingestion.authority_links
                 WHERE decision_kind='independent'""").scalar_one(), 1)
+
+    def _two_crypto_account_minimal(self, row, first_window, second_window):
+        minimal, raw, discovery = self._trade_fixture([row])
+        minimal = self.minimal_window(minimal, first_window, [row['completed_at']])
+        second = deepcopy(minimal['accounts'][0])
+        second.update(local_id='1', source_account_key='crypto-second',
+                      label='Synthetic second crypto')
+        minimal['accounts'][1] = second
+        extra_coverage = deepcopy(minimal['coverage'][0])
+        extra_coverage.update(local_id='1', account_local_id='1',
+                              scope_id='orders-second', time=deepcopy(second_window))
+        minimal['coverage'].append(extra_coverage)
+        minimal['membership'] = None
+        return minimal, raw, discovery
+
+    def test_ac_imp_007x_02_two_local_accounts_target(self):
+        """AC-IMP-007X-02: two local accounts mapped to one target use the mapped account windows."""
+        _, existing, accepted = self.first_pair()
+        connection2 = self.new_connection('Synthetic two local accounts c2')
+        row = self.trade_row('trade-b1', '2026-03-10T12:00:00+00:00')
+        january = window('2026-01-01T00:00:00+00:00', '2026-02-01T00:00:00+00:00')
+        march = window('2026-03-01T00:00:00+00:00', '2026-04-01T00:00:00+00:00')
+        minimal, raw, discovery = self._two_crypto_account_minimal(row, march, january)
+        existing = dict(existing)
+        existing[('account', '1')] = deepcopy(existing[('account', '0')])
+        set_result, review, plan, response, _ = self.run_set(
+            minimal=minimal, raw=raw, discovery=discovery, connection=connection2,
+            existing=existing, accept=False)
+        self.assertEqual('CONFLICT', review['state'], review)
+        self.assertIsNone(plan)
+        self.assertIsNone(response)
+        records = [r for r in review['content']['rows']
+                   if r['type'] == 'fact' and r['collection'] == 'records']
+        self.assertEqual([(r['local_id'], r['action'], r['required_decision']) for r in records],
+                         [('0', 'conflict', 'authority')])
+        competing, = [r for r in review['content']['rows'] if r['type'] == 'competing_streams']
+        self.assertEqual(competing['pair_count'], '1')
+        self.assertEqual(len(competing['pairs']), 1)
+        pair = competing['pairs'][0]
+        self.assertEqual((pair['local_id'], pair['accepted_revision_id']),
+                         ('0', accepted))
+        self.assertEqual((pair['connection_id'], pair['account_id']),
+                         (self.connection['id'], existing[('account', '0')]['id']))
+        member_id = set_result['members'][0]['id']
+        self.decide_modes(
+            set_result['id'], review, existing=existing,
+            authorities=[self.authority('independent', member_id, '0', accepted)])
+        with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+            self.assertEqual('prepared', self.worker()._prepare_once())
+        _, ready_review, ready_plan = self.preview(set_result['id'])
+        self.assertEqual('READY', ready_review['state'], ready_review)
+        self.assertIsNotNone(ready_plan)
+        confirmed = self.accept(ready_review, ready_plan)
+        self.assertEqual(200, confirmed.status_code, confirmed.text)
+        with self.owner_db.engine.begin() as conn:
+            self.assertEqual(execute(conn, """SELECT count(*) FROM wl_ingestion.activity_heads
+                WHERE active""").scalar_one(), 2)
+
+    def test_ac_imp_007x_02_two_local_accounts_target_control(self):
+        """AC-IMP-007X-02 control: one local account with only the March window is READY and confirms."""
+        _, existing, _ = self.first_pair()
+        connection2 = self.new_connection('Synthetic two local accounts control c2')
+        row = self.trade_row('trade-b1', '2026-03-10T12:00:00+00:00')
+        minimal, raw, discovery = self._trade_fixture([row])
+        minimal = self.minimal_window(
+            minimal, window('2026-03-01T00:00:00+00:00', '2026-04-01T00:00:00+00:00'),
+            [row['completed_at']])
+        set_result, review, plan, response, _ = self.second_set(
+            connection2, existing, rows=[row], minimal=minimal, raw=raw, discovery=discovery,
+            accept=False)
+        self.assertEqual('READY', review['state'], review)
+        self.assertIsNotNone(plan)
+        self.assertFalse(any(r['type'] == 'competing_streams' for r in review['content']['rows']))
+        confirmed = self.accept(review, plan)
+        self.assertEqual(200, confirmed.status_code, confirmed.text)
+
+    def test_ac_imp_007x_02_two_local_accounts_between_members(self):
+        """AC-IMP-007X-02: two members of one set use mapped account windows across connections."""
+        self.provision('parser2')
+        existing = self.premap_set()
+        existing = dict(existing)
+        existing[('account', '1')] = deepcopy(existing[('account', '0')])
+        connection2 = self.new_connection('Synthetic within-set c2')
+        january = window('2026-01-01T00:00:00+00:00', '2026-02-01T00:00:00+00:00')
+        march = window('2026-03-01T00:00:00+00:00', '2026-04-01T00:00:00+00:00')
+        row1 = self.trade_row('trade-set-a', '2026-03-10T12:00:00+00:00')
+        row2 = self.trade_row('trade-set-b', '2026-01-10T12:00:00+00:00')
+        minimal1, raw1, discovery1 = self._two_crypto_account_minimal(
+            row1, march, january)
+        minimal2, raw2, discovery2 = self._two_crypto_account_minimal(
+            row2, january, january)
+        set_result = self.create_set(members=[
+            dict(self.create_body['members'][0]),
+            dict(self.create_body['members'][0], connection_id=connection2)])
+        self.stage_member(set_result, set_result['members'][0], minimal1, raw1, discovery1)
+        self.stage_member(set_result, set_result['members'][1], minimal2, raw2, discovery2)
+        worker = self.worker()
+        with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+            self.assertEqual('prepared', worker._prepare_once())
+        _, initial, _ = self.preview(set_result['id'])
+        self.assertEqual('NEEDS_MAPPING', initial['state'], initial)
+        self.decide_proposed(set_result['id'], initial, existing=existing)
+        with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+            self.assertEqual('prepared', worker._prepare_once())
+        _, review, plan = self.preview(set_result['id'])
+        self.assertEqual('CONFLICT', review['state'], review)
+        self.assertIsNone(plan)
+        records = [r for r in review['content']['rows']
+                   if r['type'] == 'fact' and r['collection'] == 'records']
+        self.assertEqual(len(records), 2)
+        self.assertTrue(all((r['action'], r['required_decision']) == ('conflict', 'authority')
+                            for r in records), records)
+        self.assertFalse(any(r['type'] == 'competing_streams' for r in review['content']['rows']))
 
     def test_ac_imp_007x_02_authority_choice(self):
         """AC-IMP-007X-02: an authority choice also satisfies the competing pair."""

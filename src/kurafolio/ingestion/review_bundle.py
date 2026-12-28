@@ -554,16 +554,23 @@ def _across_facts(facts, inputs, context, decisions, revisions, links, streams, 
     # Competing streams within this set and against accepted heads. Unknown time comparisons count as overlap.
     indexes = {m: MappingIndex(decisions['mappings'], m) for m in inputs}
     connections = {p['member_id']: p['connection_id'] for p in context['pinned_sources']}
-    def incoming_windows_for(f):
+
+    def incoming_class(f):
+        """Map an incoming activity to its target account and source kind."""
         member = f['member_id']
-        cache_key = (member, f['row']['source_account_local_id'], f['row']['source_kind'])
+        account = indexes[member].target('account', f['row']['source_account_local_id'])['id']
+        return member, account, f['row']['source_kind']
+
+    def incoming_windows_for(f):
+        member, account_id, source_kind = incoming_class(f)
+        cache_key = (member, account_id, source_kind)
         if cache_key in incoming_windows:
             return incoming_windows[cache_key]
         result = []
         index = indexes[member]
         for coverage in inputs[member]['coverage']:
-            if (coverage['account_local_id'] != f['row']['source_account_local_id']
-                    or coverage['kind'] != f['row']['source_kind']):
+            coverage_account = index.target('account', coverage['account_local_id'])['id']
+            if coverage_account != account_id or coverage['kind'] != source_kind:
                 continue
             scope = coverage['instrument_scope']
             ids = (sorted(index.target('instrument', local)['id'] for local in scope['asset_local_ids'])
@@ -575,8 +582,8 @@ def _across_facts(facts, inputs, context, decisions, revisions, links, streams, 
     incoming_windows = {}
     incoming_overlap_cache = {}
     def overlaps(a, b):
-        left_key = (a['member_id'], a['row']['source_account_local_id'], a['row']['source_kind'])
-        right_key = (b['member_id'], b['row']['source_account_local_id'], b['row']['source_kind'])
+        left_key = incoming_class(a)
+        right_key = incoming_class(b)
         cache_key = (left_key, right_key)
         if cache_key in incoming_overlap_cache:
             return incoming_overlap_cache[cache_key]
@@ -668,7 +675,7 @@ def _across_facts(facts, inputs, context, decisions, revisions, links, streams, 
         accepted_windows_cache[cache_key] = result
         return result
     def accepted_overlaps(f, head):
-        left_key = (f['member_id'], f['row']['source_account_local_id'], f['row']['source_kind'])
+        left_key = incoming_class(f)
         right_key = (head['window_group'], head['account_id'], head['source_kind'])
         cache_key = (left_key, right_key)
         if cache_key in accepted_overlap_cache:
