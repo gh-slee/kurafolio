@@ -6,9 +6,9 @@ status: ready
 type: feature
 parent: MKT-009
 depends_on: [MKT-009B]
-resources: [currency-policy, market-contract]
+resources: [currency-policy, market-contract, migration-order, postgres-schema, ingestion-schema-sql, calculation-contract, projection-policy, identity-api, frontend-analysis]
 risk: high
-size: M
+size: L
 agent_tier: frontier
 gate: owner
 gate_approval: "owner 2026-11-11, post-MVP scope as written in this ticket"
@@ -24,7 +24,7 @@ updated: 2026-12-27
 
 ## Goal
 
-The owner wants to switch the whole app to other popular currencies at the latest exchange rate, not only CAD, USD and TWD. Today the rates come from two fixed sources for two pairs. Add a currency list the pages read, and daily rates for every currency on it.
+The owner wants to switch the whole app to other popular currencies at the latest exchange rate, not only CAD, USD and TWD. Today the rates come from two fixed sources for two pairs. Add a currency list the pages can read, and daily rates for every currency on it.
 
 ## Context
 
@@ -43,7 +43,7 @@ The owner wants to switch the whole app to other popular currencies at the lates
 - MKT-009B is done (#223). Its store `wl_market` holds prices only. No FX rate is stored in PostgreSQL. `LiveReferences` (`src/kurafolio/projection/references.py`) fetches USD/CAD and USD/TWD at request time with a one-hour cache; `serve --no-reference-fetch` uses `NoReferences`.
 - `src/kurafolio/market/currencies.py` `DISPLAY_CURRENCIES` already holds the twelve approved codes for the preferences API, to be reused here (`tickets/APP-011E.md` line 189). The analysis contract is narrower: `ReportCurrency`, `FxReference.currency` and the export file name pattern in `web_v2/schemas.py`, and `CURRENCIES` in `web_v2/analysis.py`, allow only two or three codes.
 - `projection/positions.py` `convert_money` converts with exact `Decimal` arithmetic and divides for an inverse pair. `calculation_id` (`projection/model.py`) hashes every injected input.
-- ANL-012B is merged. `frontend/src/v2/analysis-format.ts` `ANALYSIS_CURRENCIES` still has three codes and `plainAmount` always prints two decimals. No component reads `references.fx`. No open ticket connects the selector to the new route (Decisions needed item 3).
+- ANL-012B is merged. `frontend/src/v2/analysis-format.ts` `ANALYSIS_CURRENCIES` still has three codes and `plainAmount` always prints two decimals. No component reads `references.fx`. ANL-116, filed with this plan, connects the selector to the new route (Decisions needed item 3).
 - `scripts/v2_mvp.py` stops at `0007_account_closures`. That gap predates this ticket (MKT-009B Decisions needed item 6) and stays out of scope.
 
 ### Rate sources (checked 2026-12-27)
@@ -55,22 +55,22 @@ The owner wants to switch the whole app to other popular currencies at the lates
 
 ## Requirements
 
-- Owner decision 2026-11-10: Bank of Canada daily rates stay the source for CAD pairs; Frankfurter, a keyless service that republishes European Central Bank daily reference rates, covers the other currencies. No keyless intraday source was found, so FX is daily.
+- Owner decision 2026-11-10: Bank of Canada daily rates stay the source for CAD pairs; Frankfurter, a keyless service that republishes European Central Bank daily reference rates, covers the other currencies (for TWD, see Expected behaviour). No keyless intraday source was found, so FX is daily.
 
 ### Expected behaviour
 
-- `GET /api/v2/currencies` returns the supported display currencies with code, localized name, minor-unit digits and the date of the latest rate. The currency selector in the toolbar (ANL-012B) reads this list.
+- `GET /api/v2/currencies` returns the supported display currencies with code, localized name, minor-unit digits and the date of the latest rate. The currency selector in the toolbar (ANL-012B) will read this list in ANL-116.
 - List approved by the owner on 2026-11-11: CAD, USD, TWD, EUR, GBP, JPY, AUD, CHF, HKD, SGD, CNY, KRW. A currency is listed only if a source in the instance provides its rate; a currency with no rate today is listed as unavailable with a reason, not hidden.
-- Daily rates are stored in the market reference store from MKT-009B and fetched by the same refresh process once per day after each source publishes.
-- Conversion is directed and uses one stated path per pair: a direct Bank of Canada rate when the pair includes CAD and the bank publishes it; otherwise the European Central Bank rates through EUR. The response names the source and date of every rate it used.
-- Every analysis endpoint accepts any listed currency. Native amounts never change; a converted amount is always native amount times the stated rate.
+- Daily rates are stored in the market reference store from MKT-009B and fetched by the same refresh process once per day after each source publishes, with an hourly retry after a failed fetch and, when only the new date is missing, hourly for up to four hours after the scheduled check. When no stored rate is usable, the rate is fetched at request time, unless the operator turned request-time fetching off.
+- Conversion is directed and uses one stated path per pair: the Bank of Canada rate when the pair includes CAD; for a pair with TWD and without CAD, the USD/TWD rate of the Central Bank of the Republic of China (Taiwan), joined at USD with European Central Bank rates for any other currency; otherwise the European Central Bank rates through EUR. The response names the source and date of every rate it used.
+- Every analysis endpoint accepts any listed currency. Native amounts never change; a converted amount is always native amount times the stated rate, or divided by it when the source quotes the pair the other way.
 - A missing rate makes the converted `complete_total` null for that currency only; values in other currencies and native amounts stay available.
-- TWD: keep the existing central bank source if it is still reachable from the adapter; otherwise use the Frankfurter rate. Record which in the PR.
+- TWD: keep the existing central bank source. If it is unreachable and no stored rate is recent enough, pairs with TWD and without CAD are unavailable.
 
 ### Scope
 
 - In scope: the currency registry, the FX adapters behind the MKT-009A interface, storage and daily refresh, the route, conversion in the analysis service, tests, documentation.
-- Out of scope: historical rates for the value curve (MKT-009D), intraday FX, the selector component (ANL-012B), saving the choice (APP-011E).
+- Out of scope: historical rates for the value curve (MKT-009D), intraday FX, the selector component and the zero-decimal display of JPY and KRW on pages and in exports (ANL-116), saving the choice (APP-011E).
 
 ### Implementation notes
 
@@ -84,7 +84,7 @@ The owner wants to switch the whole app to other popular currencies at the lates
 ## Acceptance criteria
 
 - [ ] AC-MKT-009C-01: Given the fixed-rate oracle, then securities CAD 2,200 with Bitcoin gives combined CAD 4,720.00, USD 3,371.43 and TWD 107,885.71 on every analysis endpoint (golden case G07).
-- [ ] AC-MKT-009C-02: Given each additional listed currency and a fixed synthetic rate, then the converted total equals native total times that rate to the currency's minor unit.
+- [ ] AC-MKT-009C-02: Given each additional listed currency and a fixed synthetic rate, then the converted total equals native total converted at that rate to the currency's minor unit.
 - [ ] AC-MKT-009C-03: Given a missing USD to TWD path, then the TWD `complete_total` is null with a reason and the CAD and USD values are unchanged (golden case G09).
 - [ ] AC-MKT-009C-04: Given a Saturday, then Friday's rate is used and its date is shown.
 - [ ] AC-MKT-009C-05: Given a currency code not on the list, then the API answers with a typed validation error, not a default currency.
@@ -100,7 +100,7 @@ The owner wants to switch the whole app to other popular currencies at the lates
 
 - Based on: `origin/main` at `9c0490c`. Line numbers move; find code by name.
 - Tier: `frontier`, `risk: high`, `review: independent`. Fresh-context QA and Architect reviews are required before the owner's review.
-- Status: **draft, not buildable yet.** It assumes option (a) of every item in Decisions needed. Item 1 also needs new gated wording and a new `spec_approved` hash. Do not claim the ticket until the owner has answered and the planner has removed this line.
+- Status: the owner answered Decisions needed items 1 to 7 on 2026-12-27 and this plan follows the answers. The gated text changed with them, so the ticket cannot be built until the owner approves the new text and `spec_approved` records its hash.
 - Shape: one pull request. A registry and paths; B source adapters; C storage, migration and store; D daily refresh; E conversion; F route; G documentation, contracts and CI.
 
 ### Before you claim
@@ -126,7 +126,7 @@ One path per pair and no second attempt. If a leg has no usable rate, the amount
 | `S` to `EUR` | ECB `EUR/S` | divide |
 | other to other | ECB `EUR/S`, `EUR/T` | divide, then multiply |
 
-- An inverse is an exact division under `ARITHMETIC`, as `convert_money` does today, never a rounded inverse rate. The gated phrase "native amount times the stated rate" is read this way because the ECB route through EUR always needs one inverse.
+- An inverse is an exact division under `ARITHMETIC`, as `convert_money` does today, never a rounded inverse rate.
 - `fx.validate_rates` rules are ported: a rate more than 10 days older than the valuation date, or dated after it, is not used. The newest usable date per source and pair wins.
 - A native currency outside the list gives `fx_unavailable`.
 
@@ -164,7 +164,7 @@ New `src/kurafolio/persistence/fx_schema.py`, `fx_migration.py` and `migrations/
 
 - `market/refresh_config.py`: `RefreshSettings.fx: bool = True`.
 - `market/fx_schedule.py` (new): `fx_due(source, check, newest_date, now) -> bool`. Weekday slots: Bank of Canada 17:00 `America/Toronto`, ECB 17:00 `Europe/Berlin`, Taiwan central bank 18:00 `Asia/Taipei`.
-- A source is due when it was never checked, or its last check is before the latest slot. It is also due one hour after a failed check. When a check succeeded but the slot's date is missing, it is due hourly until four hours after the slot; a holiday then waits for the next slot.
+- A source is due when it was never checked, or its last check is before the latest slot. It is also due one hour after a failed check. When a check succeeded but the slot's date is missing, it is due one hour after that check, up to and including four hours after the slot; a holiday then waits for the next slot.
 - `RefreshRunner.tick()` calls `_refresh_fx(now)` after the lease is acquired and before `manual_pending()`. It fetches each due source, records it and renews the lease after each source. A lost lease stops the step without a write.
 - An FX failure is logged with a fixed code and never stops the price round. A manual refresh does not fetch FX. FX also runs on an idle instance: that is at most a few requests a day.
 
@@ -172,8 +172,8 @@ New `src/kurafolio/persistence/fx_schema.py`, `fx_migration.py` and `migrations/
 
 - `projection/model.py`: `FxTable(rates)` holds the usable `FxRate` values by source and pair. `projection/positions.py`: `convert_money` keeps its signature and follows `fx_paths.path`. New `used_rates(currencies, target, fx)` returns the distinct rates that conversions used.
 - `ReferenceSnapshot.inputs(currency)` includes only the rates in `quotes_for(currency)`, so a new KRW rate does not change a CAD `calculation_id`.
-- `AnalysisService._read`: read stored rates in the existing read-only transaction. After it closes, call the new `References.rates(sources, now)` for each source that has no usable stored rate. No HTTP request happens inside the transaction. Then `replace(snapshot, fx=...)`, so the response, the pinned calculation and the export use the same rates.
-- `LiveReferences.rates` uses the Part B adapters and the existing one-hour cache; `NoReferences.rates` returns none; `FixedReferences` returns the injected ones.
+- `AnalysisService._read`: read stored rates in the existing read-only transaction. After it closes, list the rates that converting the held currencies to the report currency needs and that have no usable stored row, and call the new `References.rates(sources, now)` once for each source of such a rate. Only the missing rates are filled; a usable stored rate is never replaced, and a fetched rate is not written to the store. No HTTP request happens inside the transaction. Then `replace(snapshot, fx=...)`, so the response, the pinned calculation and the export use the same rates.
+- `LiveReferences.rates` uses the Part B adapters with the existing cache windows: one hour after a success, 60 seconds after a failure; `NoReferences.rates` returns none; `FixedReferences` returns the injected ones.
 - `web_v2/schemas.py`: `ReportCurrency = Literal[...]` of the twelve codes; `references.fx` becomes a list of `{base, quote, rate, effective_date, source}` with only the rates used, and `fx_pivot` is removed; the export file name pattern accepts the twelve codes. `web_v2/analysis.py`: replace `CURRENCIES` with `DISPLAY_CURRENCIES`.
 - `analysis_export/book.py` `_references_table`: one row per used rate, `<base> / <quote>`, with the published digits as text, the date and the source.
 
@@ -181,8 +181,9 @@ New `src/kurafolio/persistence/fx_schema.py`, `fx_migration.py` and `migrations/
 
 - `src/kurafolio/web_v2/currencies.py` (new), registered in `MARKET_ROUTES` (`web_v2/api.py`): ingestion profile, signed-in session, no query parameters.
 - The answer always has twelve items in `DISPLAY_CURRENCIES` order: `{code, names: {"en-CA", "zh-TW", "zh-CN"}, digits, status: "available" | "unavailable", rate_date, reason}`.
-- Availability is decided on the path from USD to the code; for USD itself, from CAD to USD. `rate_date` is the oldest date of the legs. `reason` is null when available, otherwise `not_checked`, `provider_error` or `rate_expired`.
-- It uses the same stored rates and live fallback as the analysis service, so the two cannot disagree.
+- Availability is decided on the path from USD to the code; for USD itself, from CAD to USD. `rate_date` is the oldest date of the legs, or null when unavailable. The built-in sources cover all twelve codes, so every code is listed.
+- `reason` is null when available. Otherwise it describes the first leg without a usable rate: `provider_error` when its last attempt failed, whether stored check or request-time fetch; `not_checked` when nothing has tried its source; `rate_expired` when the source answered but gave no rate inside the 10-day window.
+- It uses the same stored rates and live fallback as the analysis service, so both follow the same rule.
 
 ### Part G: documentation, contracts and CI
 
@@ -224,7 +225,7 @@ Apply `round_minor` to each unrounded response value before comparing. Rounded p
 |---|---|---|
 | AC-01 | `test_web_v2_analysis.py`, `test_web_v2_market_postgres.py` | G07 with the stored oracle: the CAD, USD and TWD rows on every analysis endpoint that reports the amount |
 | AC-02 | `test_web_v2_analysis.py`, `test_fx_paths.py` (new) | The nine other rows. Paths: EUR 100 to TWD 3456.00; TWD 3,200 to USD 100.00 and to EUR 92.59; JPY 100 to GBP 0.49; CAD 800 to JPY 88889 |
-| AC-03 | `test_web_v2_analysis.py` | Without `USD/TWD`: TWD `complete_total` null, gap `fx_unavailable`, `known_subtotal` 18285.71 (the CAD 800); CAD 4720.00 and USD 3371.43 unchanged. G09: known CAD 3920.00 with one unknown |
+| AC-03 | `test_web_v2_analysis.py` | Without `USD/TWD`: TWD `complete_total` null, gap `fx_unavailable`, `known_subtotal` 18285.71 (the CAD 800); CAD 4720.00 and USD 3371.43 unchanged, although the Bank of Canada USD and TWD rates are present. Without the Bank of Canada `JPY/CAD`: JPY `complete_total` null, `known_subtotal` 440741 (the USD 2,800), although the ECB has a JPY rate. G09: known CAD 3920.00 with one unknown |
 | AC-04 | `test_fx_paths.py`, `test_market_postgres.py` | On Saturday 2026-01-10 the 2026-01-09 rate and date are used, also when a row dated 2026-01-12 is stored. Age 10 days is used; 11 days is not |
 | AC-05 | `test_web_v2_analysis.py` | `SEK`, `cad`, `XXX`, an empty value and a repeated parameter each give 422 `invalid_input` |
 | AC-06 | `test_web_v2_currencies.py` (new), `test_web_v2_market_postgres.py` | Twelve codes in order, three names each, digits 0 for JPY and KRW and 2 otherwise, `rate_date` 2026-01-09. Without `USD/TWD`: TWD is listed, `unavailable`, with a reason |
@@ -233,10 +234,12 @@ Apply `round_minor` to each unrounded response value before comparing. Rounded p
 Negative and failure cases:
 
 - Adapters (`test_fx_sources.py`, new): oversized body, invalid JSON, zero, negative or non-finite rate, conflicting duplicate, future row dropped, empty response gives `NoData`, one missing code, digits preserved.
-- Schedule (`test_market_refresh.py`): a Bank of Canada check on Friday 2026-01-09 at 21:59Z is due again at 22:00Z; a successful check then is not due until Monday 2026-01-12 at 22:00Z. A failure is retried after 60 minutes, not 59. A case on each side of the March 2026 Toronto clock change.
+- Schedule (`test_market_refresh.py`): a Bank of Canada check on Friday 2026-01-09 at 21:59Z is due again at 22:00Z; a successful check then is not due until Monday 2026-01-12 at 22:00Z. A failure is retried after 60 minutes, not 59, and keeps retrying hourly. A successful check on Friday at 22:00Z whose newest date is 2026-01-08 is due at 23:00Z, and again hourly up to 2026-01-10 02:00Z; after a check at 02:00Z it is not due at 03:00Z but on Monday at 22:00Z. A case on each side of the March 2026 Toronto clock change.
 - Runner: one source fails and the others and the price round still finish; a lost lease writes nothing; two runners fetch once; `fx: false` makes no request.
 - Store (`test_market_postgres.py`): direct INSERT, UPDATE and DELETE refused for the runtime and market roles; the runtime role cannot execute `record_fx_v1`; stale token, disallowed pair, extra key and oversized payload refused; a second value for a stored date is ignored; a failure keeps earlier rates.
 - Migration: a fault before the commit leaves the predecessor intact; backup and restore keep both tables; a predecessor backup still restores.
+- Request-time rates: with an empty store and injected live rates, G07 gives the oracle totals and `fx_rates` stays empty; with only `USD/TWD` missing from the store, only the Taiwan central bank source is called; with `NoReferences`, nothing is called and the pair is unavailable; a second read within 60 seconds of a failure makes no new request.
+- Currencies route: one case for each `reason`, with `rate_date` null.
 - Analysis: a stored rate wins over a live one; a changed KRW rate leaves the CAD `calculation_id` unchanged; a pinned export keeps its rates after newer ones arrive; native amounts are equal in all twelve currencies.
 
 ### Verify
@@ -248,7 +251,7 @@ Negative and failure cases:
 
 ### Do not touch
 
-V1 `src/kurafolio/fx.py`; the order of `DISPLAY_CURRENCIES`; the preferences API; the logic of `finish_round_v1`; the `quotes`, `checks` and `split_flags` tables; `GET /api/v2/market/status`; native amounts; frontend components; `scripts/v2_mvp.py`; `compose.v2.yaml`; historical rates (MKT-009D).
+V1 `src/kurafolio/fx.py`; the order of `DISPLAY_CURRENCIES`; the preferences API; the logic of `finish_round_v1`; the `quotes`, `checks` and `split_flags` tables; `GET /api/v2/market/status`; native amounts; frontend components and the decimal places of money in exports (ANL-116); `scripts/v2_mvp.py`; `compose.v2.yaml`; historical rates (MKT-009D).
 
 ### Stop and ask
 
@@ -264,7 +267,8 @@ Set the ticket to `blocked` with the question when:
 ## Plan
 
 - [x] Owner Gate A, including the currency list.
-- [ ] Owner answers Decisions needed items 1 to 7; gated wording and hash for item 1.
+- [x] Owner answers Decisions needed items 1 to 7 (2026-12-27).
+- [ ] Owner approves the changed gated text; `spec_approved` records its hash.
 - [ ] A: registry and conversion paths.
 - [ ] B: source adapters.
 - [ ] C: storage, migration and store.
@@ -276,43 +280,48 @@ Set the ticket to `blocked` with the question when:
 
 ## Decisions needed
 
-All open. The Build plan assumes option (a) of each.
+Answered by the owner on 2026-12-27: option (a) of all seven items, selected in a question form (translated from Traditional Chinese). These are design answers. Still open: the owner's approval of the changed gated text and its hash (Handoff).
 
 1. **Pairs with TWD and without CAD (gated text).** The Requirements send these through ECB rates, but the ECB publishes no TWD rate, and Frankfurter's TWD rate is a blend from other providers.
    - (a) Recommended: the Taiwan central bank's USD/TWD rate, joined at USD with ECB rates. Keeps official rates and gives the G07 value; three sources can carry different dates.
    - (b) Through CAD with two Bank of Canada rates. One source and one date, but it departs from the "existing central bank source" bullet.
    - (c) Unavailable. No new rule, but AC-MKT-009C-01 cannot pass for TWD.
-   - (a) and (b) need new gated wording. Proposed for (a), replacing the first sentence of the conversion bullet: "Conversion is directed and uses one stated path per pair: the Bank of Canada rate when the pair includes CAD; for a pair with TWD and without CAD, the USD/TWD rate of the Central Bank of the Republic of China (Taiwan), joined at USD with European Central Bank rates for any other currency; otherwise the European Central Bank rates through EUR." And replacing the TWD bullet: "TWD: keep the existing central bank source. If it is unreachable and no stored rate is recent enough, pairs with TWD and without CAD are unavailable."
+   - Answer: (a). The proposed wording is now in the conversion and TWD bullets of Requirements and awaits the owner's approval.
 2. **Rates when the store has none.**
    - (a) Recommended: a stored rate wins; a source without a usable one is fetched at request time. Instances without a refresh process keep working; a page can wait up to 4 seconds per missing source.
    - (b) Stored rates only. Simplest and fastest, but conversion stops on an instance without the refresh process.
    - (c) Live fallback only for today's two pairs.
    - `--no-reference-fetch` stops every request-time fetch in all options.
+   - Answer: (a). The refresh bullet of Requirements now says so.
 3. **Currency selector and zero-digit display.**
    - (a) Recommended: backend only, plus a follow-up frontend ticket. Until then the selector offers three currencies, and JPY and KRW exports show two decimals.
    - (b) Include both here. Needs a gated scope change and overlaps RPT-013B.
+   - Answer: (a). The follow-up is ANL-116.
 4. **Shape of `references.fx`.**
    - (a) Recommended: replace it with a list of used rates and keep `contract_version` 1. No component reads the field today.
    - (b) Keep the old fields and add a list. Two descriptions of the same rates.
    - (c) Replace it and raise `contract_version` to 2. Clearest for outside clients, but every consumer changes.
+   - Answer: (a).
 5. **Retry after a failed or late publication.**
    - (a) Recommended: hourly after a failure, and hourly for up to four hours when the new date is missing.
    - (b) Strictly once a day. Matches "once per day" literally; one failure leaves the rate a day older.
+   - Answer: (a). The refresh bullet of Requirements now says so.
 6. **CAD pair without a Bank of Canada rate.**
    - (a) Recommended: unavailable. One path per pair, as the Requirements say.
    - (b) Fall back to the ECB through EUR. More available, but the same pair can change source between days, and it needs gated wording.
-7. **Metadata (not applied).**
+   - Answer: (a).
+7. **Metadata.** Answer: (a), applied to the front matter.
    - (a) Recommended: `size: L` and `resources: [currency-policy, market-contract, migration-order, postgres-schema, ingestion-schema-sql, calculation-contract, projection-policy, identity-api, frontend-analysis]`. This keeps the ticket from running beside IMP-007X, RPT-013B, ETF-010B and MKT-009D.
    - (b) The same without `frontend-analysis`. More parallel work, with a risk of conflicts in the generated schema files.
    - `depends_on`, `risk`, `review` and `agent_tier` stay as they are.
 
 ## Handoff
 
-- State: Draft Build plan written; waiting for the owner's answers to Decisions needed items 1 to 7. Gate A of 2026-11-11 stands for the current text; item 1 (a) or (b) needs a new approval.
-- Next step: The planner records the answers, applies approved gated wording and metadata, and removes the draft status. After the plan merges, a builder follows "Before you claim".
+- State: Build plan written with the owner's seven answers of 2026-12-27. The answers changed the gated text, which the owner has not approved. `spec_approved` still holds the hash of the earlier text, so `python3 scripts/tickets.py spec MKT-009C` reports CHANGED. That is expected until the owner approves. Do not claim the ticket before then.
+- Next step: The owner approves the exact new text and hash; the planner then records Gate A on this branch. After the plan merges, a builder follows "Before you claim".
 - Verify: See Build plan, "Verify".
 - Gotchas: Use Frankfurter version 2 with `providers=ECB`; without it the rates are blended. Recheck the sources in Context before coding. The revision number is fixed at claim time.
-- Open questions: Decisions needed items 1 to 7.
+- Open questions: Only the approval of the changed gated text.
 
 ## Log
 
@@ -321,3 +330,4 @@ All open. The Build plan assumes option (a) of each.
 - 2026-11-18 claude-code/opus-5.5: ENG-113 migrated this ticket to the spec format without changing any wording: moved the "Owner decision 2026-11-10" bullet of Current behaviour, "Expected behaviour", "Scope" and "Implementation notes" from Context into Requirements and numbered the acceptance criteria AC-MKT-009C-01 to 07. Spec hash sha256:2dc1a259f993cec292fb8cf63ead552d0051c0801f722a3dde1121d7570ff55f, awaiting the owner's confirmation.
 - 2026-11-18 claude-code/opus-5.5: the owner confirmed the migrated text of this ticket in conversation with "Confirm all 29", the batch listed in ENG-113 decision 3; `spec_approved` records sha256:2dc1a259f993cec292fb8cf63ead552d0051c0801f722a3dde1121d7570ff55f.
 - 2026-12-27 opencode/opus-5.6: wrote a draft Build plan from `origin/main` at `9c0490c` after checking the four rate sources. Seven owner decisions are open; item 1 reports a gap in the gated conversion text (the ECB publishes no TWD rate) with proposed wording. No gated section, approval or metadata other than `updated` changed.
+- 2026-12-27 opencode/opus-5.6: the owner answered Decisions needed items 1 to 7 in the orchestrator conversation by selecting option (a) for each in a question form (translated from Traditional Chinese). Applied the item 7 metadata, changed the gated text where the answers required it (Goal, Owner decision, currencies, refresh, conversion, TWD, native amounts, scope and AC-MKT-009C-02), updated the Build plan and filed ANL-116. The new text has hash sha256:dde223e781428a342c40bd834d511bca2feb47ba0d511328a0e88290daa0c697, awaiting the owner's approval; `gate_approval` and `spec_approved` are unchanged.
