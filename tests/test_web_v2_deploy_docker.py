@@ -329,16 +329,15 @@ print(json.dumps({'holder': row[0], 'expires_at': row[1], 'live': bool(row[2]), 
         while process.poll() is None:
             container = self.refresh_container()
             if container and container.get("State", {}).get("Running"):
-                lease = self.lease_state()
-                if lease["live"] and lease["holder"] == old_holder:
-                    status = container.get("State", {}).get("Health", {}).get("Status")
-                    if status == "healthy":
+                status = container.get("State", {}).get("Health", {}).get("Status")
+                if status not in observations:
+                    observations.append(status)
+                if status == "healthy":
+                    lease = self.lease_state()
+                    if lease["live"] and lease["holder"] == old_holder:
                         process.kill()
                         process.communicate()
                         self.fail("refresh-market became healthy while a dead holder's lease was live")
-                    entry = (status, lease["holder"])
-                    if entry not in observations:
-                        observations.append(entry)
             time.sleep(1)
         stdout, stderr = process.communicate()
         elapsed = time.monotonic() - started
@@ -732,11 +731,41 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
         self.assertIs(state_before["ingestion_installed"], True)
         self.assertIs(state_before["activated"], False)
         self.assertEqual(state_before["schema_step"], "0007_account_closures")
+        receipt_program = r'''
+import hashlib, json, pathlib, stat
+path = pathlib.Path('/run/kurafolio/readiness/receipt.json')
+info = path.lstat()
+data = path.read_bytes()
+receipt = json.loads(data)
+print(json.dumps({'regular': stat.S_ISREG(info.st_mode), 'sha256': hashlib.sha256(data).hexdigest(),
+                  'ok': receipt.get('ok'), 'checked_at': receipt.get('checked_at'),
+                  'image_digests': receipt.get('image_digests')}))
+'''
+        old_receipt = json.loads(project.operator("-c", receipt_program, entrypoint="python", full=True).stdout)
+        self.assertIs(old_receipt["regular"], True)
+        self.assertIs(old_receipt["ok"], True)
+        project.detect_socket()
+        overlay = {"import-launcher": {"volumes": [dict(
+            type="volume", source="secrets", target="/run/readiness",
+            volume={"subpath": "readiness"})]}}
+        result = project.compose(
+            "run", "--rm", "--no-deps", "-T", "import-launcher", "readiness",
+            "--config", v2_mvp.SECRETS + "/launcher/launcher.json",
+            "--output", "/run/readiness/receipt.json", overlay=overlay, ok=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(b"readiness_refused code=output_exists", result.stderr)
+        unchanged_receipt = json.loads(project.operator(
+            "-c", receipt_program, entrypoint="python", full=True).stdout)
+        self.assertEqual(unchanged_receipt, old_receipt)
+        self.output_exists_observed = True
+        print("LEGACY_OUTPUT_EXISTS observed=True", flush=True)
         host_before = current_settings_path.read_bytes()
         self.cli("start", "--no-reference-fetch",
                  failure="Images do not match this checkout; run upgrade.")
         self.assertEqual(current_settings_path.read_bytes(), host_before)
         self.assertEqual(project.state(), state_before)
+        self.assertEqual(json.loads(project.operator(
+            "-c", receipt_program, entrypoint="python", full=True).stdout), old_receipt)
 
         self.cli("upgrade", "--no-reference-fetch")
         project.load()
@@ -745,6 +774,13 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
         state = project.state()
         self.assertEqual(state["settings"], project.settings)
         self.assertIs(state["activated"], True)
+        new_receipt = json.loads(project.operator(
+            "-c", receipt_program, entrypoint="python", full=True).stdout)
+        self.assertIs(new_receipt["regular"], True)
+        self.assertIs(new_receipt["ok"], True)
+        self.assertNotEqual(new_receipt["sha256"], old_receipt["sha256"])
+        self.assertGreater(new_receipt["checked_at"]["token"], old_receipt["checked_at"]["token"])
+        self.assertIn(old_child["id"].removeprefix("sha256:"), new_receipt["image_digests"])
         status = json.loads(self.cli("status"))
         self.assertEqual(status["schema_revision"], "0010_import_scale")
         self.assertEqual(status["health"], {"/healthz": 200, "/readyz": 200})

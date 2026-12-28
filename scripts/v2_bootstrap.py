@@ -294,6 +294,25 @@ def market_config():
         raise ValueError("invalid_config") from None
 
 
+def readiness_clear():
+    directory = SECRETS / "readiness"
+    try:
+        info = os.lstat(directory)
+    except FileNotFoundError:
+        raise ValueError("readiness_receipt_invalid") from None
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o700):
+        raise ValueError("readiness_receipt_invalid")
+    receipt = directory / "receipt.json"
+    try:
+        info = os.lstat(receipt)
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+        raise ValueError("readiness_receipt_invalid")
+    os.unlink(receipt)
+
+
 def peer(service, name, dns):
     directory = SECRETS / service
     return dict(ca_file=str(directory / "ca.crt"), cert_file=str(directory / (name + ".crt")),
@@ -438,7 +457,19 @@ def prepare_worker():
                   launcher_port=9444, bind_address="0.0.0.0", bind_port=9443,
                   journal_directory="/var/lib/kurafolio-worker", catalog_file=str(SECRETS / "worker/source-catalog.json"),
                   profiles_file=str(SECRETS / "worker/profiles.json"))
-    private(SECRETS / "worker/worker.json", json_bytes(config), unchanged=True)
+    path = SECRETS / "worker/worker.json"
+    data = json_bytes(config)
+    try:
+        existing = read_private(path, len(data))
+    except FileNotFoundError:
+        private(path, data, unchanged=True)
+    else:
+        if existing == data:
+            pass
+        elif data.startswith(existing):
+            replace_private(path, data)
+        else:
+            private(path, data, unchanged=True)
     write_state(state | {"realm_digest": observed})
 
 
@@ -559,7 +590,8 @@ def main(argv=None):
                                             "realm", "tls", "state", "set-state", "worker",
                                             "export-key", "import-key", "verify-key", "arm", "migrate-proven",
                                             "backup-stream", "restore-stream", "revision",
-                                            "market-directory", "market-provision", "market-config"))
+                                            "market-directory", "market-provision", "market-config",
+                                            "readiness-clear"))
     parser.add_argument("--pg-uid", type=int)
     parser.add_argument("--pg-gid", type=int)
     parser.add_argument("--manifest", type=Path)
@@ -609,11 +641,13 @@ def main(argv=None):
                 market_provision()
             case "market-config":
                 market_config()
+            case "readiness-clear":
+                readiness_clear()
     except Exception as error:
         code = "operator_bootstrap_failed" if args.command == "revision" else str(error)
         if code not in {"invalid_instance_key", "realm_mismatch", "restore_key_mismatch",
                         "schema_unsupported", "invalid_config", "restore_required", "setup_required",
-                        "migration_role_required"}:
+                        "migration_role_required", "readiness_receipt_invalid"}:
             code = "operator_bootstrap_failed"
         print(code, file=sys.stderr)
         return 1

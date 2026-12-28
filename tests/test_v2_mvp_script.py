@@ -795,6 +795,387 @@ class MarketBootstrapTests(unittest.TestCase):
             self.assertEqual(calls, [])
 
 
+class ReadinessBootstrapTests(unittest.TestCase):
+    def run_clear(self, secrets):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (
+            patch.object(v2_bootstrap, "SECRETS", secrets),
+            redirect_stdout(stdout), redirect_stderr(stderr),
+        ):
+            code = v2_bootstrap.main(["readiness-clear"])
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def readiness_dir(self, base):
+        directory = base / "readiness"
+        directory.mkdir(mode=0o700)
+        os.chmod(directory, 0o700)
+        return directory
+
+    def test_readiness_clear_removes_regular_receipts_and_refuses_unsafe_paths(self):
+        """AC-OPS-107-02: readiness-clear removes regular receipts and refuses unsafe paths."""
+        for content in (None, b'{"ok":true}', b'{"ok":false}', b"", b'{"ok":'):
+            with self.subTest(content=content):
+                with tempfile.TemporaryDirectory() as temporary:
+                    secrets = Path(temporary)
+                    readiness = self.readiness_dir(secrets)
+                    receipt = readiness / "receipt.json"
+                    if content is not None:
+                        receipt.write_bytes(content)
+                        os.chmod(receipt, 0o600)
+                    self.assertEqual(self.run_clear(secrets), (0, "", ""))
+                    self.assertFalse(receipt.exists())
+                    self.assertTrue(readiness.is_dir())
+        with tempfile.TemporaryDirectory() as temporary:
+            secrets = Path(temporary)
+            readiness = self.readiness_dir(secrets)
+            target = secrets / "outside"
+            target.write_bytes(b"outside")
+            link = readiness / "receipt.json"
+            link.symlink_to(target)
+            self.assertEqual(self.run_clear(secrets), (1, "", "readiness_receipt_invalid\n"))
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(target.read_bytes(), b"outside")
+        with tempfile.TemporaryDirectory() as temporary:
+            secrets = Path(temporary)
+            readiness = self.readiness_dir(secrets)
+            link = readiness / "receipt.json"
+            link.symlink_to(secrets / "missing")
+            self.assertEqual(self.run_clear(secrets), (1, "", "readiness_receipt_invalid\n"))
+            self.assertTrue(link.is_symlink())
+            self.assertFalse((secrets / "missing").exists())
+        with tempfile.TemporaryDirectory() as temporary:
+            secrets = Path(temporary)
+            readiness = self.readiness_dir(secrets)
+            receipt = readiness / "receipt.json"
+            receipt.mkdir()
+            (receipt / "content").write_text("synthetic")
+            self.assertEqual(self.run_clear(secrets), (1, "", "readiness_receipt_invalid\n"))
+            self.assertEqual((receipt / "content").read_text(), "synthetic")
+        with tempfile.TemporaryDirectory() as temporary:
+            secrets = Path(temporary)
+            target = secrets / "target"
+            target.mkdir(mode=0o700)
+            os.chmod(target, 0o700)
+            (target / "receipt.json").write_text("preserved")
+            link = secrets / "readiness"
+            link.symlink_to(target, target_is_directory=True)
+            self.assertEqual(self.run_clear(secrets), (1, "", "readiness_receipt_invalid\n"))
+            self.assertTrue(link.is_symlink())
+            self.assertEqual((target / "receipt.json").read_text(), "preserved")
+        with tempfile.TemporaryDirectory() as temporary:
+            secrets = Path(temporary)
+            readiness = self.readiness_dir(secrets)
+            receipt = readiness / "receipt.json"
+            receipt.write_bytes(b"preserved")
+            os.chmod(receipt, 0o600)
+            os.chmod(readiness, 0o755)
+            self.assertEqual(self.run_clear(secrets), (1, "", "readiness_receipt_invalid\n"))
+            self.assertEqual(receipt.read_bytes(), b"preserved")
+        with tempfile.TemporaryDirectory() as temporary:
+            secrets = Path(temporary)
+            self.assertEqual(self.run_clear(secrets), (1, "", "readiness_receipt_invalid\n"))
+
+    def test_prepare_worker_recovers_torn_files_and_refuses_other_content(self):
+        """AC-OPS-107-02: only an empty or truncated worker.json is replaced with the expected bytes."""
+        state = {"settings": {"instance_id": "synthetic-instance", "worker_id": "synthetic-worker",
+                              "credential_epoch": "1"},
+                 "realm_digest": None}
+
+        def make_worker_secrets():
+            temporary = tempfile.TemporaryDirectory()
+            self.addCleanup(temporary.cleanup)
+            secrets = Path(temporary.name) / "secrets"
+            (secrets / "worker").mkdir(parents=True, mode=0o700)
+            return secrets
+
+        def run_worker(secrets):
+            write_state = Mock()
+            with (
+                patch.object(v2_bootstrap, "SECRETS", secrets),
+                patch.object(v2_bootstrap, "read_state", return_value=dict(state)),
+                patch.object(v2_bootstrap, "realm", return_value="synthetic-realm"),
+                patch.object(v2_bootstrap, "write_state", write_state),
+            ):
+                v2_bootstrap.prepare_worker()
+            write_state.assert_called_once_with(
+                state | {"realm_digest": "synthetic-realm"})
+
+        def expected_bytes(secrets):
+            target = secrets / "worker/worker.json"
+            run_worker(secrets)
+            value = target.read_bytes()
+            target.unlink()
+            return value
+
+        for length in (0, 1, 2, 100):
+            with self.subTest(kind="truncated", length=length):
+                secrets = make_worker_secrets()
+                expected = expected_bytes(secrets)
+                target = secrets / "worker/worker.json"
+                target.write_bytes(expected[:min(length, len(expected) - 1)])
+                os.chmod(target, 0o600)
+                run_worker(secrets)
+                self.assertEqual(target.read_bytes(), expected)
+                self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+        secrets = make_worker_secrets()
+        expected = expected_bytes(secrets)
+        target = secrets / "worker/worker.json"
+        target.write_bytes(expected)
+        os.chmod(target, 0o600)
+        before = target.stat()
+        run_worker(secrets)
+        after = target.stat()
+        self.assertEqual(target.read_bytes(), expected)
+        self.assertEqual((after.st_ino, after.st_mtime_ns), (before.st_ino, before.st_mtime_ns))
+        for kind in ("different", "longer"):
+            with self.subTest(kind=kind):
+                secrets = make_worker_secrets()
+                expected = expected_bytes(secrets)
+                target = secrets / "worker/worker.json"
+                content = (b"x" + expected[1:]) if kind == "different" else expected + b" "
+                target.write_bytes(content)
+                os.chmod(target, 0o600)
+                with self.assertRaises((FileExistsError, ValueError)):
+                    run_worker(secrets)
+                self.assertEqual(target.read_bytes(), content)
+
+    def test_readiness_message_uses_fixed_codes_and_controls(self):
+        """AC-OPS-107-02: readiness failures print only fixed codes or controls in fixed order."""
+        from kurafolio.ingestion.runtime_profile import CONTROLS as RUNTIME_CONTROLS
+
+        self.assertEqual(v2_mvp.READINESS_CONTROLS, RUNTIME_CONTROLS)
+
+        def result(code, stdout="", stderr=""):
+            return SimpleNamespace(returncode=code, stdout=stdout.encode(), stderr=stderr.encode())
+
+        for code in ("invalid_config", "output_exists", "image_unavailable", "engine_unavailable"):
+            with self.subTest(code=code):
+                message = v2_mvp.readiness_message(result(
+                    2, "marker stdout\n", f"marker\nreadiness_refused code={code}\n"))
+                self.assertEqual(message, f"Launcher readiness failed (code={code}).")
+                self.assertNotIn("marker", message)
+        message = v2_mvp.readiness_message(result(3, "", "marker\nreadiness_refused code=probe_cleanup_pending\n"))
+        self.assertEqual(message, "Launcher readiness failed (code=probe_cleanup_pending).")
+        for code, text in (
+            (2, "readiness_refused code=probe_cleanup_pending"),
+            (3, "readiness_refused code=invalid_config"),
+            (2, "readiness_refused code=unknown_code"),
+            (2, "marker without a code"),
+            (0, "marker"),
+            (4, "marker"),
+            (130, "marker"),
+        ):
+            with self.subTest(code=code, text=text):
+                self.assertEqual(v2_mvp.readiness_message(result(code, "marker\n", text + "\n")),
+                                 "Launcher readiness failed.")
+        ordered = v2_mvp.readiness_message(result(
+            1, 'marker line\n{"ok":false,"failed":["pids","network"]}\nmarker after\n'))
+        self.assertEqual(ordered, "Launcher readiness failed (controls=network,pids).")
+        all_failed = v2_mvp.readiness_message(result(
+            1, json.dumps({"ok": False, "failed": list(reversed(RUNTIME_CONTROLS))}) + "\n"))
+        self.assertEqual(all_failed, "Launcher readiness failed (controls=" + ",".join(RUNTIME_CONTROLS) + ").")
+        for bad in (
+            '{"ok":true,"failed":[]}',
+            '{"ok":false,"failed":[]}',
+            '{"ok":false,"failed":["network","network"]}',
+            '{"ok":false,"failed":["unknown"]}',
+            '{"ok":false,"failed":[1]}',
+            '{"ok":false,"failed":"network"}',
+            '{"failed":["network"]}',
+            'marker not json',
+            '[]',
+        ):
+            with self.subTest(bad=bad):
+                self.assertEqual(v2_mvp.readiness_message(result(1, bad + "\n", "marker\n")),
+                                 "Launcher readiness failed.")
+
+
+class ReadinessRetryTests(unittest.TestCase):
+    def make_launcher(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        receipt = root / "receipt.json"
+        settings = dict(
+            instance_id="instance", worker_id="worker", credential_epoch="1", reference_fetch=False,
+            port=39200, schema_target=v2_mvp.REVISION,
+            images={"child": {"tag": "child", "id": "sha256:" + "c" * 64},
+                    "operator": {"tag": "operator", "id": "sha256:" + "b" * 64}},
+            context_manifest="/synthetic/context-manifest.json",
+        )
+        project = v2_mvp.Project("synthetic-test-v2", settings)
+        state = dict(migrated=True, ingestion_installed=True, quarantined=False, activated=False,
+                     market_provisioned=True, settings=copy.deepcopy(settings))
+        control = dict(clears=0, probes=0, activations=[], saved_activated=0, writes=0,
+                       fail_clear=False, fail_probe=None, fail_worker=False, fail_activation=False,
+                       fail_activation_save=False, events=[])
+        for action in ("check_images", "detect_socket", "up", "persist"):
+            setattr(project, action, Mock())
+        project.state = Mock(side_effect=lambda **kwargs: copy.deepcopy(state))
+
+        def update_state(**fields):
+            if fields.get("activated") is True:
+                if control["fail_activation_save"]:
+                    control["fail_activation_save"] = False
+                    raise v2_mvp.DeploymentError("injected stop")
+                control["saved_activated"] += 1
+                control["events"].append(("saved", control["saved_activated"]))
+            for key, value in fields.items():
+                state[key] = copy.deepcopy(value)
+
+        project.update_state = Mock(side_effect=update_state)
+
+        def operator(*args, **kwargs):
+            if args[:1] == ("revision",):
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout=json.dumps({"schema_revision": v2_mvp.REVISION}).encode(), stderr=b"")
+            if args[:1] == ("readiness-clear",):
+                control["clears"] += 1
+                if control["fail_clear"]:
+                    raise v2_mvp.DeploymentError("readiness_receipt_invalid")
+                receipt.unlink(missing_ok=True)
+                return SimpleNamespace(returncode=0, stdout=b"{}", stderr=b"")
+            if args[:1] == ("worker",):
+                if control["fail_worker"]:
+                    raise v2_mvp.DeploymentError("worker failed")
+                return SimpleNamespace(returncode=0, stdout=b"{}", stderr=b"")
+            return SimpleNamespace(returncode=0, stdout=b"{}", stderr=b"")
+
+        project.operator = Mock(side_effect=operator)
+
+        def compose(*args, **kwargs):
+            if args[:1] == ("run",):
+                control["probes"] += 1
+                if receipt.exists():
+                    return SimpleNamespace(returncode=2, stdout=b"",
+                                           stderr=b"readiness_refused code=output_exists\n")
+                failure = control["fail_probe"]
+                if failure == "raise":
+                    control["fail_probe"] = None
+                    raise RuntimeError("killed during probe")
+                if failure == "partial":
+                    control["fail_probe"] = None
+                    receipt.write_text("partial")
+                    raise RuntimeError("killed during probe")
+                control["writes"] += 1
+                if failure == "exit1":
+                    control["fail_probe"] = None
+                    receipt.write_text(f"failed-{control['writes']}")
+                    return SimpleNamespace(returncode=1, stdout=b'{"ok":false,"failed":["network"]}\n',
+                                           stderr=b"")
+                receipt.write_text(f"receipt-{control['writes']}")
+                return SimpleNamespace(returncode=0, stdout=b'{"ok":true,"failed":[]}\n', stderr=b"")
+            if args[:1] == ("config",):
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout=b'{"services":{"api":{"command":["serve"]}}}', stderr=b"")
+            return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+        project.compose = Mock(side_effect=compose)
+
+        def migrate_step(name, *args, **kwargs):
+            if name == "activate-ingestion":
+                if control["fail_activation"]:
+                    control["fail_activation"] = False
+                    raise v2_mvp.DeploymentError("activation refused")
+                content = receipt.read_text() if receipt.exists() else None
+                control["activations"].append(content)
+                control["events"].append(("activation", content))
+            return None
+
+        project.migrate_step = Mock(side_effect=migrate_step)
+        return project, state, control, receipt
+
+    def test_start_clears_before_every_probe_and_retries_after_stops(self):
+        """AC-OPS-107-02: every retry clears, probes fresh and activates only the new receipt."""
+        project, state, control, receipt = self.make_launcher()
+        receipt.write_text("old-receipt")
+        control["fail_worker"] = True
+        with self.assertRaisesRegex(v2_mvp.DeploymentError, "^worker failed$"):
+            project.start()
+        self.assertEqual(receipt.read_text(), "old-receipt")
+        self.assertEqual((control["clears"], control["probes"], control["activations"]), (0, 0, []))
+        control["fail_worker"] = False
+        project.start()
+        self.assertEqual((control["clears"], control["probes"], control["saved_activated"]), (1, 1, 1))
+        self.assertEqual(control["activations"], ["receipt-1"])
+        self.assertEqual(receipt.read_text(), "receipt-1")
+        self.assertEqual(control["events"][-2:], [("activation", "receipt-1"), ("saved", 1)])
+
+        for mode, expected_after in (("raise", None), ("partial", "partial")):
+            with self.subTest(mode=mode):
+                project, state, control, receipt = self.make_launcher()
+                receipt.write_text("old-receipt")
+                control["fail_probe"] = mode
+                with self.assertRaisesRegex(RuntimeError, "killed during probe"):
+                    project.start()
+                if expected_after is None:
+                    self.assertFalse(receipt.exists())
+                else:
+                    self.assertEqual(receipt.read_text(), expected_after)
+                self.assertEqual(control["activations"], [])
+                self.assertEqual(control["saved_activated"], 0)
+                project.start()
+                self.assertEqual((control["clears"], control["probes"], control["saved_activated"]),
+                                 (2, 2, 1))
+                self.assertEqual(control["activations"], ["receipt-1"])
+                self.assertEqual(receipt.read_text(), "receipt-1")
+
+        project, state, control, receipt = self.make_launcher()
+        receipt.write_text("old-receipt")
+        control["fail_probe"] = "exit1"
+        with self.assertRaisesRegex(v2_mvp.DeploymentError,
+                                    "^Launcher readiness failed \\(controls=network\\)\\.$"):
+            project.start()
+        self.assertEqual(receipt.read_text(), "failed-1")
+        self.assertEqual(control["activations"], [])
+        self.assertEqual(control["saved_activated"], 0)
+        project.start()
+        self.assertEqual((control["clears"], control["probes"], control["saved_activated"]), (2, 2, 1))
+        self.assertEqual(control["activations"], ["receipt-2"])
+        self.assertEqual(receipt.read_text(), "receipt-2")
+
+        project, state, control, receipt = self.make_launcher()
+        receipt.write_text("old-receipt")
+        control["fail_activation"] = True
+        with self.assertRaisesRegex(v2_mvp.DeploymentError, "^activation refused$"):
+            project.start()
+        self.assertEqual(receipt.read_text(), "receipt-1")
+        self.assertEqual(control["activations"], [])
+        self.assertEqual(control["saved_activated"], 0)
+        project.start()
+        self.assertEqual((control["clears"], control["probes"], control["saved_activated"]), (2, 2, 1))
+        self.assertEqual(control["activations"], ["receipt-2"])
+        self.assertEqual(receipt.read_text(), "receipt-2")
+
+        project, state, control, receipt = self.make_launcher()
+        receipt.write_text("old-receipt")
+        control["fail_activation_save"] = True
+        with self.assertRaisesRegex(v2_mvp.DeploymentError, "^injected stop$"):
+            project.start()
+        self.assertEqual(control["activations"], ["receipt-1"])
+        self.assertEqual(control["saved_activated"], 0)
+        self.assertIs(state["activated"], False)
+        self.assertEqual(receipt.read_text(), "receipt-1")
+        project.start()
+        self.assertEqual((control["clears"], control["probes"], control["saved_activated"]), (2, 2, 1))
+        self.assertEqual(control["activations"], ["receipt-1", "receipt-2"])
+        self.assertEqual(receipt.read_text(), "receipt-2")
+        self.assertEqual(control["events"][-2:], [("activation", "receipt-2"), ("saved", 1)])
+
+        project, state, control, receipt = self.make_launcher()
+        receipt.write_text("old-receipt")
+        control["fail_clear"] = True
+        with self.assertRaisesRegex(v2_mvp.DeploymentError, "^readiness_receipt_invalid$"):
+            project.start()
+        self.assertEqual(control["clears"], 1)
+        self.assertEqual(control["probes"], 0)
+        self.assertEqual(control["activations"], [])
+        self.assertEqual(control["saved_activated"], 0)
+        self.assertEqual(receipt.read_text(), "old-receipt")
+
+
 class BootstrapTests(unittest.TestCase):
     def test_revision_is_read_only_and_suppresses_database_errors(self):
         """AC-OPS-021-01: read exactly one string revision using the operator connection."""

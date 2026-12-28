@@ -48,6 +48,15 @@ WARNING = "Warning: the containerd image store is not yet verified."
 ACTIVE_SERVICES = ("postgres", "import-launcher", "import-worker", "api", "api-forward")
 MARKET_SERVICE = "refresh-market"
 SETUP_SERVICES = ("api-setup", "api-setup-forward")
+READINESS_CONTROLS = (
+    "network", "read_only_root", "user", "capabilities", "no_new_privileges",
+    "ipc", "pids", "memory", "cpu_quota", "cpu_time", "nofile", "core", "tmpfs",
+    "environment", "docker_socket", "output_limits", "wall_clock", "descendants",
+)
+READINESS_CODES = {
+    2: {"invalid_config", "output_exists", "image_unavailable", "engine_unavailable"},
+    3: {"probe_cleanup_pending"},
+}
 ROLE_FLAGS = ("--runtime-role", "kf_runtime", "--identity-role", "kf_identity")
 WORKER_FLAG = ("--worker-role", "kf_worker")
 MARKET_FLAG = ("--market-role", "kf_market")
@@ -72,6 +81,32 @@ def command(*args, env=None, data=None, ok=True, message="Docker command failed.
 
 def parsed(result):
     return json.loads(result.stdout)
+
+
+def readiness_message(result):
+    stdout = result.stdout.decode(errors="replace")
+    stderr = result.stderr.decode(errors="replace")
+    if result.returncode in READINESS_CODES:
+        match = re.search(r"readiness_refused code=([a-z0-9_]+)", stderr)
+        if match and match[1] in READINESS_CODES[result.returncode]:
+            return f"Launcher readiness failed (code={match[1]})."
+    elif result.returncode == 1:
+        for line in stdout.splitlines():
+            try:
+                value = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(value, dict) or value.get("ok") is not False:
+                continue
+            failed = value.get("failed")
+            if (not isinstance(failed, list) or not failed
+                    or not all(isinstance(name, str) for name in failed)
+                    or len(set(failed)) != len(failed)
+                    or not set(failed) <= set(READINESS_CONTROLS)):
+                continue
+            ordered = [name for name in READINESS_CONTROLS if name in set(failed)]
+            return "Launcher readiness failed (controls=" + ",".join(ordered) + ")."
+    return "Launcher readiness failed."
 
 
 def image_id(reference, *, required=True):
@@ -336,6 +371,7 @@ class Project:
                 "schema_unsupported", "invalid_config", "setup_required", "restore_required",
                 "migration_role_required", "migration_target_invalid", "operation_failed",
                 "native_readiness_failed", "realm_mismatch", "restore_key_mismatch",
+                "readiness_receipt_invalid",
             ) if re.search(r"\b" + code + r"\b", text)), None)
             if documented == "migration_target_invalid":
                 for line in text.splitlines():
@@ -480,13 +516,14 @@ class Project:
         self.operator("worker", full=True)
         self.detect_socket()
         if not state["activated"]:
+            self.operator("readiness-clear", full=True)
             overlay = {"import-launcher": {"volumes": [dict(
                 type="volume", source="secrets", target="/run/readiness", volume={"subpath": "readiness"})]}}
             result = self.compose("run", "--rm", "--no-deps", "-T", "import-launcher", "readiness",
                                   "--config", SECRETS + "/launcher/launcher.json", "--output",
                                   "/run/readiness/receipt.json", overlay=overlay, ok=False)
             if result.returncode:
-                raise DeploymentError("Launcher readiness failed; inspect the receipt controls.")
+                raise DeploymentError(readiness_message(result))
             self.migrate_step("activate-ingestion", *WORKER_FLAG, *MARKET_FLAG, "--wrapper-profiles-file",
                               OPERATOR + "/profiles.json", "--native-readiness-file", "/run/readiness/receipt.json",
                               "--instance-id", self.settings["instance_id"], "--worker-id", self.settings["worker_id"],
