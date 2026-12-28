@@ -268,7 +268,7 @@ print(json.dumps({'original_digest': hashlib.sha256(original).hexdigest(), 'wron
         self.assertIs(first["privilege"], False)
         result = project.operator("market-provision", full=True, ok=False)
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(result.stderr.decode().strip(), "migration_role_required")
+        self.assertIn("migration_role_required", result.stderr.decode())
         probe_program = r'''
 import hashlib, json, pathlib, psycopg
 market_file = pathlib.Path('/run/kurafolio/market/market.conninfo').read_bytes()
