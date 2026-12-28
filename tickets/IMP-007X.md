@@ -94,7 +94,7 @@ Corrected on 2026-12-27 against `main` at `9c0490c`, after IMP-119 and IMP-117 m
 
 - Based on: `main` at `9c0490c`, tier `frontier`. Line numbers are at that commit.
 - Rechecked on 2026-12-27 against merged IMP-117 and IMP-119 and the gated text above, which did not change. The amendment fields did not change either.
-- Before a build is claimed, the owner answers Decisions needed items 10 and 11. This plan is written to the recommended answer of each; another answer needs a plan change first.
+- The owner answered Decisions needed items 10 and 11 on 2026-12-27 with "go rec": 10 (a) and 11 (a). This plan is written to those answers; a different answer later needs a plan change first.
 - `<REV>` is the next free revision, `<NNNN>_competing_streams`; its predecessor is the latest revision on `main` when the build is claimed (`0010_import_scale` today). Fix both at claim time and never reuse a number held by an open pull request. If the predecessor is no longer `0010` and it changed a function named here, stop and ask.
 
 ### Contract amendment `competing-streams-v1`
@@ -252,7 +252,7 @@ Base case B. Connection C1 has one accepted BUY `a1` in account T, source kind `
 
 ### Stop and ask if
 
-- Decisions needed item 10 or 11 has no recorded owner answer, or the answer differs from the recommendation this plan follows.
+- The build cannot follow the recorded answers to Decisions needed items 10 (a) and 11 (a).
 - The predecessor at claim time is not `0010_import_scale` and changed a function, profile or table this plan uses.
 - The shared fragment cannot be extracted without changing the rendered `_references_v1` of `0010`.
 - The differential check finds a case where the builder and the database disagree. Do not change the database rule to match the builder.
@@ -267,11 +267,11 @@ Result of the 2026-12-27 recheck of the earlier conditions, from reading the mer
 |---|---|
 | IMP-119 missing or its limit too small | Does not hold: 524,288 bytes against at most 201,337 for 128 choices and 128 mappings. |
 | IMP-117 without `revision_bookings`, account targets or the corrected `needed` query | Does not hold: all three are in `0010`. |
-| `needed` no longer gives every competing head | **Holds for sets whose matching activities are all duplicates.** The builder rule above follows the merged check; Decisions needed item 10. |
+| `needed` no longer gives every competing head | **Holds for sets whose matching activities are all duplicates.** The builder rule above follows the merged check, as the owner chose in Decisions needed item 10. |
 | Builder and database disagree | Would have held for the earlier rule "duplicates included"; corrected above. The differential check still has to prove it. |
 | Existing vector or renderer hash changes | Would have held, because `0010` renders from `live`; the `scale` profile avoids it. |
 | Cost limit or CI time | Not measured. The planned CI step moved to its own job. |
-| Stored preview made stale | Would have held if `<REV>` had copied `0010`'s `stale_ddl`; the upgrade validates instead. Decisions needed item 11. |
+| Stored preview made stale | Would have held if `<REV>` had copied `0010`'s `stale_ddl`; the upgrade validates instead, as the owner chose in Decisions needed item 11. |
 | Gated sentence or amendment field does not fit | Does not hold. |
 
 ## Plan
@@ -282,7 +282,7 @@ Result of the 2026-12-27 recheck of the earlier conditions, from reading the mer
 - [x] Owner gives Gate A on the final gated text (2026-12-24, "approved").
 - [x] Owner answers Decisions needed item 9 (2026-12-24, "go rec"): the limit changes in IMP-119.
 - [x] IMP-117 and IMP-119 merged; the planner rechecked this Build plan against both (2026-12-27).
-- [ ] Owner answers Decisions needed items 10 and 11.
+- [x] Owner answers Decisions needed items 10 and 11 (2026-12-27, "go rec"): 10 (a) and 11 (a).
 - [ ] Contract profiles and overlay, builder change and pure tests.
 - [ ] Basis and prepare SQL, revision `<REV>`, renderer and PostgreSQL tests.
 - [ ] Differential, cost, upgrade and restore checks; documentation and CI.
@@ -301,11 +301,11 @@ Only the owner answers. On 2026-12-24 the owner answered items 1 to 7 in the orc
 7. **Resources.** Resolved: `migration-order`, `postgres-schema` and `ingestion-operator` added, so this build is serialized with MKT-009B, IMP-117 and IMP-122.
 8. **Gate A.** Resolved on 2026-12-24: the owner answered "approved" to the exact hash sha256:306fe8c5eaef9ab4f58d0b9a38c48bd77e6a619fe54ad840006af437fffd5d36, which includes AC-IMP-007X-11. That approval also covers the fields under "Contract amendment" in the Build plan.
 9. **Request size for up to 128 choices.** Resolved on 2026-12-24: the owner answered "go rec" to the orchestrator's recommendation. IMP-119 already covers this defect, so the limit changes only there and `depends_on` names IMP-119. This ticket does not touch the body limit. Background: AC-IMP-007X-11 needs up to 128 choices in one request, because each decision request replaces the one before it, but the API refuses a JSON body above 16,384 bytes, which holds at most 63 choices. The answer does not settle IMP-119's own Decisions needed items and is not Gate A for it.
-10. **A set that only repeats known activities.** Open. Since `0010`, the database asks for no authority choice when all matching incoming activities are duplicates, even if the repeated file covers a longer period that now overlaps another connection. Up to `0009` it refused such a set. A duplicate books no new activity, and the check applies again, to the duplicates too, as soon as the file brings a new activity of that account and kind. IMP-117's plan did not state this change.
+10. **A set that only repeats known activities.** Resolved on 2026-12-27: the owner answered "go rec" in the orchestrator session, accepting recommendation (a). Not chosen: (b). Background: Since `0010`, the database asks for no authority choice when all matching incoming activities are duplicates, even if the repeated file covers a longer period that now overlaps another connection. Up to `0009` it refused such a set. A duplicate books no new activity, and the check applies again, to the duplicates too, as soon as the file brings a new activity of that account and kind. IMP-117's plan did not state this change.
     - (a) Keep the merged rule and make the builder follow it. The gated text fits: the review never shows CONFLICT "because of a pair the check would accept".
     - (b) Restore the wider check. That changes `_references_v1`, which this ticket's Requirements exclude ("the database check itself does not change"), so it needs its own ticket, built first.
     - Recommendation: (a). It asks the user nothing when nothing is booked, and no accepted amount changes. Not verified by a run: the finding comes from reading `_SCALE_NEEDED_SQL`; the literal test and the differential check will confirm it.
-11. **Open READY previews and the trust rule.** Open. IMP-117's approved rule trusts a stored document only when the serving revision validated it, and `0010` met it by making open previews stale. AC-IMP-007X-09 requires that an open READY preview can still be confirmed, so this upgrade cannot do the same.
+11. **Open READY previews and the trust rule.** Resolved on 2026-12-27: the owner answered "go rec" in the orchestrator session, accepting recommendation (a). Not chosen: (b) and (c). Background: IMP-117's approved rule trusts a stored document only when the serving revision validated it, and `0010` met it by making open previews stale. AC-IMP-007X-09 requires that an open READY preview can still be confirmed, so this upgrade cannot do the same.
     - (a) The upgrade validates accepted inputs, open stages and confirmable Plans with the unchanged validators, moves no counter, and aborts on a refusal. It takes longer on a large database, and one bad document blocks the upgrade, as in `0010`. The stored review of such a preview is not validated again: it is only displayed, its digest is checked on each read, and the new contract only adds a row type.
     - (b) Trust the documents without validating again, because the validators are byte-identical to `0010`. Faster, but it is an exception to the approved rule.
     - (c) Make open previews stale as `0010` did. This needs a change to AC-IMP-007X-09 and a new Gate A.
@@ -313,11 +313,11 @@ Only the owner answers. On 2026-12-24 the owner answered items 1 to 7 in the orc
 
 ## Handoff
 
-- State: `ready`, Gate A given on 2026-12-24, Build plan rechecked on 2026-12-27 against `9c0490c`. IMP-117 and IMP-119 have merged.
-- Next step: the owner merges the recheck and answers Decisions needed items 10 and 11. A builder can then claim the ticket.
+- State: `ready`, Gate A given on 2026-12-24, Build plan rechecked on 2026-12-27 against `9c0490c`. IMP-117 and IMP-119 have merged. All Decisions needed items are answered.
+- Next step: the owner merges the recheck. A builder can then claim the ticket.
 - Verify: `python3 scripts/tickets.py spec IMP-007X --base origin/main`
 - Gotchas: Freeze the `scale` contract profile before touching `live`, or the SQL of `0010` changes. Do not copy `stale_ddl` from `0010`. Shares `ingestion-review-bundle` with IMP-007Y and the migration and SQL resources with IMP-007Q, IMP-122 and others, so these build one at a time. The revision number is fixed only at claim time.
-- Open questions: Decisions needed items 10 and 11.
+- Open questions: none.
 
 ## Log
 
@@ -327,3 +327,4 @@ Only the owner answers. On 2026-12-24 the owner answered items 1 to 7 in the orc
 - 2026-12-24 opencode/opus-5.6: the owner answered Decisions needed item 9 in the orchestrator session with "go rec", accepting the orchestrator's recommendation instead of the two options listed here: IMP-119 already exists for the request-size limit, so this ticket depends on it and does not change the limit. Added IMP-119 to `depends_on` and updated the Context, Build plan, Plan and Handoff. This does not answer IMP-119's own questions and is not Gate A for it. No gated section, `gate_approval` or `spec_approved` changed. Plan pull request not opened (ready-to-push).
 - 2026-12-24 opencode/opus-5.6: plan pull request opened: https://github.com/gh-slee/kurafolio/pull/231 (branch `plan/imp-007x`, pushed at `6bc0d9a` by the orchestrator after the owner approved publication with "approved"). `spec` still MATCHES sha256:306fe8c5eaef9ab4f58d0b9a38c48bd77e6a619fe54ad840006af437fffd5d36.
 - 2026-12-27 opencode/opus-5.6: rechecked the Build plan on branch `plan/imp-007x-recheck` from `origin/main` at `9c0490c` at the owner's request "pick up IMP-007X", because IMP-117 and IMP-119 have merged. Corrected the Context, line numbers, predecessor, file and test lists. Changed the plan where merged code made it wrong: the builder follows the narrower `needed` rule for duplicates, a frozen `scale` contract profile protects `0010`'s SQL, the upgrade validates stored documents instead of making previews stale, two IMP-117 test cases change instead of one, and the PostgreSQL tests get their own CI job. Added Decisions needed items 10 and 11. No gated section, amendment field, `gate_approval` or `spec_approved` changed. By reading only; nothing was run on PostgreSQL. Plan pull request not opened (ready-to-push).
+- 2026-12-27 opencode/opus-5.6: the owner answered Decisions needed items 10 and 11 in the orchestrator session with "go rec", accepting the recommended option of each: 10 (a) and 11 (a). Marked both Resolved, kept the options not chosen, and updated the Build plan, Plan and Handoff to match; the substance of the plan did not change. This is not a new Gate A and not publication approval. No gated section, amendment field, `gate_approval` or `spec_approved` changed. Plan pull request not opened (ready-to-push).
