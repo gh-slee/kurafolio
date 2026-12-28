@@ -223,6 +223,25 @@ class CompetingStreamsBuilderTests(unittest.TestCase):
         row, = competing_rows(bundle)
         self.assertEqual(row['pair_count'], '1')
         self.assertEqual([pair['local_id'] for pair in row['pairs']], ['1'])
+        # Both incoming activities without a choice: both conflict and pair_count is 2.
+        two, decisions2, _, _, _ = base_case()
+        row2 = two[0]['rows'][0]
+        minimal = deepcopy(row2['minimal'])
+        extra = deepcopy(minimal['records'][0])
+        extra['local_id'] = '1'
+        extra['identity']['source_id'] = 'b2'
+        extra['identity']['revision'] = 'r-b2'
+        minimal['records'].append(extra)
+        row2['minimal'] = minimal
+        row2['digest'] = digest(minimal)
+        bundle = build(store_decisions(two, decisions2))
+        records = [r for r in bundle['review']['content']['rows']
+                   if r['type'] == 'fact' and r['collection'] == 'records']
+        self.assertEqual([(r['local_id'], r['action'], r['required_decision']) for r in records],
+                         [('0', 'conflict', 'authority'), ('1', 'conflict', 'authority')])
+        row, = competing_rows(bundle)
+        self.assertEqual(row['pair_count'], '2')
+        self.assertEqual([pair['local_id'] for pair in row['pairs']], ['0', '1'])
 
     def test_ac_imp_007x_02_03_nonoverlap_mismatch_unknown_and_boundaries(self):
         """AC-IMP-007X-02, AC-IMP-007X-03: half-open boundaries, scopes, kinds and unknown times."""
@@ -246,6 +265,34 @@ class CompetingStreamsBuilderTests(unittest.TestCase):
                 bundle = build(store_decisions(pages, decisions))
                 state = bundle['review']['state']
                 self.assertEqual(state, 'READY', (label, bundle['review']['content']['rows']))
+        with self.subTest(case='category-mismatch'):
+            pages, decisions, _, _, _ = base_case(
+                accepted_scope={'tag': 'category', 'category': 'SECURITY',
+                                'instrument_ids': []})
+            rows = next(p for p in pages if p['resource'] == 'inputs')['rows']
+            minimal = deepcopy(rows[0]['minimal'])
+            record = minimal['records'][0]
+            record['legs'][0]['asset_local_id'] = '1'
+            record['legs'][0]['quantity'] = '-0.00010000'
+            record['legs'][1]['quantity'] = '0.01000000'
+            record['lifecycle']['payin']['asset_local_id'] = '1'
+            record['lifecycle']['payin']['quantity'] = '0.00010000'
+            record['acquisition_cost']['amount'] = '0.00010000'
+            record['acquisition_cost_cad']['amount'] = '0.00010000'
+            minimal['coverage'][0]['instrument_scope'] = {
+                'tag': 'category', 'category': 'CRYPTO', 'asset_local_ids': []}
+            rows[0]['minimal'] = minimal
+            rows[0]['digest'] = digest(minimal)
+            bundle = build(store_decisions(pages, decisions))
+            self.assertEqual(bundle['review']['state'], 'READY', bundle['review']['content']['rows'])
+        with self.subTest(case='instruments-overlap-mapped-different-local-ids'):
+            pages, decisions, _, _, _ = base_case(
+                scope={'tag': 'instruments', 'category': None,
+                       'asset_local_ids': ['0', '1']},
+                accepted_scope={'tag': 'instruments', 'category': None,
+                                'instrument_ids': ['40000000-0000-4000-8000-000000000004',
+                                                   '40000000-0000-4000-8000-000000000009']})
+            self.assertEqual(build(store_decisions(pages, decisions))['review']['state'], 'CONFLICT')
         with self.subTest(case='boundaries-meet-inclusive'):
             pages, decisions, _, _, _ = base_case(
                 incoming_start='2026-02-10T12:00:00+00:00',

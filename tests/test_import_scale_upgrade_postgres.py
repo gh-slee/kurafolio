@@ -485,11 +485,27 @@ class ImportScaleUpgradePostgresTests(unittest.TestCase):
             self.assertEqual(stored, legacy_rows)
             self.assertGreater(len(stored), 0)
 
-        # The current image serves 0011; upgrading leaves this 0010 preview stale
-        # and keeps its bytes and history unchanged.
+        # The 0009 preview is already stale after the 0010 upgrade because 0010's
+        # stale_ddl advanced control_generation. The current image serves 0011;
+        # 0011 moves no generation counter and keeps preview bytes and history.
+        with owner.engine.begin() as conn:
+            before_0011 = execute(conn, """
+                SELECT r.accepted_generation, r.mapping_generation, r.control_generation,
+                       p.expected_control_generation
+                FROM wl_ingestion.roots r
+                CROSS JOIN wl_ingestion.previews p
+                WHERE p.id=CAST(:preview AS uuid)
+            """, preview=booked['preview_id']).one()
+        self.assertNotEqual(before_0011[2], before_0011[3])
         streams_result = streams_migration.migrate_competing_streams(
             *self.migration_arguments(SimpleNamespace(owner=owner), dbname, catalog))
         self.assertEqual(streams_result['schema_revision'], '0011_competing_streams')
+        with owner.engine.begin() as conn:
+            after_0011 = execute(conn, """
+                SELECT r.accepted_generation, r.mapping_generation, r.control_generation
+                FROM wl_ingestion.roots r
+            """).one()
+        self.assertEqual(tuple(after_0011), tuple(before_0011[:3]))
         env = self.attach(dbname, booked['realm_digest'])
         set_id = booked['set_id']
         with env.owner.engine.begin() as conn:
