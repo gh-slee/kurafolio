@@ -124,6 +124,7 @@ class FakeDatabase:
         self.grants = set()
         self.log = []
         self.fail_after = None
+        self.current_user = None
 
     def connect(self, *args, **kwargs):
         from psycopg.conninfo import conninfo_to_dict
@@ -173,12 +174,12 @@ class FakeConnection:
                 raise RuntimeError("injected stop")
             return _Result(None)
         if text == "SELECT current_user":
-            return _Result((self.user,))
+            return _Result((self.database.current_user or self.user,))
         raise AssertionError("unexpected SQL: " + text)
 
 
 class MarketBootstrapTests(unittest.TestCase):
-    def make_secrets(self):
+    def make_secrets(self, *, quarantined=False):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         secrets = Path(temporary.name) / "secrets"
@@ -188,7 +189,7 @@ class MarketBootstrapTests(unittest.TestCase):
         (operator / "bootstrap.secret").write_bytes(b"super-secret")
         os.chmod(operator / "bootstrap.secret", 0o600)
         state = dict(settings=dict(postgres_ip="10.20.30.10"), migrated=False, setup_armed=False,
-                     ingestion_installed=False, activated=False, quarantined=False,
+                     ingestion_installed=False, activated=False, quarantined=quarantined,
                      realm_digest=None, schema_step=None)
         v2_bootstrap.private(operator / "state.json", v2_bootstrap.json_bytes(state))
         return secrets, operator
@@ -342,6 +343,149 @@ class MarketBootstrapTests(unittest.TestCase):
         self.assertEqual((operator / "state.json").read_bytes(), state_before)
         self.assertNotIn("ALTER ROLE", "\n".join(text for _, text in database.log).upper())
 
+    def test_market_provision_recovers_leftover_temporary_files(self):
+        """AC-OPS-107-06: torn writes and stale temp files for all three market files do not break reruns."""
+        try:
+            import psycopg
+        except ImportError:
+            self.skipTest("psycopg is not installed")
+        for phase in ("before_publish", "after_publish_before_unlink"):
+            with self.subTest(phase=phase):
+                secrets, operator = self.make_secrets()
+                database = FakeDatabase()
+                names = ("market.json", "refresh.json", "market.conninfo")
+                directory = secrets / "market"
+                if phase == "before_publish":
+                    for name in names:
+                        temp = v2_bootstrap.temporary_path(directory / name)
+                        temp.write_bytes(b"partial")
+                        os.chmod(temp, 0o600)
+                else:
+                    with (
+                        self.patched_secrets(secrets),
+                        patch.object(psycopg, "connect", side_effect=database.connect),
+                        redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()),
+                    ):
+                        self.assertEqual(v2_bootstrap.main(["market-provision"]), 0)
+                    for name in names:
+                        path = directory / name
+                        os.link(path, v2_bootstrap.temporary_path(path))
+                        self.assertEqual(path.stat().st_nlink, 2)
+                before = {name: (directory / name).read_bytes() for name in names
+                          if phase == "after_publish_before_unlink"}
+                with (
+                    self.patched_secrets(secrets),
+                    patch.object(psycopg, "connect", side_effect=database.connect),
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()),
+                ):
+                    self.assertEqual(v2_bootstrap.main(["market-provision"]), 0)
+                for name in names:
+                    path = directory / name
+                    self.assertEqual(path.stat().st_nlink, 1)
+                    self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+                    self.assertFalse(v2_bootstrap.temporary_path(path).exists())
+                    self.assertGreater(len(path.read_bytes()), 0)
+                    if name in before:
+                        self.assertEqual(path.read_bytes(), before[name])
+                self.assertTrue(self.read_state_file(operator)["market_provisioned"])
+                self.assertEqual(set(database.roles), {"kf_market"})
+                self.assertEqual(database.grants, {"kf_market"})
+
+    def test_private_never_exposes_a_torn_file_for_any_market_file(self):
+        """AC-OPS-107-06: all three market files publish atomically with link count one."""
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            for name in ("market.json", "refresh.json", "market.conninfo"):
+                with self.subTest(name=name, phase="during_write"):
+                    target = directory / name
+                    target.unlink(missing_ok=True)
+                    temp = v2_bootstrap.temporary_path(target)
+                    with patch.object(v2_bootstrap.os, "fsync", side_effect=RuntimeError("injected stop")):
+                        with self.assertRaisesRegex(RuntimeError, "injected stop"):
+                            v2_bootstrap.private(target, b"complete-value")
+                    self.assertFalse(target.exists())
+                    self.assertFalse(temp.exists())
+                    v2_bootstrap.private(target, b"complete-value")
+                    self.assertEqual(v2_bootstrap.read_private(target, 64), b"complete-value")
+                    self.assertEqual(target.stat().st_nlink, 1)
+                    self.assertFalse(temp.exists())
+                with self.subTest(name=name, phase="before_publish"):
+                    target = directory / name
+                    target.unlink(missing_ok=True)
+                    temp = v2_bootstrap.temporary_path(target)
+                    temp.write_bytes(b"partial")
+                    os.chmod(temp, 0o600)
+                    v2_bootstrap.private(target, b"complete-value")
+                    self.assertEqual(v2_bootstrap.read_private(target, 64), b"complete-value")
+                    self.assertEqual(target.stat().st_nlink, 1)
+                    self.assertFalse(temp.exists())
+                with self.subTest(name=name, phase="after_publish_before_unlink"):
+                    target = directory / name
+                    target.unlink(missing_ok=True)
+                    v2_bootstrap.private(target, b"complete-value")
+                    temp = v2_bootstrap.temporary_path(target)
+                    os.link(target, temp)
+                    self.assertEqual(v2_bootstrap.read_private(target, 64), b"complete-value")
+                    self.assertEqual(target.stat().st_nlink, 1)
+                    self.assertFalse(temp.exists())
+                    os.link(target, temp)
+                    v2_bootstrap.private(target, b"complete-value", unchanged=True)
+                    self.assertEqual(target.stat().st_nlink, 1)
+                    self.assertFalse(temp.exists())
+                with self.subTest(name=name, phase="existing_different_content"):
+                    target = directory / name
+                    with self.assertRaises(FileExistsError):
+                        v2_bootstrap.private(target, b"different-value")
+                    self.assertEqual(v2_bootstrap.read_private(target, 64), b"complete-value")
+                    self.assertEqual(target.stat().st_nlink, 1)
+
+    def test_market_provision_requires_matching_current_user(self):
+        """AC-OPS-107-06: the verified connection must be the kf_market role."""
+        try:
+            import psycopg
+            from psycopg.conninfo import make_conninfo
+        except ImportError:
+            self.skipTest("psycopg is not installed")
+        secrets, operator = self.make_secrets()
+        database = FakeDatabase()
+        database.roles = {"kf_market": "right-password"}
+        database.current_user = "kf_other"
+        value = make_conninfo(host="10.20.30.10", port=5432, dbname="kurafolio_v2", user="kf_market",
+                              sslmode="disable", password="right-password")
+        v2_bootstrap.private(secrets / "market/market.conninfo", value.encode())
+        stderr = io.StringIO()
+        with (
+            self.patched_secrets(secrets),
+            patch.object(psycopg, "connect", side_effect=database.connect),
+            redirect_stdout(io.StringIO()), redirect_stderr(stderr),
+        ):
+            self.assertEqual(v2_bootstrap.main(["market-provision"]), 1)
+        self.assertEqual(stderr.getvalue(), "migration_role_required\n")
+        self.assertNotIn("market_provisioned", self.read_state_file(operator))
+        self.assertTrue(any(text == "SELECT current_user" for _, text in database.log))
+
+    def test_market_provision_quarantined_skips_grant_and_verification(self):
+        """AC-OPS-107-06: a quarantined project never grants CONNECT or opens the market login."""
+        try:
+            import psycopg
+        except ImportError:
+            self.skipTest("psycopg is not installed")
+        secrets, operator = self.make_secrets(quarantined=True)
+        database = FakeDatabase()
+        with (
+            self.patched_secrets(secrets),
+            patch.object(psycopg, "connect", side_effect=database.connect),
+            redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(v2_bootstrap.main(["market-provision"]), 0)
+        self.assertEqual(set(database.roles), {"kf_market"})
+        self.assertEqual(database.grants, set())
+        self.assertNotIn("GRANT CONNECT", "\n".join(text for _, text in database.log).upper())
+        self.assertFalse(any(text == "SELECT current_user" for _, text in database.log))
+        self.assertTrue(self.read_state_file(operator)["market_provisioned"])
+        self.assertEqual({path.name for path in (secrets / "market").iterdir()},
+                         {"market.json", "market.conninfo", "refresh.json"})
+
     def test_market_directory_creates_and_validates_root_directory(self):
         """AC-OPS-107-06: the root helper creates market/ once and accepts only the owner and mode."""
         with tempfile.TemporaryDirectory() as temporary:
@@ -480,27 +624,34 @@ class MarketBootstrapTests(unittest.TestCase):
             self.assertEqual(calls[0][calls[0].index("--market-role") + 1], "kf_market")
             calls.clear()
 
-            def unpack(source, directory):
-                v2_bootstrap.private(directory / "manifest.json",
-                                     json.dumps({"revision": "0009_market_prices"}).encode())
-                v2_bootstrap.private(directory / "receipt.json",
-                                     json.dumps({"manifest_sha256": "b" * 64}).encode())
+            for manifest_revision in ("0004_ingestion", "0008_bounded_validators",
+                                      "0009_market_prices", "0010_import_scale"):
+                with self.subTest(manifest_revision=manifest_revision):
+                    calls.clear()
 
-            with tempfile.TemporaryDirectory() as backup_dir:
-                with (
-                    patch.object(v2_bootstrap, "BACKUP_ROOT", backup_dir),
-                    patch.object(v2_bootstrap, "unpack_backup", side_effect=unpack),
-                    patch.object(v2_bootstrap, "backup_receipt", return_value="b" * 64),
-                    patch.object(v2_bootstrap, "web_command", side_effect=web_command),
-                    patch.object(v2_bootstrap, "verify_key"),
-                    patch("sys.stdin", SimpleNamespace(buffer=io.BytesIO())),
-                    redirect_stdout(io.StringIO()),
-                ):
-                    v2_bootstrap.restore_stream()
-            self.assertEqual(calls[0][0:2], ("operator", "restore-ingestion"))
-            self.assertIn("--market-role", calls[0])
-            self.assertEqual(calls[0][calls[0].index("--market-role") + 1], "kf_market")
-            self.assertEqual(calls[0][-2:], ("--manifest-sha256", "b" * 64))
+                    def unpack(source, directory, revision=manifest_revision):
+                        v2_bootstrap.private(directory / "manifest.json",
+                                             json.dumps({"revision": revision}).encode())
+                        v2_bootstrap.private(directory / "receipt.json",
+                                             json.dumps({"manifest_sha256": "b" * 64}).encode())
+
+                    with tempfile.TemporaryDirectory() as backup_dir:
+                        with (
+                            patch.object(v2_bootstrap, "BACKUP_ROOT", backup_dir),
+                            patch.object(v2_bootstrap, "unpack_backup", side_effect=unpack),
+                            patch.object(v2_bootstrap, "backup_receipt", return_value="b" * 64),
+                            patch.object(v2_bootstrap, "web_command", side_effect=web_command),
+                            patch.object(v2_bootstrap, "verify_key"),
+                            patch("sys.stdin", SimpleNamespace(buffer=io.BytesIO())),
+                            redirect_stdout(io.StringIO()),
+                        ):
+                            v2_bootstrap.restore_stream()
+                    self.assertEqual(calls[0][0:2], ("operator", "restore-ingestion"))
+                    self.assertEqual(calls[0][-2:], ("--manifest-sha256", "b" * 64))
+                    has_market = "--market-role" in calls[0]
+                    self.assertEqual(has_market, manifest_revision in v2_bootstrap.MARKET_REVISIONS)
+                    if has_market:
+                        self.assertEqual(calls[0][calls[0].index("--market-role") + 1], "kf_market")
             calls.clear()
 
             # A receipt that fails manifest verification stops before reading the revision.
@@ -1057,6 +1208,23 @@ class StartTests(unittest.TestCase):
         project.persist.assert_called_once_with()
         active = call(*v2_mvp.ACTIVE_SERVICES, overlay={"api": {"command": ["serve", "--no-reference-fetch"]}})
         self.assertEqual(project.up.call_args_list, [call("postgres"), active, call("postgres"), active])
+        self.assertIn(call("stop", v2_mvp.MARKET_SERVICE), project.compose.call_args_list)
+
+    def test_start_toggles_refresh_service_with_reference_fetch(self):
+        """AC-OPS-107-08: reference fetches on include refresh-market; off stops it and omits it from up."""
+        project, state, _ = self.make_project(v2_mvp.REVISION)
+        state.update(ingestion_installed=True, activated=True, reference_fetch=True)
+        project.start(reference_fetch=True)
+        self.assertEqual(project.up.call_args_list[-1],
+                         call(*v2_mvp.ACTIVE_SERVICES, v2_mvp.MARKET_SERVICE, overlay=None))
+        self.assertNotIn(call("stop", v2_mvp.MARKET_SERVICE), project.compose.call_args_list)
+        project, state, _ = self.make_project(v2_mvp.REVISION)
+        state.update(ingestion_installed=True, activated=True, reference_fetch=True)
+        project.start(reference_fetch=False)
+        self.assertIn(call("stop", v2_mvp.MARKET_SERVICE), project.compose.call_args_list)
+        overlay = {"api": {"command": ["serve", "--no-reference-fetch"]}}
+        self.assertEqual(project.up.call_args_list[-1], call(*v2_mvp.ACTIVE_SERVICES, overlay=overlay))
+        self.assertNotIn(v2_mvp.MARKET_SERVICE, project.up.call_args_list[-1].args)
 
     def test_start_refuses_images_recorded_for_other_or_no_target(self):
         """AC-OPS-107-05: missing, older and newer recorded targets refuse before any container."""
@@ -1142,8 +1310,8 @@ class StartTests(unittest.TestCase):
             project.start()
         self.assertEqual(str(failed.exception), error)
         self.assertEqual(state["schema_step"], "0009_market_prices")
-        self.assertEqual([entry for entry in events.mock_calls if entry.args[:1] == ("update_state",)
-                          and entry.kwargs.get("schema_step") == "0010_import_scale"], [])
+        self.assertEqual(project.update_state.call_args_list, [])
+        self.assertNotIn(call(schema_step="0010_import_scale"), project.update_state.call_args_list)
         fake = SimpleNamespace(load=Mock(), start=Mock(side_effect=v2_mvp.DeploymentError(error)))
         stdout, stderr = io.StringIO(), io.StringIO()
         with (
@@ -1205,6 +1373,150 @@ class StartTests(unittest.TestCase):
         self.assertLess(stop_setup_index, migration_index)
 
 
+class UpgradeTests(unittest.TestCase):
+    child = {"tag": "synthetic-child:local", "id": "sha256:" + "c" * 64}
+
+    def make_project(self, revision="0010_import_scale", *, migrated=True, activated=False, quarantined=False):
+        settings = dict(
+            instance_id="instance", worker_id="worker", credential_epoch="1", reference_fetch=False,
+            port=39200, schema_target="0009_market_prices",
+            images={"child": dict(self.child),
+                    "operator": {"tag": "operator", "id": "sha256:" + "b" * 64}},
+            context_manifest="/synthetic/context-manifest.json",
+        )
+        project = v2_mvp.Project("synthetic-test-v2", settings)
+        state = dict(migrated=migrated, ingestion_installed=False, quarantined=quarantined,
+                     activated=activated, market_provisioned=True)
+        events = Mock()
+        for action in ("check_images", "state", "up", "operator", "web", "compose",
+                       "migrate_step", "update_state", "detect_socket", "persist", "start"):
+            setattr(project, action, getattr(events, action))
+        project.state.return_value = state.copy()
+        project.operator.return_value = SimpleNamespace(
+            returncode=0 if revision is not None else 1,
+            stdout=json.dumps({"schema_revision": revision}).encode(), stderr=b"")
+        project.web.return_value = SimpleNamespace(stdout=b'{"bootstrap_closed": false}')
+        return project, state, events
+
+    def fake_build(self, name, *, restore=False, child=None):
+        return dict(
+            images={
+                "api": {"tag": "new-api", "id": "sha256:" + "1" * 64},
+                "ingestion": {"tag": "new-ingestion", "id": "sha256:" + "2" * 64},
+                "operator": {"tag": "new-operator", "id": "sha256:" + "3" * 64},
+                "child": dict(child) if child is not None else {"tag": "new-child", "id": "sha256:" + "d" * 64},
+            },
+            source_context="/new/source", operator_context="/new/operator",
+            context_manifest="/new/context-manifest.json", schema_target=v2_mvp.REVISION)
+
+    def test_upgrade_keeps_child_runs_for_activated_and_never_activated_and_starts(self):
+        """AC-OPS-107-03, AC-OPS-107-04: upgrade keeps the child, accepts never-activated projects and starts."""
+        for activated in (True, False):
+            with self.subTest(activated=activated):
+                project, state, events = self.make_project("0007_account_closures", activated=activated)
+                with (
+                    patch.object(v2_mvp, "image_id", return_value=self.child["id"]),
+                    patch.object(v2_mvp, "build", side_effect=self.fake_build) as build,
+                ):
+                    project.upgrade()
+                build.assert_called_once_with("synthetic-test-v2", child=self.child)
+                self.assertEqual(project.settings["images"]["child"], self.child)
+                self.assertEqual(project.settings["context_manifest"], "/synthetic/context-manifest.json")
+                self.assertEqual(project.settings["schema_target"], v2_mvp.REVISION)
+                project.up.assert_called_once_with("postgres")
+                project.compose.assert_called_once_with("stop")
+                project.persist.assert_called_once_with()
+                project.start.assert_called_once_with()
+                project.web.assert_not_called()
+
+    def test_upgrade_accepts_closed_setup_at_sources_revision(self):
+        """AC-OPS-107-03: setup is checked at 0003 before building and a closed setup proceeds."""
+        project, state, events = self.make_project("0003_source_lifecycle")
+        project.web.return_value = SimpleNamespace(stdout=b'{"bootstrap_closed": true}')
+        with (
+            patch.object(v2_mvp, "image_id", return_value=self.child["id"]),
+            patch.object(v2_mvp, "build", side_effect=self.fake_build) as build,
+        ):
+            project.upgrade()
+        project.web.assert_called_once_with("identity", "status", "--schema-profile", "sources")
+        build.assert_called_once_with("synthetic-test-v2", child=self.child)
+        project.start.assert_called_once_with()
+
+    def test_upgrade_refusals_happen_before_build(self):
+        """AC-OPS-107-03, AC-OPS-107-04: every upgrade refusal happens before image build and start."""
+        project, state, events = self.make_project(migrated=False)
+        with (
+            patch.object(v2_mvp, "image_id", return_value=self.child["id"]),
+            patch.object(v2_mvp, "build") as build,
+        ):
+            with self.assertRaisesRegex(v2_mvp.DeploymentError, "^Run migrate and finish setup first\\.$"):
+                project.upgrade()
+        project.state.assert_called_once_with()
+        project.up.assert_not_called()
+        build.assert_not_called()
+        project.start.assert_not_called()
+
+        project, state, events = self.make_project("0011_synthetic")
+        with (
+            patch.object(v2_mvp, "image_id", return_value=self.child["id"]),
+            patch.object(v2_mvp, "build") as build,
+        ):
+            with self.assertRaisesRegex(v2_mvp.DeploymentError, "^Unexpected schema revision; no migration was run\\.$"):
+                project.upgrade()
+        project.up.assert_called_once_with("postgres")
+        project.web.assert_not_called()
+        build.assert_not_called()
+        project.start.assert_not_called()
+
+        project, state, events = self.make_project("0003_source_lifecycle")
+        with (
+            patch.object(v2_mvp, "image_id", return_value=self.child["id"]),
+            patch.object(v2_mvp, "build") as build,
+        ):
+            with self.assertRaisesRegex(v2_mvp.DeploymentError, "^Finish setup first\\.$"):
+                project.upgrade()
+        project.up.assert_called_once_with("postgres")
+        project.web.assert_called_once_with("identity", "status", "--schema-profile", "sources")
+        build.assert_not_called()
+        project.start.assert_not_called()
+
+        project, state, events = self.make_project()
+        project.settings["images"]["child"] = None
+        with patch.object(v2_mvp, "build") as build:
+            with self.assertRaisesRegex(v2_mvp.DeploymentError, "^Restored instance is quarantined\\.$"):
+                project.upgrade()
+        project.state.assert_not_called()
+        project.up.assert_not_called()
+        build.assert_not_called()
+        project.start.assert_not_called()
+
+        project, state, events = self.make_project()
+        with (
+            patch.object(v2_mvp, "image_id", return_value=None),
+            patch.object(v2_mvp, "build") as build,
+        ):
+            with self.assertRaisesRegex(v2_mvp.DeploymentError, "^Pinned child image missing\\.$"):
+                project.upgrade()
+        project.state.assert_not_called()
+        project.up.assert_not_called()
+        build.assert_not_called()
+        project.start.assert_not_called()
+
+    def test_build_records_schema_target(self):
+        """AC-OPS-107-03, AC-OPS-107-05: build records the deployment target in settings."""
+        with tempfile.TemporaryDirectory() as temporary:
+            with (
+                patch.object(v2_mvp, "ROOT", Path(temporary)),
+                patch.object(v2_mvp, "prepare_context"),
+                patch.object(v2_mvp, "docker", return_value=SimpleNamespace(returncode=0, stdout=b"", stderr=b"")),
+                patch.object(v2_mvp, "image_id",
+                             side_effect=lambda reference, **kwargs: "sha256:" + hashlib.sha256(str(reference).encode()).hexdigest()),
+            ):
+                result = v2_mvp.build("synthetic-test-v2")
+        self.assertEqual(result["schema_target"], v2_mvp.REVISION)
+        self.assertEqual(set(result["images"]), {"api", "ingestion", "child", "operator"})
+
+
 class DriftAndParserTests(unittest.TestCase):
     def test_offline_drift_test_follows_migrations_and_served_revision(self):
         """AC-OPS-107-12: chain and revision drift from migrations or context.py fails offline."""
@@ -1233,53 +1545,108 @@ class DriftAndParserTests(unittest.TestCase):
             self.assertEqual(drift_problems(root), [])
 
     def test_parser_accepts_all_deployment_commands_and_provisioned_roles(self):
-        """AC-OPS-107-13: real parser accepts chain, activation, backup, restore and Compose commands."""
+        """AC-OPS-107-13: real parser accepts commands captured from script, bootstrap and Compose."""
         from kurafolio.web_v2.__main__ import parser
 
-        secret = v2_mvp.OPERATOR + "/operator.conninfo"
         commands = []
-        for target, operation, market in v2_mvp.INGESTION_CHAIN:
-            if operation is None:
-                continue
-            commands.append([
-                "operator", operation, "--secret-file", secret,
-                *v2_mvp.ROLE_FLAGS, *v2_mvp.KEY_FLAG, *v2_mvp.WORKER_FLAG,
-                *(v2_mvp.MARKET_FLAG if market else ()), *v2_mvp.CATALOG_FLAG,
-            ])
-        commands.append([
-            "operator", "activate-ingestion", "--secret-file", secret,
-            *v2_mvp.ROLE_FLAGS, *v2_mvp.KEY_FLAG, *v2_mvp.WORKER_FLAG, *v2_mvp.MARKET_FLAG,
-            "--wrapper-profiles-file", v2_mvp.OPERATOR + "/profiles.json",
-            "--native-readiness-file", "/run/readiness/receipt.json",
-            "--instance-id", "synthetic-instance", "--worker-id", "synthetic-worker",
-            "--credential-epoch", "1",
-        ])
+        settings = dict(instance_id="synthetic-instance", worker_id="synthetic-worker",
+                        credential_epoch="1", reference_fetch=True, port=39200,
+                        schema_target=v2_mvp.REVISION)
+
+        # Capture the real chain and activation argv emitted by Project.start().
+        project = v2_mvp.Project("synthetic-test-v2", settings)
+        state = dict(migrated=True, ingestion_installed=False, quarantined=False, activated=False,
+                     market_provisioned=True)
+        compose_result = SimpleNamespace(
+            returncode=0, stdout=b'{"services":{"api":{"command":["serve"]}}}', stderr=b"")
+
+        def start_operator(*args, **kwargs):
+            if args[:2] == ("-m", "kurafolio.web_v2"):
+                commands.append(list(args[2:]))
+                if args[2:4] == ("identity", "status"):
+                    return SimpleNamespace(returncode=0, stdout=b'{"bootstrap_closed": true}', stderr=b"")
+                return SimpleNamespace(returncode=0, stdout=b"{}", stderr=b"")
+            if args[:1] == ("revision",):
+                return SimpleNamespace(returncode=0,
+                                       stdout=b'{"schema_revision":"0003_source_lifecycle"}', stderr=b"")
+            return SimpleNamespace(returncode=0, stdout=b"{}", stderr=b"")
+
+        with (
+            patch.object(project, "check_images"),
+            patch.object(project, "state", return_value=dict(state)),
+            patch.object(project, "operator", side_effect=start_operator),
+            patch.object(project, "up"),
+            patch.object(project, "compose", return_value=compose_result),
+            patch.object(project, "detect_socket"),
+            patch.object(project, "update_state"),
+            patch.object(project, "persist"),
+        ):
+            project.start()
+
+        # Capture migrate-identity, both identity status calls and sources catalog-apply from Project.migrate().
+        project = v2_mvp.Project("synthetic-test-v2", settings)
+
+        def migrate_operator(*args, **kwargs):
+            if args[:2] == ("-m", "kurafolio.web_v2"):
+                commands.append(list(args[2:]))
+                if args[2:4] == ("identity", "status"):
+                    return SimpleNamespace(returncode=1, stdout=b"{}", stderr=b"")
+                return SimpleNamespace(returncode=0, stdout=b"{}", stderr=b"")
+            return SimpleNamespace(returncode=0, stdout=b"{}", stderr=b"")
+
+        with (
+            patch.object(project, "check_images"),
+            patch.object(project, "state", return_value={"migrated": False}),
+            patch.object(project, "operator", side_effect=migrate_operator),
+            patch.object(project, "up"),
+            patch.object(project, "detect_socket"),
+            patch.object(project, "update_state"),
+        ):
+            project.migrate()
+
+        # Capture migrate-sources and setup arm argv from the real bootstrap helpers.
+        with (
+            patch.object(v2_bootstrap, "prepare_proof"),
+            patch.object(v2_bootstrap, "web_command") as web_command,
+        ):
+            v2_bootstrap.migrate_proven_sources(Path("/run/context-manifest.json"))
+        commands.append(list(web_command.call_args.args) +
+                        ["--secret-file", str(v2_bootstrap.OPERATOR / "operator.conninfo")])
+
+        with patch.object(v2_bootstrap, "web_command") as web_command:
+            def arm_command(*parts):
+                output = Path(parts[parts.index("--output") + 1])
+                v2_bootstrap.private(output, b"synthetic-token")
+                return {}
+
+            web_command.side_effect = arm_command
+            self.assertEqual(v2_bootstrap.arm(), "synthetic-token")
+            commands.append(list(web_command.call_args.args) +
+                            ["--secret-file", str(v2_bootstrap.OPERATOR / "operator.conninfo")])
+
+        secret = v2_mvp.OPERATOR + "/operator.conninfo"
         for revision in ("0004_ingestion", "0008_bounded_validators", "0009_market_prices",
                          "0010_import_scale"):
             backup = v2_bootstrap.backup_arguments("/run/kurafolio-backups/synthetic", revision)
             commands.append(["operator", "backup-ingestion", "--secret-file", secret, *backup])
             commands.append(["operator", "restore-ingestion", "--secret-file", secret, *backup,
                              "--manifest-sha256", "0" * 64])
-        commands.append(["operator", "migrate-identity", "--secret-file", secret,
-                         *v2_mvp.ROLE_FLAGS, *v2_mvp.KEY_FLAG])
-        commands.append(["operator", "migrate-sources", "--secret-file", secret,
-                         "--source-catalog-file", v2_mvp.OPERATOR + "/source-catalog.json",
-                         "--source-proof-file", v2_mvp.OPERATOR + "/source-proof.json",
-                         "--key-file", v2_mvp.OPERATOR + "/instance.key",
-                         "--identity-role", v2_bootstrap.ROLES[2],
-                         "--runtime-role", v2_bootstrap.ROLES[1]])
-        commands.append(["sources", "catalog-apply", "--secret-file", secret,
-                         *v2_mvp.ROLE_FLAGS, *v2_mvp.KEY_FLAG, *v2_mvp.CATALOG_FLAG,
-                         "--source-proof-file", v2_mvp.OPERATOR + "/source-proof.json",
-                         "--expected-catalog-revision", "1"])
-        commands.append(["identity", "status", "--schema-profile", "identity", "--secret-file", secret])
-        commands.append(["identity", "status", "--schema-profile", "sources", "--secret-file", secret])
-        commands.append(["setup", "arm", "--schema-profile", "sources", "--output", "/tmp/token",
-                         "--secret-file", secret])
         services = compose_services((ROOT / "compose.v2.yaml").read_text())
         for service in ("api", "api-setup"):
             commands.append(compose_command(services[service]))
         commands.append(compose_command(services["refresh-market"]))
+
+        names = [" ".join(command[:2]) for command in commands]
+        for expected in (("operator", "migrate-ingestion"), ("operator", "migrate-invite-status"),
+                         ("operator", "migrate-preferences"), ("operator", "migrate-account-closures"),
+                         ("operator", "migrate-bounded-validators"), ("operator", "migrate-market"),
+                         ("operator", "migrate-import-scale"), ("operator", "activate-ingestion"),
+                         ("operator", "migrate-identity"), ("operator", "migrate-sources"),
+                         ("sources", "catalog-apply"), ("identity", "status"), ("setup", "arm"),
+                         ("operator", "backup-ingestion"), ("operator", "restore-ingestion")):
+            self.assertIn(" ".join(expected), names)
+        self.assertTrue(any(command[:1] == ["serve"] for command in commands))
+        self.assertTrue(any(command[:1] == ["refresh-market"] for command in commands))
 
         roles = {"--runtime-role": v2_bootstrap.ROLES[1], "--identity-role": v2_bootstrap.ROLES[2],
                  "--worker-role": v2_bootstrap.ROLES[3], "--market-role": v2_bootstrap.ROLES[4]}
@@ -1292,11 +1659,13 @@ class DriftAndParserTests(unittest.TestCase):
                     value = getattr(parsed, flag[2:].replace("-", "_"), None)
                     if value is not None:
                         self.assertEqual(value, expected)
-                    if flag in command:
-                        self.assertEqual(command[command.index(flag) + 1], expected)
-                    for token in command:
-                        if token.startswith(flag + "="):
-                            self.assertEqual(token.split("=", 1)[1], expected)
+                for index, token in enumerate(command):
+                    if token in roles:
+                        self.assertEqual(command[index + 1], roles[token])
+                    elif token.startswith("--") and "=" in token:
+                        flag, value = token.split("=", 1)
+                        if flag in roles:
+                            self.assertEqual(value, roles[flag])
         self.assertEqual([operation for _, operation, market in v2_mvp.INGESTION_CHAIN if market],
                          ["migrate-market", "migrate-import-scale"])
         order = migration_order()

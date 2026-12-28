@@ -451,6 +451,7 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
         self.assertEqual(self.stored_config(), stored)
         self.login()
         self.assertEqual(self.get(receipt_path).json(), receipt)
+        self.assertEqual(self.securities(), analysis)
         backup, key = self.work / "backup", self.work / "instance.key"
         self.cli("backup", "--output", backup)
         self.cli("export-key", "--output", key)

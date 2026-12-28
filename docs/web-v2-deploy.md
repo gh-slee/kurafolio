@@ -65,9 +65,9 @@ python3 scripts/v2_mvp.py upgrade
 `start` is interrupted during ingestion migrations, rerun `start`. It reads the
 database revision and runs only the remaining migrations, and the database
 revision is the authority even when `state.json` already says that ingestion is
-installed. Starting a project recorded image target that is missing or differs
-from the current checkout is refused with `Images do not match this checkout; run
-upgrade.` before anything starts or changes; `status`, `stop`, `backup` and
+installed. `start` refuses a project whose recorded image target is missing or
+differs from the current checkout, with `Images do not match this checkout; run
+upgrade.`, before anything starts or changes; `status`, `stop`, `backup` and
 `export-key` still work with those older images.
 
 The `start` command reaches `0010_import_scale`. It provisions the separate
@@ -121,7 +121,11 @@ it with the same settings code as the service (including the provider's delay
 floor), stores it in the project's private secrets directory and restarts the
 refresh service so the new configuration applies. An invalid file is refused
 with `invalid_config`; the stored configuration and running services stay as
-they were. Valid stored values survive `stop`, `start` and `upgrade`. The market
+they were. Valid stored values survive `stop`, `start` and `upgrade`. If a
+configuration change is interrupted between replacing the two stored files, or
+after validation succeeds but before `refresh-market` is stopped and restarted,
+rerun the same `start` command with the same files; validation and replacement
+are repeatable and recover both the pair and the service state. The market
 configuration defaults to `{"provider":"none"}` and the refresh configuration to
 `{}`. See [market data](market-data.md#scheduled-and-on-demand-refresh-v2) for
 all keys and provider limits, including the optional unofficial adapter.

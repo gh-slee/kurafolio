@@ -29,18 +29,41 @@ BACKUP_FILES = ("ingestion.dump", "manifest.json", "receipt.json")
 BACKUP_ROOT = Path("/var/lib/kurafolio-backups")
 
 
-def private(path, data, *, unchanged=False):
+def temporary_path(path):
+    path = Path(path)
+    return path.with_name("." + path.name + ".tmp")
+
+
+def clear_temporary(path):
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    except FileExistsError:
-        if not unchanged or read_private(path, len(data)) != data:
-            raise
-        return
-    with os.fdopen(fd, "wb") as stream:
-        stream.write(data)
+        os.unlink(temporary_path(path))
+    except FileNotFoundError:
+        pass
+
+
+def private(path, data, *, unchanged=False):
+    path = Path(path)
+    temp = temporary_path(path)
+    clear_temporary(path)
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            os.link(temp, path)
+        except FileExistsError:
+            if not unchanged or read_private(path, len(data)) != data:
+                raise
+            return
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def read_private(path, maximum):
+    path = Path(path)
+    clear_temporary(path)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
