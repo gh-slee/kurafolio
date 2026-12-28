@@ -2,10 +2,17 @@
 
 import ast
 from decimal import Decimal
+import json
 import unittest
 
 from test_imp007g_support import (
-    DELTA_ZERO, ROOT, bundle_hashes, canonical, digest, expected, load_vectors, materialize, matrix,
+    CATALOG_IDENTITY_FILE, DELTA_ZERO, ROOT, bundle_hashes, canonical, catalog_identity,
+    combined_snapshot_vectors, digest, expected, load_vectors, materialize, matrix,
+)
+from kurafolio.data_sources.catalog_v1 import validate_catalog
+from kurafolio.data_sources.contract_v1 import (
+    Availability, CatalogSnapshot, ContractError, Definition, Descriptor,
+    decode as decode_contract, installation_id,
 )
 from kurafolio.domain.validation_v1 import decode_domain_v1
 from kurafolio.ingestion.codec import decode
@@ -241,3 +248,140 @@ class OracleTests(unittest.TestCase):
                                        digest(canonical(row['discovery'])))
         for key in ('accounts', 'assets', 'coverage', 'snapshots', 'records'):
             self.assertEqual(projected[key], minimal[key], key)
+
+    def test_imp_133_supplement_replaces_three_values(self):
+        """AC-IMP-133-01: the supplement names the three replaced values and recomputes both digests."""
+        expected_table = {
+            'descriptor-snapshot.json': {
+                'plugin_id': {
+                    'sealed': 'synthetic.qa',
+                    'supplement': 'synthetic.qa.snapshot',
+                },
+            },
+            'wrapper-snapshot.json': {
+                'installation_id': {
+                    'sealed': 'a77987c5324720176b566fbd763a9eb3f96d1757de755da7ca0ea2f2bcfb47c1',
+                    'supplement': 'f6a77e909ae68227118dcd251361d32b6c9cdfbd9a38a8bcc560899a4eeb224a',
+                },
+                'profile_digest': {
+                    'sealed': 'a7c73f09ca2c85304305ac523674fbc2ec87dd96ff2df33157aafaf7bf5c7b92',
+                    'supplement': 'd2d50d4f471765f42e07aac040fb2073edeb4d66df435b600ed5c143399a3333',
+                },
+            },
+        }
+        self.assertEqual(catalog_identity(), expected_table)
+        descriptor, profile = combined_snapshot_vectors()
+        sealed = load_vectors()
+        sealed_descriptor = sealed['descriptor-snapshot.json']
+        sealed_profile = sealed['wrapper-snapshot.json']
+        self.assertEqual(set(descriptor), set(sealed_descriptor))
+        self.assertEqual(
+            {key for key in descriptor if descriptor[key] != sealed_descriptor[key]},
+            {'plugin_id'})
+        self.assertEqual(sealed_descriptor['plugin_id'], 'synthetic.qa')
+        self.assertEqual(descriptor['plugin_id'], 'synthetic.qa.snapshot')
+        self.assertEqual(descriptor['provider_id'], 'synthetic.qa')
+        self.assertEqual(set(profile), set(sealed_profile))
+        self.assertEqual(
+            {key for key in profile if profile[key] != sealed_profile[key]},
+            {'installation_id', 'profile_digest'})
+        self.assertEqual(profile['installation_id'], digest(canonical(descriptor)))
+        self.assertEqual(profile['installation_id'],
+                         expected_table['wrapper-snapshot.json']['installation_id']['supplement'])
+        self.assertEqual(descriptor['plugin_id'],
+                         expected_table['descriptor-snapshot.json']['plugin_id']['supplement'])
+        body = {key: value for key, value in profile.items() if key != 'profile_digest'}
+        self.assertEqual(profile['profile_digest'], digest(canonical(body)))
+        self.assertEqual(profile['profile_digest'],
+                         expected_table['wrapper-snapshot.json']['profile_digest']['supplement'])
+        self.assertEqual(profile['installation_id'],
+                         installation_id(decode_contract(Descriptor, descriptor)))
+        text = CATALOG_IDENTITY_FILE.read_text(encoding='utf-8')
+        for needle in ('../imp-007-r7/README.md', 'Part 1', 'Part 2',
+                       'mixed-set-plan.json', 'mixed-set-expected.json'):
+            self.assertIn(needle, text)
+
+    def test_imp_133_supplement_tampering_is_refused(self):
+        """AC-IMP-133-01: malformed or altered supplement text raises ValueError."""
+        original = catalog_identity()
+
+        def copy():
+            return json.loads(json.dumps(original))
+
+        def rendered(table):
+            return '```json\n' + json.dumps(table, indent=2) + '\n```\n'
+
+        def flip(value):
+            return value[:-1] + ('0' if value[-1] != '0' else '1')
+
+        cases = {}
+        table = copy()
+        table['descriptor-snapshot.json']['plugin_id']['sealed'] = 'synthetic.other'
+        cases['wrong sealed value'] = rendered(table)
+        table = copy()
+        table['descriptor-snapshot.json']['plugin_id']['supplement'] = 'synthetic.qa.other'
+        cases['changed plugin_id supplement'] = rendered(table)
+        table = copy()
+        entry = table['wrapper-snapshot.json']['installation_id']
+        entry['supplement'] = flip(entry['supplement'])
+        cases['changed installation_id digit'] = rendered(table)
+        table = copy()
+        entry = table['wrapper-snapshot.json']['profile_digest']
+        entry['supplement'] = flip(entry['supplement'])
+        cases['changed profile_digest digit'] = rendered(table)
+        table = copy()
+        entry = table['wrapper-snapshot.json']['installation_id']
+        entry['sealed'] = flip(entry['sealed'])
+        cases['changed sealed installation_id digit'] = rendered(table)
+        table = copy()
+        table['wrapper-snapshot.json']['image_digest'] = {'sealed': 'a', 'supplement': 'b'}
+        cases['extra field'] = rendered(table)
+        table = copy()
+        del table['wrapper-snapshot.json']
+        cases['missing vector'] = rendered(table)
+        cases['second json block'] = CATALOG_IDENTITY_FILE.read_text(encoding='utf-8') + '\n```json\n{}\n```\n'
+        duplicate = json.dumps(original).replace(
+            '"plugin_id": {"sealed": "synthetic.qa"',
+            '"plugin_id": {"sealed": "synthetic.qa", "sealed": "synthetic.qa"', 1)
+        self.assertNotEqual(json.dumps(original), duplicate)
+        cases['duplicate json key'] = '```json\n' + duplicate + '\n```\n'
+        for name, text in cases.items():
+            with self.subTest(case=name):
+                with self.assertRaises(ValueError):
+                    combined_snapshot_vectors(text)
+
+    def test_imp_133_catalog_keeps_one_active_installation(self):
+        """AC-IMP-133-06: catalog v1 refuses two ACTIVE installations of one plugin and capability."""
+        vectors = load_vectors()
+        parser_descriptor = decode_contract(Descriptor, vectors['descriptor-parser2.json'])
+        snapshot_descriptor = decode_contract(Descriptor, vectors['descriptor-snapshot.json'])
+        supplement_descriptor, _ = combined_snapshot_vectors()
+        supplement_snapshot = decode_contract(Descriptor, supplement_descriptor)
+
+        def catalog(entries):
+            definitions = {}
+            for descriptor, _ in entries:
+                definitions.setdefault(descriptor.plugin_id, Definition(
+                    descriptor.plugin_id, descriptor.provider_id,
+                    'Synthetic', 'Synthetic test', None))
+            ordered = sorted(entries, key=lambda item: installation_id(item[0]))
+            return CatalogSnapshot(
+                1, '1',
+                tuple(definitions[name] for name in sorted(definitions)),
+                tuple(descriptor for descriptor, _ in ordered),
+                tuple(Availability(installation_id(descriptor), status, '1')
+                      for descriptor, status in ordered))
+
+        conflicting = catalog(((parser_descriptor, 'ACTIVE'),
+                               (snapshot_descriptor, 'ACTIVE')))
+        with self.assertRaises(ContractError) as caught:
+            validate_catalog(conflicting)
+        self.assertEqual('source_context_invalid', caught.exception.code)
+        retired = catalog(((parser_descriptor, 'ACTIVE'),
+                           (snapshot_descriptor, 'RETIRED')))
+        self.assertIs(validate_catalog(retired), retired)
+        supplemented = catalog(((parser_descriptor, 'ACTIVE'),
+                                (supplement_snapshot, 'ACTIVE')))
+        self.assertIs(validate_catalog(supplemented), supplemented)
+        self.assertEqual(supplement_snapshot.provider_id, 'synthetic.qa')
+        self.assertEqual(supplement_snapshot.plugin_id, 'synthetic.qa.snapshot')
