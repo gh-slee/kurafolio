@@ -2,7 +2,7 @@
 id: APP-011F
 title: Add the V2 App Settings and Profile pages
 priority: P0
-status: done
+status: in_progress
 type: feature
 parent: APP-011
 depends_on: [APP-011A, APP-011E]
@@ -124,8 +124,9 @@ The lines above predate the merges below; where they differ, this section is cur
 
 - Based on: `main` at `cd785aa` (2026-12-20). See Context, "Rechecked on `main`".
 - Owner decisions: on 2026-12-20, in the orchestrator session, the owner chose
-  option (a) for each of Decisions needed 1-4. This plan follows those answers;
-  they are decided and not open to the builder.
+  option (a) for each of Decisions needed 1-4. On 2026-12-28, in the orchestrator
+  session, the owner decided item 5 (step 7.2, "Edit after a failed save"). This
+  plan follows those answers; they are decided and not open to the builder.
 - Planner choices inside the approved scope (not gated), each following merged code:
   - Profile keeps the APP-011B invitation manager as its last section for the
     instance admin, so `/app/profile` keeps today's admin content
@@ -241,6 +242,16 @@ The lines above predate the merges below; where they differ, this section is cur
       - Any other failure (AC-05): values kept, `role="alert"`
         `wlP0011f.preferences.saveFailed` and one "Try again" button that resubmits
         the same values.
+      - Edit after a failed save (owner decision 5, 2026-12-28): the first change to
+        the time zone or currency select while "Try again" is shown removes that
+        button, whether the failed save came from Save or from a language change.
+        Choosing the old value again does not bring it back. The edit sends no
+        request. The `saveFailed` alert stays, unchanged and still mounted, until the
+        next save starts, as the other V2 form alerts do (`auth-pages.tsx`
+        `setFailure(null)` on submit); its text stays true and Save is the next
+        action. Save sends the current language, time zone and currency with the
+        latest known revision. While "Try again" is shown it still resubmits exactly
+        the failed values. No new locale key.
       - Revision 0: a note `wlP0011f.preferences.defaults` says these are the defaults
         and nothing is saved yet.
    3. Appearance: a labelled select with `system`, `light` and `dark` through
@@ -351,6 +362,8 @@ test-scope object so a second browser context sees saved values. Copy
 | 04 | Member opens `/app/settings` | no "Server administration" region |
 | 04 | Admin opens `/app/settings` | region present; 3 links with the three constant `href`s; 0 `button, input, select, textarea, form` inside |
 | 05 | PUT answers 500 | alert shown; selects keep the entered values; "Try again" sends the same body and then shows saved |
+| 05 | Save with `America/Toronto` and `EUR` answers 500, then the user changes one select; run once for time zone and once for currency | "Try again" is gone, the `saveFailed` alert stays, still one PUT; Save then sends a second PUT with the edited value, the other entered value and `expected_revision: 0`; saved is shown, the alert is gone and the select keeps the edited value |
+| 05 | A language change to zh-TW answers 500, then the user changes the time zone | "Try again" is gone, the alert stays, still one PUT; Save sends `zh-TW`, the new time zone and the saved currency, then shows saved |
 | (stale revision) | PUT answers 409, GET then returns revision 3 values | form shows the revision 3 values and the conflict alert |
 | (loading) | GET held until released | page `h1` and section headings visible, `role="status"` loading text, no text matching `^0$` in either page |
 | (unavailable) | GET answers 404 | unavailable message and Retry; password form still submits |
@@ -397,11 +410,15 @@ explain it in the PR.
 - [x] Styles and the `wlP0011f` locale block in all three catalogs (steps 9-10).
 - [x] Browser spec `v2-settings.spec.ts`; run the existing V2 browser specs. No README
       screenshot is affected.
+- [ ] Withdraw "Try again" after a time zone or currency edit (step 7.2, "Edit after a
+      failed save"), with its two AC-05 browser test rows.
 
 ## Decisions needed
 
-All four are resolved. On 2026-12-20, in the orchestrator session, the owner chose
-the recommended option (a) for each. The Build plan follows these answers.
+All five are resolved. On 2026-12-20, in the orchestrator session, the owner chose
+the recommended option (a) for each of items 1-4. On 2026-12-28, in the orchestrator
+session, the owner chose the recommended option (a) for item 5. The Build plan
+follows these answers.
 
 1. **What "reporting defaults" on App Settings holds.** Resolved 2026-12-20 by the owner in the orchestrator session: (a). The only server-stored
    reporting values are the reporting currency and time zone, which Profile already
@@ -443,14 +460,24 @@ the recommended option (a) for each. The Build plan follows these answers.
      Cleaner for operators, but this ticket waits for it.
    - (c) Plain text naming the documents, no links. Works offline; one more step for
      the admin.
+5. **What "Try again" does after a later edit.** Resolved 2026-12-28 by the owner in
+   the orchestrator session: (a). Raised by the independent review of repair round 4
+   (finding Q3, Low). Step 7.2 said "Try again" resubmits the same values but was
+   silent on a time zone or currency edit made after the failure. The retry sent the
+   old values, discarded the newer edit and said "Preferences saved."
+   - (a) Once the user changes the time zone or currency, "Try again" disappears and
+     Save sends the current values. A retry still only resubmits the same values.
+     **Recommended; chosen by the owner.**
+   - (b) "Try again" sends the current values instead of the failed ones.
+   - (c) Leave it as it is and file a follow-up ticket.
 
 ## Handoff
 
-- State: Review repair round 4 complete; status `done`, `pr: https://github.com/gh-slee/kurafolio/pull/221`. Round 4 fixes P1 and P2. P1: the time zone and currency selects are disabled while any preferences save is pending, so a slow save cannot overwrite edits and the saved values stay truthful; unsaved time zone and currency edits made before a language save still stay in the form, and focus returns to the control the user was on when the save settles without taking focus from another control the user has moved to. P2: a failed keyboard password submit (500 or 429) returns focus to the Update password button through `useFocusReturn`, while a 401 `invalid_credentials` answer still focuses the current-password field; the password heading has a focusable fallback. P3: the Handoff and PR body are refreshed for the pushed state and all four rounds. `origin/main` was merged (no conflicts; gated sections unchanged). Round 4 has not yet had independent review. Awaiting owner-approved push and PR body update; no push or PR action taken here.
-- Next step: Owner approves push of `ticket/app-011f-add-the-v2-app-settings-and-profile-page` and the PR body update in `work/app-011f-pr-body.md`; the post-commit image check receipt is under `work/pr-images/`.
+- State: `in_progress`. Plan amendment (round 1) answers review finding Q3 with owner decision 5; its code and tests are not written yet. Repair round 4 (P1, P2, P3) is committed on this branch and its checks are listed below; they do not cover the amendment.
+- Next step: Builder: implement step 7.2 "Edit after a failed save" in `frontend/src/v2/profile.tsx` (the time zone and currency `onChange` handlers clear `retry` and leave `alertKey` alone), add the two new AC-05 rows to `frontend/tests/browser/v2-settings.spec.ts`, and keep the existing "Try again sends the same body" test unchanged. Tick the last Plan item, rerun the frontend checks, `tickets.py check`, `spec` and `pr-check`, set the status back to `done`, then refresh this Handoff, the Log and the PR body. Push and the PR body update need the owner's approval.
 - Verify (actual in round 4, merged tree): `npm --prefix frontend run build` PASS; `npm --prefix frontend test` PASS (12 files, 99 tests); `npm --prefix frontend run check:source` PASS (82 files, 0 violations); `npm --prefix frontend run format:check` PASS; `KURAFOLIO_E2E_PORT=32600 npm --prefix frontend run test:e2e` PASS (153 browser tests, including 29 `v2-settings.spec.ts` tests); `python scripts/check_language.py` PASS (718 files, 0 violations); `python scripts/check_publication.py --worktree`, `--staged` and `--all-history` PASS (0 violations; history 427 commits); `python3 scripts/tickets.py check` PASS (192 tickets, 0 errors); `python3 scripts/tickets.py spec APP-011F --base origin/main` MATCHES the approved spec with gated sections unchanged; `python3 scripts/tickets.py pr-check --branch ticket/app-011f-add-the-v2-app-settings-and-profile-page` PASS after this commit. Full Python suite not run because this ticket changes no Python files. Browser runs need `KURAFOLIO_TEST_PYTHON` pointing at the repository `.venv/bin/python`.
 - Gotchas: P1 focus: `activePreferencesControl` records the focused preferences control when a save starts, so a save that disables a focused select returns focus there after the mutation settles; `useFocusReturn` still skips restoration when focus is on any control the user moved to during the save. P2 focus: `useFocusReturn(passwordBusy)` targets the submit button and the password heading fallback; the 401 path keeps its animation-frame focus of the current-password field, which wins after the hook. New AC-05/AC-06 browser tests hold the PUT for pending-save disabling, draft retention across a language save, focus on the moved-to control, focus return to a select that started the save, and keyboard password failure focus for 500 and 429. Earlier round fixes remain: pending-save disable (L1), N1/O1/O2 focus return with focusable headings, sidebar pre-read choice, destination names/hint, zh session wording, admin/error/375 px keyboard coverage, I1 answer and I2 reload test. Earlier test-only deviations remain the scoped invitation alert locator in `v2-identity.spec.ts` and the stateful preference PUT plus reload wait in `v2-shell.spec.ts`. No legacy archive link and no README screenshot refresh, per the Build plan.
-- Open questions: None. Decisions needed 1-4 were resolved by the owner on 2026-12-20 (option (a) each) and implemented; the spec and gated sections were not changed.
+- Open questions: None. Decisions needed 1-4 were resolved by the owner on 2026-12-20 (option (a) each) and implemented; item 5 was resolved by the owner on 2026-12-28 (option (a)) and is not implemented yet; the spec and gated sections were not changed.
 
 ## Log
 
@@ -472,3 +499,4 @@ the recommended option (a) for each. The Build plan follows these answers.
 - 2026-12-28 opencode/deepseek-flash: took over the stale opencode/deepseek-flash claim (last heartbeat 2026-12-23) with no process writing in the worktree; review repair round 4 in progress (P1 pending-save disabling for time zone and currency with focus retention, P2 keyboard focus after a failed password submit, P3 PR body and Handoff refresh).
 - 2026-12-28 opencode/opus-5.6: independent review of PR #221 repair round 3 at 28fe4db: O1 and O2 resolved, AC-APP-011F-01..06 pass; 1 new Low P1 (time zone and currency stay editable while a preferences save is pending and a successful save overwrites the draft; pending language save focus handling), 1 new Low P2 (pressing Enter on Update password disables the focused button and a 500 or 429 answer leaves focus on body) and 1 Info P3 (PR body and Handoff still say round 3 is unpushed and say "both" repair rounds); full browser suite, Python suite and PR image check not run.
 - 2026-12-28 opencode/deepseek-flash: done. Pull request https://github.com/gh-slee/kurafolio/pull/221. Outcome: implemented by opencode/deepseek-flash, reviewed by opencode/opus-5.5 and opencode/opus-5.6, 4 review repair rounds; round 4 fixed P1 (time zone and currency disabled while a preferences save is pending, focus restored to the select the user was on without taking focus from another focused control, unsaved edits kept across a language save) and P2 (failed password submit returns focus to the submit button while 401 still focuses the current-password field), added held-PUT and 500/429 browser tests, and refreshed the PR body and Handoff; round 4 has not yet had independent review; M1, L1-L5, N1, O1, O2, I1, I2 and P3 remain resolved/answered. No spec or Build plan behaviour gap found; first-build test-only deviations remain the scoped invitation alert locator in `v2-identity.spec.ts` and the stateful preference PUT plus reload wait in `v2-shell.spec.ts`.
+- 2026-12-28 opencode/opus-5.6: Plan amendment (round 1), class `owner`. Question (independent review of repair round 4, finding Q3, Low): what "Try again" does when the time zone or currency is edited after a failed preferences save. Basis: owner: chose the option "Withdraw Try again after an edit (Recommended)" in the orchestrator session on 2026-12-28 (translated from Chinese), described as: once the user changes the time zone or currency, "Try again" disappears and Save sends the current values; a retry still only resubmits the same values. The failure alert stays until the next save, following the merged V2 form alerts (`frontend/src/v2/auth-pages.tsx`). Amended Build plan step 7.2 and its AC-05 test rows, the Plan, Decisions needed item 5 and the Handoff; status set to `in_progress`. Gated sections unchanged; no code changed.
