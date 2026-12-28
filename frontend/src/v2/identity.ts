@@ -39,6 +39,45 @@ export function passwordProblem(
   return null;
 }
 
+export type CurrentPasswordProblem = "required" | "long" | "invalid";
+
+// The server's CurrentPassword mirrors this: 1 to 256 code points, no NUL
+// and no lone surrogate (schemas.py:27).
+export function currentPasswordProblem(
+  value: string,
+): CurrentPasswordProblem | null {
+  if (!value) return "required";
+  const points = [...value];
+  if (
+    value.includes("\0") ||
+    points.some((point) => {
+      const code = point.charCodeAt(0);
+      return point.length === 1 && code >= 0xd800 && code <= 0xdfff;
+    })
+  )
+    return "invalid";
+  if (points.length > PASSWORD_MAXIMUM) return "long";
+  return null;
+}
+
+export function changePasswordProblems(
+  current: string,
+  next: string,
+  repeat: string,
+): {
+  current?: CurrentPasswordProblem;
+  next?: PasswordProblem;
+  repeat?: "mismatch";
+} {
+  const currentIssue = currentPasswordProblem(current);
+  const nextIssue = passwordProblem(next);
+  return {
+    ...(currentIssue ? { current: currentIssue } : {}),
+    ...(nextIssue ? { next: nextIssue } : {}),
+    ...(!nextIssue && repeat !== next ? { repeat: "mismatch" as const } : {}),
+  };
+}
+
 export function usernameProblem(username: string): UsernameProblem | null {
   if (!username) return "required";
   return USERNAME.test(username) ? null : "invalid";
