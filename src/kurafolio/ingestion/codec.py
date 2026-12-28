@@ -69,17 +69,17 @@ def _reference(ref, namespace):
     return name, namespace
 
 
-def _shape(value, schema, namespace, path):
+def _shape(value, schema, namespace, path, profile='live'):
     if '$ref' in schema:
         name, ns = _reference(schema['$ref'], namespace)
-        _shape(value, definition(name, ns, profile='live'), ns, path)
+        _shape(value, definition(name, ns, profile=profile), ns, path, profile)
         if ns == 'core':
             _scalar(name, value, path)
         return
     if 'anyOf' in schema:
         for option in schema['anyOf']:
             try:
-                _shape(value, option, namespace, path)
+                _shape(value, option, namespace, path, profile)
                 return
             except IngestionError:
                 pass
@@ -102,14 +102,14 @@ def _shape(value, schema, namespace, path):
             raise IngestionError('import_invalid', path)
         for key in props:
             if key in value:
-                _shape(value[key], props[key], namespace, path + '.' + key)
+                _shape(value[key], props[key], namespace, path + '.' + key, profile)
     elif kind == 'array':
         if len(value) > schema.get('maxItems', 50000):
             raise IngestionError('import_limit', path)
         if len(value) < schema.get('minItems', 0):
             raise IngestionError('import_invalid', path)
         for item in value:
-            _shape(item, schema['items'], namespace, path + '[]')
+            _shape(item, schema['items'], namespace, path + '[]', profile)
     elif kind == 'string':
         if len(value) > schema.get('maxLength', 4096):
             raise IngestionError('import_limit', path)
@@ -263,13 +263,13 @@ def _claim(value, path):
         raise IngestionError('import_invalid', path)
 
 
-def validate(value, name, *, namespace=None):
+def validate(value, name, *, namespace=None, profile='live'):
     """Validate an in-memory DTO; returned value is an isolated admitted copy."""
     if namespace is None:
         namespace = 'core' if name in CORE_NAMES_LIVE else 'wire'
     # The canonical encoder bounds nesting and forbids floats in dict/list callers too.
     value = _load(encode(value), MAX_PLAN)
-    _shape(value, definition(name, namespace, profile='live'), namespace, '$')
+    _shape(value, definition(name, namespace, profile=profile), namespace, '$', profile)
     if namespace == 'core':
         _scalar(name, value, '$')
     if name == 'Minimal' and namespace == 'core':

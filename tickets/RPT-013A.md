@@ -2,7 +2,7 @@
 id: RPT-013A
 title: Render exports on demand from a pinned calculation
 priority: P0
-status: ready
+status: done
 type: feature
 parent: RPT-013
 depends_on: [ANL-012A]
@@ -13,11 +13,11 @@ agent_tier: frontier
 gate: owner
 gate_approval: "owner 2026-11-12, scope as written, with the go-live formats PDF, Excel (.xlsx), ODS and Markdown; CSV, JSON, PNG and ZIP move to RPT-101"
 review: independent
-branch:
-pr:
+branch: ticket/rpt-013a-render-exports-on-demand-from-a-pinned-c
+pr: https://github.com/gh-slee/kurafolio/pull/224
 spec:
 spec_approved: sha256:97e3e0e50ece6a0568b4b743ef67e5ba9b710522928dc9dfa51ba057b5c49aac
-updated: 2026-12-20
+updated: 2026-12-21
 ---
 
 # RPT-013A: Render exports on demand from a pinned calculation
@@ -202,7 +202,8 @@ Layout rules, identical for every writer:
 
 Values:
 
-- A known amount, quantity, rate or count is a `number` cell whose `value` is the document's decimal string unchanged, or `str(int)` for a count. Nothing is rounded or quantized in the book or in a spreadsheet file (Decisions needed, item 5). Rounding happens only in display strings for PDF and Markdown, through `formatting.money` (2 places), `formatting.quantity` and `formatting.percent`.
+- A known amount, quantity, rate or count is a `number` cell whose `value` is the document's decimal string unchanged, or `str(int)` for a count. Nothing is rounded or quantized in the book or in a spreadsheet file (Decisions needed, item 5). Rounding happens only in display strings for PDF and Markdown, through `formatting.money` (2 places, or 4 for the `rate` style), `formatting.quantity` and `formatting.percent` (Build question Q2, owner 2026-12-21).
+- Styles of prices and rates (Q2, owner 2026-12-21): the BTC reference price in `notes/references` and the purchase rate in `crypto_detail` are amounts per BTC, so they are `money` cells (2 places in every format; spreadsheet number format `#,##0.00`). Only each FX rate per USD in `notes/references` is a `rate` cell. Cell values stay the unrounded decimal strings.
 - A null amount is a `warning` text cell with `v2_export.unavailable`. A cost or gain of a row with `cost_status` `not_applicable` is a text cell with `v2_export.not_applicable`. An unknown is never written as `0` or left blank.
 - Identifiers, tickers, MICs, symbols, networks, account labels, categories, source time tokens (`value_as_of`, `observed_at`, `occurred_at`) and reference sources are `text` cells, never numbers or dates.
 - A weight is a `percent` number cell holding the exact fraction `value_converted / document value.known_subtotal` under `localcontext(ARITHMETIC)`. It is null (a `warning` "Unavailable" cell) when either side is null or the denominator is zero. This is the page's `share()` rule (`analysis-format.ts:36`) without the × 100. The denominator is the `value.known_subtotal` of the document the table comes from.
@@ -222,7 +223,7 @@ Sheets, in this order (keys are stable; titles come from `v2_export.sheet.<key>`
 | `securities` | `securities` | `figures` as above; `holdings` (see below). |
 | `crypto` | `crypto` | `figures`; `crypto_detail` (state, BTC-equivalent quantity, purchased quantity, purchases counted, sales counted and their count, spending figure, purchase rate with its currency, rate reasons); `holdings`; `activities` (economic group, kind, account label, instrument, quantity, cost and currency, source time, crypto fee); `excluded` (code, count, every code including zeros). |
 | `charts` | `total` | `value_by_class` (asset class, value in the report currency, from `lines` with a known subtotal); `value_by_account` (account label, sum of the known `value_converted` of its rows in the total document). These are the chart data; the ODS and PDF writers also place the PNGs here. |
-| `notes` | `total` | `references` (BTC price, its time and source or "Unavailable"; each FX rate per USD, its date and source); `assumptions`; `gaps` (code, account label, instrument); `observations` (account label, source time, coverage, position count). |
+| `notes` | `total` | `references` (BTC price as a `money` cell, its time and source or "Unavailable"; each FX rate per USD as a `rate` cell, its date and source); `assumptions`; `gaps` (code, account label, instrument); `observations` (account label, source time, coverage, position count). |
 
 The `holdings` table has these columns: asset class, account, instrument (ticker, then symbol, then "Unavailable"), quantity, native value, native currency, value in the report currency, native cost, cost currency, cost in the report currency, unrealized gain in the report currency, weight, value basis, value as of, notes (codes and gaps). Rows are grouped by asset class in the order of the document's `lines`, keeping the document order within a class; `unsupported` rows come last. After each class with a line (not `unsupported`) comes a subtotal row:
 
@@ -233,7 +234,13 @@ The `holdings` table has these columns: asset class, account, instrument (ticker
 
 `ChartData`: `(key, title, labels: tuple[str, ...], values: tuple[str, ...])` for `value_by_class` and `value_by_account`, built from the same rows as the two `charts` tables. A chart with no known value is omitted, and its table then holds one `warning` row with `v2_export.no_chart_data`.
 
-Catalog keys: one block of keys named `v2_export.*` in all three catalogs: document title, the pinned-calculation sentence, sheet and table titles, column headers, statuses, asset classes, cost statuses, value bases, every reason, gap, assumption and excluded code, "Unavailable", "Not applicable", "Known subtotal" and "No chart data". Every sheet title must be at most 31 characters and must not contain `[ ] : * ? / \`, in every locale, because Excel refuses longer or such names and both spreadsheets must carry the same names.
+Catalog keys: one block of keys named `v2_export.*` in all three catalogs: document title, the pinned-calculation sentence (`v2_export.pinned`, exact text below), sheet and table titles, column headers, statuses, asset classes, cost statuses, value bases, every reason, gap, assumption and excluded code, "Unavailable", "Not applicable", "Known subtotal" and "No chart data". Every sheet title must be at most 31 characters and must not contain `[ ] : * ? / \`, in every locale, because Excel refuses longer or such names and both spreadsheets must carry the same names.
+
+`v2_export.pinned` text (Build question Q3, owner 2026-12-21). The zh texts are written as JSON string literals with `\u` escapes, because ticket prose must pass `check_language.py`; the decoded catalog values must equal them exactly:
+
+- en-CA: `"These figures match the analysis shown for calculation {calculation_id}."`
+- zh-TW: `"\u9019\u4e9b\u6578\u5b57\u8207\u8a08\u7b97 {calculation_id} \u6240\u986f\u793a\u7684\u5206\u6790\u4e00\u81f4\u3002"`
+- zh-CN: `"\u8fd9\u4e9b\u6570\u5b57\u4e0e\u8ba1\u7b97 {calculation_id} \u6240\u663e\u793a\u7684\u5206\u6790\u4e00\u81f4\u3002"`
 
 ### Part C: writers and rendering (`analysis_export/`)
 
@@ -278,7 +285,7 @@ def render_export(documents, fmt, locale, directory: Path) -> RenderedFile: ...
 
 - `write_markdown(book, path)`: `# <title>`, the calculation ID, valuation time, currency and language lines, then `## <sheet title>` per sheet, its notes, and a pipe table per book table. Cells use the PDF display strings. Escape `|` and newlines as `reporting._markdown` does. No image links: the chart data are tables.
 - `write_pdf(book, charts, path, font_path)`: build one `ReportSection` per sheet (title, notes, a `ReportTable` per book table with display strings, and the sheet's chart PNGs as `("chart", path)` blocks on the `charts` section), then call `reporting._pdf(sections, {}, path, font_path)` unchanged.
-- Display strings: `formatting.money(value)` for amounts, `formatting.quantity(value)` for quantities (BTC keeps every stored digit), `formatting.percent(fraction)` for weights, and the plain integer for counts.
+- Display strings: `formatting.money(value)` for amounts (`money` and `subtotal` cells, including the BTC price and the purchase rate), `formatting.money(value, 4)` for `rate` cells (the FX rates per USD; V1 precedent `reporting.py:740`), `formatting.quantity(value)` for quantities (BTC keeps every stored digit), `formatting.percent(fraction)` for weights, and the plain integer for counts.
 
 ### Part D: service, routes and schemas
 
@@ -307,6 +314,14 @@ class ExportJob(Closed):
 ```
 
 Append `export_busy`, `export_calculation_expired` and `export_not_ready` to `ERROR_CODES`, after every code on `main` at build time. Model names must not collide with import component names (the ANL-012A disjointness test covers them once they are in the live OpenAPI).
+
+Error components (Build question Q1, owner 2026-12-21, option (b)):
+
+- `ERROR_CODES` is the one runtime tuple, including the three export codes; `api.py` `error_response` keeps checking it. Remove the `CONTRACT_ERROR_CODES` / runtime split: keep the codes on `main` before this ticket as one named tuple, for example `ANALYSIS_ERROR_CODES`, and define `ERROR_CODES = ANALYSIS_ERROR_CODES + ('export_busy', 'export_calculation_expired', 'export_not_ready')`.
+- `ErrorDetail` and `Error` keep exactly the enum on `main` before this ticket, so `tests/fixtures/web_v2/analysis-openapi.json` and `frontend/src/v2/analysis-schema.d.ts` stay byte-identical.
+- Add `ExportErrorDetail` (same fields as `ErrorDetail`, `code: Literal[ERROR_CODES]`) and `ExportError` (`error: ExportErrorDetail`). Only the export routes (their error `responses` in `install_export_routes`) and `scripts/export_web_v2_analysis_schema.py --contract exports` use them. Their names must stay disjoint from the import and analysis component names.
+- Regenerate only `tests/fixtures/web_v2/exports-openapi.json` and `frontend/src/v2/exports-schema.d.ts`.
+- Test (AC-01, `tests/test_web_v2_exports.py`): every code an export route or `ExportService` can raise, including the codes propagated from `pinned_documents` (for example `analysis_unavailable`) and the boundary codes the export routes reach, appears in the `ExportErrorDetail` code enum of the committed exports fixture. Collect the raised codes from the export source (for example every `RequestError('<code>'` in `web_v2/exports.py` and `web_v2/analysis.py`) so a new code cannot be added without the fixture.
 
 `web_v2/exports.py`:
 
@@ -412,7 +427,7 @@ Also in the default suite (`tests/test_web_v2_exports.py`):
 - Retention: with a fake clock, the job answers 404 after 900 seconds; a fifth finished file for one owner evicts that owner's oldest; exceeding `max_bytes` evicts the oldest globally.
 - The file response has the job's `Content-Type`, an attachment disposition with the job's file name, the `SECURITY_HEADERS` (`no-store`) and the exact bytes whose SHA-256 is in the job.
 - A query string on any export route, an unknown body key, a duplicate key, a currency that differs from the pin, a `format` outside the four formats and a locale outside the three give 422 `invalid_input`. A missing CSRF token gives 403.
-- On `identity` and `sources` the three routes give 404 and are absent from OpenAPI. On `ingestion` the live OpenAPI equals the committed exports fixture for those paths. The analysis fixture is unchanged byte for byte.
+- On `identity` and `sources` the three routes give 404 and are absent from OpenAPI. On `ingestion` the live OpenAPI equals the committed exports fixture for those paths and for `ExportError` and `ExportErrorDetail`. The analysis fixture is unchanged byte for byte. Every export error code is in the exports fixture enum (Part D, Q1).
 - `create_app` with the existing `FakeAuth` still passes `tests/test_web_v2_imports.py` and `tests/test_web_v2_api.py` unchanged.
 - A failing renderer gives `failed` / `export_render_failed`, and the captured logs contain no label or amount.
 
@@ -465,13 +480,13 @@ python3 scripts/tickets.py spec RPT-013A --base origin/main
 
 - [x] Owner Gate A.
 - [x] Owner answers Decisions needed items 1 to 7 (2026-12-20, option (a) of each).
-- [ ] Part A: pins in the analysis service.
-- [ ] Part B: the book, escaping and catalog keys.
-- [ ] Part C: ODS, Excel, Markdown and PDF writers and charts.
-- [ ] Part D: export service, routes and schemas.
-- [ ] Part E: OpenAPI fixture, generated types, docs and the follow-up ticket for Excel charts.
-- [ ] Manual open in Microsoft Excel and LibreOffice Calc, recorded in the PR (AC-04).
-- [ ] Independent QA.
+- [x] Part A: pins in the analysis service.
+- [x] Part B: the book, escaping and catalog keys.
+- [x] Part C: ODS, Excel, Markdown and PDF writers and charts.
+- [x] Part D: export service, routes and schemas.
+- [x] Part E: OpenAPI fixture, generated types, docs and the follow-up ticket for Excel charts.
+- [x] Manual open in Microsoft Excel and LibreOffice Calc, recorded in the PR (AC-04).
+- [x] Independent QA.
 
 ## Decisions needed
 
@@ -509,12 +524,53 @@ Planning on 2026-12-20 found these choices, which neither the ticket nor the mer
 
 Owner's answers, 2026-12-20: (1) the in-memory job list in the API process, one render thread, no migration, accepting the departure from the PostgreSQL job and lease pointer; (2) the analysis service remembers in memory the prices behind each served `calculation_id`, with 409 `export_calculation_expired` after a new import or a restart; (3) one file with Overview, Securities, Crypto, chart data and Notes, all API figures plus weights, in UTC, without the browser-only monthly and cumulative Bitcoin tables; (4) two PNG charts in ODS and PDF, tables in Excel and Markdown, and the builder files the follow-up for native Excel charts; (5) exact decimal strings, rounding only through number formats, and the builder stops on any repair prompt; (6) two pending jobs per user and eight per instance, 429 `export_busy`, 15-minute retention, at most four files per user and 256 MiB in total; (7) characters XML cannot hold become U+FFFD in the exported file only.
 
-## Handoff
+### Build questions (repair round 1)
 
-- State: Not started. Gate A recorded 2026-11-12. ANL-012A is merged. The Build plan was written on 2026-12-20 from `main` at `cd785aa`. The owner decided Decisions needed items 1 to 7 on 2026-12-20 (option (a) of each). The build can start once the plan pull request merges.
-- Next step: After the plan merges, build Part A: record a `Pin` in `AnalysisService._read` (`src/kurafolio/web_v2/analysis.py:354`).
-- Verify: the commands under Build plan, "Verify".
-- Gotchas: Report changes need formula/cache, ODS/PDF presentation and locale checks (AGENTS.md). Never regenerate reports on a real portfolio. `workbook.write_package` cannot be reused, because its verifier requires the V1 sheets.
+Answered by the owner on 2026-12-21 in the orchestrator session (plan amendment
+round 1); the Build plan (Parts B to D and the tests) now states each answer as a rule.
+
+- Q1 answer: (b). A separate `ExportErrorDetail` / `ExportError` used only by the
+  export routes and the export schema script; regenerate only `exports-openapi.json`
+  and `exports-schema.d.ts`; the analysis fixture and types stay byte-identical;
+  the full `ERROR_CODES` stays the runtime tuple; remove the `CONTRACT_ERROR_CODES`
+  split ambiguity; a test requires every code an export route can raise to appear
+  in the exports fixture enum.
+- Q2 answer: FX rates per USD show 4 places in PDF/Markdown
+  (`formatting.money(value, 4)`); the BTC price and the purchase rate move to the
+  `money` style, 2 places in every format (spreadsheet number format `#,##0.00`);
+  spreadsheet cell values stay unrounded.
+- Q3 answer: (b). en-CA "These figures match the analysis shown for calculation
+  {calculation_id}."; the owner's zh-TW and zh-CN texts are recorded as JSON
+  escapes in Part B under `v2_export.pinned`.
+
+The questions as the builder asked them:
+
+Q1. The Build plan appends `export_busy`, `export_calculation_expired` and
+`export_not_ready` to `ERROR_CODES` (which feeds `ErrorDetail`) and also requires
+`tests/fixtures/web_v2/analysis-openapi.json` to stay byte-identical. The current
+split (`CONTRACT_ERROR_CODES` vs runtime `ERROR_CODES`) leaves the three export
+codes out of `exports-openapi.json` and `frontend/src/v2/exports-schema.d.ts`.
+Which should be used: (a) extend the shared `ErrorDetail` to all codes and
+regenerate both fixtures and types, or (b) add a separate export error component
+(`ExportErrorDetail` / `ExportError`) used only by export routes, keeping the
+analysis fixture unchanged?
+
+Q2. Reference FX rates (and BTC reference rates) display with 2 decimals in
+PDF/Markdown through `formatting.money`, while spreadsheets show 4. The Build
+plan fixes only the purchase rate at 2 places. What precision should reference
+rates use in PDF/Markdown?
+
+Q3. The `v2_export.pinned` wording is currently "Rendered from pinned calculation
+{calculation_id}." The reviewer suggests "These figures match the analysis shown
+for calculation {calculation_id}." in all three locales. Keep the current wording
+or change it?
+
+
+## Handoff
+- State: Done at PR #224 (https://github.com/gh-slee/kurafolio/pull/224), branch pushed to origin. Owner approved the publication scope on 2026-12-21; PR opened with canonical body; final handoff commit sets `status: done` and `pr:`. Owner AC-04 manual open completed on 2026-12-21 in Microsoft Excel 16.118 and LibreOffice Calc 26.8.0.3 on macOS with "all good" (no repair prompt, CJK text intact, sheets and subtotal formulas present). Independent QA+PM and Architect reviews and closure retest at `4b9e08f` closed all findings with no open findings; the orchestrator posts the independent review comment.
+- Next step: Owner reviews and merges PR #224. Do not push further commits to this branch after merge; run `tickets.py cleanup`/release when merged and nothing remains outstanding.
+- Verify: `PYTHONPATH=src:tests .venv/bin/python -m unittest tests.test_workbook tests.test_source_report tests.test_web_v2_exports tests.test_web_v2_analysis tests.test_web_v2_imports tests.test_web_v2_api -v`; `python scripts/check_language.py`; `python scripts/check_publication.py --staged`; `python scripts/check_publication.py --worktree`; `python3 scripts/tickets.py check`; `python3 scripts/tickets.py spec RPT-013A --base origin/main`; `python scripts/check_pr_image.py`; `python scripts/check_pr_description.py --body-file work/pr-body.md`.
+- Gotchas: Use the primary checkout `.venv/bin/python` from the worktree (the worktree has no `.venv`). Analysis fixture/types remain byte-identical; only exports fixture/types changed with the export error component. Raw chart labels still trigger Matplotlib's missing-glyph warning for the synthetic control-character label; mathtext is disabled. AC-04 owner open is recorded; no open questions or findings.
 - Open questions: None.
 
 ## Log
@@ -526,3 +582,19 @@ Owner's answers, 2026-12-20: (1) the in-memory job list in the API process, one 
 - 2026-12-20 opencode/opus-5.5: wrote the Build plan from `main` at `cd785aa`, after ANL-012A merged (PR #127). Gated sections and `spec_approved` are unchanged. Decisions needed items 1 to 7 wait for the owner; the plan implements option (a) of each. Plan pull request: branch `plan/rpt-013a`, number recorded when the pull request opens.
 - 2026-12-20 opencode/opus-5.5: recorded the owner's answers to Decisions needed items 1 to 7, given on 2026-12-20 in the orchestrator conversation: option (a) of each, the recommended option. The owner chose "in-memory job list in the API process, one render thread, no migration, accepting the departure from the PostgreSQL job/lease pointer"; "analysis service remembers in memory the prices behind each served calculation_id, 409 export_calculation_expired after a new import or restart"; "one file with Overview, Securities, Crypto, chart data and Notes, all API figures plus weights, UTC, no browser-only monthly/cumulative BTC tables"; "two PNG charts in ODS and PDF, tables in Excel/Markdown, builder files follow-up for native Excel charts"; "exact decimal strings, rounding only via number formats, builder stops on any repair prompt"; "2 pending per user, 8 per instance, 429 export_busy, 15-minute retention, max 4 per user, 256 MiB total"; and "replace non-XML characters with U+FFFD in the exported file only". The Build plan states them as decided. Gated sections and `spec_approved` are unchanged.
 - 2026-12-21 opencode/opus-5.5: the plan pull request is #219 (https://github.com/gh-slee/kurafolio/pull/219), from branch `plan/rpt-013a`.
+- 2026-12-21 opencode/deepseek-flash: claimed ticket; building Parts A to E per the merged Build plan.
+- 2026-12-21 opencode/deepseek-flash: checkpoint; Parts A to E, tests, docs, fixture, generated types and RPT-104 written; focused suites and checks pass; full suite, PostgreSQL opt-in, frontend checks, image gate and manual AC-04 open pending.
+- 2026-12-21 opencode/deepseek-flash: final implementation commit ready-to-push; focused/full Python, PostgreSQL opt-in, frontend, language, publication and ticket checks pass; manual GUI AC-04 open NOT RUN (LibreOffice headless import of xlsx succeeded); independent review NOT RUN.
+- 2026-12-21 opencode/deepseek-flash: merged origin/main c95e544 into the ticket branch; resolved the scripts/check_publication.py allowlist conflict by keeping both web-v2-exports.md and web-v2-deploy.md; focused tests, OPS-021-related tests, language and publication checks pass.
+- 2026-12-21 opencode/deepseek-flash: repair round 1 Part A applied in `0a8ad31` (ODS width conversion, localized Markdown labels, negative chart limits, raw chart labels, requeue/closed checks, explicit XLSX namespaces, test retagging, account-label chart doc); ticket set blocked on Q1-Q3 recorded in Handoff and Decisions needed; claim kept; not pushed.
+- 2026-12-21 opencode/opus-5.5: Plan amendment (round 1). Questions: Q1 export error codes versus the frozen analysis fixture, Q2 PDF/Markdown precision of reference rates, Q3 `v2_export.pinned` wording. Basis: owner answers given on 2026-12-21 in the orchestrator session: "Q1: (b) separate export error component ExportErrorDetail/ExportError used only by export routes and the export schema script; regenerate only exports-openapi.json and exports-schema.d.ts; analysis fixture and types stay byte-identical; full ERROR_CODES remains the runtime tuple"; "Q2: FX per-USD reference rates show 4 places in PDF/Markdown (formatting.money(value, 4)); BTC price and purchase rate move to the money style, 2 places in every format (spreadsheet number format #,##0.00); spreadsheet cell values stay unrounded"; "Q3: (b)" with the three locale texts recorded in Part B. Updated Build plan Parts B to D, tests, Decisions needed and Handoff; status back to `in_progress`. Gated sections and `spec_approved` are unchanged.
+- 2026-12-21 opencode/deepseek-flash: implemented plan amendment (round 1): separate `ExportError`/`ExportErrorDetail` with exports fixture/types regenerated, `money` BTC/purchase-rate cells and 4-place FX rate display, updated `v2_export.pinned` wording in all locales; docs and tests updated.
+- 2026-12-21 opencode/deepseek-flash: verified plan amendment (round 1) on the merged branch: 124 focused tests OK (19 skipped), 1982 full-suite tests OK (417 skipped), both schema fixture comparisons and exports-schema.d.ts regenerated, frontend format/test/build/check:source pass, language 668 files pass, publication worktree/staged pass, tickets check 173/0, spec matches; synthetic AC-04 xlsx prepared under ignored `work/ac04/`; PR body refreshed; ready-to-push.
+- 2026-12-21 opencode/deepseek-flash: repair round 2 from independent Architect re-review at `8c608d1`: disabled Matplotlib mathtext in chart text and added `Bad $\frac$ acct` ODS/PDF label test; aligned ODS chart frame end cell/end-x with cumulative cm widths and added width-agreement test; focused 124 tests OK (19 skipped), both fixtures byte-identical, language 668 pass, tickets 173/0, spec matches; xlsx output unchanged so work/ac04 files unchanged.
+- 2026-12-21 opencode/deepseek-flash: recorded owner AC-04 manual open on 2026-12-21 of the three synthetic work/ac04/*.xlsx files (en-CA, zh-TW, zh-CN; generated from 8c608d1 output; XLSX writer unchanged since) in Microsoft Excel 16.118 and LibreOffice Calc 26.8.0.3 on macOS; owner reported "all good": no repair prompt, CJK text intact, sheets and subtotal formulas present. Manual open and independent QA Plan items ticked; status remains in_progress pending PR URL.
+- 2026-12-21 opencode/opus-5.5: independent QA+PM review of RPT-013A at 0270388; AC-01,02,03,05,06,07,08 pass, AC-04 incomplete (manual open); findings: export codes missing from ErrorDetail contract (plan gap), English Markdown header in zh locales, FX display precision, negative chart values, 3 nits. Full suite after merge 1980 OK (417 skipped).
+- 2026-12-21 opencode/opus-5.5: Architect review of RPT-013A at 0270388: 1 contract defect (export codes missing from exports fixture and TS types), AC-04 manual open missing, 3 minor (ODS widths, Markdown labels, rate precision), 4 nits.
+- 2026-12-21 opencode/opus-5.5: independent re-review (QA+PM wording) of repair round 1 at 8c608d1: all round-1 findings closed; AC-01..08 pass (AC-04 GUI open pending owner); no blocking findings.
+- 2026-12-21 opencode/opus-5.5: Architect re-review after repair round 1 at 8c608d1: round-1 findings closed except N3 partial; Medium mathtext on raw chart labels (charts.py), Minor ODS chart end cell vs 28 cm frame (ods.py); changes requested.
+- 2026-12-21 opencode/opus-5.5: Architect closure retest of repair round 2 (8c608d1..4b9e08f): both findings closed, no new findings; focused tests 69 OK.
+- 2026-12-21 opencode/deepseek-flash: done at PR https://github.com/gh-slee/kurafolio/pull/224; implementing model DeepSeek V4.1 Flash (`deepseek-v4.1-flash`) via opencode/deepseek-flash, reviewing models Claude Opus 5.5 via kurafolio/reviewer (QA+PM and Architect re-reviews), 2 independent review repair rounds plus plan amendment round 1 (`9af8755`), owner AC-04 manual open "all good" in Microsoft Excel 16.118 and LibreOffice Calc 26.8.0.3; Build plan gaps found in repair round 1: ErrorDetail/ERROR_CODES conflict (Q1), reference FX rate PDF/Markdown precision (Q2), pinned wording (Q3), all answered by owner in plan amendment round 1; nothing unresolved.

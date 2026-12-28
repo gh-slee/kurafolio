@@ -202,6 +202,13 @@ On Windows, use `.venv\Scripts\python.exe` instead of Unix activation. Broader W
 
 Use **Financial records** for cash-flow coverage, contributions and BTC openings/balances/events, including append-only corrections. The same operations remain available in the CLI. Holdings changes and purchase spending do not establish contributions. See [financial declarations](docs/web-financial-records.md).
 
+## Run the V2 MVP
+
+[Start a separate V2 project](docs/web-v2-deploy.md) from source with Docker
+Compose. It starts empty, uses its own PostgreSQL volumes, and serves the
+browser and import worker through a loopback-only deployment. It does not move
+data from the SQLite app or turn a quarantined restore into a working instance.
+
 ## Screenshots
 
 New portfolios explain the first observation, optional evidence and later contribution tracking. See the [product review and prioritized UX tickets](docs/product-ux-review.md) for implemented versus planned work.

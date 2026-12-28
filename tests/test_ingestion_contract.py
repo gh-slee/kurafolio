@@ -94,6 +94,29 @@ class IngestionContractTests(unittest.TestCase):
             with self.subTest(row=bad['kind']):
                 self.assert_blocked(bad, name='BasisRow', code='import_invalid')
 
+    def test_live_basis_row_holds_an_account_summary(self):
+        """AC-IMP-117-04: live BasisRow carries holdings_account, not holdings_head."""
+        row = {
+            'kind': 'holdings_account',
+            'account_id': 'b5000000-0000-4000-8000-000000000001',
+            'account_version': 'a' * 64, 'label': 'Synthetic Q',
+            'connection_id': 'b5000000-0000-4000-8000-000000000002',
+            'as_of': {'tag': 'instant', 'token': '2026-01-01T12:00:00+00:00',
+                      'zone': None, 'fractional_digits': 0},
+            'head_count': 1, 'position_count': 2,
+            'heads': [{'key_digest': 'f' * 64,
+                       'revision_id': 'b5000000-0000-4000-8000-000000000003'}],
+            'closed': False, 'closing_time': None,
+        }
+        self.assertEqual(row, validate(row, 'BasisRow'))
+        large = dict(row, head_count=65, heads=[])
+        self.assertEqual(large, validate(large, 'BasisRow'))
+        for bad in (dict(row, extra=True), {k: v for k, v in row.items() if k != 'closed'},
+                    dict(row, position_count=-1), dict(row, head_count=0),
+                    dict(row, kind='holdings_head')):
+            with self.subTest(row=bad.get('kind')):
+                self.assert_blocked(bad, name='BasisRow', code='import_invalid')
+
     def test_prepare_basis_rows_require_pins_and_bounded_link_history(self):
         plan = fixture('plan-first-use.json')
         context = {key: plan[key] for key in ('tenant_id', 'portfolio_id', 'set_id', 'incarnation',

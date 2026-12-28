@@ -20,6 +20,9 @@ from starlette.responses import JSONResponse
 from .auth import Auth, RequestError, TOKEN, HEX, digest
 from . import schemas as s
 from .analysis import AnalysisService, SCOPES, install_routes
+from .exports import ExportService, install_export_routes
+from .market import MarketService, install_routes as install_market_routes
+from kurafolio.market.store import MarketReader
 from kurafolio.projection.references import LiveReferences
 from kurafolio.persistence.identity import IdentityError
 from kurafolio.data_sources.lifecycle_v1 import SourceError
@@ -45,9 +48,10 @@ SOURCE_DYNAMIC = ((re.compile(r'/api/v2/sources/[^/]+/capabilities/[^/]+\Z'),('P
 IMPORT_ROUTES = {'/api/v2/import-sets': ('GET', 'POST')}
 RAW = '/api/v2/import-sets/{set}/members/{member}/raw'
 UPLOAD = re.compile(r'/api/v2/import-sets/[^/]+/members/[^/]+/raw\Z')
+DECISIONS = re.compile(r'/api/v2/import-sets/[^/]+/decisions\Z')
 IMPORT_DYNAMIC = (
     (re.compile(r'/api/v2/import-sets/[^/]+\Z'), ('GET',)),
-    (re.compile(r'/api/v2/import-sets/[^/]+/decisions\Z'), ('PUT',)),
+    (DECISIONS, ('PUT',)),
     (re.compile(r'/api/v2/import-sets/[^/]+/cancel\Z'), ('POST',)),
     (re.compile(r'/api/v2/import-previews/[^/]+\Z'), ('GET',)),
     (re.compile(r'/api/v2/import-previews/[^/]+/confirm\Z'), ('POST',)),
@@ -55,6 +59,8 @@ IMPORT_DYNAMIC = (
     (UPLOAD, ('PUT',)))
 UPLOAD_TOTAL_SECONDS = 30.0
 UPLOAD_IDLE_SECONDS = 5.0
+JSON_BODY_BYTES = 16384
+DECISIONS_BODY_BYTES = 524288
 RESERVE_KEYS = frozenset({'action', 'set_id', 'member_id', 'lease_id', 'fence',
                           'raw_deadline', 'offer_expires_at'})
 BIND_KEYS = frozenset({'version', 'job_id', 'set_id', 'member_id', 'fence', 'raw_sha256',
@@ -63,6 +69,10 @@ BIND_KEYS = frozenset({'version', 'job_id', 'set_id', 'member_id', 'fence', 'raw
 INVITATION_STATUS = '/api/v2/auth/invitation-status'
 PREFERENCES = '/api/v2/me/preferences'
 ANALYSIS_ROUTES = {f'/api/v2/analysis/{scope}': ('GET',) for scope in SCOPES}
+MARKET_ROUTES = {'/api/v2/market/refresh': ('POST',), '/api/v2/market/status': ('GET',)}
+EXPORT_ROUTES = {'/api/v2/exports': ('POST',)}
+EXPORT_DYNAMIC = ((re.compile(r'/api/v2/exports/[^/]+\Z'), ('GET',)),
+                  (re.compile(r'/api/v2/exports/[^/]+/file\Z'), ('GET',)))
 ERROR_STATUSES = (400, 401, 403, 404, 405, 408, 409, 413, 415, 422, 429, 500, 503)
 ANONYMOUS = {'/api/v2/auth/login','/api/v2/auth/register','/api/v2/auth/setup',INVITATION_STATUS}
 # Anonymous GET-only browser bundle paths; they never reach identity or finance code.
@@ -224,6 +234,8 @@ class Boundary:
             source_request=methods is not None
         import_request = False
         analysis_request = False
+        market_request = False
+        export_request = False
         if methods is None and getattr(self.settings,'schema_profile','identity') == 'ingestion':
             methods = IMPORT_ROUTES.get(path)
             if methods is None:
@@ -232,6 +244,14 @@ class Boundary:
             if methods is None:
                 methods = ANALYSIS_ROUTES.get(path)
                 analysis_request = methods is not None
+            if methods is None:
+                methods = MARKET_ROUTES.get(path)
+                market_request = methods is not None
+            if methods is None:
+                methods = EXPORT_ROUTES.get(path)
+                if methods is None:
+                    methods = next((m for pattern,m in EXPORT_DYNAMIC if pattern.fullmatch(path)), None)
+                export_request = methods is not None
         if methods is None and path==INVITATION_STATUS and getattr(self.settings,'schema_profile','identity') == 'ingestion':
             methods = ('POST',)
         if methods is None and path==PREFERENCES and getattr(self.settings,'schema_profile','identity') == 'ingestion':
@@ -314,20 +334,26 @@ class Boundary:
         elif analysis_request:
             if set(params) != {'currency'}:
                 raise RequestError('invalid_input',422)
+        elif market_request:
+            if params:
+                raise RequestError('invalid_input',422)
         elif (not source_list and path!='/api/v2/admin/invitations') or method!='GET':
             if params:
                 raise RequestError('invalid_input',422)
         scope.setdefault('state',{}).update(request_id=request_id,token=token,principal=principal,
                                              peer=scope.get('client',('unknown',0))[0],query=params,language=scope.get('identity_language','en-CA'),
                                              source_request=source_request,import_request=import_request,
-                                             analysis_request=analysis_request,source_deadline=entered+20)
+                                             analysis_request=analysis_request,market_request=market_request,
+                                             export_request=export_request,
+                                             source_deadline=entered+20)
         if upload_request:
             scope['state'].update(entered=entered, upload_request=True)
         elif unsafe:
             content_types=headers.get(b'content-type',[])
             if len(content_types)!=1 or not re.fullmatch(r'application/json(?:\s*;\s*charset=utf-8)?',content_types[0],re.I):
                 raise RequestError('unsupported_media_type',415)
-            if lengths and int(lengths[0])>16384:
+            body_limit = DECISIONS_BODY_BYTES if import_request and DECISIONS.fullmatch(path) else JSON_BODY_BYTES
+            if lengths and int(lengths[0])>body_limit:
                 raise RequestError('body_too_large',413)
             raw=bytearray()
             while True:
@@ -341,7 +367,7 @@ class Boundary:
                 if message['type']!='http.request':
                     raise RequestError('invalid_input',422)
                 raw.extend(message.get('body',b''))
-                if len(raw)>16384:
+                if len(raw)>body_limit:
                     raise RequestError('body_too_large',413)
                 if not message.get('more_body',False):
                     break
@@ -372,6 +398,9 @@ def create_app(settings, *, frontend_root=None, references=None):
     @asynccontextmanager
     async def lifespan(app):
         yield
+        exports = getattr(app.state, 'exports', None)
+        if exports is not None:
+            exports.close()
         await asyncio.to_thread(auth.close)
     app=FastAPI(title='Kurafolio V2 identity API',version='2',docs_url=None,redoc_url=None,
                 openapi_url=None,lifespan=lifespan,redirect_slashes=False)
@@ -388,7 +417,8 @@ def create_app(settings, *, frontend_root=None, references=None):
     @app.exception_handler(ResponseValidationError)
     async def invalid_response(request,error):
         scoped_response = any(getattr(request.state, name, False) for name in
-                              ('source_request', 'import_request', 'analysis_request'))
+                              ('source_request', 'import_request', 'analysis_request',
+                               'market_request', 'export_request'))
         failure = RequestError('internal_error',500) if scoped_response else IdentityError()
         return error_response(failure,request.state.request_id,settings,language=getattr(request.state,'language','en-CA'))
 
@@ -720,9 +750,15 @@ def create_app(settings, *, frontend_root=None, references=None):
         def import_receipt(receipt: str, request: Request):
             return imported(request, 'read_receipt_v1', {'receipt_id': checked_uuid(receipt)}, 'Receipt')
 
+        reader = MarketReader()
         app.state.analysis = AnalysisService(lambda: auth.financial,
-                                             references if references is not None else LiveReferences())
+                                             references if references is not None else LiveReferences(),
+                                             market=reader)
         install_routes(app, lambda request: request.app.state.analysis, errors)
+        app.state.market = MarketService(lambda: auth.financial, reader)
+        install_market_routes(app, lambda request: request.app.state.market, errors)
+        app.state.exports = ExportService(lambda: app.state.analysis)
+        install_export_routes(app, lambda request: request.app.state.exports, errors)
         s.install_import_openapi(app, IMPORT_CONTRACTS)
 
     @app.get('/api/v2/openapi.json',responses=errors)

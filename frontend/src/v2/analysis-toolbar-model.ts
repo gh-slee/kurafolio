@@ -6,6 +6,8 @@ export type ToolbarInput = {
   failed: boolean;
   valuationTime: string | null;
   sourceTimes: string[];
+  marketAsOf?: string | null;
+  marketChecked?: string | null;
 };
 type Freshness = { asOf: string | null; lastChecked: string };
 export type ToolbarState =
@@ -18,7 +20,7 @@ export function toolbarState(input: ToolbarInput): ToolbarState {
   if (!input.hasData || input.valuationTime == null) return { kind: "loading" };
   return {
     kind: input.fetching ? "updating" : input.failed ? "stale" : "ready",
-    asOf: newestSourceTime(input.sourceTimes),
-    lastChecked: input.valuationTime,
+    asOf: input.marketAsOf ?? newestSourceTime(input.sourceTimes),
+    lastChecked: input.marketChecked ?? input.valuationTime,
   };
 }

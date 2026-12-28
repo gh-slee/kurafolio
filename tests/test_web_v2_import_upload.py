@@ -93,7 +93,7 @@ class HandoffConfigTests(unittest.TestCase):
         identity = Settings(*common)
         sources = Settings(*common, schema_profile='sources', source_catalog=catalog)
         ingestion = Settings(*common, schema_profile='ingestion', source_catalog=catalog,
-                             worker_role='worker', handoff=handoff)
+                             worker_role='worker', market_role='market', handoff=handoff)
         self.assertIs(ingestion.handoff, handoff)
         for settings, rejected in ((identity, handoff), (sources, handoff), (ingestion, object())):
             with self.subTest(profile=settings.schema_profile):

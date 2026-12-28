@@ -56,13 +56,50 @@ class BackendMemory:
         self.error = None
         self.hooks = []
         self.closing_confirmation = False
+        cpus_text, page_text = subprocess.check_output(
+            ['docker', 'exec', container, 'sh', '-c', 'nproc; getconf PAGESIZE'],
+            text=True, timeout=15).split()
+        self.cpus = int(cpus_text)
+        self.page_bytes = int(page_text)
+        if self.cpus < 1 or self.page_bytes < 1024 or self.page_bytes % 1024:
+            raise RuntimeError(f'Unsupported container CPU/page reading {self.cpus}/{self.page_bytes}')
+        self.page_kib = self.page_bytes // 1024
+        # Kernel high-water mark bound: VmHWM counts resident pages per CPU and
+        # each of anon, file and shared can lag by max(32, 2 * CPUs) pages.
+        self.e_kib = 3 * max(32, 2 * self.cpus) * self.cpus * self.page_kib
         # Keep a single reader in the disposable container. A new docker exec
         # per read can take longer than a short statement or a worker lease.
         self.reader = subprocess.Popen(
-            ['docker', 'exec', '-i', container, 'sh', '-c', '''
-                while IFS= read -r pid; do
-                    awk '/^RssAnon:/ {print $2; found=1; exit}
-                         END {if (!found) print "missing"}' "/proc/$pid/status"
+            ['docker', 'exec', '-i', container, 'sh', '-c', r'''
+                while IFS= read -r line; do
+                    case "$line" in
+                        reset:*)
+                            pid="${line#reset:}"
+                            if printf 5 > "/proc/$pid/clear_refs" 2>/dev/null; then
+                                printf 'ok\n'
+                            else
+                                printf 'reset-error\n'
+                            fi
+                            ;;
+                        status:*)
+                            pid="${line#status:}"
+                            if [ -r "/proc/$pid/status" ]; then
+                                vals=$(awk '/^(VmHWM|RssAnon|RssFile|RssShmem):/ {
+                                    gsub(":", "", $1); printf "%s=%s ", $1, $2
+                                }' "/proc/$pid/status")
+                                steal=$(awk '/^pgsteal / {print $2; found=1; exit}
+                                     END {if (!found) print "missing"}' /sys/fs/cgroup/memory.stat)
+                                printf '%s pgsteal=%s\n' "$vals" "$steal"
+                            else
+                                printf 'missing\n'
+                            fi
+                            ;;
+                        *)
+                            pid="$line"
+                            awk '/^RssAnon:/ {print $2; found=1; exit}
+                                 END {if (!found) print "missing"}' "/proc/$pid/status"
+                            ;;
+                    esac
                 done
             '''],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -70,16 +107,42 @@ class BackendMemory:
         self.sampler = threading.Thread(target=self.sample_active, daemon=True)
         self.sampler.start()
 
-    def read(self, pid):
+    def _request(self, command, pid):
         with self.pipe_lock:
-            self.reader.stdin.write(f'{pid}\n'.encode('ascii'))
+            self.reader.stdin.write(f'{command}{pid}\n'.encode('ascii'))
             self.reader.stdin.flush()
             if not select.select([self.reader.stdout], [], [], 5)[0]:
-                raise RuntimeError(f'No RssAnon response for backend {pid}')
-            value = self.reader.stdout.readline().strip()
-            if not value.isdigit():
-                raise RuntimeError(f'No RssAnon reading for backend {pid}: {value!r}')
-            return int(value)
+                raise RuntimeError(f'No {command or "RssAnon"} response for backend {pid}')
+            return self.reader.stdout.readline().decode('ascii').strip()
+
+    def read(self, pid):
+        value = self._request('', pid)
+        if not value.isdigit():
+            raise RuntimeError(f'No RssAnon reading for backend {pid}: {value!r}')
+        return int(value)
+
+    def reset_peak(self, pid):
+        reply = self._request('reset:', pid)
+        if reply != 'ok':
+            raise RuntimeError(f'Cannot reset VmHWM for backend {pid}: {reply!r}')
+
+    def status(self, pid):
+        reply = self._request('status:', pid)
+        if not reply or reply == 'missing':
+            raise RuntimeError(f'No status reading for backend {pid}: {reply!r}')
+        fields = {}
+        for item in reply.split():
+            key, sep, value = item.partition('=')
+            if not sep:
+                raise RuntimeError(f'Bad status field for backend {pid}: {item!r}')
+            fields[key] = value
+        values = {}
+        for key in ('VmHWM', 'RssAnon', 'RssFile', 'RssShmem', 'pgsteal'):
+            raw = fields.get(key)
+            if raw is None or not raw.isdigit():
+                raise RuntimeError(f'Missing {key} reading for backend {pid}: {reply!r}')
+            values[key] = int(raw)
+        return values
 
     def sample_active(self):
         try:
@@ -95,8 +158,10 @@ class BackendMemory:
             self.error = error
 
     def begin_call(self, role, name, pid):
-        pre = self.read(pid)
-        call = SimpleNamespace(name=name, role=role, pid=pid, pre=pre,
+        self.reset_peak(pid)
+        pre_status = self.status(pid)
+        call = SimpleNamespace(name=name, role=role, pid=pid, pre=pre_status['RssAnon'],
+                               pre_status=pre_status,
                                closing=name == 'accept_preview_v1' and self.closing_confirmation,
                                started=time.monotonic(), samples=[])
         with self.lock:
@@ -105,14 +170,43 @@ class BackendMemory:
 
     def end_call(self, call, sqlstate=None):
         elapsed = time.monotonic() - call.started
-        post = self.read(call.pid)
         with self.lock:
-            self.active.pop(call.pid)
-            peak = max(call.pre, post, *call.samples)
-        self.calls[call.pid].append((call.role, call.name, peak, elapsed, sqlstate, call.closing))
+            self.active.pop(call.pid, None)
+            samples = list(call.samples)
+        post_status = self.status(call.pid)
+        peak = max(call.pre, post_status['RssAnon'], *samples)
+        samples_max = max(samples, default=0)
+        pre, post = call.pre_status, post_status
+        e_kib = self.e_kib
+        b_kib = post['VmHWM'] + e_kib
+        before_shared = pre['RssFile'] + pre['RssShmem']
+        after_shared = post['RssFile'] + post['RssShmem']
+        bp_kib = post['VmHWM'] - min(before_shared, after_shared) + (5 * e_kib) // 3
+        bp_used = after_shared >= before_shared and post['pgsteal'] == pre['pgsteal']
+        bound_kib = bp_kib if bp_used else b_kib
+        reading = {
+            'pre': pre, 'post': post, 'samples_max': samples_max,
+            'b_kib': b_kib, 'bp_kib': bp_kib, 'bp_used': bp_used,
+            'bound_kib': bound_kib, 'cpus': self.cpus,
+            'page_kib': self.page_kib, 'e_kib': e_kib,
+            'pgsteal_pre': pre['pgsteal'], 'pgsteal_post': post['pgsteal'],
+        }
+        call.reading = reading
+        self.calls[call.pid].append(
+            (call.role, call.name, peak, elapsed, sqlstate, call.closing, reading))
         print(f'RSS row={self.row} role={call.role} call={call.name} pid={call.pid} '
-              f'pre_KiB={call.pre} post_KiB={post} samples={len(call.samples)} '
-              f'peak_KiB={peak} elapsed={elapsed:.3f}s sqlstate={sqlstate} closing={call.closing}', flush=True)
+              f'pre_KiB={call.pre} post_KiB={post["RssAnon"]} samples={len(samples)} '
+              f'peak_KiB={peak} elapsed={elapsed:.3f}s sqlstate={sqlstate} closing={call.closing}',
+              flush=True)
+        print(f'HIGHWATER row={self.row} role={call.role} call={call.name} pid={call.pid} '
+              f'B_KiB={b_kib} BP_KiB={bp_kib} BP_used={str(bp_used).lower()} '
+              f'bound_KiB={bound_kib} samples_max={samples_max} '
+              f'post=(VmHWM={post["VmHWM"]} RssAnon={post["RssAnon"]} '
+              f'RssFile={post["RssFile"]} RssShmem={post["RssShmem"]}) '
+              f'pre=(VmHWM={pre["VmHWM"]} RssAnon={pre["RssAnon"]} '
+              f'RssFile={pre["RssFile"]} RssShmem={pre["RssShmem"]}) '
+              f'pgsteal={pre["pgsteal"]}->{post["pgsteal"]} '
+              f'cpus={self.cpus} page_KiB={self.page_kib} E_KiB={e_kib}', flush=True)
         if peak >= self.CEILING_KIB:
             raise AssertionError(f'Item 29: backend {call.pid} reached {peak} KiB')
         return peak, elapsed
@@ -1011,15 +1105,15 @@ class ClosureImportPostgresTests(unittest.TestCase):
         from psycopg import sql
         from psycopg.conninfo import conninfo_to_dict, make_conninfo
         from kurafolio.persistence.config import PostgresConfig
-        from kurafolio.persistence.validator_migration import verify_inventory
+        from kurafolio.persistence.scale_migration import verify_inventory
         from kurafolio.persistence.context import Database, execute
-        from kurafolio.persistence.ingestion_restore import PROFILE_0008, backup_ingestion, restore_ingestion
+        from kurafolio.persistence.ingestion_restore import PROFILE_0010, backup_ingestion, restore_ingestion
         from test_invite_status_postgres import InviteStatusPostgresTests
 
         f = self.fixture
         before = f.scalar('SELECT to_jsonb(c)::text FROM wl_ingestion.account_closures c')
         roles = dict(runtime_role=f.fixture['runtime_role'], gateway_role=f.fixture['identity_role'],
-                     worker_role=f.worker_role)
+                     worker_role=f.worker_role, market_role=f.market_role)
         target = 'wl_closure_restore_' + uuid.uuid4().hex[:12]
         with psycopg.connect(**f.admin, autocommit=True) as conn:
             conn.execute(sql.SQL('CREATE DATABASE {} OWNER {}').format(
@@ -1033,15 +1127,15 @@ class ClosureImportPostgresTests(unittest.TestCase):
         with patch.dict(os.environ, {'PATH': str(tools) + os.pathsep + os.environ['PATH']}):
             receipt = backup_ingestion(f.configs['migration'], backup.resolve(), roles)['manifest_sha256']
             manifest = json.loads((backup / 'manifest.json').read_text())
-            self.assertEqual({key: manifest[key] for key in PROFILE_0008}, PROFILE_0008)
+            self.assertEqual({key: manifest[key] for key in PROFILE_0010}, PROFILE_0010)
             self.assertEqual(manifest['relations']['wl_ingestion.account_closures']['rows'], '1')
             result = restore_ingestion(target_config, backup.resolve(), receipt, roles)
-        self.assertEqual(result, {'schema_revision': '0008_bounded_validators', 'ready': False, 'quarantined': True})
+        self.assertEqual(result, {'schema_revision': '0010_import_scale', 'ready': False, 'quarantined': True})
         target_db = Database(target_config)
         self.addCleanup(target_db.close)
         with target_db.engine.begin() as conn:
             self.assertEqual(verify_inventory(conn, **roles, quarantined=True),
-                             {'schema_revision': '0008_bounded_validators', 'functions': 71})
+                             {'schema_revision': '0010_import_scale', 'functions': 71})
             self.assertEqual(execute(conn, 'SELECT to_jsonb(c)::text FROM wl_ingestion.account_closures c').scalar_one(),
                              before)
 
@@ -1167,8 +1261,13 @@ class ClosureImportPostgresTests(unittest.TestCase):
                 open_pages = deepcopy(pages)
                 for page in open_pages:
                     for row in page['rows']:
-                        if row['kind'] == 'holdings_head' and row['account_id'] == account:
+                        if row.get('account_id') != account:
+                            continue
+                        if row.get('kind') == 'holdings_head':
                             row['closure'] = None
+                        elif row.get('kind') == 'holdings_account':
+                            row['closed'] = False
+                            row['closing_time'] = None
                 forged.update(build_review_bundle(open_pages, **kwargs))
                 self.assertEqual(forged['review']['state'], 'READY')
                 return baseline
@@ -1455,6 +1554,42 @@ class ClosureImportPostgresTests(unittest.TestCase):
                 key_digest=head, account_id=account, account_version=mappings[0]['target']['version'],
                 fact_kind='holdings', scope_bytes=encode(recorded_scope), latest_revision_id=snapshot,
                 complete_base_revision_id=snapshot))
+            # The 0010 lookup rows an accepted history carries, filled as the upgrade backfill does.
+            mapping_targets = {(m['entity_kind'], m['local_id']): m['target'] for m in mappings}
+            records_by_local = {row['local_id']: row for row in minimal['records']}
+            asset_kind = {row['local_id']: row.get('kind') for row in minimal['assets']}
+            for effect, rev in zip(effects, [fact['accepted_revision_id'] for fact in effects]):
+                collection = effect['collection']
+                local = effect['local_id']
+                account_target = instrument_target = None
+                if collection == 'records':
+                    record = records_by_local[local]
+                    account_target = mapping_targets[('account', record['source_account_local_id'])]
+                    if record.get('record_type') == 'position':
+                        instrument_target = mapping_targets[('instrument', record['asset_local_id'])]
+                insert('wl_ingestion.revision_bookings', dict(
+                    revision_id=rev, plan_id=plan_id, plan_created_at=now, member_id=member,
+                    fact_bytes=encode(effect), fact_digest=digest(effect),
+                    account_target_bytes=None if account_target is None else encode(account_target),
+                    instrument_target_bytes=None if instrument_target is None else encode(instrument_target),
+                    created_at=now))
+            head_document = plan['heads'][0]
+            positions = [row for row in minimal['records']
+                         if row.get('record_type') == 'position']
+            if recorded_scope['tag'] == 'all':
+                position_count = len(positions)
+            elif recorded_scope['tag'] == 'category':
+                position_count = sum(1 for row in positions
+                                     if asset_kind[row['asset_local_id']] == recorded_scope['category'])
+            else:
+                position_count = sum(1 for row in positions
+                                     if row['asset_local_id'] in recorded_scope['instrument_ids'])
+            insert('wl_ingestion.head_effects', dict(
+                kind='snapshot', key_digest=head, plan_id=plan_id, plan_created_at=now,
+                next_revision_id=snapshot, complete_base_id=snapshot, active=True,
+                connection_id=connection, position_count=position_count,
+                effect_bytes=encode(head_document), effect_digest=digest(head_document),
+                created_at=now))
         return account, head
 
     def test_ac_imp_007t_01_scope_filter_on_seeded_head(self):

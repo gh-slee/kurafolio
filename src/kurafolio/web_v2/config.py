@@ -92,6 +92,7 @@ class Settings:
     source_catalog: object=field(default=None,repr=False)
 
     worker_role: str | None=field(default=None,kw_only=True)
+    market_role: str | None=field(default=None,kw_only=True)
     handoff: HandoffSettings | None = field(default=None, kw_only=True, repr=False)
 
     def __post_init__(self):
@@ -106,7 +107,11 @@ class Settings:
             if self.schema_profile == 'ingestion':
                 if type(self.worker_role) is not str or not re.fullmatch(r'[a-z][a-z0-9_]{0,62}', self.worker_role):
                     raise ValueError()
-            elif self.worker_role is not None:
+                if type(self.market_role) is not str or not re.fullmatch(r'[a-z][a-z0-9_]{0,62}', self.market_role):
+                    raise ValueError()
+                if self.market_role == self.worker_role:
+                    raise ValueError()
+            elif self.worker_role is not None or self.market_role is not None:
                 raise ValueError()
             if self.handoff is not None and (self.schema_profile != 'ingestion'
                                              or not isinstance(self.handoff, HandoffSettings)):
@@ -127,14 +132,14 @@ class Settings:
             raise ValueError('Invalid explicit identity configuration') from None
 
     @classmethod
-    def from_files(cls,identity_file,financial_file,key_file,origin,*,pool_size=5,schema_profile="identity",source_catalog_file=None,worker_role=None,handoff=None):
+    def from_files(cls,identity_file,financial_file,key_file,origin,*,pool_size=5,schema_profile="identity",source_catalog_file=None,worker_role=None,handoff=None,market_role=None):
         from kurafolio.persistence.config import PostgresConfig
         if (schema_profile in {'sources','ingestion'}) != (source_catalog_file is not None):
             raise ValueError('Explicit source catalog/profile required')
         from kurafolio.data_sources.catalog_v1 import read_catalog_file
         catalog=read_catalog_file(source_catalog_file) if source_catalog_file is not None else None
         return cls(PostgresConfig.from_secret_file(identity_file,pool_size=pool_size),
-                   PostgresConfig.from_secret_file(financial_file,pool_size=pool_size),private_bytes(key_file,32),origin,schema_profile,catalog,worker_role=worker_role,handoff=handoff)
+                   PostgresConfig.from_secret_file(financial_file,pool_size=pool_size),private_bytes(key_file,32),origin,schema_profile,catalog,worker_role=worker_role,handoff=handoff,market_role=market_role)
 
     @property
     def host(self):

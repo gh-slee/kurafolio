@@ -1,0 +1,192 @@
+name: kurafolio-v2
+
+x-hardening: &hardening
+  user: "10001:10001"
+  read_only: true
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=64m,uid=10001,gid=10001,mode=0700
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 256
+  mem_limit: 1g
+  restart: unless-stopped
+
+x-api: &api
+  <<: *hardening
+  image: ${KURAFOLIO_V2_IMAGE_PREFIX}-api:local
+  pull_policy: never
+  entrypoint: ["python", "-m", "kurafolio.web_v2"]
+  depends_on:
+    postgres: {condition: service_healthy}
+  networks: [db, import-internal, edge]
+  ports: ["127.0.0.1:${KURAFOLIO_V2_PORT:-8100}:8080"]
+  volumes:
+    - type: volume
+      source: secrets
+      target: /run/kurafolio/api
+      volume: {subpath: api}
+      read_only: true
+  healthcheck:
+    test:
+      - CMD
+      - python
+      - -c
+      - >-
+        import http.client; c=http.client.HTTPConnection('127.0.0.1',8081,timeout=3);
+        c.request('GET','/healthz',headers={'Host':'127.0.0.1:${KURAFOLIO_V2_PORT:-8100}'});
+        assert c.getresponse().status==200
+    interval: 5s
+    timeout: 4s
+    retries: 20
+
+x-forward: &forward
+  <<: *hardening
+  image: ${KURAFOLIO_V2_IMAGE_PREFIX}-operator:local
+  pull_policy: never
+  entrypoint: ["python", "/app/scripts/v2_forward.py"]
+  command: []
+  healthcheck:
+    test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1',8080),3).close()"]
+    interval: 5s
+    timeout: 4s
+    retries: 20
+
+services:
+  postgres:
+    <<: *hardening
+    image: postgres@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6
+    pull_policy: missing
+    user: "${KURAFOLIO_V2_PG_UID}:${KURAFOLIO_V2_PG_GID}"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,uid=${KURAFOLIO_V2_PG_UID},gid=${KURAFOLIO_V2_PG_GID},mode=0700
+      - /var/run/postgresql:rw,noexec,nosuid,nodev,size=64m,uid=${KURAFOLIO_V2_PG_UID},gid=${KURAFOLIO_V2_PG_GID},mode=0700
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/kurafolio/postgres/bootstrap.secret
+    networks:
+      db:
+        ipv4_address: ${KURAFOLIO_V2_POSTGRES_IP:-172.30.231.10}
+    volumes:
+      - pg-data:/var/lib/postgresql
+      - type: volume
+        source: secrets
+        target: /run/kurafolio/postgres
+        volume: {subpath: postgres}
+        read_only: true
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+  api:
+    <<: *api
+    command:
+      - serve
+      - --schema-profile=ingestion
+      - --host=127.0.0.1
+      - --port=8081
+      - --origin=http://127.0.0.1:${KURAFOLIO_V2_PORT:-8100}
+      - --identity-file=/run/kurafolio/api/identity.conninfo
+      - --financial-file=/run/kurafolio/api/runtime.conninfo
+      - --key-file=/run/kurafolio/api/instance.key
+      - --source-catalog-file=/run/kurafolio/api/source-catalog.json
+      - --worker-role=kf_worker
+      - --handoff-url=https://import-worker:9443
+      - --handoff-peer-dns=import-worker
+      - --handoff-instance-id=${KURAFOLIO_V2_INSTANCE_ID}
+      - --handoff-ca-file=/run/kurafolio/api/ca.crt
+      - --handoff-cert-file=/run/kurafolio/api/client.crt
+      - --handoff-key-file=/run/kurafolio/api/client.key
+  api-forward:
+    <<: *forward
+    network_mode: service:api
+  api-setup:
+    <<: *api
+    profiles: [setup]
+    command:
+      - serve
+      - --schema-profile=sources
+      - --host=127.0.0.1
+      - --port=8081
+      - --origin=http://127.0.0.1:${KURAFOLIO_V2_PORT:-8100}
+      - --identity-file=/run/kurafolio/api/identity.conninfo
+      - --financial-file=/run/kurafolio/api/runtime.conninfo
+      - --key-file=/run/kurafolio/api/instance.key
+      - --source-catalog-file=/run/kurafolio/api/source-catalog.json
+  api-setup-forward:
+    <<: *forward
+    profiles: [setup]
+    network_mode: service:api-setup
+  import-launcher:
+    <<: *hardening
+    image: ${KURAFOLIO_V2_IMAGE_PREFIX}-ingestion:local
+    pull_policy: never
+    entrypoint: ["/usr/local/bin/python", "-m", "kurafolio.ingestion.launcher"]
+    command: ["serve", "--config", "/run/kurafolio/launcher/launcher.json"]
+    networks: [import-internal]
+    group_add: ["${KURAFOLIO_V2_DOCKER_GID}"]
+    volumes:
+      - type: volume
+        source: secrets
+        target: /run/kurafolio/launcher
+        volume: {subpath: launcher}
+        read_only: true
+      - /var/run/docker.sock:/var/run/docker.sock
+      - import-launcher-journal:/var/lib/kurafolio-launcher
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1',9444),3).close()"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+  import-worker:
+    <<: *hardening
+    image: ${KURAFOLIO_V2_IMAGE_PREFIX}-ingestion:local
+    pull_policy: never
+    entrypoint: ["/usr/local/bin/python", "-m", "kurafolio.ingestion.worker"]
+    command: ["serve", "--config", "/run/kurafolio/worker/worker.json"]
+    depends_on:
+      postgres: {condition: service_healthy}
+    networks: [db, import-internal]
+    volumes:
+      - type: volume
+        source: secrets
+        target: /run/kurafolio/worker
+        volume: {subpath: worker}
+        read_only: true
+      - import-worker-journal:/var/lib/kurafolio-worker
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1',9443),3).close()"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+  operator:
+    <<: *hardening
+    restart: "no"
+    profiles: [tools]
+    image: ${KURAFOLIO_V2_IMAGE_PREFIX}-operator:local
+    pull_policy: never
+    entrypoint: ["python", "/app/scripts/v2_bootstrap.py"]
+    command: []
+    networks: [db]
+    volumes:
+      - type: volume
+        source: secrets
+        target: /run/kurafolio/operator
+        volume: {subpath: operator}
+      - backups:/var/lib/kurafolio-backups
+
+networks:
+  db:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${KURAFOLIO_V2_DB_SUBNET:-172.30.231.0/24}
+  import-internal:
+    internal: true
+  edge: {}
+
+volumes:
+  pg-data: {}
+  secrets: {}
+  backups: {}
+  import-worker-journal: {}
+  import-launcher-journal: {}

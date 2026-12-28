@@ -29,11 +29,11 @@ OPENCODE_PREFIX = '.opencode/agents/kurafolio/'
 OPENCODE_CONFIG = '.opencode/opencode.jsonc'
 OPENCODE_BUILDER = '.opencode/prompts/builder.md'
 OPENCODE_ROWS = (
-    ('Planner', 'claude-opus-5-5', 'medium', 'opencode/opus-5.5', OPENCODE_PREFIX + 'planner.md', 'planner'),
-    ('Orchestrator', 'claude-opus-5-5', 'medium', 'none; routes only', OPENCODE_PREFIX + 'orchestrator.md', 'orchestrator'),
+    ('Planner', 'claude-opus-5-6', 'medium', 'opencode/opus-5.6', OPENCODE_PREFIX + 'planner.md', 'planner'),
+    ('Orchestrator', 'claude-opus-5-6', 'medium', 'none; routes only', OPENCODE_PREFIX + 'orchestrator.md', 'orchestrator'),
     ('Builder', 'gpt-6.2-sol', 'medium', 'opencode/gpt-6.2-sol', OPENCODE_CONFIG, 'sol-builder'),
     ('Builder', '', 'high', 'opencode/deepseek-flash', OPENCODE_CONFIG, 'flash-builder'),
-    ('Reviewer', 'claude-opus-5-5', 'medium', 'opencode/opus-5.5', OPENCODE_PREFIX + 'reviewer.md', 'reviewer'),
+    ('Reviewer', 'claude-opus-5-6', 'medium', 'opencode/opus-5.6', OPENCODE_PREFIX + 'reviewer.md', 'reviewer'),
 )
 
 # ENG-127: the kept invariants, the phrases it removes, and the loop's fixed phrases.
@@ -178,13 +178,13 @@ class AgentDefinitionTests(unittest.TestCase):
         rows = role_table()
         self.assertEqual(set(rows), {('Planner', 'Claude Code'), ('Builder', 'Claude Code'),
                                      ('Builder', 'Codex'), ('Reviewer', 'Claude Code')})
-        self.assertEqual(rows[('Planner', 'Claude Code')]['model'], 'claude-opus-5-5')
+        self.assertEqual(rows[('Planner', 'Claude Code')]['model'], 'claude-opus-5-6')
         self.assertEqual(rows[('Planner', 'Claude Code')]['effort'], 'medium')
         self.assertEqual(rows[('Builder', 'Claude Code')]['model'], 'claude-sonnet-5-5')
         self.assertEqual(rows[('Builder', 'Claude Code')]['effort'], 'medium')
         self.assertEqual(rows[('Builder', 'Codex')]['model'], 'gpt-6.2-sol')
         self.assertEqual(rows[('Builder', 'Codex')]['effort'], 'medium')
-        self.assertEqual(rows[('Reviewer', 'Claude Code')]['model'], 'claude-opus-5-5')
+        self.assertEqual(rows[('Reviewer', 'Claude Code')]['model'], 'claude-opus-5-6')
         self.assertEqual(rows[('Reviewer', 'Claude Code')]['effort'], 'medium')
 
     def test_role_table_routes_every_opencode_role(self):
@@ -195,10 +195,10 @@ class AgentDefinitionTests(unittest.TestCase):
         self.assertEqual(len(role_rows()), 9)
         table = (ROOT / 'AGENTS.md').read_text(encoding='utf-8')
         for row in (
-            '| Planner | Claude Code | Claude Opus 5.5 (`claude-opus-5-5`) | medium | `.claude/agents/planner.md` | `claude-code/opus-5.5` |',
+            '| Planner | Claude Code | Claude Opus 5.6 (`claude-opus-5-6`) | medium | `.claude/agents/planner.md` | `claude-code/opus-5.6` |',
             '| Builder | Claude Code | Claude Sonnet 5.5 (`claude-sonnet-5-5`) | medium | `.claude/agents/builder.md` | `claude-code/sonnet-5.5` |',
             '| Builder | Codex | GPT-6.2 Sol (`gpt-6.2-sol`) | medium | `.codex/agents/builder.toml` | `codex/gpt-6.2-sol` |',
-            '| Reviewer | Claude Code | Claude Opus 5.5 (`claude-opus-5-5`) | medium | `.claude/agents/reviewer.md` | `claude-code/opus-5.5` |',
+            '| Reviewer | Claude Code | Claude Opus 5.6 (`claude-opus-5-6`) | medium | `.claude/agents/reviewer.md` | `claude-code/opus-5.6` |',
         ):
             self.assertIn(row, table.splitlines())
         self.assertIn('| Builder | OpenCode | DeepSeek Flash | high |', table)
@@ -627,6 +627,68 @@ class AgentDefinitionTests(unittest.TestCase):
         for description in (sol, flash):
             for word in ('frontier', 'high-risk', 'difficult', 'routine'):
                 self.assertNotIn(word, description)
+
+    def test_ac_eng_131_opus_5_6_roles(self):
+        """AC-ENG-131-01, AC-ENG-131-02, AC-ENG-131-03, AC-ENG-131-04 and AC-ENG-131-06: Opus 5.6 roles."""
+        rows = role_rows()
+        opus_rows = [row for row in rows if row['model'] == 'claude-opus-5-6']
+        self.assertEqual(len(opus_rows), 5)
+        self.assertEqual(
+            {(row['role'], row['tool']): (row['effort'], row['board']) for row in opus_rows},
+            {
+                ('Planner', 'Claude Code'): ('medium', 'claude-code/opus-5.6'),
+                ('Reviewer', 'Claude Code'): ('medium', 'claude-code/opus-5.6'),
+                ('Planner', 'OpenCode'): ('medium', 'opencode/opus-5.6'),
+                ('Orchestrator', 'OpenCode'): ('medium', 'none; routes only'),
+                ('Reviewer', 'OpenCode'): ('medium', 'opencode/opus-5.6'),
+            },
+        )
+        builders = [row for row in rows if row['role'] == 'Builder']
+        self.assertEqual(
+            [(row['tool'], row['model'], row['effort'], row['board']) for row in builders],
+            [
+                ('Claude Code', 'claude-sonnet-5-5', 'medium', 'claude-code/sonnet-5.5'),
+                ('Codex', 'gpt-6.2-sol', 'medium', 'codex/gpt-6.2-sol'),
+                ('OpenCode', 'gpt-6.2-sol', 'medium', 'opencode/gpt-6.2-sol'),
+                ('OpenCode', '', 'high', 'opencode/deepseek-flash'),
+            ],
+        )
+        g1 = 'Claude Opus 5.6 (`claude-opus-5-6`)'
+        g2 = 'configured: claude-opus-5-6, effort medium'
+        g3 = 'On 2026-12-21 (ENG-131)'
+        g4 = 'child sessions on Claude Opus 5.6'
+        legacy_name = 'Opus ' + '5.5'
+        agents = self.flat(self.section((ROOT / 'AGENTS.md').read_text(encoding='utf-8'),
+                                        '## Models and roles'))
+        for phrase in (g1, g3, g4, 'claude-code/opus-5.6'):
+            self.assertIn(phrase, agents)
+        self.assertNotIn(legacy_name, agents)
+        for relative in ('planner', 'reviewer'):
+            path = CLAUDE_AGENTS[relative]
+            fields = frontmatter(path)
+            self.assertEqual(fields['model'], 'claude-opus-5-6')
+            self.assertEqual(fields['effort'], 'medium')
+            body = self.flat((ROOT / path).read_text(encoding='utf-8').split('---\n', 2)[2])
+            self.assertIn(g2, body)
+            self.assertEqual(body.count('Claude Opus 5.6'), 2)
+            self.assertNotIn(legacy_name, body)
+            if relative == 'planner':
+                self.assertIn('claude-code/opus-5.6', body)
+        for name in ('planner', 'orchestrator', 'reviewer'):
+            _, body = opencode_markdown(OPENCODE_PREFIX + name + '.md')
+            flat = self.flat(body)
+            self.assertIn(g2, flat)
+            self.assertNotIn(legacy_name, flat)
+            if name == 'orchestrator':
+                self.assertIn(g2 + '; role: orchestrator', flat)
+            else:
+                self.assertIn('opencode/opus-5.6', flat)
+        old_models = 'claude-' + 'opus-5-5' + '|opus-' + '5' + r'\.' + '5'
+        search = subprocess.run(
+            ['git', '-C', str(ROOT), 'grep', '-n', '-E', old_models, '--', ':!tickets/'],
+            capture_output=True, text=True)
+        self.assertEqual(search.returncode, 1, search.stdout + search.stderr)
+        self.assertEqual(search.stdout, '')
 
     def test_claude_code_routing_matches_the_plan_gap_loop(self):
         """AC-ENG-127-06: the Claude Code bullet routes the loop; Codex is unchanged."""

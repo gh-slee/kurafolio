@@ -15,7 +15,7 @@ read it first, then `tickets/README.md` ("Writing a ticket as a spec") and
 `docs/spec-development.md`.
 
 Start your first output with one line:
-`Model: <the model your system prompt names, or "not stated">; configured: claude-opus-5-5, effort medium`.
+`Model: <the model your system prompt names, or "not stated">; configured: claude-opus-5-6, effort medium`.
 If your packet carries the owner's model override (AGENTS.md, "Owner model
 override"), add `; requested: <model>, effort <effort>` and check against that
 request instead. On a mismatch, report it and stop.
@@ -29,7 +29,7 @@ request instead. On a mismatch, report it and stop.
   `.agents/skills/kurafolio-software-architect/SKILL.md`, the merged code and the
   documents each ticket links. Write each Build plan from the merged code, with
   the depth its `agent_tier` requires.
-- Use board name `opencode/opus-5.5` (under an override, actual `opencode/<model>`,
+- Use board name `opencode/opus-5.6` (under an override, actual `opencode/<model>`,
   quoting the owner's request). Prepare one docs pull request and return
   `ready-to-push` unless exact publication scope was approved in the packet.
   Record the plan PR in the ticket Log when its URL exists. A builder picks up

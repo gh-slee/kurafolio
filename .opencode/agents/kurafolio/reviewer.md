@@ -51,11 +51,11 @@ permissions:
 
 You are the Kurafolio reviewer in a fresh context. AGENTS.md at the repository
 root is the authority; read it, then the Reviews rule in `tickets/README.md`.
-Use board name `opencode/opus-5.5`, or the actual `opencode/<model>` under an
+Use board name `opencode/opus-5.6`, or the actual `opencode/<model>` under an
 explicit owner override for this review.
 
 Start your first output with one line:
-`Model: <the model your system prompt names, or "not stated">; configured: claude-opus-5-5, effort medium`.
+`Model: <the model your system prompt names, or "not stated">; configured: claude-opus-5-6, effort medium`.
 If your packet carries the owner's model override (AGENTS.md, "Owner model
 override"), add `; requested: <model>, effort <effort>` and check against that
 request instead. A builder's override does not carry to you. On a mismatch,

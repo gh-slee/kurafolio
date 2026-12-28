@@ -11,7 +11,7 @@ import unittest
 from kurafolio.market.contract import DelayClass, Listing, Quote
 from kurafolio.projection.model import (
     AcceptedState, Account, ActivityFact, CryptoQuote, FxTable, HoldingsHead,
-    Instrument, Leg, Money, PositionFact, ValuationInputs, to_document,
+    Instrument, Leg, Money, PositionFact, ValuationInputs, calculation_id, to_document,
 )
 from kurafolio.projection.positions import calculate
 
@@ -622,6 +622,45 @@ assert not any(name in sys.modules for name in ('kurafolio.source_report', 'kura
         self.assertTrue(all(v is None for v in result.total.complete_total.values()))
         self.assertEqual(result.total.unknown_value_count, 1)
         self.assertEqual([g.code for g in result.gaps], ['valuation_not_implemented'])
+
+    def test_ac_mkt_009b_08_split_flag_excludes_old_quantity_until_newer_import(self):
+        """AC-MKT-009B-08: G19 split flag blocks the misleading price until a newer import."""
+        from datetime import datetime, timezone
+        splt = replace(A, id='splt', ticker='SPLT', mic='XNYS')
+        listing = Listing.of('XNYS', 'SPLT')
+        flag = datetime(2026, 11, 6, 21, tzinfo=timezone.utc)
+        quote = Quote(listing, D(50), 'USD', flag, 'fixture', DelayClass.DELAYED, flag)
+        valuation = replace(inputs(), security_quotes={listing: quote},
+                            split_flags={listing: flag})
+        old = {'tag': 'date_only', 'token': '2026-11-05', 'zone': None}
+        holding = head((position('splt', splt, '10', '1000.00', '800', 'USD', observed_at=old),),
+                       BROKER, 'complete')
+        result = calculate(state((), (holding,)), valuation)
+        item, = result.positions
+        self.assertIsNone(item.value)
+        self.assertIsNone(item.value_basis)
+        self.assertEqual([gap.code for gap in result.gaps], ['corporate_action_unresolved'])
+        self.assertIsNone(result.classes['securities'].complete_total['USD'])
+        self.assertIsNone(result.classes['securities'].known_subtotal['USD'])
+        newer = {'tag': 'date_only', 'token': '2026-11-07', 'zone': None}
+        newer_holding = head((position('splt', splt, '20', '2000.00', '1600', 'USD',
+                                       observed_at=newer),), BROKER, 'complete')
+        priced = calculate(state((), (newer_holding,)), valuation)
+        self.assertEqual(priced.positions[0].value, Money(D(1000), 'USD'))
+        self.assertEqual(priced.positions[0].value_basis, 'quote')
+        self.assertEqual(priced.gaps, ())
+        self.assertEqual(priced.classes['securities'].complete_total['USD'], D(1000))
+
+    def test_ac_mkt_009b_03_calculation_id_hashes_split_flags_only_when_present(self):
+        """AC-MKT-009B-03: empty split flags leave every calculation ID unchanged."""
+        from datetime import datetime, timezone
+        listing = Listing.of('XNYS', 'DEMO-A')
+        base = inputs()
+        empty = replace(base, split_flags={})
+        self.assertEqual(calculation_id(state(), base), calculation_id(state(), empty))
+        flagged = replace(base, split_flags={
+            listing: datetime(2026, 11, 6, 21, tzinfo=timezone.utc)})
+        self.assertNotEqual(calculation_id(state(), base), calculation_id(state(), flagged))
 
     def test_ac_anl_008_04_supported_revisions(self):
         """AC-ANL-008-04: later migrations must explicitly preserve the reader contract."""

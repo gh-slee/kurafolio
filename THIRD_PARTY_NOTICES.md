@@ -99,6 +99,10 @@ and notice files. They are not relicensed under this project's MIT license.
 Operator/test tooling adds Alembic 1.20.1 and Mako 1.4.3 (MIT) and
 MarkupSafe 3.0.4 (BSD-3-Clause). Exact transitive versions are in the separate
 PG lockfiles. PostgreSQL's official image includes its own OS/library notices.
+The local V2 operator image also installs the PostgreSQL 18 client from the
+[PostgreSQL Apt repository](https://apt.postgresql.org/) and OpenSSL from
+Debian's package repositories. Their upstream and distribution notices
+remain in the installed packages.
 
 Run the dependency inventory against the installed PG test lock to preserve
 upstream metadata and notice hashes. This inventory is not legal clearance,

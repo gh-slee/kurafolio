@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   keepPreviousData,
   useMutation,
@@ -21,6 +21,12 @@ import {
 import { AnalysisToolbar } from "./analysis-toolbar";
 import { toolbarState } from "./analysis-toolbar-model";
 import { type Me, read, V2Error } from "./api";
+import {
+  marketStatusKey,
+  marketToolbarTimes,
+  readMarketStatus,
+  requestMarketRefresh,
+} from "./market";
 import {
   allocation,
   type AllocationBy,
@@ -99,6 +105,24 @@ export function InvestmentsPage({ me }: { me: Me }) {
     refetchOnWindowFocus: false,
     retry: false,
   });
+  const market = useQuery({
+    queryKey: marketStatusKey(me.user.id),
+    queryFn: ({ signal }) => readMarketStatus(signal),
+    staleTime: 60_000,
+    retry: false,
+  });
+  const [marketRefresh, setMarketRefresh] = useState<
+    "idle" | "updating" | "stale"
+  >("idle");
+  const pollTimer = useRef<number | null>(null);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      if (pollTimer.current != null) window.clearTimeout(pollTimer.current);
+    };
+  }, []);
 
   // placeholderData only covers a pending request, so a failed switch to a new
   // currency would otherwise drop the values the user was reading. Keep the last
@@ -115,12 +139,15 @@ export function InvestmentsPage({ me }: { me: Me }) {
     token == null
       ? "—"
       : formatSourceTime(token, locale, preferences.data?.time_zone ?? "UTC");
+  const marketTimes = marketToolbarTimes(market.data);
   const state = toolbarState({
     hasData: !!doc,
-    fetching: analysis.isFetching,
-    failed: analysis.isError,
+    fetching: analysis.isFetching || marketRefresh === "updating",
+    failed: analysis.isError || marketRefresh === "stale",
     valuationTime: doc?.valuation_time ?? null,
     sourceTimes: doc?.observations.map((row) => row.observed_at) ?? [],
+    marketAsOf: marketTimes.asOf,
+    marketChecked: marketTimes.checkedAt,
   });
   const displayState =
     state.kind === "loading"
@@ -130,7 +157,65 @@ export function InvestmentsPage({ me }: { me: Me }) {
           asOf: state.asOf == null ? null : date(state.asOf),
           lastChecked: date(state.lastChecked),
         };
-  const refresh = () => void analysis.refetch();
+  const refresh = () => {
+    if (pollTimer.current != null) {
+      window.clearTimeout(pollTimer.current);
+      pollTimer.current = null;
+    }
+    if (market.isError || !market.data?.refresh_available) {
+      setMarketRefresh("idle");
+      void analysis.refetch();
+      return;
+    }
+    setMarketRefresh("updating");
+    void (async () => {
+      try {
+        const result = await requestMarketRefresh();
+        if (result.outcome === "recent" || result.outcome === "unavailable") {
+          await Promise.all([analysis.refetch(), market.refetch()]);
+          if (alive.current) setMarketRefresh("idle");
+          return;
+        }
+        if (result.round == null) throw new Error("missing round");
+        const target = BigInt(result.round);
+        const deadline = Date.now() + 60_000;
+        await new Promise<void>((resolve, reject) => {
+          const poll = async () => {
+            if (!alive.current) return;
+            if (Date.now() >= deadline) {
+              reject(new Error("refresh timeout"));
+              return;
+            }
+            try {
+              const status = await readMarketStatus();
+              if (!alive.current) return;
+              client.setQueryData(marketStatusKey(me.user.id), status);
+              if (BigInt(status.completed_round) >= target) {
+                resolve();
+                return;
+              }
+            } catch (error) {
+              reject(error);
+              return;
+            }
+            if (Date.now() >= deadline) {
+              reject(new Error("refresh timeout"));
+              return;
+            }
+            pollTimer.current = window.setTimeout(
+              () => void poll(),
+              Math.min(2000, Math.max(0, deadline - Date.now())),
+            );
+          };
+          void poll();
+        });
+        await Promise.all([analysis.refetch(), market.refetch()]);
+        if (alive.current) setMarketRefresh("idle");
+      } catch {
+        if (alive.current) setMarketRefresh("stale");
+      }
+    })();
+  };
   const page = doc && pageState(doc);
   const error = analysis.error instanceof V2Error ? analysis.error.code : null;
   const toolbar = (
