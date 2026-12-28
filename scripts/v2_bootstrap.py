@@ -19,26 +19,69 @@ ROOT = Path(__file__).resolve().parents[1]
 SECRETS = Path("/run/kurafolio")
 OPERATOR = SECRETS / "operator"
 DATABASE = "kurafolio_v2"
-ROLES = ("kf_operator", "kf_runtime", "kf_identity", "kf_worker")
-CONFIGS = ("operator", "runtime", "identity", "worker")
+ROLES = ("kf_operator", "kf_runtime", "kf_identity", "kf_worker", "kf_market")
+CONFIGS = ("operator", "runtime", "identity", "worker", "market")
+CONFIG_DIRECTORIES = ("operator", "api", "api", "worker", "market")
+MARKET_REVISIONS = ("0009_market_prices", "0010_import_scale")
 TARGET = "kurafolio.source_builtin:import_registrations"
 NAMES = {"bullbitcoin": "Bull Bitcoin orders", "wealthsimple": "Wealthsimple holdings"}
 BACKUP_FILES = ("ingestion.dump", "manifest.json", "receipt.json")
 BACKUP_ROOT = Path("/var/lib/kurafolio-backups")
 
 
-def private(path, data, *, unchanged=False):
+def temporary_path(path):
+    path = Path(path)
+    return path.with_name("." + path.name + ".tmp")
+
+
+def clear_temporary(path):
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    except FileExistsError:
-        if not unchanged or read_private(path, len(data)) != data:
-            raise
-        return
-    with os.fdopen(fd, "wb") as stream:
-        stream.write(data)
+        os.unlink(temporary_path(path))
+    except FileNotFoundError:
+        pass
+
+
+def private(path, data, *, unchanged=False):
+    path = Path(path)
+    temp = temporary_path(path)
+    clear_temporary(path)
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            os.link(temp, path)
+        except FileExistsError:
+            if not unchanged or read_private(path, len(data)) != data:
+                raise
+            return
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def owned_secrets_path(path):
+    path = Path(path)
+    if ".." in path.parts:
+        raise ValueError("invalid_private_file")
+    try:
+        path.relative_to(SECRETS)
+    except ValueError:
+        raise ValueError("invalid_private_file") from None
+    if path == SECRETS:
+        raise ValueError("invalid_private_file")
+    return path
+
+
+def read_owned_private(path, maximum):
+    path = owned_secrets_path(path)
+    clear_temporary(path)
+    return read_private(path, maximum)
 
 
 def read_private(path, maximum):
+    path = Path(path)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
@@ -56,15 +99,14 @@ def json_bytes(value):
 
 
 def read_state():
-    return json.loads(read_private(OPERATOR / "state.json", 65536))
+    return json.loads(read_owned_private(OPERATOR / "state.json", 65536))
 
 
-def write_state(value):
-    path = OPERATOR / "state.json"
+def replace_private(path, data):
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
         temp = Path(stream.name)
         try:
-            stream.write(json_bytes(value))
+            stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
             temp.replace(path)
@@ -72,8 +114,12 @@ def write_state(value):
             temp.unlink(missing_ok=True)
 
 
+def write_state(value):
+    replace_private(OPERATOR / "state.json", json_bytes(value))
+
+
 def init_directories(uid, gid):
-    for name in ("api", "worker", "launcher", "operator", "readiness", "postgres"):
+    for name in ("api", "worker", "launcher", "operator", "readiness", "postgres", "market"):
         directory = SECRETS / name
         directory.mkdir(mode=0o700)
         os.chown(directory, uid if name == "postgres" else 10001,
@@ -83,6 +129,26 @@ def init_directories(uid, gid):
         target = SECRETS / name / "bootstrap.secret"
         private(target, value)
         os.chown(target, owner, group)
+
+
+def market_directory():
+    directory = SECRETS / "market"
+    try:
+        info = os.lstat(directory)
+    except FileNotFoundError:
+        temporary = SECRETS / ".market.tmp"
+        try:
+            os.rmdir(temporary)
+        except FileNotFoundError:
+            pass
+        temporary.mkdir(mode=0o700)
+        os.chmod(temporary, 0o700)
+        os.chown(temporary, 10001, 10001)
+        temporary.rename(directory)
+        return
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 10001
+            or stat.S_IMODE(info.st_mode) != 0o700):
+        raise ValueError("market_directory_invalid")
 
 
 def import_key(key):
@@ -96,11 +162,13 @@ def init_secrets(settings, *, restore):
     from psycopg.conninfo import make_conninfo
 
     address = str(ipaddress.IPv4Address(settings["postgres_ip"]))
-    for name, role, directory in zip(CONFIGS, ROLES, ("operator", "api", "api", "worker"), strict=True):
+    for name, role, directory in zip(CONFIGS, ROLES, CONFIG_DIRECTORIES, strict=True):
         credential = secrets.token_urlsafe(32)
         value = make_conninfo(host=address, port=5432, dbname=DATABASE, user=role,
                               sslmode="disable", password=credential)
         private(SECRETS / directory / (name + ".conninfo"), value.encode())
+    private(SECRETS / "market/market.json", json_bytes({"provider": "none"}))
+    private(SECRETS / "market/refresh.json", json_bytes({}))
     if not restore:
         import_key(secrets.token_bytes(32))
         tls(settings["instance_id"])
@@ -112,7 +180,21 @@ def init_secrets(settings, *, restore):
         private(SECRETS / "launcher/launcher.json", json_bytes(launcher))
     private(OPERATOR / "state.json", json_bytes(dict(
         settings=settings, migrated=False, setup_armed=False, ingestion_installed=False,
-        activated=False, quarantined=restore, realm_digest=None, schema_step=None)))
+        activated=False, quarantined=restore, realm_digest=None, schema_step=None,
+        market_provisioned=True)))
+
+
+def superuser_options(state):
+    return dict(host=state["settings"]["postgres_ip"], port=5432, sslmode="disable",
+                user="postgres", password=read_owned_private(OPERATOR / "bootstrap.secret", 128).decode(),
+                dbname="postgres", connect_timeout=5)
+
+
+def create_role(connection, role, credential):
+    from psycopg import sql
+    connection.execute(sql.SQL(
+        "CREATE ROLE {} LOGIN PASSWORD {} NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE"
+    ).format(sql.Identifier(role), sql.Literal(credential)))
 
 
 def create_roles():
@@ -121,15 +203,10 @@ def create_roles():
     from psycopg.conninfo import conninfo_to_dict
 
     state = read_state()
-    options = dict(host=state["settings"]["postgres_ip"], port=5432, sslmode="disable",
-                   user="postgres", password=read_private(OPERATOR / "bootstrap.secret", 128).decode(),
-                   dbname="postgres", connect_timeout=5)
-    with psycopg.connect(**options, autocommit=True) as connection:
-        for name, role, directory in zip(CONFIGS, ROLES, ("operator", "api", "api", "worker"), strict=True):
-            credential = conninfo_to_dict(read_private(SECRETS / directory / (name + ".conninfo"), 4096).decode())
-            connection.execute(sql.SQL(
-                "CREATE ROLE {} LOGIN PASSWORD {} NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE"
-            ).format(sql.Identifier(role), sql.Literal(credential["password"])))
+    with psycopg.connect(**superuser_options(state), autocommit=True) as connection:
+        for name, role, directory in zip(CONFIGS, ROLES, CONFIG_DIRECTORIES, strict=True):
+            credential = conninfo_to_dict(read_owned_private(SECRETS / directory / (name + ".conninfo"), 4096).decode())
+            create_role(connection, role, credential["password"])
         connection.execute(sql.SQL("CREATE DATABASE {} OWNER {} ENCODING 'UTF8' TEMPLATE template0").format(
             sql.Identifier(DATABASE), sql.Identifier(ROLES[0])))
         connection.execute(sql.SQL("REVOKE CONNECT, TEMPORARY ON DATABASE {} FROM PUBLIC").format(
@@ -137,6 +214,126 @@ def create_roles():
         if not state["quarantined"]:
             connection.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
                 sql.Identifier(DATABASE), sql.SQL(", ").join(map(sql.Identifier, ROLES[1:]))))
+
+
+def market_provision():
+    import psycopg
+    from psycopg import sql
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+    state = read_state()
+    directory = SECRETS / "market"
+    for name, value in (("market.json", {"provider": "none"}), ("refresh.json", {})):
+        try:
+            private(directory / name, json_bytes(value))
+        except FileExistsError:
+            pass
+    role = ROLES[4]
+    path = directory / "market.conninfo"
+
+    def check_login(*args, **options):
+        try:
+            with psycopg.connect(*args, **options) as verified:
+                row = verified.execute("SELECT current_user").fetchone()
+        except psycopg.OperationalError as error:
+            text = str(error)
+            if ("password authentication failed for user" in text
+                    or "is not permitted to log in" in text):
+                raise ValueError("migration_role_required") from None
+            raise ValueError("market_login_unavailable") from None
+        except Exception:
+            raise ValueError("operator_bootstrap_failed") from None
+        if not row or row[0] != role:
+            raise ValueError("migration_role_required")
+
+    with psycopg.connect(**superuser_options(state), autocommit=True) as connection:
+        exists = connection.execute(
+            "SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = %s", (role,)).fetchone() is not None
+        try:
+            credential = conninfo_to_dict(read_owned_private(path, 4096).decode())
+        except FileNotFoundError:
+            if exists:
+                raise ValueError("migration_role_required") from None
+            role_secret = secrets.token_urlsafe(32)
+            value = make_conninfo(host=state["settings"]["postgres_ip"], port=5432, dbname=DATABASE,
+                                  user=role, sslmode="disable", password=role_secret)
+            private(path, value.encode())
+            credential = conninfo_to_dict(value)
+        else:
+            role_secret = credential.get("password")
+            if not isinstance(role_secret, str) or not role_secret:
+                raise ValueError("migration_role_required")
+        if not exists:
+            create_role(connection, role, role_secret)
+        if not state["quarantined"]:
+            if credential.get("user") != role or credential.get("dbname") != DATABASE:
+                raise ValueError("migration_role_required")
+            options = dict(credential)
+            options["dbname"] = "postgres"
+            options["connect_timeout"] = 5
+            check_login(**options)
+            connection.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
+                sql.Identifier(DATABASE), sql.Identifier(role)))
+    if not state["quarantined"]:
+        stored = read_owned_private(path, 4096).decode()
+        check_login(stored, connect_timeout=5)
+    write_state(state | {"market_provisioned": True})
+
+
+def market_config():
+    from kurafolio.market.config import MarketSettings, build_quote_service
+    from kurafolio.market.contract import DelayClass
+    from kurafolio.market.refresh_config import RefreshSettings
+
+    try:
+        payload = json.load(sys.stdin)
+        if not isinstance(payload, dict) or set(payload) != {"market", "refresh"}:
+            raise ValueError()
+        texts = {}
+        for key, name in (("market", "market.json"), ("refresh", "refresh.json")):
+            value = payload[key]
+            if value is None:
+                value = read_owned_private(SECRETS / "market" / name, 4096).decode()
+            elif not isinstance(value, str):
+                raise ValueError()
+            texts[name] = value
+        with tempfile.TemporaryDirectory() as temporary:
+            candidates = Path(temporary)
+            market_candidate = candidates / "market.json"
+            refresh_candidate = candidates / "refresh.json"
+            for path, text in ((market_candidate, texts["market.json"]),
+                               (refresh_candidate, texts["refresh.json"])):
+                private(path, text.encode())
+            market_settings = MarketSettings.from_file(market_candidate)
+            service = build_quote_service(market_settings)
+            provider = service.provider
+            delay_class = (getattr(provider, "delay_class", DelayClass.REAL_TIME)
+                           if provider is not None else DelayClass.REAL_TIME)
+            RefreshSettings.from_file(refresh_candidate, delay_class=delay_class)
+            for key, name in (("market", "market.json"), ("refresh", "refresh.json")):
+                if payload[key] is not None:
+                    replace_private(SECRETS / "market" / name, texts[name].encode())
+    except Exception:
+        raise ValueError("invalid_config") from None
+
+
+def readiness_clear():
+    directory = SECRETS / "readiness"
+    try:
+        info = os.lstat(directory)
+    except FileNotFoundError:
+        raise ValueError("readiness_receipt_invalid") from None
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o700):
+        raise ValueError("readiness_receipt_invalid")
+    receipt = directory / "receipt.json"
+    try:
+        info = os.lstat(receipt)
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+        raise ValueError("readiness_receipt_invalid")
+    os.unlink(receipt)
 
 
 def peer(service, name, dns):
@@ -242,7 +439,7 @@ def prepare_proof(manifest):
 
 def publish_catalog():
     for name, readers in (("source-catalog.json", ("api", "worker")), ("profiles.json", ("worker", "launcher"))):
-        value = read_private(OPERATOR / name, 4 * 1024 * 1024)
+        value = read_owned_private(OPERATOR / name, 4 * 1024 * 1024)
         for reader in readers:
             private(SECRETS / reader / name, value, unchanged=True)
 
@@ -251,7 +448,7 @@ def realm():
     import psycopg
     from kurafolio.persistence.identity_schema import realm as realm_sql
 
-    with psycopg.connect(read_private(OPERATOR / "operator.conninfo", 4096).decode()) as connection:
+    with psycopg.connect(read_owned_private(OPERATOR / "operator.conninfo", 4096).decode()) as connection:
         return connection.execute(
             "SELECT pg_catalog.encode(pg_catalog.sha256(wl_ingestion._canonical_v1("
             + realm_sql() + ")), 'hex') FROM wl_pg.instance_state AS st WHERE id=1"
@@ -261,7 +458,7 @@ def realm():
 def revision():
     import psycopg
 
-    with psycopg.connect(read_private(OPERATOR / "operator.conninfo", 4096).decode()) as connection:
+    with psycopg.connect(read_owned_private(OPERATOR / "operator.conninfo", 4096).decode()) as connection:
         connection.read_only = True
         rows = connection.execute("SELECT version_num FROM wl_pg.alembic_version").fetchmany(2)
         if len(rows) != 1 or not isinstance(rows[0][0], str):
@@ -283,7 +480,19 @@ def prepare_worker():
                   launcher_port=9444, bind_address="0.0.0.0", bind_port=9443,
                   journal_directory="/var/lib/kurafolio-worker", catalog_file=str(SECRETS / "worker/source-catalog.json"),
                   profiles_file=str(SECRETS / "worker/profiles.json"))
-    private(SECRETS / "worker/worker.json", json_bytes(config), unchanged=True)
+    path = SECRETS / "worker/worker.json"
+    data = json_bytes(config)
+    try:
+        existing = read_owned_private(path, len(data))
+    except FileNotFoundError:
+        private(path, data, unchanged=True)
+    else:
+        if existing == data:
+            pass
+        elif data.startswith(existing):
+            replace_private(path, data)
+        else:
+            private(path, data, unchanged=True)
     write_state(state | {"realm_digest": observed})
 
 
@@ -291,8 +500,8 @@ def verify_key():
     import psycopg
     import hmac
 
-    expected = hashlib.sha256(read_private(OPERATOR / "instance.key", 32)).hexdigest()
-    with psycopg.connect(read_private(OPERATOR / "operator.conninfo", 4096).decode()) as connection:
+    expected = hashlib.sha256(read_owned_private(OPERATOR / "instance.key", 32)).hexdigest()
+    with psycopg.connect(read_owned_private(OPERATOR / "operator.conninfo", 4096).decode()) as connection:
         actual = connection.execute("SELECT key_digest FROM wl_identity.instance_auth_state WHERE id=1").fetchone()[0]
     if not hmac.compare_digest(expected, actual):
         raise ValueError("restore_key_mismatch")
@@ -367,15 +576,18 @@ def backup_receipt(directory):
     return value
 
 
-def backup_arguments(directory):
-    return ("--runtime-role", ROLES[1], "--identity-role", ROLES[2], "--worker-role", ROLES[3],
-            "--backup-directory", str(directory))
+def backup_arguments(directory, revision):
+    arguments = ["--runtime-role", ROLES[1], "--identity-role", ROLES[2], "--worker-role", ROLES[3],
+                 "--backup-directory", str(directory)]
+    if revision in MARKET_REVISIONS:
+        arguments += ["--market-role", ROLES[4]]
+    return tuple(arguments)
 
 
 def backup_stream():
     with tempfile.TemporaryDirectory(dir=BACKUP_ROOT) as temporary:
         directory = Path(temporary)
-        receipt = web_command("operator", "backup-ingestion", *backup_arguments(directory))
+        receipt = web_command("operator", "backup-ingestion", *backup_arguments(directory, revision()))
         private(directory / "receipt.json", json_bytes(receipt))
         pack_backup(directory, sys.stdout.buffer)
 
@@ -385,7 +597,11 @@ def restore_stream():
         directory = Path(temporary)
         unpack_backup(sys.stdin.buffer, directory)
         digest = backup_receipt(directory)
-        result = web_command("operator", "restore-ingestion", *backup_arguments(directory),
+        manifest = json.loads(read_private(directory / "manifest.json", 1048576))
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("revision"), str):
+            raise ValueError("invalid_backup")
+        result = web_command("operator", "restore-ingestion",
+                             *backup_arguments(directory, manifest["revision"]),
                              "--manifest-sha256", digest)
         verify_key()
         print(json.dumps(result))
@@ -396,7 +612,9 @@ def main(argv=None):
     parser.add_argument("command", choices=("directories", "secrets", "roles", "proof", "catalog", "profiles",
                                             "realm", "tls", "state", "set-state", "worker",
                                             "export-key", "import-key", "verify-key", "arm", "migrate-proven",
-                                            "backup-stream", "restore-stream", "revision"))
+                                            "backup-stream", "restore-stream", "revision",
+                                            "market-directory", "market-provision", "market-config",
+                                            "readiness-clear"))
     parser.add_argument("--pg-uid", type=int)
     parser.add_argument("--pg-gid", type=int)
     parser.add_argument("--manifest", type=Path)
@@ -429,7 +647,7 @@ def main(argv=None):
             case "worker":
                 prepare_worker()
             case "export-key":
-                sys.stdout.buffer.write(read_private(OPERATOR / "instance.key", 32))
+                sys.stdout.buffer.write(read_owned_private(OPERATOR / "instance.key", 32))
             case "import-key":
                 import_key(sys.stdin.buffer.read(33))
             case "verify-key":
@@ -440,10 +658,20 @@ def main(argv=None):
                 backup_stream()
             case "restore-stream":
                 restore_stream()
+            case "market-directory":
+                market_directory()
+            case "market-provision":
+                market_provision()
+            case "market-config":
+                market_config()
+            case "readiness-clear":
+                readiness_clear()
     except Exception as error:
         code = "operator_bootstrap_failed" if args.command == "revision" else str(error)
         if code not in {"invalid_instance_key", "realm_mismatch", "restore_key_mismatch",
-                        "schema_unsupported", "invalid_config", "restore_required", "setup_required"}:
+                        "schema_unsupported", "invalid_config", "restore_required", "setup_required",
+                        "migration_role_required", "market_login_unavailable",
+                        "readiness_receipt_invalid"}:
             code = "operator_bootstrap_failed"
         print(code, file=sys.stderr)
         return 1
