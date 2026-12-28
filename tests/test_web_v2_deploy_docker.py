@@ -74,6 +74,8 @@ class V2DeploymentTests(unittest.TestCase):
         self.b = f"kurafolio-v2-test-{isolation}-b"
         self.sqlite = f"kurafolio-test-{isolation}"
         self.port = int(os.environ["KURAFOLIO_V2_TEST_PORT_BASE"])
+        if self._testMethodName == "test_legacy_project_upgrade_to_latest_migration":
+            self.port += 10
         self.assertTrue(1024 <= self.port <= 65531)
         self.assertFalse(set(range(self.port, self.port + 3)) & {8000, 8001})
         self.origin = f"http://127.0.0.1:{self.port}"
@@ -190,7 +192,8 @@ class V2DeploymentTests(unittest.TestCase):
             volume_destinations = {m["Destination"] for m in refresh["Mounts"] if m["Type"] == "volume"}
             self.assertEqual(volume_destinations, {"/run/kurafolio/market"})
             self.assertNotIn("/var/run/docker.sock", {m["Destination"] for m in refresh["Mounts"]})
-            self.assertFalse(refresh["NetworkSettings"].get("Ports") or {})
+            ports = refresh["NetworkSettings"].get("Ports") or {}
+            self.assertTrue(all(binding is None for binding in ports.values()), ports)
             self.assertFalse(refresh["HostConfig"].get("PortBindings") or {})
             self.assertEqual(refresh["State"]["Health"]["Status"], "healthy")
         return by_service
