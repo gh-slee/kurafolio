@@ -2,7 +2,7 @@
 id: IMP-007X
 title: Extend the prepare basis so the review can ask for a choice between competing source streams
 priority: P1
-status: in_progress
+status: in_review
 type: feature
 parent: IMP-007
 depends_on: [IMP-007P, IMP-117, IMP-119]
@@ -14,7 +14,7 @@ gate: owner
 gate_approval: "owner 2026-12-24, \"approved\" to Gate A on the Goal, Requirements and Acceptance criteria as written at sha256:306fe8c5eaef9ab4f58d0b9a38c48bd77e6a619fe54ad840006af437fffd5d36 and the competing-streams-v1 fields in the Build plan, in the orchestrator session"
 review: independent
 branch: ticket/imp-007x-extend-the-prepare-basis-so-the-review-c
-pr: 
+pr: https://github.com/gh-slee/kurafolio/pull/248
 spec: docs/specs/imp-007-r7/spec.md
 spec_approved: sha256:306fe8c5eaef9ab4f58d0b9a38c48bd77e6a619fe54ad840006af437fffd5d36
 updated: 2026-12-28
