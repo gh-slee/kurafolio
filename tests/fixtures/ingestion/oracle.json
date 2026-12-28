@@ -36840,6 +36840,369 @@
           "split_flags",
           "runner"
         ]
+      },
+      "0010_import_scale": {
+        "tables": [
+          {
+            "name": "revision_bookings",
+            "columns": [
+              {
+                "name": "tenant_id",
+                "type": "uuid",
+                "nullable": false
+              },
+              {
+                "name": "portfolio_id",
+                "type": "uuid",
+                "nullable": false
+              },
+              {
+                "name": "revision_id",
+                "type": "uuid",
+                "nullable": false
+              },
+              {
+                "name": "plan_id",
+                "type": "uuid",
+                "nullable": false
+              },
+              {
+                "name": "plan_created_at",
+                "type": "timestamptz",
+                "nullable": false
+              },
+              {
+                "name": "member_id",
+                "type": "uuid",
+                "nullable": false
+              },
+              {
+                "name": "fact_bytes",
+                "type": "bytea",
+                "nullable": false
+              },
+              {
+                "name": "fact_digest",
+                "type": "text",
+                "nullable": false
+              },
+              {
+                "name": "account_target_bytes",
+                "type": "bytea",
+                "nullable": true
+              },
+              {
+                "name": "instrument_target_bytes",
+                "type": "bytea",
+                "nullable": true
+              },
+              {
+                "name": "created_at",
+                "type": "timestamptz",
+                "nullable": false
+              }
+            ],
+            "immutable": true,
+            "policies": [
+              "runtime_scope",
+              "operator_scope"
+            ],
+            "primary_key": [
+              "tenant_id",
+              "portfolio_id",
+              "revision_id"
+            ],
+            "purgeable_transient": false,
+            "rls": "ENABLED_AND_FORCED",
+            "scope": "tenant"
+          },
+          {
+            "name": "head_effects",
+            "columns": [
+              {
+                "name": "tenant_id",
+                "type": "uuid",
+                "nullable": false
+              },
+              {
+                "name": "portfolio_id",
+                "type": "uuid",
+                "nullable": false
+              },
+              {
+                "name": "kind",
+                "type": "text",
+                "nullable": false
+              },
+              {
+                "name": "key_digest",
+                "type": "text",
+                "nullable": false
+              },
+              {
+                "name": "plan_id",
+                "type": "uuid",
+                "nullable": false
+              },
+              {
+                "name": "plan_created_at",
+                "type": "timestamptz",
+                "nullable": false
+              },
+              {
+                "name": "next_revision_id",
+                "type": "uuid",
+                "nullable": false
+              },
+              {
+                "name": "complete_base_id",
+                "type": "uuid",
+                "nullable": true
+              },
+              {
+                "name": "active",
+                "type": "boolean",
+                "nullable": false
+              },
+              {
+                "name": "connection_id",
+                "type": "uuid",
+                "nullable": true
+              },
+              {
+                "name": "position_count",
+                "type": "bigint",
+                "nullable": true
+              },
+              {
+                "name": "effect_bytes",
+                "type": "bytea",
+                "nullable": false
+              },
+              {
+                "name": "effect_digest",
+                "type": "text",
+                "nullable": false
+              },
+              {
+                "name": "created_at",
+                "type": "timestamptz",
+                "nullable": false
+              }
+            ],
+            "immutable": true,
+            "policies": [
+              "runtime_scope",
+              "operator_scope"
+            ],
+            "primary_key": [
+              "tenant_id",
+              "portfolio_id",
+              "kind",
+              "key_digest",
+              "plan_id"
+            ],
+            "purgeable_transient": false,
+            "rls": "ENABLED_AND_FORCED",
+            "scope": "tenant"
+          }
+        ],
+        "foreign_keys": [
+          {
+            "name": "revision_bookings_portfolio_fk",
+            "table": "revision_bookings",
+            "columns": [
+              "tenant_id",
+              "portfolio_id"
+            ],
+            "target": "wl_pg.portfolios",
+            "target_columns": [
+              "tenant_id",
+              "portfolio_id"
+            ],
+            "on_delete": "NO ACTION",
+            "on_update": "NO ACTION",
+            "deferrable_initially_deferred": true
+          },
+          {
+            "name": "revision_bookings_source_fk",
+            "table": "revision_bookings",
+            "columns": [
+              "tenant_id",
+              "portfolio_id",
+              "revision_id"
+            ],
+            "target": "wl_ingestion.source_revisions",
+            "target_columns": [
+              "tenant_id",
+              "portfolio_id",
+              "id"
+            ],
+            "on_delete": "NO ACTION",
+            "on_update": "NO ACTION",
+            "deferrable_initially_deferred": true
+          },
+          {
+            "name": "revision_bookings_plan_fk",
+            "table": "revision_bookings",
+            "columns": [
+              "tenant_id",
+              "portfolio_id",
+              "plan_id"
+            ],
+            "target": "wl_ingestion.accepted_plans",
+            "target_columns": [
+              "tenant_id",
+              "portfolio_id",
+              "id"
+            ],
+            "on_delete": "NO ACTION",
+            "on_update": "NO ACTION",
+            "deferrable_initially_deferred": true
+          },
+          {
+            "name": "head_effects_portfolio_fk",
+            "table": "head_effects",
+            "columns": [
+              "tenant_id",
+              "portfolio_id"
+            ],
+            "target": "wl_pg.portfolios",
+            "target_columns": [
+              "tenant_id",
+              "portfolio_id"
+            ],
+            "on_delete": "NO ACTION",
+            "on_update": "NO ACTION",
+            "deferrable_initially_deferred": true
+          },
+          {
+            "name": "head_effects_plan_fk",
+            "table": "head_effects",
+            "columns": [
+              "tenant_id",
+              "portfolio_id",
+              "plan_id"
+            ],
+            "target": "wl_ingestion.accepted_plans",
+            "target_columns": [
+              "tenant_id",
+              "portfolio_id",
+              "id"
+            ],
+            "on_delete": "NO ACTION",
+            "on_update": "NO ACTION",
+            "deferrable_initially_deferred": true
+          },
+          {
+            "name": "head_effects_revision_fk",
+            "table": "head_effects",
+            "columns": [
+              "tenant_id",
+              "portfolio_id",
+              "next_revision_id"
+            ],
+            "target": "wl_ingestion.source_revisions",
+            "target_columns": [
+              "tenant_id",
+              "portfolio_id",
+              "id"
+            ],
+            "on_delete": "NO ACTION",
+            "on_update": "NO ACTION",
+            "deferrable_initially_deferred": true
+          },
+          {
+            "name": "head_effects_base_fk",
+            "table": "head_effects",
+            "columns": [
+              "tenant_id",
+              "portfolio_id",
+              "complete_base_id"
+            ],
+            "target": "wl_ingestion.source_revisions",
+            "target_columns": [
+              "tenant_id",
+              "portfolio_id",
+              "id"
+            ],
+            "on_delete": "NO ACTION",
+            "on_update": "NO ACTION",
+            "deferrable_initially_deferred": true
+          }
+        ],
+        "indexes_and_unique_constraints": [
+          {
+            "name": "revision_bookings_pk",
+            "kind": "PRIMARY_KEY",
+            "table": "revision_bookings",
+            "columns": [
+              "tenant_id",
+              "portfolio_id",
+              "revision_id"
+            ]
+          },
+          {
+            "name": "head_effects_pk",
+            "kind": "PRIMARY_KEY",
+            "table": "head_effects",
+            "columns": [
+              "tenant_id",
+              "portfolio_id",
+              "kind",
+              "key_digest",
+              "plan_id"
+            ]
+          },
+          {
+            "name": "head_effects_revision_uq",
+            "kind": "UNIQUE",
+            "table": "head_effects",
+            "columns": [
+              "tenant_id",
+              "portfolio_id",
+              "kind",
+              "key_digest",
+              "next_revision_id"
+            ]
+          }
+        ],
+        "triggers": [
+          {
+            "name": "revision_bookings_guard",
+            "table": "revision_bookings",
+            "function": "_immutable_v1",
+            "events": [
+              "INSERT",
+              "UPDATE",
+              "DELETE"
+            ],
+            "timing": "BEFORE",
+            "truncate_denied_by": "No app TRUNCATE grants; operator maintenance only"
+          },
+          {
+            "name": "head_effects_guard",
+            "table": "head_effects",
+            "function": "_immutable_v1",
+            "events": [
+              "INSERT",
+              "UPDATE",
+              "DELETE"
+            ],
+            "timing": "BEFORE",
+            "truncate_denied_by": "No app TRUNCATE grants; operator maintenance only"
+          }
+        ],
+        "functions_replaced": [
+          "_immutable_v1",
+          "_validate_minimal_v1",
+          "admit_stage_v1",
+          "_validate_plan_v1",
+          "_references_v1",
+          "_effects_v1",
+          "read_plan_basis_v1",
+          "prepare_preview_v1"
+        ]
       }
     },
     "foreign_keys": [

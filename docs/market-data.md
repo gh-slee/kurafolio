@@ -109,9 +109,12 @@ like the other application roles (LOGIN, no superuser, no BYPASSRLS, no
 CREATEDB/CREATEROLE, no role membership, distinct from the owner and the runtime,
 gateway and worker roles). It can read the public `wl_market` tables and call the
 refresh functions, and has no access to any other schema. Before `migrate-market`,
-take `backup-ingestion`. Run `migrate-market` after `migrate-bounded-validators`
-with `--market-role`, then run `backup-ingestion`, `restore-ingestion`,
-`serve` and `activate-ingestion` with the same `--market-role`.
+take a `0008` `backup-ingestion`. Run `migrate-market` after
+`migrate-bounded-validators` with `--market-role`, then take a `0009`
+`backup-ingestion` with the same `--market-role` and run `migrate-import-scale`
+with the four roles. Later run `restore-ingestion`, `serve` and
+`activate-ingestion` with `--market-role`; backups from `0009` and `0010`
+require it.
 
 The configuration file is a small JSON object of at most 4096 bytes. Unknown keys,
 wrong types and out-of-range values are refused. The four defaults approved by the

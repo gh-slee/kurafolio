@@ -84,6 +84,9 @@ class AnalysisPostgresTests(harness.ImportRoutesPostgresTests):
         self.market_role = type(self).market_role
         migrate_market(self.owner, self.fixture['runtime_role'], self.fixture['identity_role'],
                        self.worker_role, self.market_role, key_digest, catalog)
+        from kurafolio.persistence.scale_migration import migrate_import_scale
+        migrate_import_scale(self.owner, self.fixture['runtime_role'], self.fixture['identity_role'],
+                             self.worker_role, self.market_role, key_digest, catalog)
         descriptor = encode({'plugin_id': 'synthetic.projection', 'provider_id': 'synthetic.projection',
                              'adapter_id': 'synthetic.projection'})
         type(self).installation = hashlib.sha256(descriptor).hexdigest()

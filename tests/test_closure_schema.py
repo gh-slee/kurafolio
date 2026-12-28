@@ -84,4 +84,4 @@ class ClosureSchemaTests(unittest.TestCase):
                            if contracts.definition(n, namespace, profile="live") != value)
         amended.update(contracts.CORE_NAMES_LIVE - contracts.CORE_NAMES)
         self.assertEqual(amended, {"Decisions", "Plan", "ClosureDecision", "HeadPin",
-                                   "PlanClosure", "BasisRow", "PreviewRow"})
+                                   "PlanClosure", "BasisRow", "AcceptedRevisionBasis", "PreviewRow"})

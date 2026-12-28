@@ -35,6 +35,7 @@ from kurafolio.persistence.context import Database, execute
 from kurafolio.persistence.ingestion_migration import migrate_ingestion
 from kurafolio.persistence.invite_status_migration import migrate_invite_status
 from kurafolio.persistence.market_migration import migrate_market
+from kurafolio.persistence.scale_migration import migrate_import_scale
 from kurafolio.persistence.preferences_migration import migrate_preferences
 from kurafolio.persistence.source_migration import migrate_sources
 from kurafolio.persistence.validator_migration import migrate_bounded_validators
@@ -284,6 +285,8 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
                       self.roles['worker'], self.key_digest, catalog)
         migrate_market(self.owner_db, self.roles['runtime'], self.roles['gateway'],
                        self.roles['worker'], self.roles['market'], self.key_digest, catalog)
+        migrate_import_scale(self.owner_db, self.roles['runtime'], self.roles['gateway'],
+                             self.roles['worker'], self.roles['market'], self.key_digest, catalog)
         self.format_version = self.profile['format_versions'][0]
         self.catalog_digest = sha(wire_canonical(primitive(catalog)))
         if activate:
@@ -411,6 +414,8 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
                       self.roles['worker'], self.key_digest, catalog)
         migrate_market(self.owner_db, self.roles['runtime'], self.roles['gateway'],
                        self.roles['worker'], self.roles['market'], self.key_digest, catalog)
+        migrate_import_scale(self.owner_db, self.roles['runtime'], self.roles['gateway'],
+                             self.roles['worker'], self.roles['market'], self.key_digest, catalog)
         self.catalog = catalog
         self.catalog_digest = sha(wire_canonical(primitive(catalog)))
         profiles = [profile for _, _, profile in members]
@@ -2922,7 +2927,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         with patch.dict(os.environ, {'PATH': str(tools) + os.pathsep + os.environ['PATH']}):
             receipt = backup_ingestion(self.configs['migration'], backup.resolve(), roles)['manifest_sha256']
             restored = restore_ingestion(config, backup.resolve(), receipt, roles)
-        self.assertEqual({'schema_revision': '0009_market_prices', 'ready': False,
+        self.assertEqual({'schema_revision': '0010_import_scale', 'ready': False,
                           'quarantined': True}, restored)
         database = Database(config)
         try:
@@ -4377,7 +4382,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         import psycopg
         from kurafolio.ingestion import activation_inputs
         from kurafolio.persistence.errors import PersistenceError
-        from kurafolio.persistence.market_migration import (
+        from kurafolio.persistence.scale_migration import (
             verify_inventory, verify_runtime_inventory)
         from kurafolio.persistence.ingestion_activation import activate_ingestion
         from kurafolio.persistence.identity import IdentityError
@@ -4568,6 +4573,16 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             'tenant_id', 'portfolio_id', 'id', 'plan_id', 'connection_id', 'account_id',
             'account_version', 'heads_bytes', 'heads_digest', 'closing_time_bytes',
             'closed_at', 'created_at')
+        scale_tables = {
+            'revision_bookings': (
+                'tenant_id', 'portfolio_id', 'revision_id', 'plan_id', 'plan_created_at',
+                'member_id', 'fact_bytes', 'fact_digest', 'account_target_bytes',
+                'instrument_target_bytes', 'created_at'),
+            'head_effects': (
+                'tenant_id', 'portfolio_id', 'kind', 'key_digest', 'plan_id', 'plan_created_at',
+                'next_revision_id', 'complete_base_id', 'active', 'connection_id',
+                'position_count', 'effect_bytes', 'effect_digest', 'created_at'),
+        }
         roles = {'runtime': self.roles['runtime'], 'gateway': self.roles['gateway'],
                  'worker': self.roles['worker'], 'market': self.roles['market']}
         with self.owner_db.engine.begin() as conn:
@@ -4575,7 +4590,8 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
                 WHERE n.nspname='wl_ingestion' AND c.relkind='r'""").scalars().all())
             inventory_tables = {t['name']: t for t in inventory['tables']}
-            self.assertEqual(set(inventory_tables) | {'account_closures'}, actual_tables)
+            self.assertEqual(set(inventory_tables) | {'account_closures'} | set(scale_tables),
+                             actual_tables)
             extra_relations = execute(conn, """SELECT c.relname,c.relkind FROM pg_catalog.pg_class c
                 JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
                 WHERE n.nspname='wl_ingestion' AND c.relkind IN ('v','m','S','p','f')
@@ -4606,7 +4622,8 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                 else:
                     expected_rls = True
                     expected_policies = {'runtime_scope', 'operator_scope'}
-                    expected_columns = list(account_closures_columns)
+                    expected_columns = (list(scale_tables[name]) if name in scale_tables
+                                        else list(account_closures_columns))
                 self.assertEqual((expected_rls, expected_rls),
                                  (bool(rls), bool(forced)), name)
                 policies = set(execute(conn, """SELECT p.polname FROM pg_catalog.pg_policy p
@@ -4990,7 +5007,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                         self.assertEqual((True, True), ready, label)
                         incarnation, epoch = execute(conn, """SELECT incarnation,restore_epoch
                             FROM wl_pg.instance_state WHERE id=1""").one()
-                        relations = _relation_evidence(conn, '0009_market_prices')
+                        relations = _relation_evidence(conn, '0010_import_scale')
                 finally:
                     work_db.close()
                 work_conn = conninfo_to_dict(self.conninfo('migration', work))
@@ -5127,7 +5144,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             for name in targets:
                 config = self.make_config('migration', name)
                 result = restore_ingestion(config, backup.resolve(), receipt, roles)
-                self.assertEqual({'schema_revision': '0009_market_prices', 'ready': False,
+                self.assertEqual({'schema_revision': '0010_import_scale', 'ready': False,
                                   'quarantined': True}, result)
                 database = Database(config)
                 try:

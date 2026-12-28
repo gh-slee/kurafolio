@@ -488,6 +488,10 @@ class ImportWorker:
                    'discovery_digest': sha256(payload), 'payload_bytes': len(minimal)}
         try:
             self.sql.call('admit_stage_v1', request, payload=minimal, token=attempt.token)
+        except WorkerCallError as error:
+            if error.code == 'import_limit':
+                return 'rejected', 'import_limit'
+            raise
         finally:
             del minimal
             hold.drop()

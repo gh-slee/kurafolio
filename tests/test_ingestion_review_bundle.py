@@ -89,7 +89,8 @@ def oracle_basis(case, *, page_size=50, order=None, initial=False):
                     'id': fact['accepted_revision_id'], 'input_id': 'f0000000-0000-4000-8000-000000000001',
                     'collection': collection, 'local_id': local, 'source': claim, 'source_key_digest': digest(key['source']),
                     'financial_digest': fact['financial_digest'], 'economic_group_id': fact['economic_group_id'],
-                    'parent_revision_id': None, 'accepted_change': 'original', 'typed': deepcopy(typed)}})
+                    'parent_revision_id': None, 'accepted_change': 'original', 'typed': deepcopy(typed),
+                    'tip': False}})
         rows['heads'] = [{'kind': 'head', 'head': deepcopy(h)} for h in baseline['heads']]
         incoming = plan['inputs'][0]['member_id']
         rows['mappings'] = [{'kind': 'mapping', 'mapping': {**deepcopy(m), 'member_id': incoming,
@@ -103,6 +104,15 @@ def oracle_basis(case, *, page_size=50, order=None, initial=False):
             'prior_revision_id': None, 'next_revision_id': peer['id'], 'complete_base_id': None, 'active': True}})
         rows['authorities'] = [{'kind': 'authority', 'authority': deepcopy(prestate['prior_authority']),
             'link_id': prestate['prior_link_id'], 'link_revision': prestate['prior_link_revision']}]
+    chains = {}
+    for row in rows['revisions']:
+        revision = row['revision']
+        chains.setdefault(revision['source_key_digest'], []).append(revision)
+    for revisions in chains.values():
+        children = {r['parent_revision_id'] for r in revisions}
+        leaves = [r for r in revisions if r['id'] not in children]
+        if len(leaves) == 1:
+            leaves[0]['tip'] = True
     pins = {'version': 1, 'job_id': 'a0000000-0000-4000-8000-000000000001', 'fence': '1',
         'set_revision': review['set_revision'] if initial else str(int(review['set_revision']) - 1),
         **{k: review[k] for k in ('accepted_generation', 'mapping_generation', 'control_generation')}}
@@ -171,6 +181,11 @@ def store_decisions(pages, decisions):
     return pages
 
 
+
+def time_order_key(head):
+    return (head['revision_id'],)
+
+
 def sequential_allocator():
     count = 0
     def allocate(slot):
@@ -213,6 +228,7 @@ class ClosureReviewTests(unittest.TestCase):
         self.account = 'b5000000-0000-4000-8000-000000000001'
         self.at = self.review['expires_at']
         self.as_of = self.page('revisions')['rows'][-1]['revision']['typed']['as_of']
+        self._head_meta = []
 
     def page(self, resource):
         return next(p for p in self.pages if p['resource'] == resource)
@@ -229,15 +245,54 @@ class ClosureReviewTests(unittest.TestCase):
                 'account_id': account or self.account, 'account_version': version, 'label': label,
                 'connection_id': connection or self.connection, 'as_of': self.as_of,
                 'accepted_at': accepted_at or self.at, 'position_count': 2, 'closure': closure}
-        self.page('heads')['rows'].extend([
+        self.page('heads')['rows'].append(
             {'kind': 'head', 'head': {'kind': 'snapshot', 'key_digest': key, 'prior_revision_id': None,
-                                     'next_revision_id': revision_id, 'complete_base_id': None, 'active': True}},
-            head,
-        ])
+                                     'next_revision_id': revision_id, 'complete_base_id': None, 'active': True}})
+        self._head_meta.append(head)
         return head
+
+    def _sync_holdings_accounts(self):
+        pages = [p for p in self.pages if p['resource'] == 'heads']
+        template = pages[0]
+        rows = [r for p in pages for r in p['rows'] if r['kind'] != 'holdings_account']
+        by_account = {}
+        for head in self._head_meta:
+            by_account.setdefault(head['account_id'], []).append(head)
+        for account, heads in sorted(by_account.items()):
+            selected = max(heads, key=lambda h: (h['accepted_at']['token'], time_order_key(h),
+                                                 h['key_digest']))
+            connections = {h['connection_id'] for h in heads}
+            closed = all(h['closure'] is not None for h in heads)
+            closing_time = None
+            if closed:
+                latest = max((h['closure'] for h in heads),
+                             key=lambda c: (c['closing_time']['token'], c['closure_id']))
+                closing_time = latest['closing_time']
+            pins = [{'key_digest': h['key_digest'], 'revision_id': h['revision_id']}
+                    for h in sorted(heads, key=lambda h: h['key_digest'])] if len(heads) <= 64 else []
+            rows.append({'kind': 'holdings_account', 'account_id': account,
+                         'account_version': selected['account_version'], 'label': selected['label'],
+                         'connection_id': next(iter(connections)) if len(connections) == 1 else None,
+                         'as_of': selected['as_of'], 'head_count': len(heads),
+                         'position_count': sum(h['position_count'] for h in heads),
+                         'heads': pins, 'closed': closed, 'closing_time': closing_time})
+        chunks = [rows[i:i + 50] for i in range(0, len(rows), 50)] or [[]]
+        cursor_keys = ('job_id', 'fence', 'set_revision', 'accepted_generation',
+                       'mapping_generation', 'control_generation')
+        rebuilt = [
+            dict({k: template[k] for k in ('version', *cursor_keys)}, resource='heads', rows=chunk,
+                 next_cursor=None if i == len(chunks) - 1 else dict(
+                     {k: template[k] for k in cursor_keys}, resource='heads', after_key=str(i),
+                     expires_at=self.review['expires_at']))
+            for i, chunk in enumerate(chunks)
+        ]
+        first = self.pages.index(pages[0])
+        last = self.pages.index(pages[-1])
+        self.pages[first:last + 1] = rebuilt
 
     def build(self, decisions=None):
         from kurafolio.ingestion.review_bundle import build_review_bundle
+        self._sync_holdings_accounts()
         pages = self.pages if decisions is None else store_decisions(self.pages, decisions)
         return build_review_bundle(pages, preview_id=self.review['id'], allocate_id=sequential_allocator())
 
@@ -319,6 +374,44 @@ class ClosureReviewTests(unittest.TestCase):
                 closure, = closed['plan']['closures']
                 self.assertEqual(closure['heads'], pins)
                 self.assertEqual(len(encode(closure['heads'])), length)
+
+    def test_holdings_account_reference_bounds(self):
+        """AC-IMP-117-04: holdings_account pins and closure state are checked."""
+        from kurafolio.ingestion.contracts import IngestionError
+        for name, mutate in (
+            ('unsorted', lambda row: row.update(heads=list(reversed(row['heads'])))),
+            ('count', lambda row: row.update(heads=[])),
+            ('duplicate', lambda row: row.update(heads=row['heads'] * 2, head_count=2)),
+            ('closed_without_time', lambda row: row.update(closed=True, closing_time=None)),
+            ('limit_with_pins', lambda row: row.update(
+                head_count=65, heads=[{'key_digest': f'{i:064x}',
+                                       'revision_id': 'b5000000-0000-4000-8000-000000000001'}
+                                      for i in range(65)])),
+        ):
+            with self.subTest(case=name):
+                from kurafolio.ingestion.review_bundle import build_review_bundle
+                self.setUp()
+                self.add_head()
+                if name == 'unsorted':
+                    self.add_head(key='e' * 64)
+                self._sync_holdings_accounts()
+                row = next(r for r in self.page('heads')['rows']
+                           if r['kind'] == 'holdings_account')
+                mutate(row)
+                with self.assertRaises(IngestionError) as caught:
+                    build_review_bundle(self.pages, preview_id=self.review['id'],
+                                        allocate_id=sequential_allocator())
+                self.assertEqual((caught.exception.code, caught.exception.field),
+                                 ('import_invalid', '$.basis.heads'))
+        from kurafolio.ingestion.review_bundle import build_review_bundle
+        self.setUp()
+        self.add_head()
+        self._sync_holdings_accounts()
+        row = next(r for r in self.page('heads')['rows'] if r['kind'] == 'holdings_account')
+        row.update(head_count=65, heads=[])
+        bundle = build_review_bundle(self.pages, preview_id=self.review['id'],
+                                     allocate_id=sequential_allocator())
+        self.assertEqual(bundle['review']['state'], 'READY')
 
     def test_selected_head_version_and_ties(self):
         """AC-IMP-007T-01: compare acceptance time, revision UUID, then head key."""

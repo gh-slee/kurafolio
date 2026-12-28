@@ -47,8 +47,8 @@ def _row_key(resource, row):
     if resource == 'revisions':
         return row['revision']['id']
     if resource == 'heads':
-        if row['kind'] == 'holdings_head':
-            return 'holdings', row['key_digest']
+        if row['kind'] == 'holdings_account':
+            return 'holdings', row['account_id']
         return row['head']['kind'], row['head']['key_digest']
     if resource == 'authorities':
         return row['link_id']
@@ -60,7 +60,7 @@ def _row_key(resource, row):
 def _intake(pages):
     rows, terminals, pins = {r: [] for r in RESOURCES}, defaultdict(int), None
     expected = {'inputs': {'input'}, 'entities': {'entity'}, 'mappings': {'mapping'},
-                'revisions': {'revision'}, 'heads': {'head', 'holdings_head'}, 'authorities': {'authority'},
+                'revisions': {'revision'}, 'heads': {'head', 'holdings_account'}, 'authorities': {'authority'},
                 'decisions': {'decisions_header', 'decision_item'}, 'context': {'prepare_context'}}
     for page in pages:
         resource = page.get('resource') if isinstance(page, dict) else None
@@ -137,7 +137,7 @@ def _entities(minimal):
             yield kind, row['local_id'], row
 
 
-def _check_references(rows, inputs, decisions):
+def _check_references(rows, inputs, decisions, context):
     entities = {(m, kind, local) for m, minimal in inputs.items() for kind, local, _ in _entities(minimal)}
     facts = {(m, c, local) for m, minimal in inputs.items() for c, local, _ in _facts(minimal)}
     revisions = {r['revision']['id']: r['revision'] for r in rows['revisions']}
@@ -172,11 +172,21 @@ def _check_references(rows, inputs, decisions):
     for revision in revisions.values():
         chains[revision['source_key_digest']].append(revision)
     heads = {(r['head']['kind'], r['head']['key_digest']): r['head'] for r in rows['heads'] if r['kind'] == 'head'}
+    head_revisions = {r['next_revision_id'] for r in heads.values()}
     for row in rows['heads']:
-        if row['kind'] == 'holdings_head':
-            snapshot = heads.get(('snapshot', row['key_digest']))
-            if snapshot is None or snapshot['next_revision_id'] != row['revision_id']:
-                _fail('$.basis.heads', 'import_stale')
+        if row['kind'] == 'holdings_account':
+            pins = row['heads']
+            ordered = [p['key_digest'] for p in pins]
+            if ordered != sorted(ordered) or len(set(ordered)) != len(ordered):
+                _fail('$.basis.heads')
+            if row['head_count'] <= CLOSURE_HEADS_MAX:
+                if len(pins) != row['head_count']:
+                    _fail('$.basis.heads')
+            elif pins:
+                _fail('$.basis.heads')
+            if row['closed'] and row['closing_time'] is None:
+                _fail('$.basis.heads')
+            head_revisions.update(p['revision_id'] for p in pins)
     for head in heads.values():
         if head['next_revision_id'] not in revisions:
             _fail('$.basis.revisions')
@@ -184,12 +194,27 @@ def _check_references(rows, inputs, decisions):
     for key, chain in chains.items():
         if len({r['economic_group_id'] for r in chain}) != 1:
             _fail('$.basis.revisions')
-        children = {r['parent_revision_id'] for r in chain}
-        leaves = [r for r in chain if r['id'] not in children]
-        if len(leaves) != 1 and not any(h['next_revision_id'] in {r['id'] for r in chain} for h in heads.values()):
+        marked = [r for r in chain if r.get('tip') is True]
+        if len(marked) > 1:
             _fail('$.basis.revisions')
-        if len(leaves) == 1:
-            tips[key] = leaves[0]
+        if marked:
+            tips[key] = marked[0]
+    pinned = {pin['connection_id']: pin['member_id'] for pin in context['pinned_sources']}
+    incoming_chains = set()
+    for member, minimal in inputs.items():
+        if member not in pinned:
+            continue
+        scope = {k: context[k] for k in ('tenant_id', 'portfolio_id')}
+        scope['connection_id'] = pinned[member]
+        for collection, local, _ in _facts(minimal):
+            key = source_revision_key(minimal, collection, local, **scope)
+            incoming_chains.add(digest(key['source']))
+    for key in incoming_chains:
+        chain = chains.get(key)
+        if not chain:
+            continue
+        if key not in tips and not any(r['id'] in head_revisions for r in chain):
+            _fail('$.basis.revisions')
     return revisions, chains, heads, tips
 
 
@@ -289,10 +314,8 @@ def _classify(inputs, context, decisions, revisions, chains, heads, tips, links,
     pins = {p['member_id']: p for p in context['pinned_sources']}
     active_close = {}
     for head in holdings:
-        if head['closure'] is not None:
-            account, closing_time = head['account_id'], head['closure']['closing_time']
-            if account not in active_close or compare_time(closing_time, active_close[account]) > 0:
-                active_close[account] = closing_time
+        if head['closing_time'] is not None:
+            active_close[head['account_id']] = head['closing_time']
     parents = {(p['member_id'], p['collection'], p['local_id']): p['parent_revision_id'] for p in decisions['parents']}
     facts = {}
     for member, minimal in inputs.items():
@@ -616,7 +639,7 @@ def _time_order(left, right):
 
 def _absent(inputs, context, decisions, holdings):
     sources = {pin['member_id']: pin['connection_id'] for pin in context['pinned_sources']}
-    closing_members, covered, accounts = {}, set(), defaultdict(list)
+    closing_members, covered = {}, set()
     for member, minimal in inputs.items():
         index = MappingIndex(decisions['mappings'], member)
         coverage = [x for x in minimal['coverage'] if x['kind'] == 'holdings']
@@ -626,30 +649,24 @@ def _absent(inputs, context, decisions, holdings):
             previous = closing_members.get(sources[member])
             if previous is None or _time_order((at, member), (previous[1], previous[0])) > 0:
                 closing_members[sources[member]] = member, at
-    for head in holdings:
-        accounts[head['account_id']].append(head)
     answers = {x['account_id']: x['choice'] for x in decisions.get('closures', ())}
     absent, closures = {}, []
-    for account, heads in sorted(accounts.items()):
-        connections = {h['connection_id'] for h in heads}
-        if (account in covered or len(connections) != 1 or all(h['closure'] is not None for h in heads)):
+    for row in sorted(holdings, key=lambda r: r['account_id']):
+        account = row['account_id']
+        connection = row['connection_id']
+        if (account in covered or connection is None or row['closed']
+                or connection not in closing_members):
             continue
-        connection = next(iter(connections))
-        if connection not in closing_members:
-            continue
-        order = cmp_to_key(_time_order)
-        selected = max(heads, key=lambda h: order((h['accepted_at'], h['revision_id'], h['key_digest'])))
-        count = sum(h['position_count'] for h in heads)
-        if count > 2147483647 or len(heads) > 2147483647:
+        count, head_count = row['position_count'], row['head_count']
+        if count > 2147483647 or head_count > 2147483647:
             _fail('$', 'import_limit')
-        pins = [{'key_digest': h['key_digest'], 'revision_id': h['revision_id']}
-                for h in sorted(heads, key=lambda h: h['key_digest'])] if len(heads) <= CLOSURE_HEADS_MAX else []
+        pins = row['heads'] if head_count <= CLOSURE_HEADS_MAX else []
         choice = answers.get(account, 'keep') if pins else 'keep'
-        fields = {'account_id': account, 'account_version': selected['account_version'],
+        fields = {'account_id': account, 'account_version': row['account_version'],
                   'connection_id': connection, 'heads': pins}
-        absent[account] = {'type': 'absent_account', **fields, 'label': selected['label'],
-                           'last_snapshot_at': selected['as_of'], 'position_count': count,
-                           'head_count': len(heads), 'choice': choice}
+        absent[account] = {'type': 'absent_account', **fields, 'label': row['label'],
+                           'last_snapshot_at': row['as_of'], 'position_count': count,
+                           'head_count': head_count, 'choice': choice}
         if choice == 'close':
             member, at = closing_members[connection]
             closures.append({**fields, 'closing_member_id': member, 'closing_time': at})
@@ -670,13 +687,13 @@ def build_review_bundle(pages, *, preview_id, allocate_id):
     Refusals raise fixed IngestionError codes without returning a partial bundle.
     """
     rows, pins, inputs, stages, context, decisions, header = _intake(pages)
-    revisions, chains, heads, tips = _check_references(rows, inputs, decisions)
+    revisions, chains, heads, tips = _check_references(rows, inputs, decisions, context)
     ids = _Ids(rows, preview_id, allocate_id)
     candidates = _candidates(rows, inputs, context, decisions)
     state = 'NEEDS_MAPPING' if candidates is None else 'READY'
     facts, absent_rows, refused, closures = {}, [], [], []
     if state != 'NEEDS_MAPPING':
-        holdings = [r for r in rows['heads'] if r['kind'] == 'holdings_head']
+        holdings = [r for r in rows['heads'] if r['kind'] == 'holdings_account']
         facts = _classify(inputs, context, decisions, revisions, chains, heads, tips, rows['authorities'], holdings)
         absent_rows, refused, closures = _absent(inputs, context, decisions, holdings)
         if refused or any(f['required'] for f in facts.values()) or any(_unsupported_authority(a) for a in decisions['authorities']):

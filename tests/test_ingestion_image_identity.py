@@ -348,6 +348,7 @@ class ImageIdentityActivationTests(DockerFixture, unittest.TestCase):
         from kurafolio.persistence.closure_migration import migrate_account_closures
         from kurafolio.persistence.validator_migration import migrate_bounded_validators
         from kurafolio.persistence.market_migration import migrate_market
+        from kurafolio.persistence.scale_migration import migrate_import_scale
         from kurafolio.persistence.context import execute
         from kurafolio.persistence.ingestion_migration import migrate_ingestion
         from kurafolio.persistence.invite_status_migration import migrate_invite_status
@@ -384,6 +385,7 @@ class ImageIdentityActivationTests(DockerFixture, unittest.TestCase):
                         migrate_bounded_validators):
             migrate(self.owner, runtime, identity, worker, self.key_digest, catalog)
         migrate_market(self.owner, runtime, identity, worker, market, self.key_digest, catalog)
+        migrate_import_scale(self.owner, runtime, identity, worker, market, self.key_digest, catalog)
         profiles = [profile(installation_id=installation_id(d), image_digest=self.digest,
                             distribution=d.package_distribution, entry_point=d.entry_point_target,
                             format_versions=list(d.format_versions),
