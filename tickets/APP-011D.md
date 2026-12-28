@@ -30,7 +30,7 @@ Upload, reconciled preview, decisions, confirmation and import history on the V2
 
 ### Current behaviour
 
-Checked on `main` at `9c0490c` (2026-12-27). All dependencies are done except IMP-143 and IMP-144, which were filed with this plan and are not approved or built.
+Checked on `main` at `5ced227` (2026-12-28). Since `9c0490c`, where the code was read, `main` has changed only files under `tickets/`. All dependencies are done except IMP-143 and IMP-144, which were filed with this plan and are not approved or built.
 
 - `/app/import` is a placeholder in `frontend/src/v2/shell.tsx` (`placeholder()`, used by the final branch of the route list). The V2 shell, Parser Plugin Store and analysis pages exist and already link to it.
 - The import routes, errors, limits and upload rules are in [web-v2-imports.md](../docs/web-v2-imports.md#authenticated-import-control-and-history). The closed request and response shapes are in `src/kurafolio/ingestion/contracts.py`; `ROUTES` lists the nine routes.
@@ -105,7 +105,7 @@ A Bull Bitcoin export has one coverage row per kind, with a fixed ID and a revis
 
 **This is not a Build plan yet, so do not build from it.** The heading is deliberate: the board and the orchestrator look for a section named "Build plan", so this ticket counts as unplanned. It returns to the planning queue when IMP-143 and IMP-144 are done. A planner then checks this draft against `main`, fills in the waiting parts and renames the section.
 
-- Based on: `main` at `9c0490c` (2026-12-27).
+- Based on: `main` at `5ced227` (2026-12-28); the code is the same as at `9c0490c`, where it was read.
 - Parts marked (waits for IMP-143) or (waits for IMP-144) need interfaces that are not merged. Their field names are not known yet. The part marked (Q6) needs an owner answer. Everything else uses merged interfaces and follows the answers in Decisions needed 1 to 5.
 - Design: keep the existing identity in [DESIGN.md](../DESIGN.md) and follow [the design workflow](../docs/ui-design-workflow.md). Synthetic data only.
 
@@ -215,7 +215,7 @@ A Bull Bitcoin export has one coverage row per kind, with a fixed ID and a revis
    - `parent`: "Saved" and "In this file" side by side, and one choice, "Use the new value". Say that the saved value stays in history. The other way out is "Cancel import". There is no "keep the old value" (answer 1). The saved value's fields: (waits for IMP-143).
    - `parent` on a coverage row: ask once, in plain words, for example "This file covers a longer period than the last import", with the saved and the new period (Q6).
    - A `parent` conflict without a saved value: treat it like `unsupported` below.
-   - `identity`, `unsupported`, or `authority` on anything else: explain that this file cannot be imported as it is, and offer "Cancel import". There is no decision for these in the API.
+   - `identity`, `unsupported`, or `authority` on anything else: explain that this file cannot be imported as it is, and offer "Cancel import". There is no decision for these in the API today. IMP-007X, which merges before IMP-143, adds a `competing_streams` preview row for activities that a second connection also reports, and that conflict can be answered in `authorities`. The planner who completes this draft adds that question from the merged code.
 5. "Continue" is enabled only when the preview is complete, `can_confirm` is true and no answer is unsent. A disabled button has a visible reason.
 
 A repeated or older holdings file for an account the user closed shows an `unsupported` conflict until IMP-118 lands. The message in step 2 item 4 covers it.
@@ -290,7 +290,7 @@ Python code, SQL, contracts, the V1 import page, the analysis pages, `importable
 
 Each build step fits one session.
 
-- [ ] 0. Before any build: IMP-143 and then IMP-144 merge, the owner answers Decisions needed 6, and a planner completes the draft and renames it "Build plan".
+- [ ] 0. Before any build: IMP-143 and then IMP-144 merge (IMP-143 waits for OPS-107 and IMP-007X; the order with MKT-009C is IMP-143 Decisions needed 5), the owner answers Decisions needed 6, and a planner completes the draft and renames it "Build plan".
 - [ ] 1. `imports-model.ts` with its unit tests, `upload`, the route in `shell.tsx` and the first locale keys.
 - [ ] 2. Step 1, waiting and re-upload, with browser cases 01 (up to the review), 03 and 08.
 - [ ] 3. Step 2: accounts, counts, conflicts and absent accounts, with case 04.
@@ -329,7 +329,7 @@ Item 6 is open.
 
 ## Handoff
 
-- State: Gate A is recorded. A draft of the Build plan is written from `main` at `9c0490c`; it is not complete and not buildable. Answers 1 to 5 are in it. Not started.
+- State: Gate A is recorded. A draft of the Build plan is written from `main` at `5ced227`; it is not complete and not buildable. Answers 1 to 5 are in it. Not started.
 - Next step: The owner answers Decisions needed 6 and those of IMP-143 and IMP-144. After both merge, a planner completes the draft and renames it "Build plan".
 - Verify: `npm --prefix frontend run build`; `npm --prefix frontend test`; `npm --prefix frontend run check:source`; `npm --prefix frontend run format:check`; `npm --prefix frontend run test:e2e`
 - Gotchas: The browser suite needs local port binding and a headless browser; set `KURAFOLIO_E2E_PORT` to the claim's `port_base`. If your sandbox has neither (see ENG-102), say so here and leave browser criteria unchecked. PR #221 changes some of the same files.
@@ -351,3 +351,4 @@ Item 6 is open.
 - 2026-12-24 opencode/opus-5.6: plan pull request opened: https://github.com/gh-slee/kurafolio/pull/233 (branch `plan/imp-119-decisions-body-limit`, pushed at `ddc0f23` by the orchestrator after the owner approved publication with "approve"). It carries the IMP-119 dependency. `spec` still MATCHES sha256:0c597433e5a0769ec0d413329823746c94b9dc551ad54ea12123b036506476c5.
 - 2026-12-27 opencode/opus-5.6: wrote the Build plan from `main` at `9c0490c` on planning branch `plan/app-011d`, refreshed Context and Handoff, and recorded five owner questions. The merged import API does not supply the old value of a conflict, a file name, history counts or the account match of an earlier import, so the build waits on the answers. Gated sections, `gate_approval`, `spec_approved` and `depends_on` are unchanged.
 - 2026-12-28 opencode/opus-5.6: recorded the owner's answers to Decisions needed 1 to 5. The owner answered "go rec" on 2026-12-27 in the orchestrator session, which chose option (a) of each. Filed IMP-143 (review values) and IMP-144 (history fields) and added both to `depends_on`, which the same answer confirmed. Neither has Gate A. Added Decisions needed 6 after a synthetic probe showed that a repeat Bull Bitcoin import conflicts on its coverage row. Renamed the section to "Draft build plan", because `next --plan` and the orchestrator treat any text under "Build plan" as a finished plan. Corrected the advice for PR #221 to a merge instead of a rebase. Gated sections, `gate_approval` and `spec_approved` are unchanged (sha256:0c597433e5a0769ec0d413329823746c94b9dc551ad54ea12123b036506476c5).
+- 2026-12-28 opencode/opus-5.6: merged `origin/main` at `5ced227`, which changed only ticket files, and rechecked the order of the backend tickets. IMP-143 now waits for OPS-107 and IMP-007X. Noted that IMP-007X adds a preview row and a conflict this page must ask about. Gated sections, `gate_approval`, `spec_approved` and `depends_on` are unchanged.
