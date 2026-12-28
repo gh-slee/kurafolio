@@ -201,7 +201,11 @@ export function ProfilePage({
   const repeatRef = useRef<HTMLInputElement>(null);
   const passwordButton = useRef<HTMLButtonElement>(null);
   const passwordHeading = useRef<HTMLHeadingElement>(null);
-  const rememberPasswordFocus = useFocusReturn(passwordBusy);
+  const passwordFocusTarget = useRef<HTMLElement | null>(null);
+  const rememberPasswordFocus = useFocusReturn(
+    passwordBusy,
+    passwordFocusTarget,
+  );
 
   async function submitPassword(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -231,6 +235,7 @@ export function ProfilePage({
       refs[first].current?.focus();
       return;
     }
+    passwordFocusTarget.current = null;
     rememberPasswordFocus(passwordButton.current, passwordHeading.current);
     setPasswordBusy(true);
     try {
@@ -244,14 +249,13 @@ export function ProfilePage({
       setPasswordProblems({});
       onPasswordChanged();
     } catch (error) {
-      setPasswordBusy(false);
       if (
         error instanceof V2Error &&
         error.status === 401 &&
         error.code === "invalid_credentials"
       ) {
+        passwordFocusTarget.current = currentRef.current;
         setPasswordProblems({ current: "wlP0011f.password.current.wrong" });
-        requestAnimationFrame(() => currentRef.current?.focus());
       } else if (
         error instanceof V2Error &&
         error.status === 429 &&
@@ -261,6 +265,7 @@ export function ProfilePage({
       } else {
         setPasswordFailure("wlP0011b.failed");
       }
+      setPasswordBusy(false);
     }
   }
 
@@ -356,12 +361,13 @@ export function ProfilePage({
                     id="profile-time-zone"
                     value={loading ? "" : (values?.time_zone ?? "")}
                     disabled={loading || savePreferences.isPending}
-                    onChange={(event) =>
+                    onChange={(event) => {
                       setDraft({
                         time_zone: event.target.value,
                         reporting_currency: values?.reporting_currency ?? "",
-                      })
-                    }
+                      });
+                      setRetry(null);
+                    }}
                   >
                     {!loading &&
                       timeZoneOptions(saved?.time_zone).map((zone) => (
@@ -377,12 +383,13 @@ export function ProfilePage({
                     id="profile-currency"
                     value={loading ? "" : (values?.reporting_currency ?? "")}
                     disabled={loading || savePreferences.isPending}
-                    onChange={(event) =>
+                    onChange={(event) => {
                       setDraft({
                         time_zone: values?.time_zone ?? "",
                         reporting_currency: event.target.value,
-                      })
-                    }
+                      });
+                      setRetry(null);
+                    }}
                   >
                     {!loading &&
                       DISPLAY_CURRENCIES.map((code) => (

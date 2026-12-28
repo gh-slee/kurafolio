@@ -41,9 +41,14 @@ export function useSavePreferences(userId: string) {
 /**
  * Restore keyboard focus after a pending operation settles when focus dropped
  * to the body. The source control is preferred; a disconnected source falls
- * back to a stable target such as the section heading.
+ * back to a stable target such as the section heading. A caller can set a
+ * preferred target before the pending state ends so one mechanism focuses a
+ * control that only becomes enabled after the pending state clears.
  */
-export function useFocusReturn(busy: boolean) {
+export function useFocusReturn(
+  busy: boolean,
+  preferred?: { current: HTMLElement | null },
+) {
   const intent = useRef<{
     source: HTMLElement | null;
     fallback: HTMLElement | null;
@@ -61,8 +66,10 @@ export function useFocusReturn(busy: boolean) {
     intent.current = null;
     if (!pending) return;
     const active = document.activeElement;
+    const target = preferred?.current ?? null;
+    if (preferred) preferred.current = null;
     if (active !== document.body && active !== null) return;
-    const source = pending.source;
+    const source = target ?? pending.source;
     if (
       source &&
       source.isConnected &&
@@ -72,7 +79,7 @@ export function useFocusReturn(busy: boolean) {
     } else if (pending.fallback?.isConnected) {
       pending.fallback.focus();
     }
-  }, [busy]);
+  }, [busy, preferred]);
 
   return (source: HTMLElement | null, fallback: HTMLElement | null) => {
     intent.current = { source, fallback };

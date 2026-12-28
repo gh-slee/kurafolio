@@ -50,6 +50,7 @@ type Fake = {
   beforePreferencesRead?: () => Promise<void>;
   beforePut?: (body: Record<string, unknown>) => Promise<void>;
   putFailures: Failure[];
+  beforePassword?: () => Promise<void>;
   passwordFailures: Failure[];
   passwords: Record<string, string>;
 };
@@ -160,6 +161,7 @@ async function mockV2(page: Page, fake: Fake) {
       }
       case "POST /auth/password": {
         if (!fake.signedIn) return error(route, 401, "authentication_required");
+        if (fake.beforePassword) await fake.beforePassword();
         const nextFailure = fake.passwordFailures.shift();
         if (nextFailure)
           return error(route, nextFailure.status, nextFailure.code);
@@ -730,6 +732,87 @@ test("AC-APP-011F-02: a wrong current password stays signed in on the Profile pa
   expect(fake.signedIn).toEqual(member);
 });
 
+test("AC-APP-011F-06: a wrong current password focuses the current field on every 401 after the fields re-enable", async ({
+  page,
+}) => {
+  // A requestAnimationFrame callback can fire before React re-enables the
+  // disabled password fields. Run rAF callbacks in a microtask so a competing
+  // focus attempt would always happen before the fields are enabled.
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "requestAnimationFrame", {
+      value: (callback: FrameRequestCallback) => {
+        queueMicrotask(() => callback(performance.now()));
+        return 0;
+      },
+    });
+  });
+  const fake = newFake({ signedIn: member });
+  await mockV2(page, fake);
+  await page.goto("/app/profile");
+  const current = main(page).getByLabel("Current password", { exact: true });
+  await current.fill("wrong synthetic current");
+  await main(page)
+    .getByLabel("New password", { exact: true })
+    .fill(NEW_PASSWORD);
+  await main(page)
+    .getByLabel("Repeat new password", { exact: true })
+    .fill(NEW_PASSWORD);
+  const submit = main(page).getByRole("button", { name: "Update password" });
+  const attempts = () =>
+    fake.bodies.filter((item) => item.path === "/auth/password").length;
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    await submit.focus();
+    await expect(submit).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect.poll(attempts).toBe(attempt);
+    await expect(page.locator("#profile-current-password-error")).toHaveText(
+      catalogs["en-CA"]["wlP0011f.password.current.wrong"],
+    );
+    await expect(submit).toBeEnabled();
+    await expect(current).toBeFocused();
+  }
+});
+
+test("AC-APP-011F-06: a 401 password answer keeps focus on a control the user moved to", async ({
+  page,
+}) => {
+  const hold = gate();
+  const fake = newFake({
+    signedIn: member,
+    beforePassword: () => hold.promise,
+  });
+  await mockV2(page, fake);
+  await page.goto("/app/profile");
+  await main(page)
+    .getByLabel("Current password", { exact: true })
+    .fill("wrong synthetic current");
+  await main(page)
+    .getByLabel("New password", { exact: true })
+    .fill(NEW_PASSWORD);
+  await main(page)
+    .getByLabel("Repeat new password", { exact: true })
+    .fill(NEW_PASSWORD);
+  const submit = main(page).getByRole("button", { name: "Update password" });
+  const appearance = main(page).locator("#profile-theme");
+  await submit.focus();
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(() => fake.requests.includes("POST /auth/password"))
+    .toBe(true);
+  await appearance.focus();
+  await expect(appearance).toBeFocused();
+  hold.resolve();
+  await expect(page.locator("#profile-current-password-error")).toHaveText(
+    catalogs["en-CA"]["wlP0011f.password.current.wrong"],
+  );
+  await expect(submit).toBeEnabled();
+  await page.waitForTimeout(150);
+  await expect(appearance).toBeFocused();
+  await expect(
+    main(page).getByLabel("Current password", { exact: true }),
+  ).not.toBeFocused();
+});
+
 test("AC-APP-011F-06: a failed password submit keeps keyboard focus on the submit button", async ({
   page,
 }) => {
@@ -897,6 +980,113 @@ test("AC-APP-011F-05: a failed save keeps entered values and Try again sends the
     reporting_currency: "EUR",
     expected_revision: 0,
   });
+});
+
+test("AC-APP-011F-05: editing the time zone or currency after a failed save withdraws Try again and Save sends the edit", async ({
+  page,
+}) => {
+  for (const [editedField, editedValue, otherField, otherValue] of [
+    ["time zone", "Asia/Tokyo", "currency", "EUR"],
+    ["currency", "JPY", "time zone", "America/Toronto"],
+  ] as const) {
+    const fake = newFake({
+      signedIn: member,
+      putFailures: [{ status: 500, code: "internal_error" }],
+    });
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await mockV2(page, fake);
+    await page.goto("/app/profile");
+    const zone = main(page).locator("#profile-time-zone");
+    const currency = main(page).locator("#profile-currency");
+    await zone.selectOption("America/Toronto");
+    await currency.selectOption("EUR");
+    await main(page).getByRole("button", { name: "Save preferences" }).click();
+    const alert = main(page).getByRole("alert");
+    await expect(alert).toHaveText(
+      catalogs["en-CA"]["wlP0011f.preferences.saveFailed"],
+    );
+    const retry = main(page).getByRole("button", { name: "Try again" });
+    await expect(retry).toBeVisible();
+    expect(fake.puts).toHaveLength(1);
+
+    const edited = editedField === "time zone" ? zone : currency;
+    const other = editedField === "time zone" ? currency : zone;
+    await edited.selectOption(editedValue);
+    await expect(retry).toHaveCount(0);
+    await expect(alert).toHaveText(
+      catalogs["en-CA"]["wlP0011f.preferences.saveFailed"],
+    );
+    expect(fake.puts).toHaveLength(1);
+    await expect(edited).toHaveValue(editedValue);
+    await expect(other).toHaveValue(otherValue);
+
+    await main(page).getByRole("button", { name: "Save preferences" }).click();
+    await expect.poll(() => fake.puts.length).toBe(2);
+    expect(fake.puts[1]).toMatchObject({
+      locale: "en-CA",
+      time_zone: editedField === "time zone" ? editedValue : otherValue,
+      reporting_currency: editedField === "currency" ? editedValue : otherValue,
+      expected_revision: 0,
+    });
+    await expect(main(page).locator(".v2-settings-status")).toHaveText(
+      catalogs["en-CA"]["wlP0011f.preferences.saved"],
+    );
+    await expect(alert).toHaveCount(0);
+    await expect(edited).toHaveValue(editedValue);
+    await expect(other).toHaveValue(otherValue);
+  }
+});
+
+test("AC-APP-011F-05: editing the time zone after a failed language save withdraws Try again and Save sends the language", async ({
+  page,
+}) => {
+  const fake = newFake({
+    signedIn: member,
+    putFailures: [{ status: 500, code: "internal_error" }],
+  });
+  await mockV2(page, fake);
+  await page.goto("/app/profile");
+  const zone = main(page).locator("#profile-time-zone");
+  await main(page).locator("#profile-language").selectOption("zh-TW");
+  await expect(page.locator("html")).toHaveAttribute("lang", "zh-TW");
+  const alert = main(page).getByRole("alert");
+  await expect(alert).toHaveText(
+    catalogs["zh-TW"]["wlP0011f.preferences.saveFailed"],
+  );
+  const retry = main(page).getByRole("button", { name: "重試" });
+  await expect(retry).toBeVisible();
+  expect(fake.puts).toHaveLength(1);
+
+  await zone.selectOption("America/Toronto");
+  await expect(retry).toHaveCount(0);
+  await expect(alert).toHaveText(
+    catalogs["zh-TW"]["wlP0011f.preferences.saveFailed"],
+  );
+  expect(fake.puts).toHaveLength(1);
+  // Choosing the old value again does not bring Try again back.
+  await zone.selectOption("UTC");
+  await expect(retry).toHaveCount(0);
+  await expect(alert).toBeVisible();
+  await zone.selectOption("America/Toronto");
+  expect(fake.puts).toHaveLength(1);
+
+  await main(page)
+    .getByRole("button", {
+      name: catalogs["zh-TW"]["wlP0011f.preferences.save"],
+    })
+    .click();
+  await expect.poll(() => fake.puts.length).toBe(2);
+  expect(fake.puts[1]).toMatchObject({
+    locale: "zh-TW",
+    time_zone: "America/Toronto",
+    reporting_currency: "CAD",
+    expected_revision: 0,
+  });
+  await expect(main(page).locator(".v2-settings-status")).toHaveText(
+    catalogs["zh-TW"]["wlP0011f.preferences.saved"],
+  );
+  await expect(alert).toHaveCount(0);
+  await expect(zone).toHaveValue("America/Toronto");
 });
 
 test("a stale revision shows the latest values and does not resend", async ({
