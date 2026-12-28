@@ -304,14 +304,19 @@ os.unlink(market / 'market.conninfo.test-orig')
         program = r'''
 import json, pathlib, psycopg
 state = json.loads(pathlib.Path('/run/kurafolio/operator/state.json').read_text())
-options = dict(host=state['settings']['postgres_ip'], port=5432, sslmode='disable', user='postgres', dbname='postgres', connect_timeout=5)
+options = dict(host=state['settings']['postgres_ip'], port=5432, sslmode='disable', user='postgres', dbname='kurafolio_v2', connect_timeout=5)
 options['password'] = pathlib.Path('/run/kurafolio/operator/bootstrap.secret').read_text()
 with psycopg.connect(**options) as connection:
     connection.read_only = True
     row = connection.execute("SELECT holder::text, extract(epoch FROM lease_expires_at)::text, COALESCE(lease_expires_at > pg_catalog.clock_timestamp(), false), COALESCE(extract(epoch FROM lease_expires_at - pg_catalog.clock_timestamp()), 0) FROM wl_market.runner WHERE id=1").fetchone()
 print(json.dumps({'holder': row[0], 'expires_at': row[1], 'live': bool(row[2]), 'remaining': float(row[3])}))
 '''
-        return json.loads(project.operator("-c", program, entrypoint="python").stdout)
+        result = project.operator("-c", program, entrypoint="python", ok=False)
+        if result.returncode:
+            raise AssertionError(
+                f"lease_state failed ({result.returncode}): stdout={result.stdout.decode(errors='replace')!r} "
+                f"stderr={result.stderr.decode(errors='replace')!r}")
+        return json.loads(result.stdout)
 
     def refresh_container(self):
         ids = docker("ps", "-aq", "--filter", f"label=com.docker.compose.project={self.a}",

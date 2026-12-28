@@ -83,6 +83,26 @@ on. `start`, `stop`, `status`, `backup` and `export-key` do not need an Internet
 connection when the required local images are present and reference fetches are
 off.
 
+`start` and `upgrade` accept `--reference-fetch` and `--no-reference-fetch`.
+Omitting both keeps the stored choice. When given, the choice is saved together
+with the project settings before migrations run, so a later interruption or a
+plain `start` or `upgrade` keeps it. A command that is refused before that point,
+or an `upgrade` whose image build fails, saves no choice; repeat the option. Use
+`upgrade --no-reference-fetch` to repair a stuck project without starting
+`refresh-market` or making a reference request.
+
+After a crash, `start` waits until the dead refresh process's lease has expired
+and the new process holds its own. The wait grows with `lease_seconds`; it can
+pass the 120-second service limit when the lease, poll interval and health check
+time together approach that limit. When `start` then fails that way, wait until
+the old lease has expired and rerun `start`. On the reference Docker Desktop
+engine on 2026-12-28 the opt-in journey measured a clean `start` at 29.7
+seconds, a `start` after killing `refresh-market` with the default lease at
+68.2 seconds, and with `lease_seconds` set to 180 a clean `start` at 28.5
+seconds. After the same crash with that long lease, `start` failed at the
+120-second limit (125.1 seconds with command overhead), the old lease expired
+54.2 seconds later, and the rerun succeeded in 4.7 seconds.
+
 Before updating the source checkout, take a backup with the existing checkout and
 images:
 
@@ -100,10 +120,7 @@ at `0007_account_closures` with `ingestion_installed: true` and `activated:
 false`. Do not prune the recorded child image. Running `upgrade` again after
 success migrates nothing and keeps the child image, accounts, imports, receipts,
 instance key and existing passwords. If services fail their health checks,
-inspect the project logs and rerun `upgrade`; there is no automatic rollback. A
-`lease_seconds` value above 60 can make the first `start` after a crash wait for
-a dead refresh process's lease to expire past the service timeout; rerunning
-`start` is safe once the lease has expired.
+inspect the project logs and rerun `upgrade`; there is no automatic rollback.
 
 ### Market configuration and the refresh service
 
@@ -111,8 +128,12 @@ The `refresh-market` service runs the merged `refresh-market` command in the API
 image with the same container hardening as the other services, no published port
 and no Docker socket. It mounts only its own private `market` secret directory,
 read-only, and connects as the separate `kf_market` login. The API, worker and
-launcher containers do not mount that directory. Its health check requires the
-runner lease to be held.
+launcher containers do not mount that directory. Its health check tracks the
+running container's own process and passes only after the lease is renewed or
+taken over while that process is alive; an expired lease left by a dead process
+does not make the replacement healthy. The accepted limit is that a second
+`refresh-market` process started by hand while this container starts cannot be
+distinguished until it takes over the lease later.
 
 Pass `start --market-config FILE` and `start --refresh-config FILE` to replace
 one or both stored configuration files. Each file is a regular JSON file of at
@@ -164,6 +185,24 @@ private file modes. Do not paste setup links, keys or backups into issue reports
   do not edit `settings.json`.
 - `invalid_config`: a configuration file was not a valid, bounded JSON file for
   the merged market or refresh settings. The stored files were not changed.
+- `Launcher readiness failed (controls=<names>).` One or more launcher readiness
+  controls failed; the listed control names are printed in fixed order. A failed
+  control means the Docker engine does not enforce the listed limits. Leave the
+  project stopped, inspect the engine and cgroup settings, and rerun `start` when
+  they are corrected. Each attempt clears the old readiness receipt and probes
+  again, so a passing receipt from an earlier run is never reused.
+- `Launcher readiness failed (code=<code>).` The launcher refused the probe with
+  one of `invalid_config`, `output_exists`, `image_unavailable` or
+  `engine_unavailable` (or `probe_cleanup_pending`). `output_exists` should not
+  occur in normal use because the script clears the receipt first. For
+  `probe_cleanup_pending`, remove leftover probe containers by exact ID as
+  [the readiness probe section](web-v2-import-worker.md#readiness-probe)
+  describes, then retry. For the other codes, leave the project stopped and seek
+  assistance.
+- `readiness_receipt_invalid`: something other than the script's own regular
+  receipt file is at the readiness receipt path, or the readiness directory is
+  not a private directory owned by the service user. Nothing was deleted. Leave
+  the project stopped and seek assistance.
 - `realm_mismatch` or `native_readiness_failed`: leave the project stopped
   and inspect the project settings, pinned addresses and readiness controls.
 - `migration_role_required`: the operator connection or a configured role is
