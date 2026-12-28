@@ -404,8 +404,8 @@ class CompetingStreamsBuilderTests(unittest.TestCase):
                     validate_review_bundle(encode(bad), stages={})
                 self.assertEqual(error.exception.code, 'import_invalid')
 
-    def test_ac_imp_007x_04_existing_oracle_vectors_unchanged(self):
-        """AC-IMP-007X-04: existing oracle review and plan vectors gain no new row."""
+    def test_ac_imp_007x_04_oracle_vectors_have_no_competing_rows(self):
+        """AC-IMP-007X-04: oracle review and plan vectors contain no competing-stream rows."""
         for name, value in ORACLE.items():
             if not isinstance(value, dict) or not name.endswith('.json'):
                 continue

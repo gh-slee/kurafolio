@@ -34,7 +34,7 @@ OWN_TESTS = {
     'test_ac_imp_007x_03_duplicate_after_independent_with_new_activity',
     'test_ac_imp_007x_03_duplicate_only_wider_window',
     'test_ac_imp_007x_03_voided_head_and_historical_decision',
-    'test_ac_imp_007x_07_basis_rows_and_paging',
+    'test_ac_imp_007x_07_active_accepted_stream_kind_is_buy',
     'test_ac_imp_007x_07_scope_and_account_kind_isolation',
     'test_ac_imp_007x_07_second_tenant_and_empty_portfolio',
     'test_ac_imp_007x_07_one_input_booked_by_two_plans',
@@ -1367,18 +1367,46 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
     def test_ac_imp_007x_08_tampered_competing_rows(self):
         """AC-IMP-007X-08: every tampered bundle gets its fixed code and stores no preview."""
         _, existing, accepted = self.first_pair()
-        # A real inactive accepted head (a voided second head on C1) and a foreign tenant revision.
+        # A real inactive accepted head matching the listed pair's kind, account and connection.
         connection1 = self.connection['id']
         void_row = self.trade_row('trade-b1', '2026-01-20T12:00:00+00:00')
         minimal_v, raw_v, discovery_v = self._trade_fixture([void_row])
         minimal_v = self.minimal_window(minimal_v, window(), [void_row['completed_at']])
-        minimal_v['records'][0].update(kind='SELL', source_type='sell')
         _, review_v, plan_v, response_v, decisions_v = self.run_set(
             minimal=minimal_v, raw=raw_v, discovery=discovery_v, connection=connection1,
             existing=existing)
         self.assertEqual('READY', review_v['state'], review_v)
         self.assertEqual(200, response_v.status_code, response_v.text)
         inactive_head = next(f['accepted_revision_id'] for f in plan_v['facts']
+                             if f['collection'] == 'records')
+        with self.owner_db.engine.begin() as conn:
+            inactive = execute(conn, """
+                SELECT sr.tenant_id, sr.portfolio_id, sr.id, sr.typed_bytes,
+                       rb.account_target_bytes, rb.plan_id,
+                       pg_catalog.convert_from(l.source_claim_bytes,'UTF8')::jsonb#>>'{source,connection_id}' AS connection_id,
+                       pg_catalog.convert_from(rb.account_target_bytes,'UTF8')::jsonb->>'id' AS account_id
+                FROM wl_ingestion.source_revisions sr
+                JOIN wl_ingestion.revision_bookings rb ON rb.tenant_id=sr.tenant_id
+                  AND rb.portfolio_id=sr.portfolio_id AND rb.revision_id=sr.id
+                JOIN wl_ingestion.lineage l ON l.tenant_id=sr.tenant_id
+                  AND l.portfolio_id=sr.portfolio_id AND l.source_revision_id=sr.id
+                WHERE sr.id=:id
+            """, id=inactive_head).mappings().one()
+            inactive_kind = json.loads(bytes(inactive['typed_bytes']))['kind']
+            self.assertEqual((inactive_kind, inactive['connection_id'], inactive['account_id']),
+                             ('BUY', str(connection1), str(existing[('account', '0')]['id'])))
+        # An active accepted head with a different kind on another connection.
+        connection3 = self.new_connection('Synthetic wrong kind c3')
+        sell_row = self.trade_row('trade-sell', '2026-01-20T12:00:00+00:00')
+        sell_min, sell_raw, sell_disc = self._trade_fixture([sell_row])
+        sell_min = self.minimal_window(sell_min, window(), [sell_row['completed_at']])
+        sell_min['records'][0].update(kind='SELL', source_type='sell')
+        _, review_sell, plan_sell, response_sell, _ = self.run_set(
+            minimal=sell_min, raw=sell_raw, discovery=sell_disc, connection=connection3,
+            existing=existing)
+        self.assertEqual('READY', review_sell['state'], review_sell)
+        self.assertEqual(200, response_sell.status_code, response_sell.text)
+        sell_revision = next(f['accepted_revision_id'] for f in plan_sell['facts']
                              if f['collection'] == 'records')
         foreign = self._foreign_scope('SyntheticTamper')
         foreign_row = self.trade_row('foreign-b1', '2026-01-20T12:00:00+00:00')
@@ -1436,6 +1464,24 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
         def different_count_mut(bundle):
             row_of(bundle)['pair_count'] = '3'
 
+        def repeated_pairs_mut(bundle):
+            row = row_of(bundle)
+            row['pairs'] = [deepcopy(row['pairs'][0]), deepcopy(row['pairs'][0])]
+            row['pair_count'] = '2'
+
+        def null_required_mut(bundle):
+            pair = pair_of(bundle)
+            fact = next(row for row in bundle['review']['content']['rows']
+                        if row['type'] == 'fact' and row['collection'] == 'records'
+                        and row['member_id'] == pair['member_id']
+                        and row['local_id'] == pair['local_id'])
+            fact['required_decision'] = None
+
+        def wrong_kind_mut(bundle):
+            pair = pair_of(bundle)
+            pair['accepted_revision_id'] = sell_revision
+            pair['connection_id'] = connection3
+
         variants = [
             ('second-row', second_row, 'import_invalid'),
             ('inactive-head', inactive_head_mut, 'import_stale'),
@@ -1445,6 +1491,9 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
             ('unsorted-pairs', unsorted_mut, 'import_invalid'),
             ('pair-count-below-pairs', below_count_mut, 'import_invalid'),
             ('pair-count-mismatch', different_count_mut, 'import_invalid'),
+            ('repeated-pairs', repeated_pairs_mut, 'import_invalid'),
+            ('null-required-decision', null_required_mut, 'import_invalid'),
+            ('wrong-kind-alone', wrong_kind_mut, 'import_stale'),
         ]
         review, plan = self.prepare_with_variants(
             set_result['id'], variants, existing=existing)
@@ -1521,9 +1570,48 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
             self.assertEqual('prepared', self.worker()._prepare_once())
         self.assertEqual(observed, [('import_invalid', before)])
         self.assertGreaterEqual(before, 1)
+        # A listed pair must point to a staged activity record; a required
+        # non-activity record is refused with import_invalid and stores nothing.
+        self.provision('snapshot')
+        first_snapshot = self._snapshot_minimal(
+            's1', '2026-01-20T12:00:00+00:00', {'A': '1'})
+        _, review_s1, plan_s1, response_s1, decisions_s1 = self.accept_set(
+            minimal=first_snapshot, raw=ORACLE['snapshot-t2-complete.csv'].encode(),
+            discovery=ORACLE['snapshot-t2-complete-discovery.json'])
+        self.assertEqual('READY', review_s1['state'], review_s1)
+        self.assertEqual(200, response_s1.status_code, response_s1.text)
+        existing_s1 = self.existing_targets(decisions_s1)
+        accepted_snapshot = next(f['accepted_revision_id'] for f in plan_s1['facts']
+                                 if f['collection'] == 'records')
+        conflicting_snapshot = self._snapshot_minimal(
+            's1', '2026-01-20T12:00:00+00:00', {'A': '2'})
+        set_s2 = self.create_set(members=self.new_set_body(self.connection['id']))
+        self.stage_member(set_s2, set_s2['members'][0], conflicting_snapshot,
+                          ORACLE['snapshot-t2-complete.csv'].encode(),
+                          ORACLE['snapshot-t2-complete-discovery.json'])
 
-    def test_ac_imp_007x_07_basis_rows_and_paging(self):
-        """AC-IMP-007X-07: accepted stream/window rows are scoped and unique."""
+        def position_pair_mut(bundle):
+            facts = [row for row in bundle['review']['content']['rows']
+                     if row['type'] == 'fact' and row['collection'] == 'records']
+            self.assertTrue(facts)
+            self.assertTrue(all(row['record']['record_type'] == 'position' for row in facts))
+            self.assertTrue(all(row['required_decision'] is not None for row in facts))
+            pair = {'member_id': facts[0]['member_id'], 'local_id': facts[0]['local_id'],
+                    'accepted_revision_id': accepted_snapshot,
+                    'connection_id': self.connection['id'],
+                    'account_id': existing_s1[('account', '0')]['id']}
+            bundle['review']['content']['rows'].append({
+                'type': 'competing_streams', 'ordinal': '0', 'pair_count': '1',
+                'pairs': [pair]})
+
+        review_s2, plan_s2 = self.prepare_with_variants(
+            set_s2['id'], [('record-not-activity', position_pair_mut, 'import_invalid')],
+            existing=existing_s1)
+        self.assertEqual('CONFLICT', review_s2['state'], review_s2)
+        self.assertIsNone(plan_s2)
+
+    def test_ac_imp_007x_07_active_accepted_stream_kind_is_buy(self):
+        """AC-IMP-007X-07: the active accepted activity head still has kind BUY."""
         _, existing, accepted = self.first_pair()
         connection2 = self.new_connection('Synthetic basis c2')
         row = self.trade_row('trade-b1')
@@ -1798,7 +1886,8 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
                             expected_rows=counts)
 
     def test_ac_imp_007x_cost_500_by_500(self):
-        """AC-IMP-007X cost: 500 accepted x 500 incoming stays inside IMP-117 limits."""
+        """AC-IMP-007X cost: 500 accepted x 500 incoming with no choices, 128 choices and 500 links."""
+        from unittest.mock import patch
         from kurafolio.ingestion.codec import encode
         from test_account_closures_postgres import BackendMemory
         self.provision('parser2')
@@ -1811,6 +1900,9 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
             minimal=accepted_min, raw=accepted_raw, discovery=accepted_disc)
         self.assertEqual('READY', review_a['state'], review_a)
         self.assertEqual(200, response_a.status_code, response_a.text)
+        accepted_revs = [f['accepted_revision_id'] for f in plan_a['facts']
+                         if f['collection'] == 'records']
+        self.assertEqual(len(accepted_revs), 500)
         existing = self.existing_targets(decisions_a)
         connection2 = self.new_connection('Synthetic cost c2')
         incoming_rows = [self.trade_row(f'trade-b{i}', event) for i in range(500)]
@@ -1821,6 +1913,7 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
         set_result = self.create_set(members=self.new_set_body(connection2))
         self.stage_member(set_result, set_result['members'][0], incoming_min,
                           incoming_raw, incoming_disc)
+        member_id = set_result['members'][0]['id']
         worker = self.worker()
         with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
             self.assertEqual('prepared', worker._prepare_once())
@@ -1831,38 +1924,96 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
         memory = BackendMemory(self.container, self._testMethodName + '-cost')
         self.addCleanup(memory.close)
         memory.attach(self.worker_sql()._database.engine, 'worker')
-        with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
-            self.assertEqual('prepared', worker._prepare_once())
-        _, review, plan = self.preview(set_result['id'])
-        self.assertEqual('CONFLICT', review['state'], review)
+        builder_times = []
+
+        def measure(label):
+            builder_times.clear()
+            before = {pid: len(hist) for pid, hist in memory.calls.items()}
+            original = __import__('kurafolio.ingestion.review_bundle', fromlist=['build_review_bundle']).build_review_bundle
+            def timed(*args, **kwargs):
+                started = time.perf_counter()
+                try:
+                    return original(*args, **kwargs)
+                finally:
+                    builder_times.append(time.perf_counter() - started)
+            with patch('kurafolio.ingestion.review_bundle.build_review_bundle', timed), \
+                    self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+                self.assertEqual('prepared', worker._prepare_once())
+            calls = []
+            for pid, hist in memory.calls.items():
+                calls.extend(hist[before.get(pid, 0):])
+            basis = [call for call in calls if call[1] == 'read_plan_basis_v1']
+            prepares = [call for call in calls if call[1] == 'prepare_preview_v1']
+            self.assertTrue(basis, label)
+            self.assertEqual(len(prepares), 1, label)
+            for role, name, peak, elapsed, sqlstate, closing, reading in calls:
+                print(f'IMP-007X COST scenario={label} role={role} call={name} peak_kib={peak} '
+                      f'bound_kib={reading["bound_kib"]} elapsed={elapsed:.3f}s '
+                      f'sqlstate={sqlstate}', flush=True)
+                self.assertIsNone(sqlstate, (label, name, sqlstate))
+                self.assertLess(elapsed, 15.0, f'{label} {name} took {elapsed:.3f}s')
+                self.assertLessEqual(peak, 524_288, f'{label} {name} peak {peak} KiB')
+                self.assertLessEqual(reading['bound_kib'], 524_288,
+                                     f'{label} {name} bound {reading["bound_kib"]} KiB')
+            basis_total = sum(call[3] for call in basis)
+            builder = sum(builder_times)
+            self.assertEqual(len(builder_times), 1, (label, builder_times))
+            print(f'IMP-007X COST scenario={label} builder_s={builder:.3f} '
+                  f'basis_calls={len(basis)} basis_total_s={basis_total:.3f} '
+                  f'prepare_s={prepares[0][3]:.3f} '
+                  f'peak_kib={max(call[2] for call in calls)}', flush=True)
+            self.assertLess(basis_total, 30.0, label)
+            return builder, basis_total, prepares[0][3]
+
+        # 1. No new choices, 500 x 500 competing.
+        builder_none, basis_none, prepare_none = measure('no-choices')
+        self.assertLess(builder_none, 60.0)
+        _, conflict, plan = self.preview(set_result['id'])
+        self.assertEqual('CONFLICT', conflict['state'], conflict)
         self.assertIsNone(plan)
-        competing, = [r for r in review['content']['rows']
+        competing, = [r for r in conflict['content']['rows']
                       if r['type'] == 'competing_streams']
         self.assertEqual((competing['pair_count'], len(competing['pairs'])), ('250000', 128))
-        calls = list(memory.calls.items())
-        worker_calls = [call for _, history in calls for call in history]
-        self.assertTrue(worker_calls)
-        basis = [call for call in worker_calls if call[1] == 'read_plan_basis_v1']
-        prepares = [call for call in worker_calls if call[1] == 'prepare_preview_v1']
-        self.assertTrue(basis)
-        self.assertEqual(len(prepares), 1)
-        for role, name, peak, elapsed, sqlstate, closing, reading in worker_calls:
-            print(f'IMP-007X COST role={role} call={name} peak_kib={peak} '
-                  f'bound_kib={reading["bound_kib"]} elapsed={elapsed:.3f}s '
-                  f'sqlstate={sqlstate}', flush=True)
-            self.assertIsNone(sqlstate, (name, sqlstate))
-            self.assertLess(elapsed, 15.0, f'{name} took {elapsed:.3f}s')
-            self.assertLessEqual(peak, 524_288, f'{name} peak {peak} KiB')
-            self.assertLessEqual(reading['bound_kib'], 524_288,
-                                 f'{name} bound {reading["bound_kib"]} KiB')
-        basis_total = sum(call[3] for call in basis)
-        print(f'IMP-007X COST basis_calls={len(basis)} basis_total_s={basis_total:.3f} '
-              f'prepare_s={prepares[0][3]:.3f} '
-              f'peak_kib={max(call[2] for call in worker_calls)}', flush=True)
-        self.assertLess(basis_total, 30.0)
+        # 2. 128 stored decisions on the same 500 x 500 set.
+        authorities = [{
+            'kind': 'independent', 'evidence_reference': 'Synthetic cost authority',
+            'left': {'form': 'incoming', 'member_id': member_id,
+                     'collection': 'records', 'local_id': str(i)},
+            'right': {'form': 'accepted', 'accepted_revision_id': accepted_revs[i]},
+        } for i in range(128)]
+        self.decide_modes(set_result['id'], conflict, existing=existing,
+                          authorities=authorities)
+        builder_128, basis_128, prepare_128 = measure('128-decisions')
+        self.assertLess(builder_128, 60.0)
+        _, conflict_128, plan = self.preview(set_result['id'])
+        self.assertEqual('CONFLICT', conflict_128['state'], conflict_128)
+        self.assertIsNone(plan)
+        # 3. Clear new choices and store 500 unrelated accepted links.
+        self.decide_modes(set_result['id'], conflict_128, existing=existing)
+        with self.owner_db.engine.begin() as conn:
+            plan_id = execute(conn, 'SELECT id FROM wl_ingestion.accepted_plans LIMIT 1').scalar_one()
+        import psycopg
+        with psycopg.connect(**dict(self.admin, dbname=self.dbname), autocommit=True) as conn:
+            conn.execute('BEGIN')
+            conn.execute('SET LOCAL session_replication_role=replica')
+            for index in range(500):
+                conn.execute("""INSERT INTO wl_ingestion.authority_links
+                    (tenant_id,portfolio_id,id,revision,left_revision_id,right_revision_id,
+                     decision_kind,evidence_reference,evidence_digest,plan_id)
+                    VALUES(%s,%s,%s,1,%s,%s,'independent','synthetic cost link',%s,%s)""",
+                    (self.tenant, self.portfolio, str(uuid.uuid4()), accepted_revs[0],
+                     accepted_revs[(index % 499) + 1], '1' * 64, plan_id))
+            conn.execute('COMMIT')
+        builder_links, basis_links, prepare_links = measure('500-links')
+        self.assertLess(builder_links, 60.0)
+        _, conflict_links, plan = self.preview(set_result['id'])
+        self.assertEqual('CONFLICT', conflict_links['state'], conflict_links)
+        self.assertIsNone(plan)
+        print(f'IMP-007X COST builder_times_s no_choices={builder_none:.3f} '
+              f'128_decisions={builder_128:.3f} 500_links={builder_links:.3f}', flush=True)
 
     def test_ac_imp_007x_04_differential_500_cases(self):
-        """AC-IMP-007X-04: 500 fixed-seed builder cases agree with unchanged _references_v1."""
+        """AC-IMP-007X-04: fixed-seed builder cases across all Build-plan dimensions agree with _references_v1."""
         import random
         import psycopg
         from datetime import datetime, timedelta
@@ -1879,9 +2030,17 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
         member_a = '20000000-0000-4000-8000-000000000001'
         member_b = '20000000-0000-4000-8000-000000000098'
         member_b1 = '20000000-0000-4000-8000-000000000099'
+        member_c = '20000000-0000-4000-8000-000000000033'
+        member_d = '20000000-0000-4000-8000-000000000044'
+        member_e_old = '20000000-0000-4000-8000-000000000055'
+        member_e_new = '20000000-0000-4000-8000-000000000056'
         conn1 = '20000000-0000-4000-8000-000000000004'
         conn2 = 'c1000000-0000-4000-8000-000000000002'
         conn3 = '20000000-0000-4000-8000-000000000005'
+        conn4 = '20000000-0000-4000-8000-000000000006'
+        conn5 = '20000000-0000-4000-8000-000000000007'
+        conn6 = '20000000-0000-4000-8000-000000000008'
+        conn7 = '20000000-0000-4000-8000-000000000009'
         account_t = '40000000-0000-4000-8000-000000000001'
         account_f = '40000000-0000-4000-8000-000000000002'
         inst_cash = '40000000-0000-4000-8000-000000000003'
@@ -1898,17 +2057,44 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
         rev_b1 = ('64000000-0000-4000-8000-000000000001',
                   '64000000-0000-4000-8000-000000000002',
                   '64000000-0000-4000-8000-000000000003')
+        rev_c = ('65000000-0000-4000-8000-000000000001',
+                 '65000000-0000-4000-8000-000000000002',
+                 '65000000-0000-4000-8000-000000000003')
+        rev_d = ('66000000-0000-4000-8000-000000000001',
+                 '66000000-0000-4000-8000-000000000002',
+                 '66000000-0000-4000-8000-000000000003')
+        rev_e_old = ('67000000-0000-4000-8000-000000000001',
+                     '67000000-0000-4000-8000-000000000002',
+                     '67000000-0000-4000-8000-000000000003')
+        rev_e_new = ('68000000-0000-4000-8000-000000000001',
+                     '68000000-0000-4000-8000-000000000002',
+                     '68000000-0000-4000-8000-000000000003')
         group_a = '80000000-0000-4000-8000-000000000001'
         group_b = '83000000-0000-4000-8000-000000000001'
         group_b1 = '84000000-0000-4000-8000-000000000001'
+        group_c = '85000000-0000-4000-8000-000000000001'
+        group_d = '86000000-0000-4000-8000-000000000001'
+        group_e = '87000000-0000-4000-8000-000000000001'
         input_a = 'f0000000-0000-4000-8000-000000000001'
         input_b = 'f0000000-0000-4000-8000-000000000101'
+        input_c = 'f0000000-0000-4000-8000-000000000133'
+        input_d = 'f0000000-0000-4000-8000-000000000144'
+        input_e_old = 'f0000000-0000-4000-8000-000000000155'
+        input_e_new = 'f0000000-0000-4000-8000-000000000166'
         plan_a_id = 'f0000000-0000-4000-8000-000000000002'
         plan_b_id = 'f0000000-0000-4000-8000-000000000102'
         plan_b1_id = 'f0000000-0000-4000-8000-000000000202'
+        plan_c_id = 'f0000000-0000-4000-8000-000000000303'
+        plan_d_id = 'f0000000-0000-4000-8000-000000000404'
+        plan_e_old_id = 'f0000000-0000-4000-8000-000000000505'
+        plan_e_new_id = 'f0000000-0000-4000-8000-000000000606'
         preview_a = 'a1000000-0000-4000-8000-000000000001'
         preview_b = 'a1000000-0000-4000-8000-000000000101'
         preview_b1 = 'a1000000-0000-4000-8000-000000000201'
+        preview_c = 'a1000000-0000-4000-8000-000000000301'
+        preview_d = 'a1000000-0000-4000-8000-000000000401'
+        preview_e_old = 'a1000000-0000-4000-8000-000000000501'
+        preview_e_new = 'a1000000-0000-4000-8000-000000000601'
         created = '2026-02-02T13:00:00+00:00'
 
         def literal(value):
@@ -1927,12 +2113,29 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
             return ('INSERT INTO ' + prefix + table + '(' + ','.join(values) + ') VALUES(' +
                     ','.join(literal(v) for v in values.values()) + ');')
 
-        def accepted_docs(scope_tag):
+        def accepted_docs(scope_tag, *, source_id='trade-x', membership_basis=None):
             minimal = deepcopy(ORACLE['minimal-parser2.json'])
             plan = deepcopy(ORACLE['plan-first-use.json'])
+            minimal['records'][0]['identity']['source_id'] = source_id
+            if membership_basis is not None:
+                minimal['membership']['basis'] = membership_basis
             if scope_tag == 'instruments':
                 minimal['coverage'][0]['instrument_scope'] = {
                     'tag': 'instruments', 'category': None, 'asset_local_ids': ['0', '1']}
+            elif scope_tag == 'category':
+                record = minimal['records'][0]
+                record.update(kind='TRANSFER', source_type='transfer',
+                              source_kind='crypto_transactions', status='completed',
+                              lifecycle=None, cash_flow=None, acquisition_cost=None,
+                              acquisition_cost_cad=None, economic_references=[],
+                              legs=[
+                                  {'account_local_id': '0', 'asset_local_id': '1',
+                                   'quantity': '-1', 'role': 'TRANSFER'},
+                                  {'account_local_id': '1', 'asset_local_id': '1',
+                                   'quantity': '1', 'role': 'TRANSFER'},
+                              ])
+                minimal['coverage'][0]['instrument_scope'] = {
+                    'tag': 'category', 'category': 'CRYPTO', 'asset_local_ids': []}
             codec_validate(minimal, 'Minimal')
             member = plan['inputs'][0]['member_id']
             index = MappingIndex(plan['mappings'], member)
@@ -1992,8 +2195,30 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
                                    plan_id=plan_b1_id, rev_ids=rev_b1, group_id=group_b1,
                                    member_id=member_b1, connection_id=conn2,
                                    preview_id=preview_b1)
+        minimal_c, plan_c_base = accepted_docs('category')
+        plan_c = accepted_variant(plan_c_base, minimal_c, input_id=input_c,
+                                  plan_id=plan_c_id, rev_ids=rev_c, group_id=group_c,
+                                  member_id=member_c, connection_id=conn5,
+                                  preview_id=preview_c)
+        minimal_d, plan_d_base = accepted_docs('all', source_id='trade-d')
+        plan_d = accepted_variant(plan_d_base, minimal_d, input_id=input_d,
+                                  plan_id=plan_d_id, rev_ids=rev_d, group_id=group_d,
+                                  member_id=member_d, connection_id=conn4,
+                                  preview_id=preview_d)
+        minimal_e_old, plan_e_old_base = accepted_docs('all', source_id='trade-e')
+        plan_e_old = accepted_variant(plan_e_old_base, minimal_e_old, input_id=input_e_old,
+                                      plan_id=plan_e_old_id, rev_ids=rev_e_old,
+                                      group_id=group_e, member_id=member_e_old,
+                                      connection_id=conn6, preview_id=preview_e_old)
+        minimal_e_new, plan_e_new_base = accepted_docs(
+            'all', source_id='trade-e', membership_basis='Synthetic successor membership')
+        plan_e_new = accepted_variant(plan_e_new_base, minimal_e_new, input_id=input_e_new,
+                                      plan_id=plan_e_new_id, rev_ids=rev_e_new,
+                                      group_id=group_e, member_id=member_e_new,
+                                      connection_id=conn7, preview_id=preview_e_new)
 
-        def accepted_seed(plan, minimal, input_id, plan_id, *, include_input=True):
+        def accepted_seed(plan, minimal, input_id, plan_id, *, include_input=True,
+                          include_head=True):
             statements = []
             member = plan['inputs'][0]['member_id']
             pin = plan['pinned_sources'][0]
@@ -2052,7 +2277,8 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
                     'fact_bytes': encode(fact), 'fact_digest': digest(fact),
                     'account_target_bytes': None if account_target is None else encode(account_target),
                     'instrument_target_bytes': None, 'created_at': created}))
-                if collection == 'records' and fact['economic_group_id'] is not None:
+                if (include_head and collection == 'records'
+                        and fact['economic_group_id'] is not None):
                     statements.append(insert('activity_heads', {
                         'tenant_id': tenant, 'portfolio_id': portfolio,
                         'economic_group_id': fact['economic_group_id'],
@@ -2063,6 +2289,12 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
         accepted_b_rows = accepted_seed(plan_b, minimal_b, input_b, plan_b_id)
         accepted_b1_rows = accepted_seed(plan_b1, minimal_a, input_a, plan_b1_id,
                                          include_input=False)
+        accepted_c_rows = accepted_seed(plan_c, minimal_c, input_c, plan_c_id)
+        accepted_d_rows = accepted_seed(plan_d, minimal_d, input_d, plan_d_id)
+        accepted_e_old_rows = accepted_seed(plan_e_old, minimal_e_old, input_e_old,
+                                            plan_e_old_id, include_head=False)
+        accepted_e_new_rows = accepted_seed(plan_e_new, minimal_e_new, input_e_new,
+                                            plan_e_new_id)
 
         # wl_pg entity bodies for base and alternate mappings.
         entity_rows = []
@@ -2080,7 +2312,13 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
                 ('instrument', '1', inst_crypto_alt)):
             body = proposed_body(base_min, kind, local, new_id, tenant, portfolio, base_index)
             entities[(kind, local, new_id)] = (body, digest(body))
+        # A second local account can map to the same existing target account.
+        entities[('account', '1', account_t)] = entities[('account', '0', account_t)]
+        seeded_entities = set()
         for (kind, local, target_id), (body, version) in entities.items():
+            if (kind, target_id, version) in seeded_entities:
+                continue
+            seeded_entities.add((kind, target_id, version))
             if kind == 'account':
                 entity_rows.append(insert('accounts', {
                     'tenant_id': tenant, 'portfolio_id': portfolio, 'id': target_id,
@@ -2112,9 +2350,72 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
         accepted_scope_all = {'tag': 'all', 'category': None, 'instrument_ids': []}
         accepted_scope_inst = {'tag': 'instruments', 'category': None,
                                'instrument_ids': sorted([inst_cash, inst_crypto])}
+        accepted_scope_cat = {'tag': 'category', 'category': 'CRYPTO',
+                              'instrument_ids': []}
         window_group_a = digest({'version': 1, 'plan_id': plan_a_id, 'member_id': member_a})
         window_group_b = digest({'version': 1, 'plan_id': plan_b_id, 'member_id': member_b})
         window_group_b1 = digest({'version': 1, 'plan_id': plan_b1_id, 'member_id': member_b1})
+        window_group_c = digest({'version': 1, 'plan_id': plan_c_id, 'member_id': member_c})
+        window_group_d = digest({'version': 1, 'plan_id': plan_d_id, 'member_id': member_d})
+        window_group_e_old = digest({'version': 1, 'plan_id': plan_e_old_id,
+                                     'member_id': member_e_old})
+        window_group_e_new = digest({'version': 1, 'plan_id': plan_e_new_id,
+                                     'member_id': member_e_new})
+        accepted_meta = {
+            'A': (rev_a[0], conn1, member_a, window_group_a, accepted_scope_all, 'BUY'),
+            'B': (rev_b[0], conn3, member_b, window_group_b, accepted_scope_inst, 'BUY'),
+            'C': (rev_c[0], conn5, member_c, window_group_c, accepted_scope_cat,
+                  'TRANSFER'),
+            'D': (rev_d[0], conn4, member_d, window_group_d, accepted_scope_all, 'BUY'),
+            'E_new': (rev_e_new[0], conn7, member_e_new, window_group_e_new,
+                      accepted_scope_all, 'BUY'),
+        }
+
+        def records_revision_row(plan, minimal, member, connection, group_id, rev_id,
+                                 input_id):
+            key = source_revision_key(minimal, 'records', '0', tenant_id=tenant,
+                                      portfolio_id=portfolio, connection_id=connection)
+            index = MappingIndex(plan['mappings'], member)
+            material = financial_projection(
+                minimal, 'records', '0', index,
+                scope={'tenant_id': tenant, 'portfolio_id': portfolio,
+                       'connection_id': connection})
+            fact = next(f for f in plan['facts'] if f['collection'] == 'records')
+            assert digest(material) == fact['financial_digest'], rev_id
+            claim = {k: v for k, v in key['source'].items()
+                     if k not in ('version', 'tenant_id', 'portfolio_id',
+                                  'connection_id', 'collection')}
+            claim['revision'] = key['revision']
+            return {'kind': 'revision', 'revision': {
+                'id': rev_id, 'input_id': input_id, 'collection': 'records',
+                'local_id': '0', 'source': claim,
+                'source_key_digest': digest(key['source']),
+                'financial_digest': fact['financial_digest'],
+                'economic_group_id': group_id, 'parent_revision_id': None,
+                'accepted_change': 'original',
+                'typed': deepcopy(minimal['records'][0]), 'tip': True}}
+
+        variant_revision_rows = {
+            'B': records_revision_row(plan_b, minimal_b, member_b, conn3, group_b,
+                                      rev_b[0], input_b),
+            'D': records_revision_row(plan_d, minimal_d, member_d, conn4, group_d,
+                                      rev_d[0], input_d),
+            'E_old': records_revision_row(plan_e_old, minimal_e_old, member_e_old,
+                                          conn6, group_e, rev_e_old[0], input_e_old),
+            'E_new': records_revision_row(plan_e_new, minimal_e_new, member_e_new,
+                                          conn7, group_e, rev_e_new[0], input_e_new),
+        }
+        def head_row(group_id, rev_id):
+            return {'kind': 'head', 'head': {
+                'kind': 'activity', 'next_revision_id': rev_id,
+                'key_digest': digest({'version': 1, 'tenant_id': tenant,
+                                      'portfolio_id': portfolio,
+                                      'economic_group_id': group_id}),
+                'prior_revision_id': None, 'complete_base_id': None, 'active': True}}
+        variant_head_rows = {
+            'D': head_row(group_d, rev_d[0]),
+            'E_new': head_row(group_e, rev_e_new[0]),
+        }
 
         # B1 accepted revision/head rows for builder link cases.
         key_b1 = source_revision_key(minimal_a, 'records', '0',
@@ -2217,12 +2518,28 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
                     'start': _instant_dict('2026-01-01T12:00:00+00:00'),
                     'end': _instant_dict('2026-01-02T00:00:00+00:00'),
                     'start_inclusive': True, 'end_inclusive': True}
+            elif time_choice == 'date-only':
+                event = '2026-01-20'
+                date = {'tag': 'date_only', 'token': event, 'zone': 'America/Toronto'}
+                record['event_time'] = date
+                record['lifecycle']['completed_at'] = date
+                record['lifecycle']['created_at'] = date
+                coverage_time = {'tag': 'interval', 'start': date, 'end': date,
+                                 'start_inclusive': True, 'end_inclusive': True}
+            elif time_choice == 'legacy-unknown':
+                legacy = {'tag': 'legacy_unspecified', 'token': '2026-01-20 12:00:00',
+                          'zone': None, 'legacy': None}
+                record['event_time'] = legacy
+                record['lifecycle']['completed_at'] = legacy
+                record['lifecycle']['created_at'] = legacy
+                coverage_time = {'tag': 'point', 'at': legacy}
             else:
                 raise AssertionError(time_choice)
-            record['event_time'] = _instant_dict(event)
-            record['lifecycle']['completed_at'] = _instant_dict(event)
-            created_time = (datetime.fromisoformat(event) - timedelta(hours=1)).isoformat()
-            record['lifecycle']['created_at'] = _instant_dict(created_time)
+            if time_choice not in ('date-only', 'legacy-unknown'):
+                record['event_time'] = _instant_dict(event)
+                record['lifecycle']['completed_at'] = _instant_dict(event)
+                created_time = (datetime.fromisoformat(event) - timedelta(hours=1)).isoformat()
+                record['lifecycle']['created_at'] = _instant_dict(created_time)
             record['identity'].update(source_id=source_id, revision='r1', change='original')
             if kind == 'SELL':
                 record['kind'] = 'SELL'
@@ -2237,6 +2554,11 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
             if scope == 'all':
                 minimal['coverage'][0]['instrument_scope'] = {
                     'tag': 'all', 'category': None, 'asset_local_ids': []}
+            elif scope in ('category-crypto', 'category-security'):
+                minimal['coverage'][0]['instrument_scope'] = {
+                    'tag': 'category',
+                    'category': 'CRYPTO' if scope == 'category-crypto' else 'SECURITY',
+                    'asset_local_ids': []}
             else:
                 minimal['coverage'][0]['instrument_scope'] = {
                     'tag': 'instruments', 'category': None,
@@ -2246,6 +2568,96 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
                 extra['local_id'] = local_id_extra
                 extra['identity'].update(source_id='b2', revision='r1')
                 minimal['records'].append(extra)
+            codec_validate(minimal, 'Minimal')
+            return minimal
+
+        def duplicate_like(source_id):
+            minimal = deepcopy(ORACLE['minimal-parser2.json'])
+            minimal['membership'] = None
+            minimal['records'][0]['identity']['source_id'] = source_id
+            minimal['coverage'][0]['scope_id'] = 'orders-' + source_id
+            minimal['coverage'][0]['time'] = {
+                'tag': 'interval',
+                'start': _instant_dict('2025-01-01T00:00:00+00:00'),
+                'end': _instant_dict('2027-01-01T00:00:00+00:00'),
+                'start_inclusive': True, 'end_inclusive': False}
+            codec_validate(minimal, 'Minimal')
+            return minimal
+
+        def category_transfer_minimal(category, source_id):
+            minimal = deepcopy(ORACLE['minimal-parser2.json'])
+            minimal['membership'] = None
+            record = minimal['records'][0]
+            record['identity'].update(source_id=source_id, revision='r1')
+            record.update(kind='TRANSFER', source_type='transfer',
+                          source_kind='crypto_transactions', status='completed',
+                          lifecycle=None, cash_flow=None, acquisition_cost=None,
+                          acquisition_cost_cad=None, economic_references=[],
+                          legs=[
+                              {'account_local_id': '0', 'asset_local_id':
+                                  '0' if category == 'CASH' else '1',
+                               'quantity': '-1', 'role': 'TRANSFER'},
+                              {'account_local_id': '1', 'asset_local_id':
+                                  '0' if category == 'CASH' else '1',
+                               'quantity': '1', 'role': 'TRANSFER'},
+                          ])
+            minimal['coverage'][0]['scope_id'] = 'orders-' + source_id
+            minimal['coverage'][0]['instrument_scope'] = {
+                'tag': 'category', 'category': category, 'asset_local_ids': []}
+            minimal['coverage'][0]['time'] = deepcopy(accepted_time)
+            codec_validate(minimal, 'Minimal')
+            return minimal
+
+        def rule_c_minimal(*, claim=True):
+            minimal = duplicate_like('trade-d')
+            extra = deepcopy(minimal['records'][0])
+            extra['local_id'] = '1'
+            extra['identity'].update(source_id='trade-y', revision='r1')
+            extra['kind'] = 'SELL'
+            extra['source_type'] = 'sell'
+            for leg in extra['legs']:
+                leg['quantity'] = str(-Decimal(leg['quantity']))
+            extra['acquisition_cost'] = None
+            extra['acquisition_cost_cad'] = None
+            extra['economic_references'] = [deepcopy(claim_a)] if claim else []
+            minimal['records'].append(extra)
+            codec_validate(minimal, 'Minimal')
+            return minimal
+
+        def two_account_minimal(*, overlap_second):
+            minimal = deepcopy(ORACLE['minimal-parser2.json'])
+            minimal['membership'] = None
+            second = deepcopy(minimal['accounts'][0])
+            second.update(local_id='1', source_account_key='crypto-second',
+                          label='Synthetic crypto second')
+            minimal['accounts'][1] = second
+            march = {'tag': 'interval',
+                     'start': _instant_dict('2026-03-01T00:00:00+00:00'),
+                     'end': _instant_dict('2026-04-01T00:00:00+00:00'),
+                     'start_inclusive': True, 'end_inclusive': False}
+            january = {
+                'tag': 'interval',
+                'start': _instant_dict('2026-01-01T00:00:00+00:00'),
+                'end': _instant_dict('2026-02-01T00:00:00+00:00'),
+                'start_inclusive': True, 'end_inclusive': False}
+            old = {'tag': 'interval',
+                   'start': _instant_dict('2025-01-01T00:00:00+00:00'),
+                   'end': _instant_dict('2025-02-01T00:00:00+00:00'),
+                   'start_inclusive': True, 'end_inclusive': False}
+            record = minimal['records'][0]
+            record['identity'].update(source_id='trade-two', revision='r1')
+            record['event_time'] = _instant_dict('2026-03-10T12:00:00+00:00')
+            record['lifecycle']['completed_at'] = _instant_dict('2026-03-10T12:00:00+00:00')
+            record['lifecycle']['created_at'] = _instant_dict('2026-03-10T11:00:00+00:00')
+            first = deepcopy(minimal['coverage'][0])
+            first.update(local_id='0', account_local_id='0', scope_id='orders-two',
+                         time=march, observation_id='', revision='c1')
+            second_coverage = deepcopy(first)
+            second_coverage.update(local_id='1', account_local_id='1',
+                                   scope_id='orders-two-second',
+                                   time=january if overlap_second else old)
+            minimal['coverage'] = [first, second_coverage]
+            minimal['snapshots'] = []
             codec_validate(minimal, 'Minimal')
             return minimal
 
@@ -2267,28 +2679,24 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
             # Accepted streams/windows.
             heads_rows = next(p for p in pages if p['resource'] == 'heads')['rows']
             active_variant = case.get('accepted', 'A')
-            if active_variant != 'void':
-                if active_variant == 'A':
-                    rev = rev_a[0]
-                    wg = window_group_a
-                    scope_data = accepted_scope_all
-                    accepted_conn = conn1
-                elif active_variant == 'B':
-                    rev = rev_b[0]
-                    wg = window_group_b
-                    scope_data = accepted_scope_inst
-                    accepted_conn = conn3
-                else:
-                    raise AssertionError(active_variant)
+            active_names = ([] if active_variant == 'void' else [active_variant])
+            active_names.extend(case.get('extra_active', ()))
+            for active_name in active_names:
+                rev, accepted_conn, _, wg, scope_data, activity_kind = accepted_meta[active_name]
                 heads_rows.extend([
                     {'kind': 'accepted_stream', 'revision_id': rev,
                      'connection_id': accepted_conn, 'account_id': account_t,
-                     'activity_kind': 'BUY', 'source_kind': 'crypto_transactions',
+                     'activity_kind': activity_kind, 'source_kind': 'crypto_transactions',
                      'window_group': wg},
                     {'kind': 'accepted_window', 'window_group': wg, 'local_id': '0',
                      'account_id': account_t, 'coverage_kind': 'crypto_transactions',
                      'instrument_scope': deepcopy(scope_data),
                      'time': deepcopy(accepted_time)}])
+                if active_name in variant_head_rows:
+                    heads_rows.append(deepcopy(variant_head_rows[active_name]))
+            revisions_page = next(p for p in pages if p['resource'] == 'revisions')['rows']
+            for variant_name in case.get('revision_variants', ()):
+                revisions_page.append(deepcopy(variant_revision_rows[variant_name]))
             if kind_case == 'link':
                 heads_rows.extend([
                     {'kind': 'accepted_stream', 'revision_id': rev_b1[0],
@@ -2321,6 +2729,8 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
             for mapping in decisions['mappings']:
                 kind, local = mapping['entity_kind'], mapping['local_id']
                 if kind == 'account' and local == '0':
+                    target_id = account_target
+                elif kind == 'account' and local == '1' and case.get('two_accounts'):
                     target_id = account_target
                 elif kind == 'account':
                     target_id = account_f
@@ -2356,6 +2766,11 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
                     'left': {'form': 'incoming', 'member_id': member_in,
                              'collection': 'records', 'local_id': '1'},
                     'right': {'form': 'accepted', 'accepted_revision_id': rev_a[0]}}]
+            if kind_case == 'rule_b' and case.get('trigger'):
+                decisions['authorities'] = [{
+                    'kind': 'independent', 'evidence_reference': 'synthetic rule b choice',
+                    'left': {'form': 'accepted', 'accepted_revision_id': rev_a[0]},
+                    'right': {'form': 'accepted', 'accepted_revision_id': rev_b[0]}}]
             pages = store_decisions(pages, decisions)
             preview_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f'diff-preview-{case["index"]}'))
             bundle = build_review_bundle(pages, preview_id=preview_id,
@@ -2475,7 +2890,9 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
         cursor = admin_conn.cursor()
         cursor.execute('BEGIN')
         cursor.execute('SET LOCAL session_replication_role=replica')
-        for stmt in accepted_a_rows + accepted_b_rows + accepted_b1_rows:
+        for stmt in (accepted_a_rows + accepted_b_rows + accepted_b1_rows
+                     + accepted_c_rows + accepted_d_rows + accepted_e_old_rows
+                     + accepted_e_new_rows):
             cursor.execute(stmt)
         # Fixed-seed case definitions.
         rng = random.Random(20261228)
@@ -2492,14 +2909,14 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
                     extra['local_id'] = '1'
                     extra['identity'].update(source_id='b-extra', revision='r1')
                     seed_minimal['records'].append(extra)
-                case = {'index': index, 'type': 'duplicate',
+                case = {'index': index, 'type': 'duplicate', 'dimension': 'duplicate',
                         'minimal': seed_minimal, 'accepted': 'A',
                         'connection': conn1, 'account_target': account_t,
                         'instrument_targets': 'base', 'duplicate_beside_new':
                             index % 2 == 1}
             elif index < 75:
                 # Link cases: duplicate B1 plus new b2 on C2; stored link present or absent.
-                case = {'index': index, 'type': 'link',
+                case = {'index': index, 'type': 'link', 'dimension': 'link',
                         'minimal': make_incoming_minimal(link_duplicate=True),
                         'accepted': 'A', 'connection': conn2,
                         'account_target': account_t, 'instrument_targets': 'base',
@@ -2507,7 +2924,7 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
             elif index < 115:
                 # Economic claim cases.
                 time_choice = rng.choice(times)
-                case = {'index': index, 'type': 'claim',
+                case = {'index': index, 'type': 'claim', 'dimension': 'claim',
                         'minimal': make_incoming_minimal(
                             source_id=f'cb{index}', time_choice=time_choice,
                             scope='all', claim=claim_a),
@@ -2520,7 +2937,7 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
                 time_choice = rng.choice(times)
                 scope = rng.choice(scopes)
                 accepted = 'B' if scope == 'instrument-alt' else 'A'
-                case = {'index': index, 'type': 'void',
+                case = {'index': index, 'type': 'void', 'dimension': 'void',
                         'minimal': make_incoming_minimal(
                             source_id=f'vb{index}', time_choice=time_choice,
                             scope='all' if scope == 'instrument-base' else 'instruments'),
@@ -2529,7 +2946,7 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
                         'instrument_targets': 'base'}
             elif index < 200:
                 # Satisfying decision cases (independent or authority).
-                case = {'index': index, 'type': 'decision',
+                case = {'index': index, 'type': 'decision', 'dimension': 'decision',
                         'minimal': make_incoming_minimal(
                             source_id=f'db{index}', time_choice='overlap-interval',
                             scope='all'),
@@ -2547,6 +2964,7 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
                 instrument_targets = 'alt' if scope == 'instrument-alt' else 'base'
                 incoming_scope = 'all' if scope in ('all', 'instrument-base') else 'instruments'
                 case = {'index': index, 'type': 'new',
+                        'dimension': 'geometry-scope-time',
                         'minimal': make_incoming_minimal(
                             source_id=f'nb{index}', time_choice=time_choice,
                             kind=kind, scope=incoming_scope),
@@ -2554,18 +2972,96 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
                         'account_target': account_target,
                         'instrument_targets': instrument_targets}
             cases.append(case)
+        # Dimension-focused fixed-seed cases: category scope, date-only and unknown
+        # time, real overlapping instrument scopes, two local accounts on one target,
+        # and counting rules (b), (c) and (d) isolated.
+        for offset in range(16):
+            conflict = offset % 2 == 0
+            cases.append({
+                'index': len(cases), 'type': 'category', 'dimension': 'category-scope',
+                'minimal': category_transfer_minimal(
+                    'CRYPTO' if conflict else 'CASH', f'cat{offset}'),
+                'accepted': 'C', 'connection': conn2,
+                'account_target': account_t, 'instrument_targets': 'base'})
+        for offset in range(12):
+            conflict = offset % 2 == 0
+            time_choice = 'date-only' if offset % 4 < 2 else 'legacy-unknown'
+            if conflict:
+                cases.append({
+                    'index': len(cases), 'type': 'time', 'dimension': 'date-only-unknown',
+                    'minimal': make_incoming_minimal(
+                        source_id=f'ti{offset}', time_choice=time_choice, scope='all'),
+                    'accepted': 'A', 'connection': conn2,
+                    'account_target': account_t, 'instrument_targets': 'base'})
+            else:
+                cases.append({
+                    'index': len(cases), 'type': 'time', 'dimension': 'date-only-unknown',
+                    'minimal': make_incoming_minimal(
+                        source_id=f'ti{offset}', time_choice=time_choice,
+                        scope='instruments'),
+                    'accepted': 'B', 'connection': conn2,
+                    'account_target': account_t, 'instrument_targets': 'alt'})
+        for offset in range(16):
+            conflict = offset % 2 == 0
+            cases.append({
+                'index': len(cases), 'type': 'instruments',
+                'dimension': 'instrument-scope-overlap',
+                'minimal': make_incoming_minimal(
+                    source_id=f'ins{offset}', time_choice='overlap-interval',
+                    scope='instruments'),
+                'accepted': 'B', 'connection': conn2,
+                'account_target': account_t,
+                'instrument_targets': 'base' if conflict else 'alt'})
+        for offset in range(12):
+            conflict = offset % 2 == 0
+            cases.append({
+                'index': len(cases), 'type': 'two-accounts',
+                'dimension': 'two-local-accounts-one-target',
+                'minimal': two_account_minimal(overlap_second=conflict),
+                'accepted': 'A', 'connection': conn2,
+                'account_target': account_t, 'instrument_targets': 'base',
+                'two_accounts': True})
+        for offset in range(6):
+            trigger = offset % 2 == 0
+            cases.append({
+                'index': len(cases), 'type': 'rule_b', 'dimension': 'rule-b',
+                'minimal': duplicate_like('trade-d'), 'accepted': 'A',
+                'extra_active': ['D'],
+                'revision_variants': ['B', 'D'] if trigger else ['D'],
+                'connection': conn4, 'account_target': account_t,
+                'instrument_targets': 'base', 'trigger': trigger})
+        for offset in range(6):
+            trigger = offset % 2 == 0
+            cases.append({
+                'index': len(cases), 'type': 'rule_c', 'dimension': 'rule-c',
+                'minimal': rule_c_minimal(claim=trigger), 'accepted': 'A',
+                'extra_active': ['D'], 'revision_variants': ['D'],
+                'connection': conn4, 'account_target': account_t,
+                'instrument_targets': 'base', 'trigger': trigger})
+        for offset in range(6):
+            cases.append({
+                'index': len(cases), 'type': 'rule_d', 'dimension': 'rule-d',
+                'minimal': duplicate_like('trade-e'), 'accepted': 'void',
+                'extra_active': ['E_new'],
+                'revision_variants': ['E_old', 'E_new'],
+                'connection': conn6, 'account_target': account_t,
+                'instrument_targets': 'base', 'trigger': True})
         builder_outcomes = {'READY': 0, 'CONFLICT': 0}
         db_outcomes = {'READY': 0, 'CONFLICT': 0}
+        dimension_counts = {}
         mismatches = []
+        group_for = {'A': group_a, 'B': group_b, 'C': group_c, 'D': group_d,
+                     'E_new': group_e}
         for case in cases:
             state, plan, decisions, incoming_minimal, pages = build_case(case)
             builder_outcomes[state] += 1
+            dimension = case.get('dimension', case['type'])
+            dimension_counts.setdefault(dimension, {'READY': 0, 'CONFLICT': 0})
+            dimension_counts[dimension][state] += 1
             accepted_variant = case['accepted']
-            groups = []
-            if accepted_variant == 'A':
-                groups = [group_a]
-            elif accepted_variant == 'B':
-                groups = [group_b]
+            active_names = ([] if accepted_variant == 'void' else [accepted_variant])
+            active_names.extend(case.get('extra_active', ()))
+            groups = [group_for[name] for name in active_names]
             if case['type'] == 'link':
                 groups.append(group_b1)
             cursor.execute('SAVEPOINT diff_case')
@@ -2575,13 +3071,16 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
                     cursor.execute(
                         'UPDATE wl_ingestion.activity_heads SET active=true WHERE economic_group_id=%s',
                         (group,))
-                if case['type'] == 'claim':
-                    for revision_id, alternative in ((rev_b[0], 'other-b'),
-                                                     (rev_b1[0], 'other-b1')):
+                if case['type'] == 'claim' or (
+                        case['type'] == 'rule_c' and case.get('trigger')):
+                    for revision_id, alternative, source_connection in (
+                            (rev_b[0], 'other-b', conn3),
+                            (rev_b1[0], 'other-b1', conn2),
+                            (rev_c[0], 'other-c', conn5)):
                         key = source_revision_key(
                             minimal_a, 'records', '0', tenant_id=tenant,
                             portfolio_id=portfolio,
-                            connection_id=conn3 if revision_id == rev_b[0] else conn2)
+                            connection_id=source_connection)
                         key['source']['source_id'] = alternative
                         cursor.execute(
                             'UPDATE wl_ingestion.lineage SET source_claim_bytes=' +
@@ -2630,9 +3129,95 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
         self.assertEqual(mismatches, [], mismatches[:20])
         self.assertGreater(builder_outcomes['READY'], 0)
         self.assertGreater(builder_outcomes['CONFLICT'], 0)
-        self.assertEqual(sum(builder_outcomes.values()), 500)
-        print('IMP-007X DIFFERENTIAL cases=500 '
-              f'builder={builder_outcomes} db={db_outcomes} mismatches=0', flush=True)
+        self.assertGreaterEqual(len(cases), 500)
+        self.assertEqual(sum(builder_outcomes.values()), len(cases))
+        for dimension_name, counts in dimension_counts.items():
+            self.assertGreater(counts['READY'] + counts['CONFLICT'], 0, dimension_name)
+        print(f'IMP-007X DIFFERENTIAL cases={len(cases)} '
+              f'builder={builder_outcomes} db={db_outcomes} mismatches=0 '
+              f'dimensions={json.dumps(dimension_counts, sort_keys=True)}', flush=True)
+        # Representative subset through the real read_plan_basis_v1 path.
+        raw = ORACLE['trade.csv'].encode()
+        discovery = ORACLE['parser2.json']
+
+        def real_accept(minimal):
+            _, review, plan, response, decisions = self.accept_set(
+                minimal=minimal, raw=raw, discovery=discovery)
+            self.assertEqual('READY', review['state'], review)
+            self.assertEqual(200, response.status_code, response.text)
+            return self.existing_targets(decisions)
+
+        # Date-only unknown time and two local accounts on one target.
+        self.provision('parser2')
+        existing_real = real_accept(deepcopy(ORACLE['minimal-parser2.json']))
+        c2 = self.new_connection('Synthetic real basis c2')
+        incoming_date = make_incoming_minimal(source_id='real-date',
+                                              time_choice='date-only')
+        _, review_date, plan_date, _, _, pages_date = self.run_set_capture(
+            minimal=incoming_date, raw=raw, discovery=discovery,
+            connection=c2, existing=existing_real)
+        self.assertEqual('CONFLICT', review_date['state'], review_date)
+        self.assertIsNone(plan_date)
+        supplied_date = [row for _, page in pages_date for row in page['rows']
+                         if row['kind'] in ('accepted_stream', 'accepted_window')]
+        self.assertEqual(len([r for r in supplied_date
+                              if r['kind'] == 'accepted_stream']), 1)
+        self.assertEqual(len([r for r in supplied_date
+                              if r['kind'] == 'accepted_window']), 1)
+        c3 = self.new_connection('Synthetic real basis c3')
+        two_existing = dict(existing_real)
+        two_existing[('account', '1')] = deepcopy(existing_real[('account', '0')])
+        _, review_two, plan_two, _, _, pages_two = self.run_set_capture(
+            minimal=two_account_minimal(overlap_second=True), raw=raw,
+            discovery=discovery, connection=c3, existing=two_existing)
+        self.assertEqual('CONFLICT', review_two['state'], review_two)
+        self.assertIsNone(plan_two)
+        streams_two = [r for _, page in pages_two for r in page['rows']
+                       if r['kind'] == 'accepted_stream']
+        windows_two = [r for _, page in pages_two for r in page['rows']
+                       if r['kind'] == 'accepted_window']
+        self.assertEqual((len(streams_two), len(windows_two)), (1, 1))
+        # Category scope match and mismatch through the real basis.
+        self.provision('parser2')
+        existing_cat = real_accept(category_transfer_minimal('CRYPTO', 'real-cat-a'))
+        c2 = self.new_connection('Synthetic real category c2')
+        _, review_cat_hit, plan_cat_hit, _, _, pages_cat_hit = self.run_set_capture(
+            minimal=category_transfer_minimal('CRYPTO', 'real-cat-b'),
+            raw=raw, discovery=discovery, connection=c2, existing=existing_cat)
+        self.assertEqual('CONFLICT', review_cat_hit['state'], review_cat_hit)
+        self.assertIsNone(plan_cat_hit)
+        cat_windows = [r for _, page in pages_cat_hit for r in page['rows']
+                       if r['kind'] == 'accepted_window']
+        self.assertEqual(len(cat_windows), 1)
+        self.assertEqual(cat_windows[0]['instrument_scope']['tag'], 'category')
+        self.assertEqual(cat_windows[0]['instrument_scope']['category'], 'CRYPTO')
+        c3 = self.new_connection('Synthetic real category c3')
+        _, review_cat_miss, plan_cat_miss, _, _, _ = self.run_set_capture(
+            minimal=category_transfer_minimal('CASH', 'real-cat-c'),
+            raw=raw, discovery=discovery, connection=c3, existing=existing_cat)
+        self.assertEqual('READY', review_cat_miss['state'], review_cat_miss)
+        self.assertIsNotNone(plan_cat_miss)
+        # Real instrument-scope windows through the real basis.
+        self.provision('parser2')
+        instruments_accepted = deepcopy(ORACLE['minimal-parser2.json'])
+        instruments_accepted['coverage'][0]['instrument_scope'] = {
+            'tag': 'instruments', 'category': None, 'asset_local_ids': ['0', '1']}
+        existing_inst = real_accept(instruments_accepted)
+        c2 = self.new_connection('Synthetic real instruments c2')
+        _, review_inst, plan_inst, _, _, pages_inst = self.run_set_capture(
+            minimal=make_incoming_minimal(source_id='real-inst',
+                                          time_choice='overlap-interval',
+                                          scope='instruments'),
+            raw=raw, discovery=discovery, connection=c2, existing=existing_inst)
+        self.assertEqual('CONFLICT', review_inst['state'], review_inst)
+        self.assertIsNone(plan_inst)
+        inst_windows = [r for _, page in pages_inst for r in page['rows']
+                        if r['kind'] == 'accepted_window']
+        self.assertEqual(len(inst_windows), 1)
+        self.assertEqual(inst_windows[0]['instrument_scope']['tag'], 'instruments')
+        self.assertEqual(len(inst_windows[0]['instrument_scope']['instrument_ids']), 2)
+        print('IMP-007X REAL BASIS SUBSET date-only, two-accounts, category, '
+              'instruments=passed', flush=True)
 
     def test_ac_imp_007x_09_upgrade_faults_and_second_run(self):
         """AC-IMP-007X-09: 0010->0011 rollback faults, unchanged tables, idempotent second run."""

@@ -616,13 +616,21 @@ def _across_facts(facts, inputs, context, decisions, revisions, links, streams, 
         if ref['form'] == 'accepted':
             return 'accepted', ref['accepted_revision_id']
         return revision_token(facts[ref['member_id'], ref['collection'], ref['local_id']])
+    link_kinds = ('mirror', 'independent', 'authority')
+    new_choices = {}
+    for auth in decisions['authorities']:
+        pair = frozenset((ref_token(auth['left']), ref_token(auth['right'])))
+        new_choices[pair] = new_choices.get(pair, False) or auth['kind'] in link_kinds
+    stored_choices = {}
+    for link in latest_links.values():
+        auth = link['authority']
+        pair = frozenset((ref_token(auth['left']), ref_token(auth['right'])))
+        stored_choices[pair] = stored_choices.get(pair, False) or auth['kind'] in link_kinds
     def linked_pair(left_token, right_token):
-        pair = {left_token, right_token}
-        choices = [auth for auth in decisions['authorities'] if {ref_token(auth['left']), ref_token(auth['right'])} == pair]
-        if not choices:
-            choices = [link['authority'] for link in latest_links.values()
-                       if {ref_token(link['authority']['left']), ref_token(link['authority']['right'])} == pair]
-        return any(auth['kind'] in ('mirror', 'independent', 'authority') for auth in choices)
+        pair = frozenset((left_token, right_token))
+        if pair in new_choices:
+            return new_choices[pair]
+        return stored_choices.get(pair, False)
     for a, b in stream_pairs():
         if not linked_pair(revision_token(a), revision_token(b)) and overlaps(a, b):
             a['required'] = b['required'] = 'authority'
