@@ -1105,9 +1105,9 @@ class ClosureImportPostgresTests(unittest.TestCase):
         from psycopg import sql
         from psycopg.conninfo import conninfo_to_dict, make_conninfo
         from kurafolio.persistence.config import PostgresConfig
-        from kurafolio.persistence.scale_migration import verify_inventory
+        from kurafolio.persistence.streams_migration import verify_inventory
         from kurafolio.persistence.context import Database, execute
-        from kurafolio.persistence.ingestion_restore import PROFILE_0010, backup_ingestion, restore_ingestion
+        from kurafolio.persistence.ingestion_restore import PROFILE_0011, backup_ingestion, restore_ingestion
         from test_invite_status_postgres import InviteStatusPostgresTests
 
         f = self.fixture
@@ -1127,15 +1127,15 @@ class ClosureImportPostgresTests(unittest.TestCase):
         with patch.dict(os.environ, {'PATH': str(tools) + os.pathsep + os.environ['PATH']}):
             receipt = backup_ingestion(f.configs['migration'], backup.resolve(), roles)['manifest_sha256']
             manifest = json.loads((backup / 'manifest.json').read_text())
-            self.assertEqual({key: manifest[key] for key in PROFILE_0010}, PROFILE_0010)
+            self.assertEqual({key: manifest[key] for key in PROFILE_0011}, PROFILE_0011)
             self.assertEqual(manifest['relations']['wl_ingestion.account_closures']['rows'], '1')
             result = restore_ingestion(target_config, backup.resolve(), receipt, roles)
-        self.assertEqual(result, {'schema_revision': '0010_import_scale', 'ready': False, 'quarantined': True})
+        self.assertEqual(result, {'schema_revision': '0011_competing_streams', 'ready': False, 'quarantined': True})
         target_db = Database(target_config)
         self.addCleanup(target_db.close)
         with target_db.engine.begin() as conn:
             self.assertEqual(verify_inventory(conn, **roles, quarantined=True),
-                             {'schema_revision': '0010_import_scale', 'functions': 71})
+                             {'schema_revision': '0011_competing_streams', 'functions': 71})
             self.assertEqual(execute(conn, 'SELECT to_jsonb(c)::text FROM wl_ingestion.account_closures c').scalar_one(),
                              before)
 

@@ -68,6 +68,7 @@ class MarketPostgresMixin:
         from kurafolio.persistence.invite_status_migration import migrate_invite_status
         from kurafolio.persistence.market_migration import migrate_market
         from kurafolio.persistence.scale_migration import migrate_import_scale
+        from kurafolio.persistence.streams_migration import migrate_competing_streams
         from kurafolio.persistence.preferences_migration import migrate_preferences
         from kurafolio.persistence.closure_migration import migrate_account_closures
         from kurafolio.persistence.source_migration import migrate_sources
@@ -121,6 +122,8 @@ class MarketPostgresMixin:
             if scale:
                 migrate_import_scale(owner, roles['runtime_role'], roles['gateway_role'], roles['worker_role'],
                                      self.market_role, key_digest, catalog)
+                migrate_competing_streams(owner, roles['runtime_role'], roles['gateway_role'], roles['worker_role'],
+                                          self.market_role, key_digest, catalog)
         descriptor = encode({'plugin_id': 'synthetic.market', 'provider_id': 'synthetic.market',
                              'adapter_id': 'synthetic.market'})
         installation = hashlib.sha256(descriptor).hexdigest()
@@ -963,7 +966,7 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
         """m2: refresh-market refuses the operator and a BYPASSRLS role."""
         from psycopg import connect, sql
         from psycopg.conninfo import conninfo_to_dict, make_conninfo
-        from kurafolio.persistence.scale_migration import verify_market_runtime
+        from kurafolio.persistence.streams_migration import verify_market_runtime
         with self.assertRaises(PersistenceError) as caught, self.owner.engine.begin() as conn:
             verify_market_runtime(conn)
         self.assertEqual(caught.exception.code, 'migration_role_required')
@@ -1016,7 +1019,7 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
 
     def test_r2_verify_market_runtime_raises_statement_timeout(self):
         """R2: verify_market_runtime sets a 30s local timeout for needed_listings_v1."""
-        from kurafolio.persistence.scale_migration import verify_market_runtime
+        from kurafolio.persistence.streams_migration import verify_market_runtime
         with self.owner.engine.begin() as conn:
             execute(conn, """
                 CREATE OR REPLACE FUNCTION wl_market.needed_listings_v1()
@@ -1034,7 +1037,7 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
         with market.begin() as conn:
             conn.execute(text("SET statement_timeout = '100ms'"))
             self.assertEqual(verify_market_runtime(conn),
-                             {'schema_revision': '0010_import_scale', 'ready': True})
+                             {'schema_revision': '0011_competing_streams', 'ready': True})
 
     def test_r3_abandoned_round_closed_when_nothing_is_due(self):
         """R3: a follower tick closes an abandoned round even when no listing is due."""
@@ -1099,7 +1102,7 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
 
     def test_n1_n2_decode_helper_contract_roles_and_tamper_rejection(self):
         """N1/N2: helper volatility matches convert_from; values, roles and inventory guard."""
-        from kurafolio.persistence import scale_migration
+        from kurafolio.persistence import streams_migration as scale_migration
         from kurafolio.persistence.errors import PersistenceError
         with self.owner.engine.begin() as conn:
             convert = execute(conn,
@@ -1566,7 +1569,7 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
         self.assertEqual(scale_migration.migrate_import_scale(*arguments), result)
         with owner.engine.begin() as conn:
             self.assertEqual(scale_migration.verify_inventory(conn, **roles),
-                             {'schema_revision': '0010_import_scale', 'functions': 71})
+                             {'schema_revision': '0011_competing_streams', 'functions': 71})
             execute(conn, 'GRANT SELECT ON wl_ingestion.revision_bookings TO "'
                     + roles['runtime_role'] + '"')
         try:
@@ -1648,7 +1651,7 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
         """AC-IMP-117-08: an 0010 backup records both lookup tables and market rows and restores quarantined."""
         from psycopg import connect, sql
         from psycopg.conninfo import conninfo_to_dict, make_conninfo
-        from kurafolio.persistence import ingestion_restore, scale_migration
+        from kurafolio.persistence import ingestion_restore, streams_migration as scale_migration
         self.insert_quote('XTSE:VEQT', 'security', 'XTSE', 'VEQT', Decimal('41.27'), 'CAD',
                           ORACLE_AS_OF, ORACLE_FETCHED_AT)
         roles = dict(runtime_role=self.fixture['runtime_role'], gateway_role=self.fixture['identity_role'],
@@ -1665,15 +1668,15 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
         with patch.dict(os.environ, {'PATH': str(self.pg_tools()) + os.pathsep + os.environ['PATH']}):
             receipt = ingestion_restore.backup_ingestion(self.configs['migration'], backup.resolve(), roles)['manifest_sha256']
             manifest = json.loads((backup / 'manifest.json').read_text())
-            self.assertEqual({key: manifest[key] for key in ingestion_restore.PROFILE_0010},
-                             ingestion_restore.PROFILE_0010)
+            self.assertEqual({key: manifest[key] for key in ingestion_restore.PROFILE_0011},
+                             ingestion_restore.PROFILE_0011)
             for relation in ('wl_ingestion.account_closures', 'wl_ingestion.revision_bookings',
                              'wl_ingestion.head_effects', 'wl_market.quotes', 'wl_market.checks',
                              'wl_market.split_flags', 'wl_market.runner'):
                 self.assertIn(relation, manifest['relations'])
             self.assertEqual(manifest['relations']['wl_market.quotes']['rows'], '1')
             result = ingestion_restore.restore_ingestion(target_config, backup.resolve(), receipt, roles)
-        self.assertEqual(result, {'schema_revision': '0010_import_scale', 'ready': False,
+        self.assertEqual(result, {'schema_revision': '0011_competing_streams', 'ready': False,
                                   'quarantined': True})
         target_db = Database(target_config)
         self.addCleanup(target_db.close)
@@ -1681,7 +1684,7 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
             self.assertEqual(scale_migration.verify_inventory(
                 conn, runtime_role=roles['runtime_role'], gateway_role=roles['gateway_role'],
                 worker_role=roles['worker_role'], market_role=roles['market_role'], quarantined=True),
-                {'schema_revision': '0010_import_scale', 'functions': 71})
+                {'schema_revision': '0011_competing_streams', 'functions': 71})
 
 if __name__ == '__main__':
     unittest.main()

@@ -111,9 +111,9 @@ gateway and worker roles). It can read the public `wl_market` tables and call th
 refresh functions, and has no access to any other schema. Before `migrate-market`,
 take a `0008` `backup-ingestion`. Run `migrate-market` after
 `migrate-bounded-validators` with `--market-role`, then take a `0009`
-`backup-ingestion` with the same `--market-role` and run `migrate-import-scale`
-with the four roles. Later run `restore-ingestion`, `serve` and
-`activate-ingestion` with `--market-role`; backups from `0009` and `0010`
+`backup-ingestion` with the same `--market-role`, run `migrate-import-scale`
+with the four roles, then run `migrate-competing-streams` with the four roles. Later run `restore-ingestion`, `serve` and
+`activate-ingestion` with `--market-role`; backups from `0009`, `0010` and `0011`
 require it.
 
 The configuration file is a small JSON object of at most 4096 bytes. Unknown keys,

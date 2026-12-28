@@ -137,7 +137,8 @@ def execute_command(args):
                                  resume=args.resume_loaded)
     if args.action == 'operator' and args.operation in {
             'migrate-ingestion', 'migrate-invite-status', 'migrate-preferences', 'migrate-account-closures',
-            'migrate-bounded-validators', 'migrate-market', 'migrate-import-scale'}:
+            'migrate-bounded-validators', 'migrate-market', 'migrate-import-scale',
+            'migrate-competing-streams'}:
         from kurafolio.data_sources.catalog_v1 import read_catalog_file
         from kurafolio.persistence.context import Database
         if args.operation == 'migrate-ingestion':
@@ -152,8 +153,10 @@ def execute_command(args):
             from kurafolio.persistence.validator_migration import migrate_bounded_validators as migrate
         elif args.operation == 'migrate-market':
             from kurafolio.persistence.market_migration import migrate_market as migrate
-        else:
+        elif args.operation == 'migrate-import-scale':
             from kurafolio.persistence.scale_migration import migrate_import_scale as migrate
+        else:
+            from kurafolio.persistence.streams_migration import migrate_competing_streams as migrate
 
         key = private_bytes(args.key_file, 32)
         if len(key) != 32:
@@ -161,7 +164,7 @@ def execute_command(args):
         catalog = read_catalog_file(args.source_catalog_file)
         database = Database(PostgresConfig.from_secret_file(args.secret_file))
         try:
-            if args.operation in ('migrate-market', 'migrate-import-scale'):
+            if args.operation in ('migrate-market', 'migrate-import-scale', 'migrate-competing-streams'):
                 return migrate(database, args.runtime_role, args.identity_role, args.worker_role,
                                args.market_role, hashlib.sha256(key).hexdigest(), catalog)
             return migrate(database, args.runtime_role, args.identity_role, args.worker_role,

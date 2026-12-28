@@ -259,12 +259,89 @@ def _live_wire_overlay():
     return result
 
 
-_LIVE_WIRE = _live_wire_overlay()
+_SCALE_WIRE = _live_wire_overlay()
+
+
+def _streams_wire_overlay(base):
+    """Add the competing-streams-v1 basis and preview rows to the live profile."""
+    result = dict(base)
+    basis = json.loads(base['BasisRow'])
+    basis['anyOf'].extend([
+        {
+            'additionalProperties': False,
+            'properties': {
+                'kind': {'enum': ['accepted_stream']},
+                'revision_id': {'$ref': 'codec-schema.json#/$defs/UUID'},
+                'connection_id': {'$ref': 'codec-schema.json#/$defs/UUID'},
+                'account_id': {'$ref': 'codec-schema.json#/$defs/UUID'},
+                'activity_kind': {'enum': ['BUY', 'SELL', 'TRANSFER', 'FEE', 'INCOME',
+                                           'FUNDING', 'CORPORATE_ACTION', 'UNSUPPORTED']},
+                'source_kind': {'enum': ['cash_flows', 'crypto_transactions', 'activity']},
+                'window_group': {'$ref': 'codec-schema.json#/$defs/Hash'},
+            },
+            'required': ['kind', 'revision_id', 'connection_id', 'account_id',
+                         'activity_kind', 'source_kind', 'window_group'],
+            'type': 'object',
+        },
+        {
+            'additionalProperties': False,
+            'properties': {
+                'kind': {'enum': ['accepted_window']},
+                'window_group': {'$ref': 'codec-schema.json#/$defs/Hash'},
+                'local_id': {'$ref': 'codec-schema.json#/$defs/Local'},
+                'account_id': {'$ref': 'codec-schema.json#/$defs/UUID'},
+                'coverage_kind': {'enum': ['holdings', 'cash_flows',
+                                           'crypto_transactions', 'activity']},
+                'instrument_scope': {'$ref': 'codec-schema.json#/$defs/CanonicalInstrumentScope'},
+                'time': {'$ref': 'codec-schema.json#/$defs/SelectorTime'},
+            },
+            'required': ['kind', 'window_group', 'local_id', 'account_id',
+                         'coverage_kind', 'instrument_scope', 'time'],
+            'type': 'object',
+        },
+    ])
+    result['BasisRow'] = json.dumps(basis, sort_keys=True, separators=(',', ':'))
+    rows = json.loads(base['PreviewRow'])
+    rows['anyOf'].append({
+        'additionalProperties': False,
+        'properties': {
+            'type': {'enum': ['competing_streams']},
+            'ordinal': {'$ref': 'codec-schema.json#/$defs/Counter'},
+            'pair_count': {'$ref': 'codec-schema.json#/$defs/Counter'},
+            'pairs': {
+                'items': {
+                    'additionalProperties': False,
+                    'properties': {
+                        'member_id': {'$ref': 'codec-schema.json#/$defs/UUID'},
+                        'local_id': {'$ref': 'codec-schema.json#/$defs/Local'},
+                        'accepted_revision_id': {'$ref': 'codec-schema.json#/$defs/UUID'},
+                        'connection_id': {'$ref': 'codec-schema.json#/$defs/UUID'},
+                        'account_id': {'$ref': 'codec-schema.json#/$defs/UUID'},
+                    },
+                    'required': ['member_id', 'local_id', 'accepted_revision_id',
+                                 'connection_id', 'account_id'],
+                    'type': 'object',
+                },
+                'maxItems': 128,
+                'minItems': 1,
+                'type': 'array',
+            },
+        },
+        'required': ['type', 'ordinal', 'pair_count', 'pairs'],
+        'type': 'object',
+    })
+    result['PreviewRow'] = json.dumps(rows, sort_keys=True, separators=(',', ':'))
+    return result
+
+
+_LIVE_WIRE = _streams_wire_overlay(_SCALE_WIRE)
 CORE_NAMES = frozenset(_CORE)
 DEFINITION_NAMES = CORE_NAMES | frozenset(_WIRE)
 CORE_NAMES_LIVE = CORE_NAMES | frozenset(_AMENDED_CORE)
 CORE_NAMES_CLOSURES = CORE_NAMES_LIVE
+CORE_NAMES_SCALE = CORE_NAMES_LIVE
 DEFINITION_NAMES_CLOSURES = DEFINITION_NAMES | CORE_NAMES_CLOSURES | frozenset(_AMENDED_WIRE)
+DEFINITION_NAMES_SCALE = DEFINITION_NAMES | CORE_NAMES_SCALE | frozenset(_SCALE_WIRE)
 DEFINITION_NAMES_LIVE = DEFINITION_NAMES | CORE_NAMES_LIVE | frozenset(_LIVE_WIRE)
 ERROR_STATUS = MappingProxyType({'authentication_required': 401, 'credentials_changed': 409, 'import_busy': 429, 'import_cleanup_pending': 503, 'import_commit_uncertain': 503, 'import_conflict': 409, 'import_evidence_unsupported': 422, 'import_expired': 409, 'import_invalid': 422, 'import_limit': 413, 'import_mapping_required': 409, 'import_operation_conflict': 409, 'import_reupload_required': 409, 'import_runner_unavailable': 503, 'import_stale': 409, 'instance_not_ready': 503, 'internal_error': 500, 'invalid_headers': 400, 'invalid_input': 422, 'invalid_length': 400, 'length_required': 411, 'not_found': 404, 'rate_limited': 429, 'request_timeout': 408, 'session_changed': 409, 'unsupported_media_type': 415})
 ROUTES = ({'method': 'POST', 'path': '/api/v2/import-sets', 'request': 'Create', 'response': 'SetResult', 'success_status': 201}, {'method': 'PUT', 'path': '/api/v2/import-sets/{set}/members/{member}/raw', 'request': 'RAW_BINARY', 'response': 'SetResult', 'success_status': 202}, {'method': 'GET', 'path': '/api/v2/import-sets', 'request': 'QUERY_CURSOR_LIMIT_STATE', 'response': 'SetList', 'success_status': 200}, {'method': 'GET', 'path': '/api/v2/import-sets/{set}', 'request': None, 'response': 'SetResult', 'success_status': 200}, {'method': 'PUT', 'path': '/api/v2/import-sets/{set}/decisions', 'request': 'Decide', 'response': 'SetResult', 'success_status': 202}, {'method': 'GET', 'path': '/api/v2/import-previews/{preview}', 'request': 'QUERY_CURSOR_LIMIT', 'response': 'PreviewPage', 'success_status': 200}, {'method': 'POST', 'path': '/api/v2/import-previews/{preview}/confirm', 'request': 'Confirm', 'response': 'Receipt', 'success_status': 200}, {'method': 'POST', 'path': '/api/v2/import-sets/{set}/cancel', 'request': 'Cancel', 'response': 'SetResult', 'success_status': 200}, {'method': 'GET', 'path': '/api/v2/import-receipts/{receipt}', 'request': None, 'response': 'Receipt', 'success_status': 200})
@@ -273,9 +350,9 @@ ROUTES = ({'method': 'POST', 'path': '/api/v2/import-sets', 'request': 'Create',
 def definition(name, namespace="core", *, profile="r7"):
     """Return an isolated schema copy; callers cannot mutate later admissions."""
     tables = {"core": _CORE, "wire": _WIRE, "frozen": _FROZEN}
-    if profile in ("live", "closures"):
-        overlays = {"core": _AMENDED_CORE,
-                    "wire": _AMENDED_WIRE if profile == "closures" else _LIVE_WIRE}.get(namespace, {})
+    if profile in ("live", "closures", "scale"):
+        wire = {"live": _LIVE_WIRE, "closures": _AMENDED_WIRE, "scale": _SCALE_WIRE}[profile]
+        overlays = {"core": _AMENDED_CORE, "wire": wire}.get(namespace, {})
         if name in overlays:
             return json.loads(overlays[name])
     elif profile != "r7":
