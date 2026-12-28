@@ -206,8 +206,9 @@ Use **Financial records** for cash-flow coverage, contributions and BTC openings
 
 [Start a separate V2 project](docs/web-v2-deploy.md) from source with Docker
 Compose. It starts empty, uses its own PostgreSQL volumes, and serves the
-browser and import worker through a loopback-only deployment. It does not move
-data from the SQLite app or turn a quarantined restore into a working instance.
+browser, import worker and market price-refresh service through a loopback-only
+deployment. It does not move data from the SQLite app or turn a quarantined
+restore into a working instance.
 
 ## Screenshots
 

@@ -37,9 +37,10 @@ acquisition costs. See [the manual](user-manual.md) for supported daily operatio
 ## Local V2 deployment
 
 The [V2 MVP deployment](web-v2-deploy.md) builds from source and uses a separate
-Compose project with PostgreSQL, the V2 browser API and the import worker.
-It starts with an empty database, publishes only a loopback port and keeps
-restores quarantined. It does not replace or migrate the SQLite app.
+Compose project with PostgreSQL, the V2 browser API, the import worker and the
+market price-refresh service (`refresh-market`). It starts with an empty
+database, publishes only a loopback port and keeps restores quarantined. It
+does not replace or migrate the SQLite app.
 
 ## Optional V2 source lifecycle
 

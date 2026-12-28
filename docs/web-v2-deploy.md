@@ -1,8 +1,8 @@
 # Run the V2 MVP
 
 This source deployment creates an empty Kurafolio V2 project with PostgreSQL,
-the bundled browser app and an isolated import worker. It does not open,
-modify or migrate an existing SQLite portfolio.
+the bundled browser app, an isolated import worker and the market price-refresh
+service. It does not open, modify or migrate an existing SQLite portfolio.
 
 ## Prerequisites
 
@@ -55,22 +55,116 @@ synthetic file when evaluating a new deployment.
 python3 scripts/v2_mvp.py status
 python3 scripts/v2_mvp.py stop
 python3 scripts/v2_mvp.py start --no-reference-fetch
+python3 scripts/v2_mvp.py start \
+  --market-config work/market.json --refresh-config work/refresh.json
 python3 scripts/v2_mvp.py upgrade
 ```
 
-`status` shows service state, readiness and schema revision. `stop` keeps all
-volumes. If the first `start` is interrupted during ingestion migrations, rerun
-`start`. It reads the database revision and runs only the remaining migrations.
-Reference fetches are on initially; `--no-reference-fetch` persists
-across restarts and upgrades. Use `start --reference-fetch` to turn them back
-on. `start`, `stop`, `status`, `backup` and `export-key` do not need an Internet
-connection when the required local images are present and reference fetches
-are off.
+`status` shows service state, readiness and schema revision. It includes
+`refresh-market` while that service runs. `stop` keeps all volumes. If the first
+`start` is interrupted during ingestion migrations, rerun `start`. It reads the
+database revision and runs only the remaining migrations, and the database
+revision is the authority even when `state.json` already says that ingestion is
+installed. `start` refuses a project whose recorded image target is missing or
+differs from the current checkout, with `Images do not match this checkout; run
+upgrade.`, before anything starts or changes; `status`, `stop`, `backup` and
+`export-key` still work with those older images.
 
-`upgrade` builds the API, operator and import services from the current checkout
-and keeps the original child image ID. Do not prune that child image. Back up
-before upgrading. If services fail their health checks, inspect the project
-logs and rerun `upgrade`; there is no automatic rollback.
+The `start` command reaches `0010_import_scale`. It provisions the separate
+`kf_market` PostgreSQL login and its private market secret directory once, and
+installs or restarts the services with the current schema. The `refresh-market`
+service is on by default: with the shipped configuration its market provider is
+`none`, but the Bitcoin price is fetched every five minutes from Coinbase. Pass a
+refresh configuration with `{"btc": false}` to turn that request off. To stop all
+outbound requests, use `start --no-reference-fetch`; it also stops
+`refresh-market` and keeps it stopped across `stop`, `start` and `upgrade`. Use
+`start --reference-fetch` to turn reference fetches and the refresh service back
+on. `start`, `stop`, `status`, `backup` and `export-key` do not need an Internet
+connection when the required local images are present and reference fetches are
+off.
+
+`start` and `upgrade` accept `--reference-fetch` and `--no-reference-fetch`.
+Omitting both keeps the stored choice. When given, the choice is saved together
+with the project settings before migrations run, so a later interruption or a
+plain `start` or `upgrade` keeps it. A command that is refused before that point,
+or an `upgrade` whose image build fails, saves no choice; repeat the option. Use
+`upgrade --no-reference-fetch` to repair a stuck project without starting
+`refresh-market` or making a reference request.
+
+After a crash, `start` waits until the dead refresh process's lease has expired
+and the new process holds its own. The wait grows with `lease_seconds` and can
+pass the 120-second service limit. When `start` then fails that way, it names
+`refresh-market` and leaves that service running. The advice is one step: run
+plain `start` again, at any time, without configuration options. There is no
+need to wait for the lease to expire, because the replacement keeps running and
+takes the lease when it can. The largest accepted `lease_seconds` (300) with the
+largest poll interval can need up to three runs in total (calculated: 300 + 30 +
+about 15 seconds). Do not use `upgrade` or a configuration option for this
+rerun, because both stop the replacement. A planned stop normally releases the
+lease, but a stop during a long price refresh can exceed Docker's 10-second
+grace period, and the next `start` then waits as after a crash.
+On the reference Docker Desktop engine on 2026-12-28 the opt-in journey
+measured a clean `start` at about 25 to 29 seconds, a `start` after killing
+`refresh-market` with the default lease at about 64 to 69 seconds, and a
+`lease_seconds` 180 clean start at about 23 to 26 seconds. The long-lease crash
+`start` failed at the 120-second limit (about 121 to 124 seconds with command
+overhead) with about 52 to 57 seconds of the old lease left; a rerun before
+expiry succeeded in about 55 to 66 seconds, and a rerun right after the holder
+changed succeeded in about 4 to 10 seconds from an `unhealthy` container. A
+later rerun took about 2 seconds. A planned `docker stop` released the lease at
+once, and starting with the default lease again took about 23 to 24 seconds.
+
+Before updating the source checkout, take a backup with the existing checkout and
+images:
+
+```sh
+python3 scripts/v2_mvp.py backup --output work/v2-backup
+python3 scripts/v2_mvp.py export-key --output work/v2-instance.key
+```
+
+A project that never activated has no imports and cannot be backed up. It can be
+repaired by upgrading instead. `upgrade` builds the API, operator and import
+services from the current checkout, keeps the original child image ID, provisions
+the market login when missing, runs every remaining migration step and activates
+the project if needed. It works for an activated project and for a project stuck
+at `0007_account_closures` with `ingestion_installed: true` and `activated:
+false`. Do not prune the recorded child image. Running `upgrade` again after
+success migrates nothing and keeps the child image, accounts, imports, receipts,
+instance key and existing passwords. `upgrade` saves its settings before it
+calls `start`. If it fails while building images or before saving its settings,
+or a service other than only `refresh-market` fails its health check, inspect
+the project logs and rerun `upgrade`; there is no automatic rollback. If the
+health failure message names only `refresh-market`, do not rerun `upgrade`:
+run plain `start` as described above for a refresh lease wait.
+
+### Market configuration and the refresh service
+
+The `refresh-market` service runs the merged `refresh-market` command in the API
+image with the same container hardening as the other services, no published port
+and no Docker socket. It mounts only its own private `market` secret directory,
+read-only, and connects as the separate `kf_market` login. The API, worker and
+launcher containers do not mount that directory. Its health check tracks the
+running container's own process and passes only after the lease is renewed or
+taken over while that process is alive; a lease that is still live but left by a
+dead process does not make the replacement healthy. The accepted limit is that a second
+`refresh-market` process started by hand while this container starts cannot be
+distinguished until it takes over the lease later.
+
+Pass `start --market-config FILE` and `start --refresh-config FILE` to replace
+one or both stored configuration files. Each file is a regular JSON file of at
+most 4096 bytes. The script copies the pair to the operator container, validates
+it with the same settings code as the service (including the provider's delay
+floor), stores it in the project's private secrets directory and restarts the
+refresh service so the new configuration applies. An invalid file is refused
+with `invalid_config`; the stored configuration and running services stay as
+they were. Valid stored values survive `stop`, `start` and `upgrade`. If a
+configuration change is interrupted between replacing the two stored files, or
+after validation succeeds but before `refresh-market` is stopped and restarted,
+rerun the same `start` command with the same files; validation and replacement
+are repeatable and recover both the pair and the service state. The market
+configuration defaults to `{"provider":"none"}` and the refresh configuration to
+`{}`. See [market data](market-data.md#scheduled-and-on-demand-refresh-v2) for
+all keys and provider limits, including the optional unofficial adapter.
 
 ## Backup and quarantined restore
 
@@ -101,14 +195,62 @@ private file modes. Do not paste setup links, keys or backups into issue reports
   on a new project. Do not stop another application to free a test port.
 - `Pinned child image missing.` Do not substitute a new image. Recover the
   exact local image or seek assistance.
+- `Images do not match this checkout; run upgrade.` The project's recorded
+  image target is missing or differs from the current checkout. Run `upgrade`;
+  do not edit `settings.json`.
+- `invalid_config`: a configuration file was not a valid, bounded JSON file for
+  the merged market or refresh settings. The stored files were not changed.
+- `Services could not be started. Check fixed project logs and retry.` A
+  `docker compose up -d` command failed, for example because a port is in use or
+  an image is missing. No container was killed; inspect the fixed project logs
+  and retry.
+- `Services did not become healthy: <names>. Check fixed project logs and retry.`
+  The script read container health directly and the named services (with
+  `postgres` first when it was awaited) were not all running and healthy before
+  the 120-second limit. A named service that stopped (`exited` or `dead` in two
+  consecutive readings) or kept restarting (a restart count at least three above
+  its lowest value seen during the wait) fails before the 120-second limit with
+  the same message. The names come from the script, never from Docker output.
+  Inspect the fixed project logs and retry; for a refresh lease wait, see the
+  rerun advice under "Daily operation and upgrade".
+- `Launcher readiness failed (controls=<names>).` One or more launcher readiness
+  controls failed; the listed control names are printed in fixed order. A failed
+  control means the Docker engine does not enforce the listed limits. Leave the
+  project stopped, inspect the engine and cgroup settings, and rerun `start` when
+  they are corrected. Each attempt clears the old readiness receipt and probes
+  again, so a passing receipt from an earlier run is never reused.
+- `Launcher readiness failed (code=<code>).` The launcher refused the probe with
+  one of `invalid_config`, `output_exists`, `image_unavailable` or
+  `engine_unavailable` (or `probe_cleanup_pending`). `output_exists` should not
+  occur in normal use because the script clears the receipt first. For
+  `probe_cleanup_pending`, remove leftover probe containers by exact ID as
+  [the readiness probe section](web-v2-import-worker.md#readiness-probe)
+  describes, then retry. For the other codes, leave the project stopped and seek
+  assistance.
+- `readiness_receipt_invalid`: something other than the script's own regular
+  receipt file is at the readiness receipt path, or the readiness directory is
+  not a private directory owned by the service user. Nothing was deleted. Leave
+  the project stopped and seek assistance.
 - `realm_mismatch` or `native_readiness_failed`: leave the project stopped
   and inspect the project settings, pinned addresses and readiness controls.
 - `migration_role_required`: the operator connection or a configured role is
-  not the distinct unprivileged role this migration expects. Do not grant extra
-  privileges or edit roles; leave the project stopped and seek assistance.
+  not the distinct unprivileged role this migration expects, including a
+  `kf_market` login that does not match its stored connection file or whose
+  authentication is refused. Do not grant extra privileges or edit roles; leave
+  the project stopped and seek assistance.
+- `market_login_unavailable`: the script could not check the market login
+  because the database connection was unavailable or transiently failed, or the
+  database server was starting, refusing connections or out of connection
+  slots. Nothing needs repair. Rerun the same command; if it repeats, leave the
+  project stopped and inspect the PostgreSQL logs.
 - `migration_target_invalid`: the database schema, functions or grants
   do not match the expected revision. Do not repair tables or grants by hand;
   leave the project stopped and seek assistance.
+- `migration_target_invalid (refused_stages=N, refused_accepted_inputs=M)`: when
+  `migrate-import-scale` refuses stored inputs, the transaction rolls back to
+  `0009_market_prices` and the command prints only this code with the two counts.
+  Leave the project stopped, inspect the refused inputs and seek assistance
+  before retrying `upgrade`.
 - `operation_failed`: the operator command failed without a more specific
   documented code, and diagnostics are withheld. Do not edit state or database
   files; leave the project stopped and seek assistance.
@@ -151,6 +293,7 @@ reverting the deployment code does not remove the volumes.
   and the forwarder gives all clients one shared per-peer budget.
 - Certificates expire after 825 days. Certificate and credential-epoch rotation
   are not implemented.
-- One portfolio per user. Securities use values from the imported file until
-  MKT-009B. The Import Data page (APP-011D) and independent import acceptance
-  (IMP-007G) are separate from this deployment.
+- One portfolio per user. The refresh service defaults to provider `none`, so
+  securities use values from the imported file until a provider is configured;
+  no official quote provider ships yet (MKT-101). The Import Data page (APP-011D)
+  and independent import acceptance (IMP-007G) are separate from this deployment.
