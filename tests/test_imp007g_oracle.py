@@ -340,6 +340,11 @@ class OracleTests(unittest.TestCase):
         del table['wrapper-snapshot.json']
         cases['missing vector'] = rendered(table)
         cases['second json block'] = CATALOG_IDENTITY_FILE.read_text(encoding='utf-8') + '\n```json\n{}\n```\n'
+        duplicate = json.dumps(original).replace(
+            '"plugin_id": {"sealed": "synthetic.qa"',
+            '"plugin_id": {"sealed": "synthetic.qa", "sealed": "synthetic.qa"', 1)
+        self.assertNotEqual(json.dumps(original), duplicate)
+        cases['duplicate json key'] = '```json\n' + duplicate + '\n```\n'
         for name, text in cases.items():
             with self.subTest(case=name):
                 with self.assertRaises(ValueError):

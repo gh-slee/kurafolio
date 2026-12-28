@@ -1284,18 +1284,33 @@ worst branch verdict (`FAIL` over `NOT RUN` over `PASS`). Table summary:
 Part 1 is the two-member mixed set built from the frozen `minimal-parser2` and
 `snapshot-t2-complete-minimal` fixtures; Part 2 is the planner-authored four-member
 cap set (Build plan Amendment 3) using the same two mixed-set fixtures, public
-Wealthsimple and Bull CSVs, each on its own connection. Both parts PASS through the
-real product entry points and `test_a07_01_combined_mixed_and_four_member_sets_imp_133`.
-The approved supplement `docs/specs/imp-007-r7-catalog-identity/README.md` replaces
+Wealthsimple and Bull CSVs, each on its own connection. Both parts PASS through
+`test_a07_01_combined_mixed_and_four_member_sets_imp_133`, which uses the real source
+migration, activation, HTTP source/connection routes, import-set creation, worker
+`_prepare_once` and HTTP confirm route, with these test-only steps: parser v2 and
+snapshot members (in both parts) go through `stage_member`, which admits
+already-normalized `Minimal` fixtures through the gateway `reserve_member_v1` helper
+and worker SQL functions (`claim_member_v1`, `admit_stage_v1`, `finish_member_v1`)
+rather than raw upload normalization; Part 2's Wealthsimple and Bull members go
+through the real worker normalize path in `ingest_raw_parsed` with the test
+`_InProcessLauncher` and `_Inline` executor rather than a separate child process or
+container. Preview rows are read directly from `wl_ingestion.previews`; mapping
+decisions call the gateway `decide_set_v1` function; confirmed sets go through the
+HTTP confirm route. The approved supplement
+`docs/specs/imp-007-r7-catalog-identity/README.md` replaces
 only the snapshot importer's `plugin_id` (`synthetic.qa.snapshot`), its
 `installation_id` and its `profile_digest`, scoped to catalogs that hold both
 synthetic importers (A07-01 Part 1 and Part 2). `provider_id` stays `synthetic.qa`
 for both importers; the parser v2 descriptor and profile stay sealed, and every other
 case keeps the sealed snapshot descriptor. The sealed r7 bundle, its
 `mixed-set-plan.json` and dependent digests remain byte and codec vectors for the
-sealed identity. The combined booking is compared against the inserted rows and
-generation deltas of `mixed-set-expected.json`, not against sealed plan or receipt
-digests. Observed Part 1 rows: accepted_inputs 2, accepted_plans 1, activity_heads
+sealed identity. Part 1's booking is compared against the inserted rows and
+generation deltas of `mixed-set-expected.json`. Part 2's booking is compared against
+the four-member counts derived by `_first_use('four')` in
+`tests/test_imp007g_support.py`, pinned by
+`test_o4_a07_01_first_use_and_combined_counts`; it is planner-authored and does not
+use `mixed-set-expected.json`. Neither comparison uses sealed plan or receipt digests
+for the supplemented identity. Observed Part 1 rows: accepted_inputs 2, accepted_plans 1, activity_heads
 1, snapshot_heads 1, foundation_accounts 3, foundation_instruments 4,
 foundation_issuers 0, mappings 7, lineage 6, source_revisions 6, authority_links 0,
 receipts 1, audit 1, outbox 1, accepted_generation_delta 1, mapping_generation_delta
@@ -1358,7 +1373,7 @@ relabeled as native Linux.
   be inspected directly; all resources are nonce-named and disposable. Single-family
   provisioning now calls product `migrate_sources(..., catalog, proofs=...)` with
   the declared single-family catalog (the same migration path as the combined
-  probe). Single-family and combined provision forge the private `_PROOF_SEAL`
+  provisioning). Single-family and combined provision forge the private `_PROOF_SEAL`
   `ContentProof` with zero file digest/count to bypass product
   `verify_installation` content binding; this is test-only fixture setup because
   the descriptor artifact/image hashes are synthetic and no matching image

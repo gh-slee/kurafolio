@@ -78,11 +78,20 @@ def _supplement_json_block(text):
     return '\n'.join(lines[start + 1:end])
 
 
+def _reject_duplicate_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f'Duplicate JSON key: {key}')
+        result[key] = value
+    return result
+
+
 def catalog_identity(text=None):
     """Return the supplement's {vector: {field: {'sealed', 'supplement'}}} table."""
     if text is None:
         text = CATALOG_IDENTITY_FILE.read_text(encoding='utf-8')
-    table = json.loads(_supplement_json_block(text))
+    table = json.loads(_supplement_json_block(text), object_pairs_hook=_reject_duplicate_keys)
     if type(table) is not dict or set(table) != set(_CATALOG_IDENTITY_FIELDS):
         raise ValueError('Unexpected catalog identity vectors')
     for vector, fields in _CATALOG_IDENTITY_FIELDS.items():

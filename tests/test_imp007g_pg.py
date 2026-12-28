@@ -337,7 +337,7 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
         return CatalogSnapshot(1, '1', definitions, descriptors, availability)
 
     def combined_exact_members(self):
-        """Return the exact frozen A07-01 combined catalog and its four members.
+        """Return the exact A07-01 combined catalog and its four members.
 
         The snapshot importer uses the IMP-133 supplement identity approved under
         Gate A; every other member keeps its sealed or built-in vectors.
