@@ -11,13 +11,13 @@ risk: high
 size: L
 agent_tier: frontier
 gate: owner
-gate_approval: "owner 2026-11-11, post-MVP scope as written in this ticket"
+gate_approval: "owner 2026-11-11, post-MVP scope as written in this ticket; owner 2026-12-28, the changed spec text at the hash in spec_approved"
 review: independent
 branch:
 pr:
 spec:
-spec_approved: sha256:2dc1a259f993cec292fb8cf63ead552d0051c0801f722a3dde1121d7570ff55f
-updated: 2026-12-27
+spec_approved: sha256:dde223e781428a342c40bd834d511bca2feb47ba0d511328a0e88290daa0c697
+updated: 2026-12-28
 ---
 
 # MKT-009C: Add the display currency list and daily FX rates for it
@@ -100,7 +100,7 @@ The owner wants to switch the whole app to other popular currencies at the lates
 
 - Based on: `origin/main` at `9c0490c`. Line numbers move; find code by name.
 - Tier: `frontier`, `risk: high`, `review: independent`. Fresh-context QA and Architect reviews are required before the owner's review.
-- Status: the owner answered Decisions needed items 1 to 7 on 2026-12-27 and this plan follows the answers. The gated text changed with them, so the ticket cannot be built until the owner approves the new text and `spec_approved` records its hash.
+- Status: the owner answered Decisions needed items 1 to 7 on 2026-12-27 and this plan follows the answers. The gated text changed with them; the owner approved the new text on 2026-12-28 and `spec_approved` records its hash.
 - Shape: one pull request. A registry and paths; B source adapters; C storage, migration and store; D daily refresh; E conversion; F route; G documentation, contracts and CI.
 
 ### Before you claim
@@ -268,7 +268,7 @@ Set the ticket to `blocked` with the question when:
 
 - [x] Owner Gate A, including the currency list.
 - [x] Owner answers Decisions needed items 1 to 7 (2026-12-27).
-- [ ] Owner approves the changed gated text; `spec_approved` records its hash.
+- [x] Owner approves the changed gated text; `spec_approved` records its hash (2026-12-28).
 - [ ] A: registry and conversion paths.
 - [ ] B: source adapters.
 - [ ] C: storage, migration and store.
@@ -280,13 +280,13 @@ Set the ticket to `blocked` with the question when:
 
 ## Decisions needed
 
-Answered by the owner on 2026-12-27: option (a) of all seven items, selected in a question form (translated from Traditional Chinese). These are design answers. Still open: the owner's approval of the changed gated text and its hash (Handoff).
+Answered by the owner on 2026-12-27: option (a) of all seven items, selected in a question form (translated from Traditional Chinese). The owner approved the changed gated text and its hash on 2026-12-28 (Log). Nothing is open.
 
 1. **Pairs with TWD and without CAD (gated text).** The Requirements send these through ECB rates, but the ECB publishes no TWD rate, and Frankfurter's TWD rate is a blend from other providers.
    - (a) Recommended: the Taiwan central bank's USD/TWD rate, joined at USD with ECB rates. Keeps official rates and gives the G07 value; three sources can carry different dates.
    - (b) Through CAD with two Bank of Canada rates. One source and one date, but it departs from the "existing central bank source" bullet.
    - (c) Unavailable. No new rule, but AC-MKT-009C-01 cannot pass for TWD.
-   - Answer: (a). The proposed wording is now in the conversion and TWD bullets of Requirements and awaits the owner's approval.
+   - Answer: (a). The proposed wording is now in the conversion and TWD bullets of Requirements; the owner approved it on 2026-12-28.
 2. **Rates when the store has none.**
    - (a) Recommended: a stored rate wins; a source without a usable one is fetched at request time. Instances without a refresh process keep working; a page can wait up to 4 seconds per missing source.
    - (b) Stored rates only. Simplest and fastest, but conversion stops on an instance without the refresh process.
@@ -317,11 +317,11 @@ Answered by the owner on 2026-12-27: option (a) of all seven items, selected in 
 
 ## Handoff
 
-- State: Build plan written with the owner's seven answers of 2026-12-27. The answers changed the gated text, which the owner has not approved. `spec_approved` still holds the hash of the earlier text, so `python3 scripts/tickets.py spec MKT-009C` reports CHANGED. That is expected until the owner approves. Do not claim the ticket before then.
-- Next step: The owner approves the exact new text and hash; the planner then records Gate A on this branch. After the plan merges, a builder follows "Before you claim".
+- State: Build plan written with the owner's seven answers of 2026-12-27. The answers changed the gated text; the owner approved the new text on 2026-12-28 and `spec_approved` records its hash. The approval and the plan take effect when they merge to `main`; do not claim the ticket before then.
+- Next step: The owner merges the plan pull request. Then a builder follows "Before you claim".
 - Verify: See Build plan, "Verify".
 - Gotchas: Use Frankfurter version 2 with `providers=ECB`; without it the rates are blended. Recheck the sources in Context before coding. The revision number is fixed at claim time.
-- Open questions: Only the approval of the changed gated text.
+- Open questions: None.
 
 ## Log
 
@@ -331,3 +331,4 @@ Answered by the owner on 2026-12-27: option (a) of all seven items, selected in 
 - 2026-11-18 claude-code/opus-5.5: the owner confirmed the migrated text of this ticket in conversation with "Confirm all 29", the batch listed in ENG-113 decision 3; `spec_approved` records sha256:2dc1a259f993cec292fb8cf63ead552d0051c0801f722a3dde1121d7570ff55f.
 - 2026-12-27 opencode/opus-5.6: wrote a draft Build plan from `origin/main` at `9c0490c` after checking the four rate sources. Seven owner decisions are open; item 1 reports a gap in the gated conversion text (the ECB publishes no TWD rate) with proposed wording. No gated section, approval or metadata other than `updated` changed.
 - 2026-12-27 opencode/opus-5.6: the owner answered Decisions needed items 1 to 7 in the orchestrator conversation by selecting option (a) for each in a question form (translated from Traditional Chinese). Applied the item 7 metadata, changed the gated text where the answers required it (Goal, Owner decision, currencies, refresh, conversion, TWD, native amounts, scope and AC-MKT-009C-02), updated the Build plan and filed ANL-116. The new text has hash sha256:dde223e781428a342c40bd834d511bca2feb47ba0d511328a0e88290daa0c697, awaiting the owner's approval; `gate_approval` and `spec_approved` are unchanged.
+- 2026-12-28 opencode/opus-5.6: the owner approved Gate A for the changed spec text in the orchestrator conversation. Asked "Do you approve the new MKT-009C spec (including all 9 changes in the table above), hash sha256:dde223e781428a342c40bd834d511bca2feb47ba0d511328a0e88290daa0c697?" the owner selected "Approve this hash" (both translated from Traditional Chinese), described as covering the full spec text including changes 6 (division wording) and 9 (AC-MKT-009C-02). Recorded in `gate_approval` and `spec_approved`, replacing sha256:2dc1a259f993cec292fb8cf63ead552d0051c0801f722a3dde1121d7570ff55f. No gated section changed in this commit.
