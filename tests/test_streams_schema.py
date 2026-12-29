@@ -69,6 +69,25 @@ class StreamsSchemaTests(unittest.TestCase):
         self.assertIn("WHERE decisions IS NOT NULL AND resource='heads'", text)
         self.assertIn("resource='heads'", text)
 
+    def test_ac_imp_007x_12_round3_basis_id_lists_render(self):
+        """AC-IMP-007X-12 round 3: the main query reads revision ID lists, not competing_heads."""
+        text = ingestion_schema.read_plan_basis_ddl(closures=True, scale=True, streams=True)
+        head, tail = text.split('WITH RECURSIVE')
+        for word in ('competing_heads', 'head_meta', 'active_heads',
+                     'staged_activities', 'named_heads'):
+            self.assertNotIn(word, tail)
+        self.assertIn('unnest(stream_revision_ids)', tail)
+        first = text.index('IF has_new_activity THEN')
+        second = text.index('IF has_new_activity THEN', first + 1)
+        competing = text.index('competing_heads AS MATERIALIZED')
+        self.assertEqual(text.count('IF has_new_activity THEN'), 2)
+        self.assertEqual(text.count('competing_heads AS MATERIALIZED'), 1)
+        self.assertGreater(competing, second)
+        closed = text.index('END IF;', second)
+        self.assertLess(competing, closed)
+        for token in ('jit', 'OR ah.revision_id=ANY', 'OR ah.economic_group_id IN'):
+            self.assertNotIn(token, text)
+
     def test_ac_imp_007x_08_prepare_review_validation(self):
         """AC-IMP-007X-08: the SQL rejects invalid competing rows and checks accepted heads."""
         text = ingestion_schema.prepare_preview_ddl(closures=True, scale=True, streams=True)
