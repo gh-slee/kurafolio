@@ -3046,14 +3046,29 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
                 'revision_variants': ['E_old', 'E_new'],
                 'connection': conn6, 'account_target': account_t,
                 'instrument_targets': 'base', 'trigger': True})
+        # READY control for rule (d): the incoming duplicate matches revision D
+        # (group_d), while the active E_new head is in unrelated group_e. The
+        # merged check must not count E_new through rule (d).
+        cases.append({
+            'index': len(cases), 'type': 'rule_d', 'dimension': 'rule-d',
+            'minimal': duplicate_like('trade-d'), 'accepted': 'void',
+            'extra_active': ['D', 'E_new'],
+            'revision_variants': ['D', 'E_old', 'E_new'],
+            'connection': conn4, 'account_target': account_t,
+            'instrument_targets': 'base', 'trigger': False,
+            'expected': 'READY', 'label': 'rule-d-ready-control'})
         builder_outcomes = {'READY': 0, 'CONFLICT': 0}
         db_outcomes = {'READY': 0, 'CONFLICT': 0}
         dimension_counts = {}
         mismatches = []
         group_for = {'A': group_a, 'B': group_b, 'C': group_c, 'D': group_d,
                      'E_new': group_e}
+        controls = []
         for case in cases:
             state, plan, decisions, incoming_minimal, pages = build_case(case)
+            if case.get('expected') is not None and state != case['expected']:
+                raise AssertionError(('builder expected outcome mismatch', case['index'],
+                                      case.get('label'), case['expected'], state))
             builder_outcomes[state] += 1
             dimension = case.get('dimension', case['type'])
             dimension_counts.setdefault(dimension, {'READY': 0, 'CONFLICT': 0})
@@ -3119,9 +3134,18 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
                     db_outcomes['READY'] += 1
                 else:
                     db_outcomes['CONFLICT'] += 1
+                if case.get('expected') is not None and actual_label != case['expected']:
+                    raise AssertionError(('database expected outcome mismatch', case['index'],
+                                          case.get('label'), case['expected'], actual_label))
                 if state != actual_label:
                     mismatches.append((case['index'], state, actual_label,
                                        case.get('type')))
+                if case.get('label'):
+                    controls.append({
+                        'label': case['label'], 'index': case['index'],
+                        'order': case['index'] + 1, 'of': len(cases),
+                        'expected': case['expected'], 'builder': state,
+                        'db': actual_label})
             finally:
                 cursor.execute('ROLLBACK TO SAVEPOINT diff_case')
                 cursor.execute('RELEASE SAVEPOINT diff_case')
@@ -3136,6 +3160,13 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
         print(f'IMP-007X DIFFERENTIAL cases={len(cases)} '
               f'builder={builder_outcomes} db={db_outcomes} mismatches=0 '
               f'dimensions={json.dumps(dimension_counts, sort_keys=True)}', flush=True)
+        print(f"IMP-007X DIFFERENTIAL rule-d CONFLICT={dimension_counts['rule-d']['CONFLICT']} "
+              f"READY={dimension_counts['rule-d']['READY']}", flush=True)
+        for control in controls:
+            print(f"IMP-007X DIFFERENTIAL {control['label']} index={control['index']} "
+                  f"printed_order={control['order']}of{control['of']} "
+                  f"expected={control['expected']} builder={control['builder']} "
+                  f"db={control['db']}", flush=True)
         # Representative subset through the real read_plan_basis_v1 path.
         raw = ORACLE['trade.csv'].encode()
         discovery = ORACLE['parser2.json']

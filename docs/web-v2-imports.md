@@ -835,6 +835,25 @@ an older worker cannot read them and an older image refuses the new revision.
 An accepted stream pair over 128 unresolved pairs is shown with the real
 `pair_count`; import a file with a shorter period or cancel the set to proceed.
 
+Long accepted histories can also exceed the 60-second prepare lease (55 seconds
+after the 5-second margin). With 50 incoming activities on a second connection
+and non-overlapping accepted history on the first, 500 accepted activities finish
+on both `0010_import_scale` and `0011_competing_streams` (median total 4.8 s and
+8.6 s); 1,000 and 2,000 give up with `lease_margin` on both revisions (at 2,000,
+median total 61.3 s on `0011_competing_streams` and 60.5 s on
+`0010_import_scale`, with 30.8 s of basis reads on the branch and 0.1 s on main).
+Re-importing the exact same 50 accepted activities through their original
+connection (a new set and a new file whose unused CSV column differs, so every
+record is a duplicate) while another connection holds matching active activities
+costs about 1.3-1.4 s total (range 1.3-1.8 s) on `0010_import_scale` at 500,
+2,000 and 5,000 heads.
+On `0011_competing_streams` that duplicate re-import completes at 500 and 2,000
+heads (median total 5.8 s and 25.3 s; median 30.5 s, range 26.3-31.2 s, for the
+overlapping 2,000-head case) but at 5,000 heads gives up with `lease_margin`
+(median total 56.0 s, 28-36 basis calls) because the basis still serves stream
+rows for the duplicate activities. A separate follow-up ticket is being planned for these long-history
+limits; this revision does not change them.
+
 ## Verify a synthetic 0004 backup and restore
 
 Use PostgreSQL 18 `pg_dump` and `pg_restore` on PATH and explicit operator
