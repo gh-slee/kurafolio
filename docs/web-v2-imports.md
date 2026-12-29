@@ -845,14 +845,12 @@ median total 61.3 s on `0011_competing_streams` and 60.5 s on
 Re-importing the exact same 50 accepted activities through their original
 connection (a new set and a new file whose unused CSV column differs, so every
 record is a duplicate) while another connection holds matching active activities
-costs about 1.3-1.4 s total (range 1.3-1.8 s) on `0010_import_scale` at 500,
-2,000 and 5,000 heads.
-On `0011_competing_streams` that duplicate re-import completes at 500 and 2,000
-heads (median total 5.8 s and 25.3 s; median 30.5 s, range 26.3-31.2 s, for the
-overlapping 2,000-head case) but at 5,000 heads gives up with `lease_margin`
-(median total 56.0 s, 28-36 basis calls) because the basis still serves stream
-rows for the duplicate activities. A separate follow-up ticket is being planned for these long-history
-limits; this revision does not change them.
+now completes at 500, 2,000 (non-overlapping and overlapping) and 5,000 heads
+with 50 duplicate rows and no stream row, using the same 9 basis calls as
+`0010_import_scale`. In the first measured round, main totals were 1.3-1.8 s and
+this branch 1.5 s at 500, 1.9-2.5 s at 2,000 and 8.3 s at 5,000 heads. One new
+activity of the account and kind brings the full stream read back. The long
+non-overlapping history limit remains and is tracked outside this build.
 
 ## Verify a synthetic 0004 backup and restore
 

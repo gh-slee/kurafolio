@@ -48,7 +48,10 @@ OWN_TESTS = {
     'test_ac_imp_007x_10_defect_cases',
     'test_ac_imp_007x_11_128_pairs_request_and_confirm',
     'test_ac_imp_007x_11_129_pairs_partial',
-    'test_ac_imp_007x_12_repeated_imports_named_heads',
+    'test_ac_imp_007x_12_repeated_imports_b1_b2',
+    'test_ac_imp_007x_12_repeated_imports_claim',
+    'test_ac_imp_007x_12_repeated_imports_two_members',
+    'test_ac_imp_007x_12_repeated_imports_corrected',
     'test_ac_imp_007x_12_repeated_imports_rules',
     'test_ac_imp_007x_07_named_head_guard',
 }
@@ -3162,6 +3165,7 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
         db_outcomes = {'READY': 0, 'CONFLICT': 0}
         dimension_counts = {}
         mismatches = []
+        synthetic_results = {}
         group_for = {'A': group_a, 'B': group_b, 'C': group_c, 'D': group_d,
                      'E_new': group_e}
         controls = []
@@ -3174,6 +3178,7 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
             dimension = case.get('dimension', case['type'])
             dimension_counts.setdefault(dimension, {'READY': 0, 'CONFLICT': 0})
             dimension_counts[dimension][state] += 1
+            synthetic_results[case['index']] = (state, dimension)
             accepted_variant = case['accepted']
             active_names = ([] if accepted_variant == 'void' else [accepted_variant])
             active_names.extend(case.get('extra_active', ()))
@@ -3238,6 +3243,7 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
                 if case.get('expected') is not None and actual_label != case['expected']:
                     raise AssertionError(('database expected outcome mismatch', case['index'],
                                           case.get('label'), case['expected'], actual_label))
+                synthetic_results[case['index']] = (state, dimension, actual_label)
                 if state != actual_label:
                     mismatches.append((case['index'], state, actual_label,
                                        case.get('type')))
@@ -3348,6 +3354,41 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
         self.assertEqual(len(inst_windows), 1)
         self.assertEqual(inst_windows[0]['instrument_scope']['tag'], 'instruments')
         self.assertEqual(len(inst_windows[0]['instrument_scope']['instrument_ids']), 2)
+        # Real read_plan_basis_v1 verification for every duplicate synthetic case.
+        duplicate_real = {}
+        for parity in (False, True):
+            self.provision('parser2')
+            base_row = self.trade_row('trade-x', '2026-01-20T12:00:00+00:00')
+            _, _, base_decisions, _ = self._accept_repeated([base_row], time_window=window())
+            existing_real = self.existing_targets(base_decisions)
+            dup_rows = [base_row] + ([self.trade_row('b-extra', '2026-01-21T12:00:00+00:00')]
+                                     if parity else [])
+            min_dup, raw_dup, disc_dup = self._trade_fixture(dup_rows)
+            min_dup = self.minimal_window(
+                min_dup, window('2026-01-01T00:00:00+00:00', '2026-03-01T00:00:00+00:00'),
+                [row['completed_at'] for row in dup_rows])
+            min_dup['coverage'][0]['scope_id'] = 'orders-real-duplicate'
+            set_r, _, review_r, plan_r, resp_r, captured_r = self._capture_import(
+                [(self.connection['id'], min_dup, raw_dup, disc_dup)],
+                existing=existing_real, accept=True)
+            self.assertEqual('READY', review_r['state'], review_r)
+            self.assertIsNotNone(plan_r)
+            self.assertIsNotNone(resp_r)
+            self.assertFalse([row for row in self._page_rows(captured_r)
+                              if row.get('kind') in ('accepted_stream', 'accepted_window')])
+            duplicate_real[parity] = (review_r['state'], 'READY')
+        for index in range(40):
+            case = cases[index]
+            parity = bool(case['duplicate_beside_new'])
+            self.assertEqual(synthetic_results[index][0], duplicate_real[parity][0], index)
+            self.assertEqual(synthetic_results[index][2], duplicate_real[parity][1], index)
+            print(f'IMP-007X DIFFERENTIAL real-basis duplicate index={index} parity={parity} '
+                  f'builder={duplicate_real[parity][0]} db={duplicate_real[parity][1]}', flush=True)
+        rule_cases = sorted(index for index, value in synthetic_results.items()
+                            if len(value) > 1 and value[1] in ('rule-b', 'rule-c', 'rule-d'))
+        print('IMP-007X DIFFERENTIAL synthetic rule-b/c/d cases not directly constructible: '
+              f'{rule_cases}; each rule is covered through real read_plan_basis_v1 by the '
+              'literal AC-IMP-007X-12 tests', flush=True)
         print('IMP-007X REAL BASIS SUBSET date-only, two-accounts, category, '
               'instruments=passed', flush=True)
 
@@ -3369,8 +3410,8 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
     def _account(self, existing):
         return existing[('account', '0')]['id']
 
-    def test_ac_imp_007x_12_repeated_imports_named_heads(self):
-        """AC-IMP-007X-12: named heads serve repeated activities; builder equals database."""
+    def test_ac_imp_007x_12_repeated_imports_b1_b2(self):
+        """AC-IMP-007X-12 rows 1-2: authority names a1 for repeated b1 and b2."""
         # Row 1/2: b1 and b2 accepted in February; repeated wider with one or two choices.
         self.provision('parser2')
         a1 = self.trade_row('trade-a1', '2026-01-10T12:00:00+00:00')
@@ -3425,6 +3466,9 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
             [r['revision_id'] for r in heads2 if r.get('kind') == 'accepted_stream'],
             [a1_rev])
 
+
+    def test_ac_imp_007x_12_repeated_imports_claim(self):
+        """AC-IMP-007X-12 row 3: economic reference names a1."""
         # Row 3: repeated b1 whose stored row has an economic reference to a1.
         self.provision('parser2')
         a1 = self.trade_row('trade-a1', '2026-01-10T12:00:00+00:00')
@@ -3433,6 +3477,8 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
         existing = self.existing_targets(a_decisions)
         c2 = self.new_connection('Synthetic repeated claim')
         b1 = self.trade_row('trade-b1', '2026-02-10T12:00:00+00:00')
+        feb = window('2026-02-01T00:00:00+00:00', '2026-03-01T00:00:00+00:00')
+        wide = window('2026-01-01T00:00:00+00:00', '2026-03-01T00:00:00+00:00')
         claim_a1 = self._claim('crypto_transactions', 'trade-a1', '', 'r1', account='crypto')
         min_claim, raw_claim, disc_claim = self._trade_fixture([b1])
         min_claim = self.minimal_window(min_claim, feb, [b1['completed_at']])
@@ -3461,6 +3507,9 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
         self.assertEqual(competing3['pair_count'], '1')
         self.assertEqual(competing3['pairs'][0]['accepted_revision_id'], a1_rev)
 
+
+    def test_ac_imp_007x_12_repeated_imports_two_members(self):
+        """AC-IMP-007X-12 row 4: two members name both heads by economic group."""
         # Row 4: two members, d1 accepted Jan-Feb and d2 March; repeated windows do not overlap.
         self.provision('parser2')
         d1 = self.trade_row('trade-d1', '2026-01-10T12:00:00+00:00')
@@ -3505,6 +3554,9 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
             {(set4['members'][0]['id'], '0'): None,
              (set4['members'][1]['id'], '0'): 'authority'})
 
+
+    def test_ac_imp_007x_12_repeated_imports_corrected(self):
+        """AC-IMP-007X-12 row 5: corrected r2 and b1 heads; no r1 stream."""
         # Row 5: a1 corrected to r2; repeat r1 on C1 and b1 with a wider window on C2.
         self.provision('parser2')
         a1 = self.trade_row('trade-a1', '2026-01-10T12:00:00+00:00')

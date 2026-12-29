@@ -8,6 +8,7 @@ import unittest
 from kurafolio.ingestion import contracts
 from kurafolio.ingestion.codec import digest, encode, validate
 from kurafolio.ingestion.contracts import IngestionError
+from kurafolio.ingestion.reconciliation import source_revision_key
 from kurafolio.ingestion.review_bundle import build_review_bundle
 from test_ingestion_review_bundle import oracle_basis, sequential_allocator, store_decisions, replace_minimal
 
@@ -421,6 +422,54 @@ class CompetingStreamsBuilderTests(unittest.TestCase):
         initial = ORACLE['review-bundle-initial.json']
         self.assertEqual([row['type'] for row in first['review']['content']['rows']].count('competing_streams'), 0)
         self.assertEqual([row['type'] for row in initial['review']['content']['rows']].count('competing_streams'), 0)
+
+    def test_ac_imp_007x_12_known_different_material_oracle_pages(self):
+        """AC-IMP-007X-12: known key and revision with different material beside a repeat."""
+        pages, _, _, _ = oracle_basis('branch-fresh_duplicate_only')
+        pages = deepcopy(pages)
+        decisions = deepcopy(ORACLE['branch-fresh_duplicate_only-decisions.json'])
+        input_row = next(p for p in pages if p['resource'] == 'inputs')['rows'][0]
+        minimal = deepcopy(input_row['minimal'])
+        repeated = minimal['records'][0]
+        changed = deepcopy(repeated)
+        changed['local_id'] = '1'
+        changed['identity'].update(source_id='trade-y', revision='r1')
+        minimal['records'].append(changed)
+        validate(minimal, 'Minimal')
+        input_row['minimal'] = minimal
+        input_row['digest'] = digest(minimal)
+        context = next(p for p in pages if p['resource'] == 'context')['rows'][0]
+        pin = context['pinned_sources'][0]
+        scope = {'tenant_id': context['tenant_id'], 'portfolio_id': context['portfolio_id'],
+                 'connection_id': pin['connection_id']}
+        key = source_revision_key(minimal, 'records', '1', **scope)
+        claim = {k: v for k, v in key['source'].items()
+                 if k not in ('version', 'tenant_id', 'portfolio_id', 'connection_id', 'collection')}
+        claim['revision'] = key['revision']
+        rev_id = '60000000-0000-4000-8000-000000000099'
+        group = '80000000-0000-4000-8000-000000000099'
+        next(p for p in pages if p['resource'] == 'revisions')['rows'].append({
+            'kind': 'revision', 'revision': {
+                'id': rev_id, 'input_id': 'f0000000-0000-4000-8000-000000000001',
+                'collection': 'records', 'local_id': '1', 'source': claim,
+                'source_key_digest': digest(key['source']), 'financial_digest': '0' * 64,
+                'economic_group_id': group, 'parent_revision_id': None,
+                'accepted_change': 'original', 'typed': deepcopy(changed), 'tip': True}})
+        next(p for p in pages if p['resource'] == 'heads')['rows'].append({
+            'kind': 'head', 'head': {
+                'kind': 'activity', 'next_revision_id': rev_id,
+                'key_digest': digest({'version': 1, 'tenant_id': context['tenant_id'],
+                                      'portfolio_id': context['portfolio_id'],
+                                      'economic_group_id': group}),
+                'prior_revision_id': None, 'complete_base_id': None, 'active': True}})
+        bundle = build(store_decisions(pages, decisions))
+        records = [r for r in bundle['review']['content']['rows']
+                   if r['type'] == 'fact' and r['collection'] == 'records']
+        self.assertEqual((bundle['review']['state'],
+                          [(r['local_id'], r['action'], r['required_decision']) for r in records]),
+                         ('CONFLICT', [('0', 'duplicate', None),
+                                       ('1', 'conflict', 'identity')]))
+        self.assertEqual(competing_rows(bundle), [])
 
     def test_ac_imp_007x_07_unknown_heads_refused(self):
         """AC-IMP-007X-07: stream/window groups must pair exactly."""
