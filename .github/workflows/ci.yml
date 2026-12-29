@@ -316,7 +316,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.ticket_only != 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 120
     env:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
