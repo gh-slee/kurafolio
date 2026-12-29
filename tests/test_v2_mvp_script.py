@@ -938,14 +938,15 @@ class MarketBootstrapTests(unittest.TestCase):
             self.assertEqual(refresh_path.read_bytes(), b'{"btc":true}')
 
     def test_backup_and_restore_arguments_pass_market_role_only_at_market_revisions(self):
-        """AC-OPS-107-10: backup and restore use --market-role only for 0009 and 0010."""
+        """AC-OPS-107-10: backup and restore use --market-role only for 0009 through 0011."""
         for revision in ("0004_ingestion", "0005_invite_status", "0006_user_preferences",
                          "0007_account_closures", "0008_bounded_validators",
-                         "0009_market_prices", "0010_import_scale"):
+                         "0009_market_prices", "0010_import_scale",
+                         "0011_competing_streams"):
             with self.subTest(revision=revision):
                 arguments = list(v2_bootstrap.backup_arguments("/synthetic/backup", revision))
                 has_market = "--market-role" in arguments
-                self.assertEqual(has_market, revision in ("0009_market_prices", "0010_import_scale"))
+                self.assertEqual(has_market, revision in v2_bootstrap.MARKET_REVISIONS)
                 if has_market:
                     self.assertEqual(arguments[arguments.index("--market-role") + 1], "kf_market")
                 self.assertEqual(arguments[arguments.index("--runtime-role") + 1], v2_bootstrap.ROLES[1])
@@ -963,7 +964,7 @@ class MarketBootstrapTests(unittest.TestCase):
             with (
                 tempfile.TemporaryDirectory() as backup_dir,
                 patch.object(v2_bootstrap, "BACKUP_ROOT", backup_dir),
-                patch.object(v2_bootstrap, "revision", return_value="0010_import_scale"),
+                patch.object(v2_bootstrap, "revision", return_value="0011_competing_streams"),
                 patch.object(v2_bootstrap, "web_command", side_effect=web_command),
                 patch.object(v2_bootstrap, "pack_backup"),
             ):
@@ -974,7 +975,8 @@ class MarketBootstrapTests(unittest.TestCase):
             calls.clear()
 
             for manifest_revision in ("0004_ingestion", "0008_bounded_validators",
-                                      "0009_market_prices", "0010_import_scale"):
+                                      "0009_market_prices", "0010_import_scale",
+                                      "0011_competing_streams"):
                 with self.subTest(manifest_revision=manifest_revision):
                     calls.clear()
 
@@ -1780,7 +1782,7 @@ class HostTests(unittest.TestCase):
                     key.write_bytes(b"k" * 32)
                     key.chmod(0o600)
                     manifest = backup / "manifest.json"
-                    manifest.write_text('{"revision": "0010_import_scale"}')
+                    manifest.write_text('{"revision": "0011_competing_streams"}')
                     manifest.chmod(0o600)
                     receipt = backup / "receipt.json"
                     receipt.write_text(json.dumps({
@@ -1809,7 +1811,7 @@ class HostTests(unittest.TestCase):
                             self.assertEqual(action, "restore-stream")
                             result = SimpleNamespace(
                                 stdin=io.BytesIO(),
-                                stdout=io.BytesIO(b'{"schema_revision": "0010_import_scale"}'))
+                                stdout=io.BytesIO(b'{"schema_revision": "0011_competing_streams"}'))
                             yield result
 
                         project.stream_operator = Mock(side_effect=stream_operator)
@@ -1826,7 +1828,7 @@ class HostTests(unittest.TestCase):
                         self.assertEqual(project.operator.call_args.kwargs,
                                          {"data": b"k" * 32, "full": True})
                         self.assertEqual(json.loads(output.getvalue()),
-                                         {"schema_revision": "0010_import_scale"})
+                                         {"schema_revision": "0011_competing_streams"})
                         self.assertEqual(error.getvalue(), "")
                         for path, parent in siblings.items():
                             self.assertEqual(path.read_bytes(), b"keep-" + path.name.encode())
@@ -1835,7 +1837,7 @@ class HostTests(unittest.TestCase):
                         self.assertEqual(receipt.read_bytes(), json.dumps({
                             "manifest_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest(),
                         }).encode())
-                        self.assertEqual(manifest.read_text(), '{"revision": "0010_import_scale"}')
+                        self.assertEqual(manifest.read_text(), '{"revision": "0011_competing_streams"}')
                     finally:
                         key_directory.chmod(0o700)
                         backup.chmod(0o700)
@@ -2580,8 +2582,13 @@ class StartTests(unittest.TestCase):
         return project, state, events
 
     def test_start_resumes_at_every_committed_ingestion_revision(self):
-        """AC-OPS-021-01, AC-OPS-107-02: resume from 0003 through 0010 with ingestion_installed true or false."""
+        """AC-OPS-021-01, AC-OPS-107-02: resume from 0003 through 0011 with ingestion_installed true or false."""
         targets = [target for target, _, _ in v2_mvp.INGESTION_CHAIN]
+        self.assertEqual(targets, [
+            "0003_source_lifecycle", "0004_ingestion", "0005_invite_status",
+            "0006_user_preferences", "0007_account_closures", "0008_bounded_validators",
+            "0009_market_prices", "0010_import_scale", "0011_competing_streams",
+        ])
         for installed in (False, True):
             for index, revision in enumerate(targets):
                 with self.subTest(revision=revision, installed=installed):
@@ -2620,7 +2627,7 @@ class StartTests(unittest.TestCase):
                     self.assertTrue(state["activated"])
 
     def test_start_on_sources_revision_runs_all_chain_steps_with_checkpoints(self):
-        """AC-OPS-021-01: a fresh 0003 start runs all seven migrations and records each step."""
+        """AC-OPS-021-01: a fresh 0003 start runs all eight migrations and records each step."""
         project, state, events = self.make_project("0003_source_lifecycle")
         project.web.return_value = SimpleNamespace(stdout=b'{"bootstrap_closed": true}')
         project.start()
@@ -2638,8 +2645,9 @@ class StartTests(unittest.TestCase):
         self.assertEqual([entry.args[0] for entry in project.migrate_step.call_args_list],
                          ["migrate-ingestion", "migrate-invite-status", "migrate-preferences",
                           "migrate-account-closures", "migrate-bounded-validators", "migrate-market",
-                          "migrate-import-scale", "activate-ingestion"])
-        self.assertEqual(state["schema_step"], "0010_import_scale")
+                          "migrate-import-scale", "migrate-competing-streams",
+                          "activate-ingestion"])
+        self.assertEqual(state["schema_step"], "0011_competing_streams")
         self.assertTrue(state["activated"])
 
     def test_start_refuses_recorded_schema_step_outside_chain_before_setup(self):
@@ -2692,9 +2700,11 @@ class StartTests(unittest.TestCase):
         project.migrate_step.reset_mock(side_effect=True)
         project.start()
         self.assertEqual([entry.args[0] for entry in project.migrate_step.call_args_list],
-                         ["migrate-preferences", "migrate-account-closures", "migrate-bounded-validators",
-                          "migrate-market", "migrate-import-scale", "activate-ingestion"])
-        self.assertEqual(state["schema_step"], "0010_import_scale")
+                         ["migrate-preferences", "migrate-account-closures",
+                          "migrate-bounded-validators", "migrate-market",
+                          "migrate-import-scale", "migrate-competing-streams",
+                          "activate-ingestion"])
+        self.assertEqual(state["schema_step"], "0011_competing_streams")
 
     def test_migration_refusal_surfaces_only_the_documented_code(self):
         """AC-OPS-021-01: operator failure keeps the migration code without diagnostic text."""
@@ -2753,7 +2763,7 @@ class StartTests(unittest.TestCase):
 
     def test_start_refuses_images_recorded_for_other_or_no_target(self):
         """AC-OPS-107-05: missing, older and newer recorded targets refuse before any container."""
-        for target in (None, "0009_market_prices", "0011_synthetic"):
+        for target in (None, "0009_market_prices", "0012_synthetic"):
             with self.subTest(target=target):
                 project, state, events = self.make_project(v2_mvp.REVISION)
                 if target is None:
@@ -2837,6 +2847,16 @@ class StartTests(unittest.TestCase):
         self.assertEqual(state["schema_step"], "0009_market_prices")
         self.assertEqual(project.update_state.call_args_list, [])
         self.assertNotIn(call(schema_step="0010_import_scale"), project.update_state.call_args_list)
+        project, state, events = self.make_project("0010_import_scale")
+        state["schema_step"] = "0010_import_scale"
+        project.migrate_step.side_effect = v2_mvp.DeploymentError(error)
+        with self.assertRaises(v2_mvp.DeploymentError) as failed:
+            project.start()
+        self.assertEqual(str(failed.exception), error)
+        self.assertEqual(state["schema_step"], "0010_import_scale")
+        self.assertEqual(project.update_state.call_args_list, [])
+        self.assertNotIn(call(schema_step="0011_competing_streams"),
+                         project.update_state.call_args_list)
         fake = SimpleNamespace(load=Mock(), start=Mock(side_effect=v2_mvp.DeploymentError(error)))
         stdout, stderr = io.StringIO(), io.StringIO()
         with (
@@ -2901,7 +2921,7 @@ class StartTests(unittest.TestCase):
 class UpgradeTests(unittest.TestCase):
     child = {"tag": "synthetic-child:local", "id": "sha256:" + "c" * 64}
 
-    def make_project(self, revision="0010_import_scale", *, migrated=True, activated=False, quarantined=False):
+    def make_project(self, revision="0011_competing_streams", *, migrated=True, activated=False, quarantined=False):
         settings = dict(
             instance_id="instance", worker_id="worker", credential_epoch="1", reference_fetch=False,
             port=39200, schema_target="0009_market_prices",
@@ -2936,23 +2956,24 @@ class UpgradeTests(unittest.TestCase):
 
     def test_upgrade_keeps_child_runs_for_activated_and_never_activated_and_starts(self):
         """AC-OPS-107-03, AC-OPS-107-04: upgrade keeps the child, accepts never-activated projects and starts."""
-        for activated in (True, False):
-            with self.subTest(activated=activated):
-                project, state, events = self.make_project("0007_account_closures", activated=activated)
-                with (
-                    patch.object(v2_mvp, "image_id", return_value=self.child["id"]),
-                    patch.object(v2_mvp, "build", side_effect=self.fake_build) as build,
-                ):
-                    project.upgrade()
-                build.assert_called_once_with("synthetic-test-v2", child=self.child)
-                self.assertEqual(project.settings["images"]["child"], self.child)
-                self.assertEqual(project.settings["context_manifest"], "/synthetic/context-manifest.json")
-                self.assertEqual(project.settings["schema_target"], v2_mvp.REVISION)
-                project.up.assert_called_once_with("postgres")
-                project.compose.assert_called_once_with("stop")
-                project.persist.assert_called_once_with()
-                project.start.assert_called_once_with()
-                project.web.assert_not_called()
+        for revision in ("0007_account_closures", "0010_import_scale"):
+            for activated in (True, False):
+                with self.subTest(revision=revision, activated=activated):
+                    project, state, events = self.make_project(revision, activated=activated)
+                    with (
+                        patch.object(v2_mvp, "image_id", return_value=self.child["id"]),
+                        patch.object(v2_mvp, "build", side_effect=self.fake_build) as build,
+                    ):
+                        project.upgrade()
+                    build.assert_called_once_with("synthetic-test-v2", child=self.child)
+                    self.assertEqual(project.settings["images"]["child"], self.child)
+                    self.assertEqual(project.settings["context_manifest"], "/synthetic/context-manifest.json")
+                    self.assertEqual(project.settings["schema_target"], v2_mvp.REVISION)
+                    project.up.assert_called_once_with("postgres")
+                    project.compose.assert_called_once_with("stop")
+                    project.persist.assert_called_once_with()
+                    project.start.assert_called_once_with()
+                    project.web.assert_not_called()
 
     def test_upgrade_accepts_closed_setup_at_sources_revision(self):
         """AC-OPS-107-03: setup is checked at 0003 before building and a closed setup proceeds."""
@@ -2981,7 +3002,7 @@ class UpgradeTests(unittest.TestCase):
         build.assert_not_called()
         project.start.assert_not_called()
 
-        project, state, events = self.make_project("0011_synthetic")
+        project, state, events = self.make_project("0012_synthetic")
         with (
             patch.object(v2_mvp, "image_id", return_value=self.child["id"]),
             patch.object(v2_mvp, "build") as build,
@@ -3133,7 +3154,7 @@ class ReferenceChoiceTests(unittest.TestCase):
                         kwargs = dict(revision=v2_mvp.REVISION, installed=True, activated=True)
                         expected = "^invalid_config$"
                     elif case == "revision":
-                        kwargs = dict(revision="0011_synthetic", installed=True, activated=True)
+                        kwargs = dict(revision="0012_synthetic", installed=True, activated=True)
                         expected = "^Unexpected schema revision; no migration was run\\.$"
                     elif case == "setup":
                         kwargs = dict(revision="0003_source_lifecycle", installed=True, activated=True)
@@ -3378,7 +3399,8 @@ class DriftAndParserTests(unittest.TestCase):
         self.assertEqual(drift_problems(), [])
         order = migration_order()
         self.assertEqual(order[0], "0003_source_lifecycle")
-        self.assertEqual(order[-1], "0010_import_scale")
+        self.assertEqual(order[-1], "0011_competing_streams")
+        self.assertEqual(v2_mvp.REVISION, "0011_competing_streams")
         self.assertEqual(served_revision(), v2_mvp.REVISION)
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -3387,13 +3409,13 @@ class DriftAndParserTests(unittest.TestCase):
             context = root / "src/kurafolio/persistence/context.py"
             context.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / "src/kurafolio/persistence/context.py", context)
-            synthetic = versions / "0011_synthetic.py"
-            synthetic.write_text('revision = "0011_synthetic"\ndown_revision = "0010_import_scale"\n',
+            synthetic = versions / "0012_synthetic.py"
+            synthetic.write_text('revision = "0012_synthetic"\ndown_revision = "0011_competing_streams"\n',
                                  encoding="utf-8")
             self.assertTrue(drift_problems(root))
             synthetic.unlink()
             context.write_text(context.read_text(encoding="utf-8").replace(
-                '"0010_import_scale"', '"0011_import_scale"'), encoding="utf-8")
+                '"0011_competing_streams"', '"0012_import_scale"'), encoding="utf-8")
             self.assertTrue(drift_problems(root))
             context.write_text((ROOT / "src/kurafolio/persistence/context.py").read_text(encoding="utf-8"),
                                encoding="utf-8")
@@ -3481,7 +3503,7 @@ class DriftAndParserTests(unittest.TestCase):
 
         secret = v2_mvp.OPERATOR + "/operator.conninfo"
         for revision in ("0004_ingestion", "0008_bounded_validators", "0009_market_prices",
-                         "0010_import_scale"):
+                         "0010_import_scale", "0011_competing_streams"):
             backup = v2_bootstrap.backup_arguments("/run/kurafolio-backups/synthetic", revision)
             commands.append(["operator", "backup-ingestion", "--secret-file", secret, *backup])
             commands.append(["operator", "restore-ingestion", "--secret-file", secret, *backup,
@@ -3495,7 +3517,9 @@ class DriftAndParserTests(unittest.TestCase):
         for expected in (("operator", "migrate-ingestion"), ("operator", "migrate-invite-status"),
                          ("operator", "migrate-preferences"), ("operator", "migrate-account-closures"),
                          ("operator", "migrate-bounded-validators"), ("operator", "migrate-market"),
-                         ("operator", "migrate-import-scale"), ("operator", "activate-ingestion"),
+                         ("operator", "migrate-import-scale"),
+                         ("operator", "migrate-competing-streams"),
+                         ("operator", "activate-ingestion"),
                          ("operator", "migrate-identity"), ("operator", "migrate-sources"),
                          ("sources", "catalog-apply"), ("identity", "status"), ("setup", "arm"),
                          ("operator", "backup-ingestion"), ("operator", "restore-ingestion")):
@@ -3522,7 +3546,8 @@ class DriftAndParserTests(unittest.TestCase):
                         if flag in roles:
                             self.assertEqual(value, roles[flag])
         self.assertEqual([operation for _, operation, market in v2_mvp.INGESTION_CHAIN if market],
-                         ["migrate-market", "migrate-import-scale"])
+                         ["migrate-market", "migrate-import-scale",
+                          "migrate-competing-streams"])
         order = migration_order()
         expected_market = tuple(order[order.index("0009_market_prices"):])
         self.assertEqual(tuple(v2_bootstrap.MARKET_REVISIONS), expected_market)

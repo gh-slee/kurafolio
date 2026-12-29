@@ -11,7 +11,11 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import closure_migration, closure_schema, ingestion_schema, invite_status_schema, market_migration, market_schema, preferences_migration, preferences_schema, scale_migration, scale_schema, source_schema, validator_migration, validator_schema
+from . import (
+    closure_migration, closure_schema, ingestion_schema, invite_status_schema, market_migration,
+    market_schema, preferences_migration, preferences_schema, scale_migration, scale_schema,
+    source_schema, streams_migration, streams_schema, validator_migration, validator_schema,
+)
 from .context import COUNTER_MAX, execute
 from .errors import PersistenceError
 from .ingestion_migration import EXPECTED_STRUCTURE_SHA256
@@ -51,8 +55,10 @@ PROFILE_0009 = dict(PROFILE_0008, revision=market_schema.REVISION, functions=str
                     market_structure_sha256=market_migration.EXPECTED_MARKET_STRUCTURE_SHA256)
 PROFILE_0010 = dict(PROFILE_0009, revision=scale_schema.REVISION, functions=str(scale_schema.FUNCTIONS),
                     structure_sha256=scale_migration.EXPECTED_STRUCTURE_SHA256_0010)
+PROFILE_0011 = dict(PROFILE_0010, revision=streams_schema.REVISION, functions=str(streams_schema.FUNCTIONS),
+                    structure_sha256=streams_migration.EXPECTED_STRUCTURE_SHA256_0011)
 PROFILES = {profile["revision"]: profile for profile in (PROFILE, PROFILE_0005, PROFILE_0006, PROFILE_0007,
-                                                         PROFILE_0008, PROFILE_0009, PROFILE_0010)}
+                                                         PROFILE_0008, PROFILE_0009, PROFILE_0010, PROFILE_0011)}
 
 
 def relations(revision):
@@ -64,7 +70,7 @@ def relations(revision):
     if revision == market_schema.REVISION:
         return RELATIONS + ("wl_ingestion.account_closures",
                             *("wl_market." + table for table in market_schema.TABLES))
-    if revision == scale_schema.REVISION:
+    if revision in (scale_schema.REVISION, streams_schema.REVISION):
         return RELATIONS + ("wl_ingestion.account_closures",
                             *("wl_market." + table for table in market_schema.TABLES),
                             *("wl_ingestion." + table for table in scale_schema.TABLES))
@@ -87,6 +93,8 @@ def _inventory(revision):
         from .market_migration import verify_inventory
     elif revision == PROFILE_0010["revision"]:
         from .scale_migration import verify_inventory
+    elif revision == PROFILE_0011["revision"]:
+        from .streams_migration import verify_inventory
     else:
         raise PersistenceError("restore_required")
     return verify_inventory
@@ -96,7 +104,7 @@ def _roles_for_revision(revision, roles):
     """Require the market role for the market and scale revisions; refuse it otherwise."""
     active = dict(roles)
     market = active.pop("market_role", None)
-    if revision in (market_schema.REVISION, scale_schema.REVISION):
+    if revision in (market_schema.REVISION, scale_schema.REVISION, streams_schema.REVISION):
         if not isinstance(market, str) or not market:
             raise PersistenceError("migration_role_required")
         active["market_role"] = market

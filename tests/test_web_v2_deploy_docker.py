@@ -77,6 +77,8 @@ class V2DeploymentTests(unittest.TestCase):
         self.port = int(os.environ["KURAFOLIO_V2_TEST_PORT_BASE"])
         if self._testMethodName == "test_legacy_project_upgrade_to_latest_migration":
             self.port += 10
+        elif self._testMethodName == "test_0010_project_upgrade_to_0011_and_restore":
+            self.port += 4
         self.assertTrue(1024 <= self.port <= 65531)
         self.assertFalse(set(range(self.port, self.port + 3)) & {8000, 8001})
         self.origin = f"http://127.0.0.1:{self.port}"
@@ -395,7 +397,7 @@ print(json.dumps({'holder': row[0], 'expires_at': row[1], 'live': bool(row[2]), 
         self.prepare_instance()
         self.cli("start", "--no-reference-fetch")
         state = json.loads(self.cli("status"))
-        self.assertEqual(state["schema_revision"], "0010_import_scale")
+        self.assertEqual(state["schema_revision"], "0011_competing_streams")
         self.assertEqual(set(state["services"]), {"postgres", "api", "api-forward", "import-worker", "import-launcher"})
         self.assertEqual(state["health"], {"/healthz": 200, "/readyz": 200})
         self.assert_container_isolation()
@@ -758,7 +760,7 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
         self.assertEqual(self.stored_config(), stored)
         self.cli("start", "--no-reference-fetch")
         stopped = json.loads(self.cli("status"))
-        self.assertEqual(stopped["schema_revision"], "0010_import_scale")
+        self.assertEqual(stopped["schema_revision"], "0011_competing_streams")
         self.assertNotIn("refresh-market", stopped["services"])
         self.assertEqual(self.stored_config(), stored)
         self.cli("start")
@@ -770,7 +772,7 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
         self.assertEqual(project.settings["images"]["child"], child)
         self.assertFalse(project.settings["reference_fetch"])
         status = json.loads(self.cli("status"))
-        self.assertEqual(status["schema_revision"], "0010_import_scale")
+        self.assertEqual(status["schema_revision"], "0011_competing_streams")
         self.assertEqual(status["health"], {"/healthz": 200, "/readyz": 200})
         self.assertNotIn("refresh-market", status["services"])
         self.assertEqual(self.stored_config(), stored)
@@ -795,7 +797,7 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
         self.assertFalse(any(resources(self.b).values()))
         receipt_file.write_bytes(original)
         restored = json.loads(self.cli("restore", *restore, project=self.b))
-        self.assertEqual(restored, {"schema_revision": "0010_import_scale", "ready": False, "quarantined": True})
+        self.assertEqual(restored, {"schema_revision": "0011_competing_streams", "ready": False, "quarantined": True})
         target = self.sql_state(self.b)
         self.assertNotEqual(target[0], source[0])
         self.assertEqual(target[1:], [source[1] + 1, 0, source[3]])
@@ -816,6 +818,83 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
         self.cli("upgrade", failure="Pinned child image missing")
         self.assertEqual(resources(self.a), before)
         self.assertEqual(self.get(receipt_path).json(), receipt)
+
+    def test_0010_project_upgrade_to_0011_and_restore(self):
+        """AC-OPS-107-03, AC-OPS-107-10: a real 0010 project upgrades to 0011 and restores at 0011."""
+        old_commit = "5b528e82b68fc39c2683964ce0d291bf0af0db7f"
+        archived = subprocess.run(
+            ["git", "-C", str(ROOT), "cat-file", "-e", old_commit + "^{commit}"],
+            capture_output=True, text=True)
+        if archived.returncode:
+            self.fail("Local commit 5b528e8 is required for the 0010 upgrade test; it was not fetched")
+        old_root = self.work / "old-0010"
+        archive = self.work / "old-0010.tar"
+        subprocess.run(["git", "-C", str(ROOT), "archive", "--format=tar",
+                        "-o", str(archive), old_commit], check=True, timeout=120)
+        old_root.mkdir()
+        with tarfile.open(archive) as bundle:
+            bundle.extractall(old_root, filter="data")
+        env = dict(os.environ)
+        env.pop("PYTHONPATH", None)
+
+        def old_cli(action, *args, project=None, failure=None):
+            result = subprocess.run(
+                [sys.executable, "scripts/v2_mvp.py", action, "--project", project or self.a,
+                 *map(str, args)],
+                cwd=old_root, env=env, capture_output=True, text=True, timeout=1800)
+            if failure is None:
+                self.assertEqual(result.returncode, 0,
+                                 f"old {action}: {result.stderr.strip()}")
+            else:
+                self.assertNotEqual(result.returncode, 0, f"old {action} unexpectedly succeeded")
+                self.assertIn(failure, result.stderr)
+            return result.stdout.strip()
+
+        old_cli("init", "--port", self.port, "--db-subnet", self.subnet_a)
+        old_cli("migrate")
+        link = old_cli("admin")
+        self.assertTrue(bool(re.fullmatch(re.escape(self.origin) + r"/setup\?token=[A-Za-z0-9_-]+", link)),
+                        "Old 0010 admin did not return a valid private setup link")
+        markup = self.get("/setup")
+        self.assertIn("text/html", markup.headers["Content-Type"])
+        asset = re.search(r'(?:src|href)="(/assets/[^"]+)"', markup.text)[1]
+        self.get(asset)
+        self.change("POST", "/api/v2/auth/setup", status=201, headers=self.auth_headers(),
+                    body=self.credentials | {"setup_token": parse_qs(urlsplit(link).query)["token"][0]})
+        old_cli("start", "--no-reference-fetch")
+        old_status = json.loads(old_cli("status"))
+        self.assertEqual(old_status["schema_revision"], "0010_import_scale")
+        self.assertEqual(old_status["health"], {"/healthz": 200, "/readyz": 200})
+        receipt = self.imported_receipt()
+        old_settings_path = old_root / "work/v2" / self.a / "settings.json"
+        old_settings = json.loads(old_settings_path.read_text())
+        current_settings_path = ROOT / "work/v2" / self.a / "settings.json"
+        v2_mvp.save_settings(current_settings_path, old_settings, new=True)
+        old_cli("stop")
+
+        self.cli("upgrade", "--no-reference-fetch")
+        project = Project(self.a)
+        project.load()
+        self.assertEqual(project.settings["schema_target"], v2_mvp.REVISION)
+        status = json.loads(self.cli("status"))
+        self.assertEqual(status["schema_revision"], "0011_competing_streams")
+        self.assertEqual(status["health"], {"/healthz": 200, "/readyz": 200})
+        self.assertNotIn("refresh-market", status["services"])
+        self.login()
+        receipt_path = "/api/v2/import-receipts/" + receipt["id"]
+        self.assertEqual(self.get(receipt_path).json(), receipt)
+
+        backup, key = self.work / "backup-0010", self.work / "instance-0010.key"
+        self.cli("backup", "--output", backup)
+        self.cli("export-key", "--output", key)
+        restore = ("--from", backup, "--key-file", key, "--port", self.port + 1,
+                   "--db-subnet", self.subnet_b)
+        restored = json.loads(self.cli("restore", *restore, project=self.b))
+        self.assertEqual(restored, {"schema_revision": "0011_competing_streams",
+                                    "ready": False, "quarantined": True})
+        self.assertEqual(self.connect_probe(self.b),
+                         {"runtime": False, "identity": False, "worker": False, "market": False})
+        self.assertEqual(json.loads(self.cli("status", project=self.b))["services"], ["postgres"])
 
     def test_legacy_project_upgrade_to_latest_migration(self):
         """AC-OPS-107-03, AC-OPS-107-06, AC-OPS-107-08: a real c95e544 project is repaired and imports."""
@@ -931,7 +1010,7 @@ print(json.dumps({'regular': stat.S_ISREG(info.st_mode), 'sha256': hashlib.sha25
         self.assertGreater(new_receipt["checked_at"]["token"], old_receipt["checked_at"]["token"])
         self.assertIn(old_child["id"].removeprefix("sha256:"), new_receipt["image_digests"])
         status = json.loads(self.cli("status"))
-        self.assertEqual(status["schema_revision"], "0010_import_scale")
+        self.assertEqual(status["schema_revision"], "0011_competing_streams")
         self.assertEqual(status["health"], {"/healthz": 200, "/readyz": 200})
         self.assertEqual(set(status["services"]),
                          {"postgres", "api", "api-forward", "import-worker", "import-launcher"})
