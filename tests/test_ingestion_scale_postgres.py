@@ -1832,6 +1832,82 @@ class ImportReferenceScopePostgresTests(_ReferenceScopeBase):
             self._empty_portfolio_reference(plan, stages={stage_digest: minimal},
                                             code='import_conflict')
 
+    def _conflict_with_forged_ready_refusal(self, *, minimal, raw, discovery,
+                                             connection, existing, authorities=()):
+        """Drive the worker to CONFLICT and submit a hand-built READY bundle without a choice."""
+        from unittest.mock import patch
+        from copy import deepcopy
+        import hashlib
+        import uuid
+        from kurafolio.ingestion import review_bundle
+        from kurafolio.ingestion.codec import encode
+        from kurafolio.ingestion.worker_sql import WorkerCallError
+        from kurafolio.persistence.context import execute
+        from test_ingestion_review_bundle import sequential_allocator
+
+        set_result = self.create_set(members=self.new_set_body(connection))
+        self.stage_member(set_result, set_result['members'][0], minimal, raw, discovery)
+        worker = self.worker()
+        with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+            self.assertEqual('prepared', worker._prepare_once())
+        _, review, _ = self.preview(set_result['id'])
+        self.assertEqual('NEEDS_MAPPING', review['state'], review)
+        self.decide_proposed(set_result['id'], review, existing=existing,
+                             authorities=authorities)
+        sql = self.worker_sql()
+        original = sql.call
+        captured_pages, forged = [], []
+
+        def intercept(name, request, payload=None, **kwargs):
+            if name == 'read_plan_basis_v1':
+                value = original(name, request, payload, **kwargs)
+                captured_pages.append((request, value))
+                return value
+            if name == 'prepare_preview_v1':
+                with self.owner_db.engine.begin() as conn:
+                    before = execute(conn, """
+                        SELECT count(*) FROM wl_ingestion.previews WHERE set_id=:id
+                    """, id=set_result['id']).scalar_one()
+                pages = [deepcopy(page) for _, page in captured_pages]
+                for page in pages:
+                    if page['resource'] == 'heads':
+                        page['rows'] = [row for row in page['rows']
+                                        if row.get('kind') not in
+                                        ('accepted_stream', 'accepted_window')]
+                bundle = review_bundle.build_review_bundle(
+                    pages, preview_id=str(uuid.uuid4()), allocate_id=sequential_allocator())
+                self.assertEqual('READY', bundle['review']['state'])
+                self.assertIsNotNone(bundle['plan'])
+                forged_raw = encode(bundle)
+                try:
+                    original(name, dict(
+                        request, request_id=str(uuid.uuid4()),
+                        payload_bytes=len(forged_raw),
+                        bundle_digest=hashlib.sha256(forged_raw).hexdigest()),
+                        forged_raw, **kwargs)
+                except WorkerCallError as error:
+                    code = error.code
+                else:
+                    code = 'accepted'
+                with self.owner_db.engine.begin() as conn:
+                    after = execute(conn, """
+                        SELECT count(*) FROM wl_ingestion.previews WHERE set_id=:id
+                    """, id=set_result['id']).scalar_one()
+                forged.append((code, before, after))
+                return original(name, request, payload, **kwargs)
+            return original(name, request, payload, **kwargs)
+
+        with patch.object(sql, 'call', intercept), self.assertLogs(
+                'kurafolio.ingestion.worker', level='INFO'):
+            self.assertEqual('prepared', worker._prepare_once())
+        self.assertEqual(len(forged), 1)
+        self.assertEqual(forged[0][0], 'import_conflict')
+        self.assertEqual(forged[0][1], forged[0][2])
+        _, review, plan = self.preview(set_result['id'])
+        self.assertEqual('CONFLICT', review['state'], review)
+        self.assertIsNone(plan)
+        return set_result, review, plan
+
     def test_ac_imp_117_04_reference_scope_cases(self):
         """The six D4 literal outcomes through real worker and gateway functions."""
         from kurafolio.persistence.context import execute
@@ -1839,14 +1915,16 @@ class ImportReferenceScopePostgresTests(_ReferenceScopeBase):
         row, existing, accepted = self._first_pair()
         connection2 = self.new_connection('Synthetic c2')
         minimal, raw, discovery = self._trade_fixture([row])
-        set_result, review, plan, response, _ = self.accept_set(
+        set_result, review, plan = self._conflict_with_forged_ready_refusal(
             minimal=minimal, raw=raw, discovery=discovery, connection=connection2,
             existing=existing)
-        self.assertEqual('RECONCILING', review['state'], review)
-        self.assertTrue(any('code=import_conflict' in line for line in review['refused']),
-                        review['refused'])
-        self.assertIsNone(plan)
-        self.assertIsNone(response)
+        rows = review['content']['rows']
+        conflict = [r for r in rows if r['type'] == 'fact' and r['collection'] == 'records']
+        self.assertEqual([(r['action'], r['required_decision']) for r in conflict],
+                         [('conflict', 'authority')])
+        competing = [r for r in rows if r['type'] == 'competing_streams']
+        self.assertEqual(len(competing), 1)
+        self.assertEqual(competing[0]['pair_count'], '1')
         with self.owner_db.engine.begin() as conn:
             self.assertEqual(0, int(execute(conn, """SELECT count(*) FROM wl_ingestion.previews
                 WHERE set_id=:id AND plan_bytes IS NOT NULL""", id=set_result['id']).scalar_one()))
@@ -1894,14 +1972,15 @@ class ImportReferenceScopePostgresTests(_ReferenceScopeBase):
             self._accept_trade(other, existing=existing)
         later = dict(row, id='trade-later')
         minimal, raw, discovery = self._trade_fixture([later])
-        set_result, review, plan, response, _ = self.accept_set(
+        set_result, review, plan = self._conflict_with_forged_ready_refusal(
             minimal=minimal, raw=raw, discovery=discovery, connection=connection2,
             existing=existing)
-        self.assertEqual('RECONCILING', review['state'], review)
-        self.assertTrue(any('code=import_conflict' in line for line in review['refused']),
-                        review['refused'])
-        self.assertIsNone(plan)
-        self.assertIsNone(response)
+        rows = review['content']['rows']
+        conflict = [r for r in rows if r['type'] == 'fact' and r['collection'] == 'records']
+        self.assertEqual([(r['action'], r['required_decision']) for r in conflict],
+                         [('conflict', 'authority')])
+        competing = [r for r in rows if r['type'] == 'competing_streams']
+        self.assertEqual((len(competing), competing[0]['pair_count']), (1, '3'))
 
         # 5. Incoming claim naming exactly one accepted activity with no shared key.
         row, existing, accepted = self._first_pair()

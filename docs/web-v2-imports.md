@@ -1,7 +1,7 @@
 # V2 CSV ingestion
 
 The explicit `ingestion` profile serves authenticated import control and history
-routes on PostgreSQL `0010_import_scale`. Completing an import also needs
+routes on PostgreSQL `0011_competing_streams`. Completing an import also needs
 instance activation, the upload handoff and the dedicated worker. This profile
 does not provide a new browser import workflow. Use
 the existing [daily source workflow](source-projections.md#default-daily-workflow)
@@ -478,7 +478,19 @@ heads span connections), up to 64 sorted head pins (empty above 64), and `closed
 and `closing_time`. Each revision row carries the required boolean `tip`; a key's
 chain may omit middle revisions unless a decision, head, authority or economic
 claim names them. The `0007` to `0009` renders keep the `closures` profile and
-full chains, and every `scale=True` render uses the new live row.
+full chains. The `0010` SQL is frozen with the `scale` profile, so changing `live`
+does not change the merged `0010` render.
+
+The `0011_competing_streams` contract amendment `competing-streams-v1` extends the
+`live` profile only. In the existing `heads` resource it adds two closed `BasisRow`
+kinds: `accepted_stream` (`revision_id`, `connection_id`, `account_id`,
+`activity_kind`, `source_kind`, `window_group`) and `accepted_window`
+(`window_group`, `local_id`, `account_id`, `coverage_kind`, `instrument_scope`,
+`time`). It also adds the closed `PreviewRow` kind `competing_streams` allowed only
+in CONFLICT reviews: `ordinal`, `pair_count`, and one to 128 sorted `pairs`
+(`member_id`, `local_id`, `accepted_revision_id`, `connection_id`, `account_id`).
+`window_group` is the SHA-256 of canonical `version: 1` plan and member. The
+`r7`, `closures` and `scale` profiles refuse all three kinds.
 
 The pure builder in `src/kurafolio/ingestion/review_bundle.py` turns one prepare
 lease's basis pages into a `ReviewBundle`, using only admitted stages, stored
@@ -488,10 +500,17 @@ with a `required_decision` for each blocked fact and no Plan, or READY with the
 complete Plan. It never chooses a mapping or authority for the user or generates
 IDs; the caller supplies IDs. Amounts are copied unchanged, and contributions,
 wallet balances and zero holdings are never inferred. Fixed error codes refuse an
-untrusted basis or a bundle over 16 MiB. The builder cannot check competing streams
-against accepted revisions of other connections, which the database still refuses
-(IMP-007X), and an incoming fact on the left of a `mirror` decision remains
-CONFLICT with `unsupported` (IMP-007Y). The worker's prepare step calls the builder.
+untrusted basis or a bundle over 16 MiB. When an incoming activity overlaps an
+active accepted activity from another connection on the same mapped account and
+kind, the builder shows CONFLICT with `required_decision: 'authority'` and one
+`competing_streams` row. The row names the competing accepted revisions (up to
+128 sorted pairs) and the total `pair_count`; with more than 128 unresolved pairs,
+one decision request cannot resolve the set, so the user can import a file with a
+shorter period or cancel it. A chosen `independent` or `authority` decision, or an
+existing satisfying link, makes the pair READY. A `mirror` decision satisfies the
+pair, but its review stays CONFLICT with `required_decision: 'unsupported'` until
+IMP-007Y.
+The worker's prepare step calls the builder.
 
 ## Explicit 0004 installation
 
@@ -528,8 +547,8 @@ check the revision. `0005` adds no table, column, constraint, index, policy, typ
 trigger, so the structure digests of `0004` still apply. Run the operator order for
 an ingestion instance as follows: `migrate-ingestion`, then `migrate-invite-status`,
 then `migrate-preferences`, `migrate-account-closures`, `migrate-bounded-validators`,
-`migrate-market`, `migrate-import-scale` and `serve --schema-profile ingestion --market-role <market role>`.
-The `ingestion` runtime profile serves only `0010_import_scale`. An older
+`migrate-market`, `migrate-import-scale`, `migrate-competing-streams` and `serve --schema-profile ingestion --market-role <market role>`.
+The `ingestion` runtime profile serves only `0011_competing_streams`. An older
 database is refused at startup, and so are the operator `setup`, `invite`,
 `account` and `identity status` commands with `--schema-profile ingestion`.
 
@@ -549,9 +568,9 @@ and answers `schema_unsupported` on a `0005` database. `0005` is not applied to
 `identity` or `sources` instances. Take `backup-ingestion` first; to go back, restore
 that `0004` backup into a new empty database.
 
-`backup-ingestion` and `restore-ingestion` accept `0004` through `0010`.
+`backup-ingestion` and `restore-ingestion` accept `0004` through `0011`.
 The manifest `revision` selects the profile (`functions` is `68`, `69`, `71`, `71`, `71`,
-`71` and `71` for `0004` through `0010`, respectively). Other revisions return
+`71`, `71` and `71` for `0004` through `0011`, respectively). Other revisions return
 `restore_required`. Earlier manifests verify unchanged, and a restore returns the
 revision the backup recorded.
 
@@ -563,12 +582,13 @@ to any role), and two gateway functions, `read_preferences_v1(text, bigint)` and
 `write_preferences_v1(text, bigint, bigint, text, text, text)`. Both find the user from
 the session digest only; no argument names a user. `0006` re-guards the 29 functions
 that check the revision (the 28 of `0005` and `invite_status_v1`). The profile checks the
-installed revision and inventory at startup and refuses databases older than `0010`; a
+installed revision and inventory at startup and refuses databases older than `0011`; a
 catalog whose revision row disagrees with the function bodies answers
 `instance_not_ready`. The
 operator order for an ingestion instance is `migrate-ingestion`, `migrate-invite-status`,
 `migrate-preferences`, `migrate-account-closures`, `migrate-bounded-validators`,
-`migrate-market`, `migrate-import-scale`, then `serve --schema-profile ingestion --market-role <market role>`.
+`migrate-market`, `migrate-import-scale`, `migrate-competing-streams`, then
+`serve --schema-profile ingestion --market-role <market role>`.
 
 ```sh
 python -m kurafolio.web_v2 operator migrate-preferences \
@@ -695,7 +715,7 @@ bodies and moves 31 revision checks to `0008` in one transaction. It returns
 Active ingestion stays ready; the command does not activate an inactive instance.
 A second run verifies the installed catalog.
 
-Backup and restore accept `0008` through `0010` and continue to verify `0007` backups.
+Backup and restore accept `0008` through `0011` and continue to verify `0007` backups.
 There is no downgrade. Take a `0007` backup before upgrading; to roll back,
 restore that backup to a new empty database.
 
@@ -723,8 +743,8 @@ the market role reads them and calls the other six functions; the gateway and
 worker have no access to `wl_market`. No login role can insert, update or delete a
 market row directly.
 
-`backup-ingestion` and `restore-ingestion` take `--market-role` at `0009` and
-`0010` and refuse it for earlier revisions. The manifest carries the `wl_market`
+`backup-ingestion` and `restore-ingestion` take `--market-role` at `0009`, `0010`
+and `0011` and refuse it for earlier revisions. The manifest carries the `wl_market`
 relation evidence and the frozen market structure digest; restore verifies them
 and returns the revision the backup recorded. `activate-ingestion` and `serve`
 require `--market-role`. There is no downgrade: take a `0008` backup first; to
@@ -769,9 +789,76 @@ returns `import_stale` and the worker reports `no_work`; submit the same
 decisions again with a new operation ID and the current set revision, or cancel
 the set. A second run only verifies. There is no downgrade: take a `0009` backup
 first; restore it to a new empty database to roll back. `backup-ingestion` and
-`restore-ingestion` accept `0004` through `0010` and require `--market-role` at
-`0009` and `0010`. The `0010` restore profile verifies the new lookup tables'
+`restore-ingestion` accept `0004` through `0011` and require `--market-role` at
+`0009`, `0010` and `0011`. The `0010` restore profile verifies the new lookup tables'
 relation evidence and the frozen structure digest.
+
+## Explicit 0011 competing streams
+
+Run `migrate-competing-streams` after `migrate-import-scale` and before
+`activate-ingestion` or `serve`:
+
+```sh
+python -m kurafolio.web_v2 operator migrate-competing-streams \
+  --secret-file operator.conninfo --key-file identity.key \
+  --source-catalog-file source-catalog.json \
+  --runtime-role financial_reader --identity-role identity_gateway \
+  --worker-role ingestion_worker --market-role market_refresher
+```
+
+The command takes the same four distinct login roles, catalog, and initialized-instance
+checks as `migrate-import-scale`. On a verified, initialized `0010_import_scale`
+database it replaces only `read_plan_basis_v1` and `prepare_preview_v1`, advances
+the revision literal in the 38 guarded functions (31 inherited and seven market
+functions) to `0011_competing_streams`, leaves all tables, columns, constraints,
+indexes, policies, triggers and grants unchanged, and returns
+`{"schema_revision": "0011_competing_streams", "functions": 71,
+"refused_stages": 0, "refused_accepted_inputs": 0, "stale_plans": 0,
+"expired_plans": 0, "validated_plans": ..., "ready": ...}` in one transaction. It
+validates every stored accepted input, every non-terminal set stage, and every stored
+Plan that can still be confirmed with the unchanged `0010` validators. Refused
+accepted inputs or stages abort with `migration_target_invalid` and their counts;
+a confirmable Plan that otherwise fails validation also aborts with
+`migration_target_invalid`, and its `refused_stages` and `refused_accepted_inputs`
+detail can both be `0` because those counts cover only refused inputs and stages,
+not Plans; an `import_stale` Plan is counted as `stale_plans` and left untouched;
+an expired current READY Plan is counted as `expired_plans`. It never moves a generation
+counter, so accepted rows, stored previews, Plans and links keep their bytes and an
+open READY preview can still be confirmed. A set previously refused by the database
+check is prepared again on its next claim and becomes CONFLICT with the authority
+choice. The operator output gives counts only, never document contents. A second
+run only verifies. There is no downgrade: take a `0010` backup before upgrading and
+restore it into a new empty database to roll back; imports accepted after the
+backup are not in it. `backup-ingestion` and `restore-ingestion` accept `0004`
+through `0011`, require `--market-role` at `0009`, `0010` and `0011`, and the `0011`
+restore profile verifies the unchanged `0010` structure digest plus the `0011`
+function inventory. The `0011` worker and API understand the two new basis rows;
+an older worker cannot read them and an older image refuses the new revision.
+
+When more than 128 pairs are unresolved, the review shows the real `pair_count`
+and the first 128 pairs. Import a file with a shorter period or cancel the set to
+proceed.
+
+Long accepted histories can also exceed the 60-second prepare lease (55 seconds
+after the 5-second margin). With 50 incoming activities on a second connection
+and non-overlapping accepted history on the first, 500 accepted activities finish
+on both `0010_import_scale` and `0011_competing_streams` (median total 4.8 s and
+8.6 s); 1,000 and 2,000 give up with `lease_margin` on both revisions (at 2,000,
+median total 61.3 s on `0011_competing_streams` and 60.5 s on
+`0010_import_scale`, with 30.8 s of basis reads on the branch and 0.1 s on main).
+Re-importing the exact same 50 accepted activities through their original
+connection (a new set and a new file whose unused CSV column differs, so every
+record is a duplicate) while another connection holds matching active activities
+now completes at 500, 2,000 (non-overlapping and overlapping) and 5,000 heads
+with 50 duplicate rows and no stream row, using the same 9 basis calls as
+`0010_import_scale`. Across the three alternating rounds with fresh databases,
+median totals at 500, 2,000 and 5,000 heads were 1.38 s, 1.30 s and 1.34 s on
+`0010_import_scale`, and 1.45 s, 1.37 s and 1.42 s on `0011_competing_streams`
+(overlapping 2,000 heads: 1.37 s and 1.42 s). One new activity of the account
+and kind brings the full stream read back; with 500 accepted activities on
+another connection in the measured set-up, an import of 50 known and 1 new
+activity gives up on both `0010_import_scale` and `0011_competing_streams`. The
+long non-overlapping history limit remains and is not fixed by this revision.
 
 ## Verify a synthetic 0004 backup and restore
 
@@ -1248,9 +1335,9 @@ worst branch verdict (`FAIL` over `NOT RUN` over `PASS`). Table summary:
 | A07-04 | PASS | `test_a07_04_equal_time_quantity_distinct_ids_books_two` establishes mappings first on the same connection via a prior accepted set with the same source keys (owner 2026-12-22 pre-map decision recorded in IMP-007G Log/Handoff, translated from Traditional Chinese): first confirm of x/y has O07-04 deltas accept_receipts 1, accept_audits 1, accepted_generation 1, financial_outbox 1, mapping_generation 0, two active heads `x-r1`/`y-r1`, two record source revisions counted directly with keys `x-r1`/`y-r1`, and observed future quantity `0.02000000`; duplicate-only reimport adds no fact/head/generation/outbox row and only its permanent input/plan/lineage/receipt evidence (accounted explicitly). Same mapping-generation contradiction as A07-03 is recorded in IMP-134. |
 | A07-05 | PASS | `test_a07_05_missing_id_twins_conflict_with_zero_effect`: after NEEDS_MAPPING and proposed decision, prepare reaches CONFLICT with two record conflict facts `required_decision=identity`, plan None and row-for-row financial prestate unchanged (`assert_financial_prestate`). The O07-05 `reason` literal `identity_ambiguous` maps to product `required_decision=identity` for each record conflict. |
 | A07-06 | FAIL | Main T1 complete/T2 complete and fresh empty-complete branches PASS with observed latest/base `s2`, items `{A: 7}` and `{}`, and zero stored exact-zero rows under `collection='records'` (regex on quantity token); C1-C4 SQL-level branches PASS with observed latest/base and items and T1 `all` head retained (`test_a07_06_complete_scope_t1_then_t2_and_empty`, `test_a07_06_category_and_explicit_complete_scopes_c1_to_c4`). C1-C4 upload branches FAIL (IMP-125, IMP-007Z; HTTP 202 then `rejected`/`import_evidence_unsupported`, plain defect test); their expectedFailure test continues after admission through prepare and confirm with a T1 baseline and asserts the same expected('A07-06', branch) latest/base/items/T1-all/zero-row literals as the SQL branch. C1-C4 are planner-authored inputs (Amendment 3), not r7-frozen vectors. |
-| A07-07 | FAIL | Main partial/empty partial branches PASS with observed latest `s2`, base `s1`, B current null, B last seen `5`, no zero rows; V1/V2 SQL branches PASS with all-domain complete base `s1` retained head `('s1','s1')`, both scoped partial heads present with null base (`heads[partial] is None`), receipts `(1,1)`, B current observed null, B last seen `5` read from the all-domain base records in the database, and zero stored exact-zero rows; V3-V5 SQL overlap FAIL (IMP-131, IMP-007X; observed HTTP 200 and READY/COMMITTED instead of CONFLICT); V1-V5 upload branches FAIL (IMP-125, IMP-007Z), and their expectedFailure test continues after admission through prepare and confirm for both members asserting the same expected('A07-07', variant) book/conflict literals as the SQL branch. V1-V5 are planner-authored inputs (Amendments 1-2). Spec-level tension noted per owner F10 decision (translated from Traditional Chinese: "(a) Note the contradiction in the results table and open a planning ticket (Recommended)"): Amendment 1 expects V1 category `SECURITY` partial on the same connection as T1 `all` to coexist, while V5 `{A}` then `{A,B}` on the same connection expects CONFLICT under `reconciliation.md:51` (see `:37` and `:50`); planning ticket IMP-134 asks the planner to resolve the all/category/explicit overlap rule. Verdicts are unchanged. |
+| A07-07 | FAIL | Main partial/empty partial branches PASS with observed latest `s2`, base `s1`, B current null, B last seen `5`, no zero rows; V1/V2 SQL branches PASS with all-domain complete base `s1` retained head `('s1','s1')`, both scoped partial heads present with null base (`heads[partial] is None`), receipts `(1,1)`, B current observed null, B last seen `5` read from the all-domain base records in the database, and zero stored exact-zero rows; V3-V5 SQL overlap FAIL (IMP-131; observed HTTP 200 and READY/COMMITTED instead of CONFLICT); V1-V5 upload branches FAIL (IMP-125, IMP-007Z), and their expectedFailure test continues after admission through prepare and confirm for both members asserting the same expected('A07-07', variant) book/conflict literals as the SQL branch. V1-V5 are planner-authored inputs (Amendments 1-2). Spec-level tension noted per owner F10 decision (translated from Traditional Chinese: "(a) Note the contradiction in the results table and open a planning ticket (Recommended)"): Amendment 1 expects V1 category `SECURITY` partial on the same connection as T1 `all` to coexist, while V5 `{A}` then `{A,B}` on the same connection expects CONFLICT under `reconciliation.md:51` (see `:37` and `:50`); planning ticket IMP-134 asks the planner to resolve the all/category/explicit overlap rule. Verdicts are unchanged. |
 | A07-08 | NOT RUN | `test_a07_08_ordering_older_equal_time_and_correction`: older history, equal UTC offset instant conflict, same-time unlinked conflict, explicit parent correction with prior retained; fork (second child of one parent) through import decisions refuses `CONFLICT` with plan None and Δ0. `test_a07_08_invalid_parents_reject_with_zero_effect`: missing parent gives `RECONCILING` + `code=import_invalid`; foreign parent (a real revision from a second tenant/portfolio) gives `RECONCILING` + `code=import_invalid`; remove and wrong-claim parents give `CONFLICT`, plan None, Δ0. Source-claim cycles run through public import: two activity corrections with mutual `identity.parent` claims and a self-claiming correction give review `CONFLICT`/plan None/Δ0 with specific reason `required_decision=parent` on both record facts; two snapshot coverage revisions with mutual `coverage[].parent` claims give prepare refusal `code=import_conflict`/Δ0; non-cyclic coverage parent claims (holding and cash-flow chains seeded as c1, then c2 corrections with explicit parent decisions) are accepted. `coverage-parent-cases.json` literals exercised: two distinct `source_key` chains (`record_kind` included) observed and `expected_distinct_chains` 2; missing `record_kind` parent rejects at Minimal boundary `import_invalid`; wrong `record_kind` parent against accepted basis refuses `CONFLICT`/plan None/Δ0. `snapshot-seed-t2-plan.json` and `snapshot-historical-t1-plan.json` literals exercised through the snapshot-history-effects sequence: seed fact action sequence and complete snapshot head, then four historical actions with empty heads and exact first/second inserted-row deltas (product allocates random IDs, so frozen fixed-ID head key digest is not compared). The `same_hash_unequal_preimage` branch is NOT RUN: it requires a genuine SHA-256 collision that cannot be produced; owner decision (2026-12-21, orchestrator session, translated from Traditional Chinese): "(a) Record it as NOT RUN (the input cannot be produced) (Recommended)" — the single owner-approved exception to Decisions needed item 1(a). Under the worst-branch rule the row verdict is NOT RUN (all executable branches PASS; no FAIL branch). `test_a07_08_corrupt_source_key_refused_and_unique_revision_guard` keeps a disclosed test-only corrupt accepted row and duplicate insert to pin what it actually observes: a stored `source_key` disagreeing with its retained selector is refused by basis re-derivation, and `source_revision_uq` refuses a same-hash same-revision insert; it is not evidence for `sql-appendix.md:17` collision semantics. No trigger disable or private `_verify_history` stand-in is used. |
-| A07-09 | FAIL | Independent branch PASS (`test_a07_09_independent_two_connections`); mirror FAIL (IMP-128, IMP-007Y; plain defect test pins observed review state `CONFLICT` with fact action `conflict`/`required_decision: unsupported`, no confirm response); unresolved FAIL (IMP-129, IMP-007X; plain defect test pins observed set state `RECONCILING` and prepare refusal `import_conflict` instead of a CONFLICT review choice). |
+| A07-09 | FAIL | Independent and unresolved branches PASS (`test_a07_09_independent_two_connections`; `test_a07_09_unresolved_two_connections_imp_129` now observes a CONFLICT review with `required_decision: 'authority'` and zero accepted effect, and `test_ac_imp_007x_02_base_conflict_and_independent_accept` confirms the READY choice through the real worker and API; the IMP-129 defect test was deleted by IMP-007X). Mirror remains FAIL (IMP-128, IMP-007Y; plain defect test pins observed review state `CONFLICT` with fact action `conflict`/`required_decision: unsupported`, no confirm response). |
 | A07-10 | PASS | `test_a07_10_distinct_instruments_by_market_currency_and_network`: four distinct instrument IDs, four mapping rows, four instruments and four archived records (no ticker/network merge); O07-21 literals pinned. |
 | A07-11 | PASS | `test_a07_11_transfer_balance_funding_fees_and_void_chain` and `test_a07_11_eligibility_trades_transfer_funding_and_fees` assert eligible source IDs `x`/`y` and independently `x`/`y`/`z` (not only counts), transfer/funding/balance diagnostics, fee flags retained with cost `700.00` (not `702.00`), fee `2.00`, one eligible BUY, internal cash link source_id `purchase-x` asserted on both the purchase record and funding `cash_leg_of`, four records only, the O07-13 pending/completed/void chain per-step eligible/head/history/active observations via product rows (`x-r1` pending false, `x-r2` completed true, `x-r3` void inactive false with histories `[x-r1]`, `[x-r1,x-r2]`, `[x-r1,x-r2,x-r3]`), unlinked cancel CONFLICT with row-for-row prestate and zero O07-13 deltas, and the four O07-22 negative cases (unclassified/external/wrong-kind cash link `import_invalid`; internal foreign scope CONFLICT before READY; all with row-for-row prestate). |
 | A07-12 | PASS | `test_a07_12_precision_null_zero_one_sat_subsat_and_lifecycle`, `test_a07_12_signed_security_and_date_time_precision`, and `test_a07_12_precision_and_tokens_survive_restore` cover null/zero cost, one sat (`0.00000001`), exact lifecycle, signed security, date-only and legacy-unspecified time; signed-security, date-only and legacy branches assert HTTP 200 and exact typed tokens; O07-10 equal-instant offsets compare equal and date-only versus instant raises `import_conflict` (`incomparable_without_explicit_policy`) with date token preserved (no invented midnight); sub-sat is driven through product `admit_stage_v1` with the same raw input and unvalidated canonical-stage path as a one-sat positive control with identical payin: one-sat admitted/stored, sub-sat refused `WorkerCallError import_invalid` before stage with row-for-row prestate; restore preserves exact typed record bytes, nullness, zero cost and one-sat precision plus accepted input/plan bytes. |
@@ -1645,11 +1732,11 @@ Silicon passed), so isolation is not fully proven for OPS-015 under the r7
 Findings are filed as IMP-133 (r7 combined catalog/plugin identity specification
 conflict, resolved by the approved supplement at
 `docs/specs/imp-007-r7-catalog-identity/README.md`; A07-01 stays FAIL only because of
-its native upload branch under IMP-125 and IMP-007Z), IMP-131 (overlap scopes,
-IMP-007X; spec-level
+its native upload branch under IMP-125 and IMP-007Z), IMP-131 (overlap scopes; spec-level
 overlap tension recorded for planning ticket IMP-134), IMP-125 (native upload,
 IMP-007Z), IMP-126 (restore finalize, IMP-109), IMP-128 (mirror, IMP-007Y), IMP-129
-(competing streams, IMP-007X), IMP-130 (disabled source code with possible
+(competing streams; fixed by IMP-007X so unresolved streams no longer fail while
+mirror still does), IMP-130 (disabled source code with possible
 protocol-appendix:11 precedence tension), IMP-132 (new confirm operation on a
 committed preview, including A07-20 distinct-operation race, with recorded
 protocol-appendix:13 duplicate-facts interpretation tension), IMP-134 (planning

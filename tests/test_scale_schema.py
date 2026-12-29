@@ -175,8 +175,10 @@ class ScaleSchemaTests(unittest.TestCase):
                          'c02d0f17fcc3f8a649438fc89a2dee0e083122342cf1812c2689595b2d39f1fa')
         self.assertEqual(digest('r7'),
                          'abf55a57a9c0c910454f4d41848f420123f0ef047139525c5e1a15fcfbb13f74')
-        self.assertEqual(digest('live'),
+        self.assertEqual(digest('scale'),
                          '974e62c351873b76b092da7316dedf43fe52e6b102a5754c877ba861413166f6')
+        self.assertEqual(digest('live'),
+                         'deff9df87d2ddced888c524b4aa2afc57154f57d9f81484e645f612667647193')
         r7 = contracts.definition('BasisRow', 'wire')
         closures = contracts.definition('BasisRow', 'wire', profile='closures')
         live = contracts.definition('BasisRow', 'wire', profile='live')

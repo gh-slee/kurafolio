@@ -29,7 +29,7 @@ PROJECT = "kurafolio-v2"
 SUBNET = "172.30.231.0/24"
 PORT = 8100
 POSTGRES = "postgres@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6"
-REVISION = "0010_import_scale"
+REVISION = "0011_competing_streams"
 INGESTION_CHAIN = (
     ("0003_source_lifecycle", None, False),
     ("0004_ingestion", "migrate-ingestion", False),
@@ -38,7 +38,8 @@ INGESTION_CHAIN = (
     ("0007_account_closures", "migrate-account-closures", False),
     ("0008_bounded_validators", "migrate-bounded-validators", False),
     ("0009_market_prices", "migrate-market", True),
-    (REVISION, "migrate-import-scale", True),
+    ("0010_import_scale", "migrate-import-scale", True),
+    (REVISION, "migrate-competing-streams", True),
 )
 SECRETS = "/run/kurafolio"
 OPERATOR = SECRETS + "/operator"

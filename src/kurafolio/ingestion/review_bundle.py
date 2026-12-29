@@ -49,6 +49,10 @@ def _row_key(resource, row):
     if resource == 'heads':
         if row['kind'] == 'holdings_account':
             return 'holdings', row['account_id']
+        if row['kind'] == 'accepted_stream':
+            return 'stream', row['revision_id']
+        if row['kind'] == 'accepted_window':
+            return 'window', row['window_group'], int(row['local_id'])
         return row['head']['kind'], row['head']['key_digest']
     if resource == 'authorities':
         return row['link_id']
@@ -60,7 +64,8 @@ def _row_key(resource, row):
 def _intake(pages):
     rows, terminals, pins = {r: [] for r in RESOURCES}, defaultdict(int), None
     expected = {'inputs': {'input'}, 'entities': {'entity'}, 'mappings': {'mapping'},
-                'revisions': {'revision'}, 'heads': {'head', 'holdings_account'}, 'authorities': {'authority'},
+                'revisions': {'revision'}, 'heads': {'head', 'holdings_account', 'accepted_stream', 'accepted_window'},
+                'authorities': {'authority'},
                 'decisions': {'decisions_header', 'decision_item'}, 'context': {'prepare_context'}}
     for page in pages:
         resource = page.get('resource') if isinstance(page, dict) else None
@@ -172,6 +177,10 @@ def _check_references(rows, inputs, decisions, context):
     for revision in revisions.values():
         chains[revision['source_key_digest']].append(revision)
     heads = {(r['head']['kind'], r['head']['key_digest']): r['head'] for r in rows['heads'] if r['kind'] == 'head'}
+    stream_groups = {r['window_group'] for r in rows['heads'] if r['kind'] == 'accepted_stream'}
+    window_groups = {r['window_group'] for r in rows['heads'] if r['kind'] == 'accepted_window'}
+    if stream_groups != window_groups:
+        _fail('$.basis.heads')
     head_revisions = {r['next_revision_id'] for r in heads.values()}
     for row in rows['heads']:
         if row['kind'] == 'holdings_account':
@@ -310,7 +319,7 @@ def _claim(key):
     return {**{k: v for k, v in key['source'].items() if k not in ('version', 'tenant_id', 'portfolio_id', 'connection_id', 'collection')}, 'revision': key['revision']}
 
 
-def _classify(inputs, context, decisions, revisions, chains, heads, tips, links, holdings):
+def _classify(inputs, context, decisions, revisions, chains, heads, tips, links, holdings, streams, windows):
     pins = {p['member_id']: p for p in context['pinned_sources']}
     active_close = {}
     for head in holdings:
@@ -456,11 +465,41 @@ def _classify(inputs, context, decisions, revisions, chains, heads, tips, links,
                     child.update(action='historical', id=None, prior=None)
                 elif fact['action'] == 'duplicate' and child['action'] != 'duplicate':
                     child['required'] = 'identity'
-    _across_facts(facts, inputs, context, decisions, revisions, links)
-    return facts
+    competing = _across_facts(facts, inputs, context, decisions, revisions, links, streams, windows)
+    return facts, competing
 
 
-def _across_facts(facts, inputs, context, decisions, revisions, links):
+def _windows_overlap(left_windows, right_windows):
+    """Half-open time and scope overlap for mapped coverage windows; unknown is overlap."""
+    def interval(time):
+        return (time['at'], time['at']) if time['tag'] == 'point' else (time['start'], time['end'])
+    def disjoint(end, start, end_inclusive, start_inclusive):
+        try:
+            comparison = compare_time(end, start)
+        except IngestionError:
+            return False
+        return comparison < 0 or (comparison == 0 and not (end_inclusive and start_inclusive))
+    for left in left_windows:
+        sa = left['instrument_scope']
+        ta = left['time']
+        aa, az = interval(ta)
+        for right in right_windows:
+            sb = right['instrument_scope']
+            if sa['tag'] == sb['tag'] == 'category' and sa['category'] != sb['category']:
+                continue
+            if sa['tag'] == sb['tag'] == 'instruments' and set(sa['instrument_ids']).isdisjoint(sb['instrument_ids']):
+                continue
+            tb = right['time']
+            ba, bz = interval(tb)
+            if disjoint(az, ba, ta.get('end_inclusive', True), tb.get('start_inclusive', True)):
+                continue
+            if disjoint(bz, aa, tb.get('end_inclusive', True), ta.get('start_inclusive', True)):
+                continue
+            return True
+    return False
+
+
+def _across_facts(facts, inputs, context, decisions, revisions, links, streams, windows):
     by_key = defaultdict(list)
     for fact in facts.values():
         by_key[encode(fact['key'])].append(fact)
@@ -484,13 +523,15 @@ def _across_facts(facts, inputs, context, decisions, revisions, links):
         if f['duplicate_of'] is not None:
             return revision_token(f['duplicate_of'])
         return ('accepted', f['id']) if f['id'] is not None else ('incoming', f['member_id'], f['collection'], f['local_id'])
-    claims = [(_claim(f['key']), revision_token(f)) for f in facts.values()] + [(r['source'], ('accepted', r['id'])) for r in revisions.values()]
-    for fact in activities:
-        row = fact['row']
+    def activity_claims(f):
+        row = f['row']
         references = list(row['economic_references'])
         if row['cash_flow'] is not None:
             references.extend(row['cash_flow'][k] for k in ('counterpart', 'cash_leg_of') if row['cash_flow'][k] is not None)
-        for claim in references:
+        return references
+    claims = [(_claim(f['key']), revision_token(f)) for f in facts.values()] + [(r['source'], ('accepted', r['id'])) for r in revisions.values()]
+    for fact in activities:
+        for claim in activity_claims(fact):
             if len({token for c, token in claims if all(v == c[k] for k, v in claim.items() if k != 'revision' or v is not None)}) != 1:
                 fact['required'] = 'identity'
     for authority in decisions['authorities']:
@@ -510,50 +551,45 @@ def _across_facts(facts, inputs, context, decisions, revisions, links):
                 for collection, local_ids in (('records', row['position_local_ids']), ('coverage', row['coverage_local_ids'])):
                     for local in local_ids:
                         facts[left['member_id'], collection, local]['required'] = 'unsupported'
-    # Competing streams within this set. Unknown time comparisons count as overlap.
+    # Competing streams within this set and against accepted heads. Unknown time comparisons count as overlap.
     indexes = {m: MappingIndex(decisions['mappings'], m) for m in inputs}
     connections = {p['member_id']: p['connection_id'] for p in context['pinned_sources']}
-    def side(f):
-        return {'form': 'incoming', **{k: f[k] for k in ('member_id', 'collection', 'local_id')}}
-    overlap_cache = {}
-    def overlaps(a, b):
-        am, bm = a['member_id'], b['member_id']
-        cache_key = (am, a['row']['source_account_local_id'], a['row']['source_kind'],
-                     bm, b['row']['source_account_local_id'], b['row']['source_kind'])
-        if cache_key in overlap_cache:
-            return overlap_cache[cache_key]
-        def interval(time):
-            return (time['at'], time['at']) if time['tag'] == 'point' else (time['start'], time['end'])
-        def disjoint(end, start, end_inclusive, start_inclusive):
-            try:
-                comparison = compare_time(end, start)
-            except IngestionError:
-                return False
-            return comparison < 0 or (comparison == 0 and not (end_inclusive and start_inclusive))
-        for ca in inputs[am]['coverage']:
-            if ca['account_local_id'] != a['row']['source_account_local_id'] or ca['kind'] != a['row']['source_kind']:
+
+    def incoming_class(f):
+        """Map an incoming activity to its target account and source kind."""
+        member = f['member_id']
+        account = indexes[member].target('account', f['row']['source_account_local_id'])['id']
+        return member, account, f['row']['source_kind']
+
+    def incoming_windows_for(f):
+        member, account_id, source_kind = incoming_class(f)
+        cache_key = (member, account_id, source_kind)
+        if cache_key in incoming_windows:
+            return incoming_windows[cache_key]
+        result = []
+        index = indexes[member]
+        for coverage in inputs[member]['coverage']:
+            coverage_account = index.target('account', coverage['account_local_id'])['id']
+            if coverage_account != account_id or coverage['kind'] != source_kind:
                 continue
-            for cb in inputs[bm]['coverage']:
-                if cb['account_local_id'] != b['row']['source_account_local_id'] or cb['kind'] != b['row']['source_kind']:
-                    continue
-                sa, sb = ca['instrument_scope'], cb['instrument_scope']
-                if sa['tag'] == sb['tag'] == 'category' and sa['category'] != sb['category']:
-                    continue
-                if sa['tag'] == sb['tag'] == 'instruments':
-                    ia = {indexes[am].target('instrument', x)['id'] for x in sa['asset_local_ids']}
-                    ib = {indexes[bm].target('instrument', x)['id'] for x in sb['asset_local_ids']}
-                    if ia.isdisjoint(ib):
-                        continue
-                ta, tb = ca['time'], cb['time']
-                aa, az = interval(ta); ba, bz = interval(tb)
-                if disjoint(az, ba, ta.get('end_inclusive', True), tb.get('start_inclusive', True)):
-                    continue
-                if disjoint(bz, aa, tb.get('end_inclusive', True), ta.get('start_inclusive', True)):
-                    continue
-                overlap_cache[cache_key] = True
-                return True
-        overlap_cache[cache_key] = False
-        return False
+            scope = coverage['instrument_scope']
+            ids = (sorted(index.target('instrument', local)['id'] for local in scope['asset_local_ids'])
+                   if scope['tag'] == 'instruments' else [])
+            result.append({'instrument_scope': {'tag': scope['tag'], 'category': scope['category'],
+                                                'instrument_ids': ids}, 'time': coverage['time']})
+        incoming_windows[cache_key] = result
+        return result
+    incoming_windows = {}
+    incoming_overlap_cache = {}
+    def overlaps(a, b):
+        left_key = incoming_class(a)
+        right_key = incoming_class(b)
+        cache_key = (left_key, right_key)
+        if cache_key in incoming_overlap_cache:
+            return incoming_overlap_cache[cache_key]
+        value = _windows_overlap(incoming_windows_for(a), incoming_windows_for(b))
+        incoming_overlap_cache[cache_key] = value
+        return value
     stream_groups = defaultdict(list)
     for f in activities:
         m = f['member_id']
@@ -580,15 +616,126 @@ def _across_facts(facts, inputs, context, decisions, revisions, links):
         if ref['form'] == 'accepted':
             return 'accepted', ref['accepted_revision_id']
         return revision_token(facts[ref['member_id'], ref['collection'], ref['local_id']])
+    link_kinds = ('mirror', 'independent', 'authority')
+    new_choices = {}
+    for auth in decisions['authorities']:
+        pair = frozenset((ref_token(auth['left']), ref_token(auth['right'])))
+        new_choices[pair] = new_choices.get(pair, False) or auth['kind'] in link_kinds
+    stored_choices = {}
+    for link in latest_links.values():
+        auth = link['authority']
+        pair = frozenset((ref_token(auth['left']), ref_token(auth['right'])))
+        stored_choices[pair] = stored_choices.get(pair, False) or auth['kind'] in link_kinds
+    def linked_pair(left_token, right_token):
+        pair = frozenset((left_token, right_token))
+        if pair in new_choices:
+            return new_choices[pair]
+        return stored_choices.get(pair, False)
     for a, b in stream_pairs():
-        pair = {revision_token(a), revision_token(b)}
-        choices = [auth for auth in decisions['authorities'] if {ref_token(auth['left']), ref_token(auth['right'])} == pair]
-        if not choices:
-            choices = [link['authority'] for link in latest_links.values()
-                       if {ref_token(link['authority']['left']), ref_token(link['authority']['right'])} == pair]
-        linked = any(auth['kind'] in ('mirror', 'independent', 'authority') for auth in choices)
-        if not linked and overlaps(a, b):
+        if not linked_pair(revision_token(a), revision_token(b)) and overlaps(a, b):
             a['required'] = b['required'] = 'authority'
+    # Accepted competing streams: only heads the merged database check loads.
+    counted_streams = []
+    if streams and decisions is not None:
+        known_revisions = {(revision['source_key_digest'], revision['source']['revision'])
+                           for revision in revisions.values()}
+        present_connections = defaultdict(set)
+        for f in activities:
+            if f['action'] in ('historical', 'duplicate'):
+                continue
+            if (digest(f['key']['source']), f['key']['revision']) in known_revisions:
+                continue
+            m = f['member_id']
+            present_connections[indexes[m].target('account', f['row']['source_account_local_id'])['id'],
+                                f['row']['kind']].add(connections[m])
+        authority_ids = set()
+        for authority in decisions['authorities']:
+            for side in (authority['left'], authority['right']):
+                if side is not None and side['form'] == 'accepted':
+                    authority_ids.add(side['accepted_revision_id'])
+        all_claims = [claim for f in activities for claim in activity_claims(f)]
+        claim_revision_ids = set()
+        for revision in revisions.values():
+            source = revision['source']
+            if any(all(v == source[k] for k, v in claim.items() if k != 'revision' or v is not None)
+                   for claim in all_claims):
+                claim_revision_ids.add(revision['id'])
+        incoming_digests = {digest(f['key']['source']) for f in facts.values()}
+        economic_groups = {revision['economic_group_id'] for revision in revisions.values()
+                           if revision['source_key_digest'] in incoming_digests
+                           and revision['economic_group_id'] is not None}
+        for head in streams:
+            revision = revisions.get(head['revision_id'])
+            if (any(connection != head['connection_id'] for connection in
+                    present_connections.get((head['account_id'], head['activity_kind']), ()))
+                    or head['revision_id'] in authority_ids
+                    or head['revision_id'] in claim_revision_ids
+                    or (revision is not None and revision['economic_group_id'] in economic_groups
+                        and revision['economic_group_id'] is not None)):
+                counted_streams.append(head)
+    accepted_windows_cache = {}
+    accepted_overlap_cache = {}
+    def accepted_windows_for(head):
+        cache_key = (head['window_group'], head['account_id'], head['source_kind'])
+        if cache_key in accepted_windows_cache:
+            return accepted_windows_cache[cache_key]
+        result = []
+        for row in windows:
+            if (row['window_group'] == head['window_group'] and row['account_id'] == head['account_id']
+                    and row['coverage_kind'] == head['source_kind']):
+                result.append({'instrument_scope': row['instrument_scope'], 'time': row['time']})
+        accepted_windows_cache[cache_key] = result
+        return result
+    def accepted_overlaps(f, head):
+        left_key = incoming_class(f)
+        right_key = (head['window_group'], head['account_id'], head['source_kind'])
+        cache_key = (left_key, right_key)
+        if cache_key in accepted_overlap_cache:
+            return accepted_overlap_cache[cache_key]
+        value = _windows_overlap(incoming_windows_for(f), accepted_windows_for(head))
+        accepted_overlap_cache[cache_key] = value
+        return value
+    def accepted_revision_id(f):
+        while f['duplicate_of'] is not None:
+            f = f['duplicate_of']
+        return f['id']
+    pair_count = 0
+    pairs = []
+    pair_keys = []
+    for f in activities:
+        if f['action'] == 'historical':
+            continue
+        accepted_id = accepted_revision_id(f)
+        if accepted_id is not None and any(other is not f and other['action'] != 'duplicate'
+                                           and other['prior'] == accepted_id for other in facts.values()):
+            continue
+        m = f['member_id']
+        account_id = indexes[m].target('account', f['row']['source_account_local_id'])['id']
+        for head in counted_streams:
+            if (head['account_id'] != account_id or head['activity_kind'] != f['row']['kind']
+                    or head['connection_id'] == connections[m]):
+                continue
+            if linked_pair(revision_token(f), ('accepted', head['revision_id'])):
+                continue
+            if not accepted_overlaps(f, head):
+                continue
+            pair_count += 1
+            pair = {'member_id': f['member_id'], 'local_id': f['local_id'],
+                    'accepted_revision_id': head['revision_id'], 'connection_id': head['connection_id'],
+                    'account_id': account_id}
+            key = (pair['member_id'], int(pair['local_id']), pair['accepted_revision_id'])
+            if len(pairs) < 128 or key < pair_keys[-1]:
+                position = 0
+                while position < len(pair_keys) and pair_keys[position] < key:
+                    position += 1
+                pairs.insert(position, pair)
+                pair_keys.insert(position, key)
+                if len(pairs) > 128:
+                    pairs.pop()
+                    pair_keys.pop()
+            if f['required'] is None:
+                f['required'] = 'authority'
+    return {'pair_count': pair_count, 'pairs': pairs} if pair_count else None
 
 
 def _unsupported_authority(authority):
@@ -691,10 +838,13 @@ def build_review_bundle(pages, *, preview_id, allocate_id):
     ids = _Ids(rows, preview_id, allocate_id)
     candidates = _candidates(rows, inputs, context, decisions)
     state = 'NEEDS_MAPPING' if candidates is None else 'READY'
-    facts, absent_rows, refused, closures = {}, [], [], []
+    facts, absent_rows, refused, closures, competing = {}, [], [], [], None
     if state != 'NEEDS_MAPPING':
         holdings = [r for r in rows['heads'] if r['kind'] == 'holdings_account']
-        facts = _classify(inputs, context, decisions, revisions, chains, heads, tips, rows['authorities'], holdings)
+        streams = [r for r in rows['heads'] if r['kind'] == 'accepted_stream']
+        windows = [r for r in rows['heads'] if r['kind'] == 'accepted_window']
+        facts, competing = _classify(inputs, context, decisions, revisions, chains, heads, tips,
+                                     rows['authorities'], holdings, streams, windows)
         absent_rows, refused, closures = _absent(inputs, context, decisions, holdings)
         if refused or any(f['required'] for f in facts.values()) or any(_unsupported_authority(a) for a in decisions['authorities']):
             state = 'CONFLICT'
@@ -786,6 +936,9 @@ def build_review_bundle(pages, *, preview_id, allocate_id):
         add(row)
     for closure in refused:
         add({'type': 'closure_refused', 'closure': closure})
+    if competing and competing['pair_count'] > 0:
+        add({'type': 'competing_streams', 'pair_count': str(competing['pair_count']),
+             'pairs': competing['pairs']})
     content = {'version': 1, 'rows': content_rows}
     review = {'version': 1, 'id': preview_id, 'set_id': context['set_id'],
         'set_revision': str(int(pins['set_revision']) + (1 if ready else 0)), 'state': state,

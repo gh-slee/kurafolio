@@ -37203,6 +37203,16 @@
           "read_plan_basis_v1",
           "prepare_preview_v1"
         ]
+      },
+      "0011_competing_streams": {
+        "tables": [],
+        "foreign_keys": [],
+        "indexes_and_unique_constraints": [],
+        "triggers": [],
+        "functions_replaced": [
+          "read_plan_basis_v1",
+          "prepare_preview_v1"
+        ]
       }
     },
     "foreign_keys": [
