@@ -847,10 +847,14 @@ connection (a new set and a new file whose unused CSV column differs, so every
 record is a duplicate) while another connection holds matching active activities
 now completes at 500, 2,000 (non-overlapping and overlapping) and 5,000 heads
 with 50 duplicate rows and no stream row, using the same 9 basis calls as
-`0010_import_scale`. In the first measured round, main totals were 1.3-1.8 s and
-this branch 1.5 s at 500, 1.9-2.5 s at 2,000 and 8.3 s at 5,000 heads. One new
-activity of the account and kind brings the full stream read back. The long
-non-overlapping history limit remains and is tracked outside this build.
+`0010_import_scale`. Across the three alternating rounds with fresh databases,
+median totals at 500, 2,000 and 5,000 heads were 1.38 s, 1.30 s and 1.34 s on
+`0010_import_scale`, and 1.45 s, 1.37 s and 1.42 s on `0011_competing_streams`
+(overlapping 2,000 heads: 1.37 s and 1.42 s). One new activity of the account
+and kind brings the full stream read back; with 500 accepted activities on
+another connection in the measured set-up, an import of 50 known and 1 new
+activity gives up on both `0010_import_scale` and `0011_competing_streams`. The
+long non-overlapping history limit remains and is tracked outside this build.
 
 ## Verify a synthetic 0004 backup and restore
 
