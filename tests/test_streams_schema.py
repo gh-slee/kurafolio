@@ -57,7 +57,10 @@ class StreamsSchemaTests(unittest.TestCase):
                       "stream_heads", "stream_windows", "stream_plans", "stream_inputs",
                       "pg_catalog.encode(pg_catalog.sha256(ai.canonical_bytes),'hex')",
                       "pg_catalog.encode(pg_catalog.sha256(ap.canonical_bytes),'hex')",
-                      "internal_error"):
+                      "internal_error", "staged_activities", "incoming_keys",
+                      "named_head_revisions", "named_heads", "claim_revision_ids",
+                      "incoming_groups", "resource IN ('revisions','heads')",
+                      "sr.source_key=ik.source_digest"):
             self.assertIn(token, text)
         # Decoding is materialized once per needed plan and input.
         for cte in ('stream_plans AS MATERIALIZED', 'stream_inputs AS MATERIALIZED'):

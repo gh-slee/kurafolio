@@ -637,9 +637,13 @@ def _across_facts(facts, inputs, context, decisions, revisions, links, streams, 
     # Accepted competing streams: only heads the merged database check loads.
     counted_streams = []
     if streams and decisions is not None:
+        known_revisions = {(revision['source_key_digest'], revision['source']['revision'])
+                           for revision in revisions.values()}
         present_connections = defaultdict(set)
         for f in activities:
             if f['action'] in ('historical', 'duplicate'):
+                continue
+            if (digest(f['key']['source']), f['key']['revision']) in known_revisions:
                 continue
             m = f['member_id']
             present_connections[indexes[m].target('account', f['row']['source_account_local_id'])['id'],

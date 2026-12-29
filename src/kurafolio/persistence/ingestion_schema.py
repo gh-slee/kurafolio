@@ -5297,9 +5297,9 @@ _BASIS_SCALE_CTES = _BASIS_ENTITY_CTES.replace('STAGED_EVIDENCE',
 """
 
 
-_BASIS_STREAMS_CTES = r"""
- incoming_activities AS MATERIALIZED (
-  SELECT DISTINCT map.id AS account_id,rec.value->>'kind' AS kind,m.connection_id::text AS connection_id
+_BASIS_STREAMS_STAGED_SQL = r""" staged_activities AS MATERIALIZED (
+  SELECT DISTINCT map.id AS account_id,rec.value->>'kind' AS kind,m.connection_id::text AS connection_id,
+   (known.id IS NULL) AS is_new
   FROM scoped_stages m
   CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(COALESCE(m.evidence->'records','[]'::jsonb)) rec(value)
   JOIN LATERAL (
@@ -5309,23 +5309,82 @@ _BASIS_STREAMS_CTES = r"""
     AND mm.value->>'local_id'=rec.value->>'source_account_local_id'
    LIMIT 1
   ) map ON true
+  LEFT JOIN incoming_keys ik ON ik.member_id=m.id AND ik.collection='records'
+   AND ik.local_id=rec.value->>'local_id'
+  LEFT JOIN wl_ingestion.source_revisions known ON known.tenant_id=tenant AND known.portfolio_id=portfolio
+   AND known.collection='records' AND known.source_key=ik.source_digest
+   AND known.source_revision=ik.incoming_revision
   WHERE decisions IS NOT NULL AND resource='heads' AND rec.value->>'record_type'='activity'
    AND map.id IS NOT NULL
  ),
- COMPETING_HEADS_CTES,
- stream_heads AS MATERIALIZED (
-  SELECT hm.revision_id,hm.connection_id::uuid AS connection_id,hm.account_id,
+ incoming_activities AS MATERIALIZED (
+  SELECT DISTINCT account_id,kind,connection_id
+  FROM staged_activities WHERE is_new
+ )"""
+
+_BASIS_STREAMS_NAMED_SQL = r""" named_head_revisions AS MATERIALIZED (
+  SELECT (side.value->>'accepted_revision_id')::uuid AS revision_id
+  FROM pg_catalog.jsonb_array_elements(COALESCE(decisions->'authorities','[]'::jsonb)) a(value)
+  CROSS JOIN LATERAL (VALUES(a.value->'left'),(a.value->'right')) side(value)
+  WHERE decisions IS NOT NULL AND resource='heads' AND side.value->>'form'='accepted'
+  UNION
+  SELECT r.revision_id FROM pg_catalog.unnest(claim_revision_ids) AS r(revision_id)
+  WHERE decisions IS NOT NULL AND resource='heads'
+  UNION
+  SELECT ah.revision_id
+  FROM wl_ingestion.activity_heads ah
+  JOIN incoming_groups ig ON ig.economic_group_id=ah.economic_group_id
+  WHERE decisions IS NOT NULL AND resource='heads'
+   AND ah.tenant_id=tenant AND ah.portfolio_id=portfolio AND ah.active
+ ),
+ named_heads AS MATERIALIZED (
+  SELECT DISTINCT ah.revision_id,acct.account_id,conn.connection_id
+  FROM named_head_revisions nh
+  JOIN wl_ingestion.activity_heads ah ON ah.tenant_id=tenant AND ah.portfolio_id=portfolio
+   AND ah.revision_id=nh.revision_id AND ah.active
+  JOIN wl_ingestion.source_revisions sr ON sr.tenant_id=tenant AND sr.portfolio_id=portfolio
+   AND sr.id=ah.revision_id
+  JOIN wl_ingestion.revision_bookings rb ON rb.tenant_id=tenant AND rb.portfolio_id=portfolio
+   AND rb.revision_id=ah.revision_id
+  CROSS JOIN LATERAL (
+   SELECT (pg_catalog.convert_from(rb.account_target_bytes,'UTF8')::jsonb->>'id')::uuid AS account_id
+  ) acct
+  CROSS JOIN LATERAL (
+   SELECT pg_catalog.convert_from(l.source_claim_bytes,'UTF8')::jsonb#>>'{source,connection_id}' AS connection_id
+   FROM wl_ingestion.lineage l
+   WHERE l.tenant_id=tenant AND l.portfolio_id=portfolio AND l.source_revision_id=ah.revision_id
+    AND l.collection='records'
+   ORDER BY l.input_id,l.local_id LIMIT 1
+  ) conn
+  WHERE decisions IS NOT NULL AND resource='heads'
+   AND EXISTS(SELECT 1 FROM staged_activities sa
+    WHERE sa.account_id=acct.account_id
+     AND sa.kind=(pg_catalog.convert_from(sr.typed_bytes,'UTF8')::jsonb->>'kind')
+     AND sa.connection_id IS DISTINCT FROM conn.connection_id)
+ )"""
+
+_BASIS_STREAMS_HEAD_SQL = r""" stream_heads AS MATERIALIZED (
+  SELECT sh.revision_id,sh.connection_id::uuid AS connection_id,sh.account_id,
    pg_catalog.convert_from(sr.typed_bytes,'UTF8')::jsonb->>'kind' AS activity_kind,
    pg_catalog.convert_from(sr.typed_bytes,'UTF8')::jsonb->>'source_kind' AS source_kind,
    rb.plan_id,rb.member_id,sr.input_id,
    pg_catalog.encode(pg_catalog.sha256(wl_ingestion._canonical_v1(pg_catalog.jsonb_build_object(
     'version',1,'plan_id',rb.plan_id::text,'member_id',rb.member_id::text))),'hex') AS window_group
-  FROM competing_heads ch
-  JOIN head_meta hm ON hm.revision_id=ch.revision_id
-  JOIN wl_ingestion.source_revisions sr ON sr.tenant_id=tenant AND sr.portfolio_id=portfolio AND sr.id=ch.revision_id
-  JOIN wl_ingestion.revision_bookings rb ON rb.tenant_id=tenant AND rb.portfolio_id=portfolio AND rb.revision_id=ch.revision_id
+  FROM (
+   SELECT hm.revision_id,hm.connection_id,hm.account_id
+   FROM competing_heads ch JOIN head_meta hm ON hm.revision_id=ch.revision_id
+   UNION
+   SELECT nh.revision_id,nh.connection_id,nh.account_id FROM named_heads nh
+  ) sh
+  JOIN wl_ingestion.source_revisions sr ON sr.tenant_id=tenant AND sr.portfolio_id=portfolio AND sr.id=sh.revision_id
+  JOIN wl_ingestion.revision_bookings rb ON rb.tenant_id=tenant AND rb.portfolio_id=portfolio AND rb.revision_id=sh.revision_id
   WHERE decisions IS NOT NULL AND resource='heads' AND sr.accepted_change<>'historical'
- ),
+ )"""
+
+_BASIS_STREAMS_CTES = (
+    _BASIS_STREAMS_STAGED_SQL + r""",
+ COMPETING_HEADS_CTES,""" + "\n" + _BASIS_STREAMS_NAMED_SQL + r""",
+""" + _BASIS_STREAMS_HEAD_SQL + r""",
  stream_groups AS MATERIALIZED (
   SELECT DISTINCT ON (plan_id,member_id) plan_id,member_id,input_id,window_group
   FROM stream_heads ORDER BY plan_id,member_id,input_id,window_group
@@ -5370,6 +5429,7 @@ _BASIS_STREAMS_CTES = r"""
     AND sh.account_id=(account_map.id)::uuid AND sh.source_kind=cov.value->>'kind')
  ),
 """
+)
 
 _BASIS_STREAMS_ROWS = r"""
  UNION ALL
@@ -5386,43 +5446,96 @@ _BASIS_STREAMS_ROWS = r"""
  FROM stream_windows sw WHERE resource='heads'
 """
 
-_BASIS_STREAMS_GUARD = r"""  IF decisions IS NOT NULL AND EXISTS(
-   SELECT 1 FROM wl_ingestion.members m JOIN wl_ingestion.stages g
-    ON (g.tenant_id,g.portfolio_id,g.set_id,g.member_id,g.digest)=(m.tenant_id,m.portfolio_id,m.set_id,m.id,m.stage_digest)
-    CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(pg_catalog.convert_from(g.minimal_bytes,'UTF8')::jsonb->'records') r(value)
-   WHERE m.tenant_id=tenant AND m.portfolio_id=portfolio AND m.set_id=selected.id
-    AND r.value->>'record_type'='activity') THEN
+_BASIS_GUARD_RECORD_CTES = r"""scoped_stages AS MATERIALIZED (
+ SELECT m.id,m.connection_id,pg_catalog.convert_from(g.minimal_bytes,'UTF8')::jsonb AS evidence
+ FROM wl_ingestion.members m JOIN wl_ingestion.stages g
+  ON (g.tenant_id,g.portfolio_id,g.set_id,g.member_id,g.digest)=(m.tenant_id,m.portfolio_id,m.set_id,m.id,m.stage_digest)
+ WHERE m.tenant_id=tenant AND m.portfolio_id=portfolio AND m.set_id=selected.id
+),
+incoming_sources AS MATERIALIZED (
+ SELECT m.id AS member_id,m.connection_id,'records'::text AS collection,
+  src.value->>'local_id' AS local_id,src.value->'identity'->>'revision' AS incoming_revision,
+  src.value AS source_row,
+  pg_catalog.jsonb_build_object('version',1,'tenant_id',tenant::text,'portfolio_id',portfolio::text,
+   'connection_id',m.connection_id::text,'collection','records',
+   'provider',m.evidence->'provenance'->>'provider_id','source_account_key',
+   m.evidence->'accounts'->((src.value->>'source_account_local_id')::integer)->'source_account_key',
+   'kind',src.value->>'source_kind','record_kind',NULL::text,
+   'source_id',src.value->'identity'->>'source_id',
+   'observation_id',src.value->'identity'->>'observation_id') AS source_key
+ FROM scoped_stages m CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(m.evidence->'records') src(value)
+),
+incoming_keys AS MATERIALIZED (
+ SELECT ik.member_id,ik.connection_id,ik.collection,ik.local_id,ik.incoming_revision,ik.source_row,ik.source_key,
+  pg_catalog.encode(pg_catalog.sha256(wl_ingestion._canonical_v1(ik.source_key)),'hex') AS source_digest
+ FROM incoming_sources ik
+)"""
+
+_BASIS_GUARD_INCOMING_GROUPS_SQL = r"""incoming_groups AS MATERIALIZED (
+ SELECT DISTINCT (pg_catalog.convert_from(rb.fact_bytes,'UTF8')::jsonb->>'economic_group_id')::uuid AS economic_group_id
+ FROM (SELECT DISTINCT source_digest FROM incoming_keys) ik
+ CROSS JOIN LATERAL (
+  SELECT sr.id,sr.tenant_id,sr.portfolio_id
+  FROM wl_ingestion.source_revisions sr
+  WHERE sr.tenant_id=tenant AND sr.portfolio_id=portfolio
+   AND sr.source_key=ik.source_digest AND sr.collection='records'
+ ) sr
+ JOIN wl_ingestion.revision_bookings rb ON rb.tenant_id=sr.tenant_id AND rb.portfolio_id=sr.portfolio_id
+  AND rb.revision_id=sr.id
+ WHERE (pg_catalog.convert_from(rb.fact_bytes,'UTF8')::jsonb->>'economic_group_id') IS NOT NULL
+)"""
+
+_BASIS_STREAMS_GUARD = (
+    r"""  IF decisions IS NOT NULL THEN
    IF EXISTS(
-    SELECT 1 FROM wl_ingestion.activity_heads h
-    LEFT JOIN wl_ingestion.revision_bookings rb ON rb.tenant_id=h.tenant_id AND rb.portfolio_id=h.portfolio_id AND rb.revision_id=h.revision_id
-    WHERE h.tenant_id=tenant AND h.portfolio_id=portfolio AND h.active AND (
-     rb.revision_id IS NULL OR rb.account_target_bytes IS NULL
+    WITH """ + _BASIS_GUARD_RECORD_CTES + r"""
+    SELECT 1 FROM incoming_keys k
+    WHERE k.source_row->>'record_type'='activity' AND NOT EXISTS(
+     SELECT 1 FROM wl_ingestion.source_revisions sr
+     WHERE sr.tenant_id=tenant AND sr.portfolio_id=portfolio AND sr.collection='records'
+      AND sr.source_key=k.source_digest AND sr.source_revision=k.incoming_revision)
+   ) THEN
+    IF EXISTS(
+     SELECT 1 FROM wl_ingestion.activity_heads h
+     LEFT JOIN wl_ingestion.revision_bookings rb ON rb.tenant_id=h.tenant_id AND rb.portfolio_id=h.portfolio_id AND rb.revision_id=h.revision_id
+     WHERE h.tenant_id=tenant AND h.portfolio_id=portfolio AND h.active AND (
+      rb.revision_id IS NULL OR rb.account_target_bytes IS NULL
+      OR (pg_catalog.convert_from(rb.account_target_bytes,'UTF8')::jsonb->>'id') IS NULL
+      OR NOT EXISTS(SELECT 1 FROM wl_ingestion.lineage l WHERE l.tenant_id=tenant AND l.portfolio_id=portfolio
+        AND l.source_revision_id=h.revision_id AND l.collection='records'))) THEN
+     RAISE EXCEPTION USING ERRCODE='XX000',MESSAGE='internal_error'; END IF;
+   END IF;
+   IF EXISTS(
+    WITH """ + _BASIS_GUARD_RECORD_CTES + r""",
+""" + _BASIS_GUARD_INCOMING_GROUPS_SQL + r"""
+    SELECT 1 FROM (
+     SELECT ah.revision_id FROM wl_ingestion.activity_heads ah
+     WHERE ah.tenant_id=tenant AND ah.portfolio_id=portfolio AND ah.active AND (
+      ah.revision_id IN (
+       SELECT (side.value->>'accepted_revision_id')::uuid
+       FROM pg_catalog.jsonb_array_elements(COALESCE(decisions->'authorities','[]'::jsonb)) a(value)
+       CROSS JOIN LATERAL (VALUES(a.value->'left'),(a.value->'right')) side(value)
+       WHERE side.value->>'form'='accepted')
+      OR ah.revision_id=ANY(claim_revision_ids)
+      OR ah.economic_group_id IN (SELECT economic_group_id FROM incoming_groups))
+    ) named
+    LEFT JOIN wl_ingestion.revision_bookings rb ON rb.tenant_id=tenant AND rb.portfolio_id=portfolio AND rb.revision_id=named.revision_id
+    WHERE rb.revision_id IS NULL OR rb.account_target_bytes IS NULL
      OR (pg_catalog.convert_from(rb.account_target_bytes,'UTF8')::jsonb->>'id') IS NULL
      OR NOT EXISTS(SELECT 1 FROM wl_ingestion.lineage l WHERE l.tenant_id=tenant AND l.portfolio_id=portfolio
-       AND l.source_revision_id=h.revision_id AND l.collection='records'))) THEN
+       AND l.source_revision_id=named.revision_id AND l.collection='records')
+   ) THEN
     RAISE EXCEPTION USING ERRCODE='XX000',MESSAGE='internal_error'; END IF;
    IF EXISTS(
-    WITH incoming_activities AS MATERIALIZED (
-     SELECT DISTINCT map.id AS account_id,rec.value->>'kind' AS kind,m.connection_id::text AS connection_id
-     FROM wl_ingestion.members m JOIN wl_ingestion.stages g
-      ON (g.tenant_id,g.portfolio_id,g.set_id,g.member_id,g.digest)=(m.tenant_id,m.portfolio_id,m.set_id,m.id,m.stage_digest)
-     CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(pg_catalog.convert_from(g.minimal_bytes,'UTF8')::jsonb->'records') rec(value)
-     JOIN LATERAL (
-      SELECT (mm.value->'target'->>'id')::uuid AS id
-      FROM pg_catalog.jsonb_array_elements(COALESCE(decisions->'mappings','[]'::jsonb)) mm(value)
-      WHERE mm.value->>'member_id'=m.id::text AND mm.value->>'entity_kind'='account'
-       AND mm.value->>'local_id'=rec.value->>'source_account_local_id'
-      LIMIT 1
-     ) map ON true
-     WHERE m.tenant_id=tenant AND m.portfolio_id=portfolio AND m.set_id=selected.id
-      AND rec.value->>'record_type'='activity' AND map.id IS NOT NULL
-    ), COMPETING_HEADS,
+    WITH """ + _BASIS_GUARD_RECORD_CTES + r""",
+""" + _BASIS_STREAMS_STAGED_SQL + r""",
+""" + _BASIS_GUARD_INCOMING_GROUPS_SQL + r""",
+ COMPETING_HEADS,
+""" + _BASIS_STREAMS_NAMED_SQL + r""",
+""" + _BASIS_STREAMS_HEAD_SQL + r""",
     stream_groups AS MATERIALIZED (
-     SELECT DISTINCT ch.revision_id,rb.plan_id,rb.member_id,sr.input_id
-     FROM competing_heads ch
-     JOIN wl_ingestion.source_revisions sr ON sr.tenant_id=tenant AND sr.portfolio_id=portfolio AND sr.id=ch.revision_id
-     JOIN wl_ingestion.revision_bookings rb ON rb.tenant_id=tenant AND rb.portfolio_id=portfolio AND rb.revision_id=ch.revision_id
-     WHERE sr.accepted_change<>'historical'
+     SELECT DISTINCT sh.revision_id,sh.plan_id,sh.member_id,sh.input_id
+     FROM stream_heads sh
     ), plans AS MATERIALIZED (
      SELECT DISTINCT plan_id FROM stream_groups
     ), inputs AS MATERIALIZED (
@@ -5438,7 +5551,8 @@ _BASIS_STREAMS_GUARD = r"""  IF decisions IS NOT NULL AND EXISTS(
    ) THEN
     RAISE EXCEPTION USING ERRCODE='XX000',MESSAGE='internal_error'; END IF;
   END IF;
-""".replace('COMPETING_HEADS', _competing_heads_sql('tenant', 'portfolio'))
+"""
+).replace('COMPETING_HEADS', _competing_heads_sql('tenant', 'portfolio'))
 
 _BASIS_SCALE_ACCEPTED_ROWS = _BASIS_ACCEPTED_ROWS.split("\n UNION ALL\n SELECT r.id::text", 1)[0] + r"""
  UNION ALL
@@ -5564,6 +5678,8 @@ def read_plan_basis_ddl(*, closures=False, scale=False, streams=False):
             entity_ctes += _BASIS_STREAMS_CTES.replace(
                 'COMPETING_HEADS_CTES', _competing_heads_sql('tenant', 'portfolio'))
             accepted_rows += _BASIS_STREAMS_ROWS
+            scale_prequery = scale_prequery.replace(
+                " IF resource='revisions' THEN", " IF resource IN ('revisions','heads') THEN", 1)
             scale_prequery = scale_prequery.replace(
                 "  HOLDINGS_HEAD_CHECK\n END IF;\n",
                 "  HOLDINGS_HEAD_CHECK\n" + _BASIS_STREAMS_GUARD + " END IF;\n", 1)

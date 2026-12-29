@@ -48,6 +48,9 @@ OWN_TESTS = {
     'test_ac_imp_007x_10_defect_cases',
     'test_ac_imp_007x_11_128_pairs_request_and_confirm',
     'test_ac_imp_007x_11_129_pairs_partial',
+    'test_ac_imp_007x_12_repeated_imports_named_heads',
+    'test_ac_imp_007x_12_repeated_imports_rules',
+    'test_ac_imp_007x_07_named_head_guard',
 }
 
 
@@ -326,6 +329,102 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
                 'left': {'form': 'incoming', 'member_id': member_id,
                          'collection': 'records', 'local_id': local_id},
                 'right': {'form': 'accepted', 'accepted_revision_id': accepted_revision_id}}
+
+    def _capture_import(self, members, *, existing=None, authorities=(), parents=(),
+                        forged_ready=False, accept=False, expect_prepare='prepared'):
+        """Run a set through the real gateway/worker and capture final basis pages.
+
+        members: list of (connection_id, minimal, raw, discovery).
+        authorities: list of (member_index, kind, collection, local_id, accepted_revision_id).
+        parents: list of (member_index, collection, local_id, parent_revision_id, reason).
+        """
+        from unittest.mock import patch
+        from kurafolio.ingestion import review_bundle
+        from kurafolio.ingestion.codec import encode
+        from kurafolio.ingestion.worker_sql import WorkerCallError
+        from test_ingestion_review_bundle import sequential_allocator
+
+        bodies = [dict(self.create_body['members'][0], connection_id=connection_id)
+                  for connection_id, _, _, _ in members]
+        set_result = self.create_set(members=bodies)
+        for member, (_, minimal, raw, discovery) in zip(set_result['members'], members, strict=True):
+            self.stage_member(set_result, member, minimal, raw, discovery)
+        worker = self.worker()
+        with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+            self.assertEqual('prepared', worker._prepare_once())
+        _, review, plan = self.preview(set_result['id'])
+        decisions = None
+        if review['state'] == 'NEEDS_MAPPING':
+            member_ids = [m['id'] for m in set_result['members']]
+            authority_rows = []
+            for idx, kind, collection, local_id, accepted in authorities:
+                authority_rows.append({
+                    'kind': kind, 'evidence_reference': 'synthetic-authority',
+                    'left': {'form': 'incoming', 'member_id': member_ids[idx],
+                             'collection': collection, 'local_id': local_id},
+                    'right': None if accepted is None else
+                             {'form': 'accepted', 'accepted_revision_id': accepted}})
+            parent_rows = [{
+                'member_id': member_ids[idx], 'collection': collection,
+                'local_id': local_id, 'parent_revision_id': parent_id, 'reason': reason}
+                for idx, collection, local_id, parent_id, reason in parents]
+            decisions = self.decide_modes(set_result['id'], review, existing=existing,
+                                         authorities=authority_rows, parents=parent_rows)
+        sql = self.worker_sql()
+        original = sql.call
+        captured, forged = [], []
+
+        def intercept(name, request, payload=None, **kwargs):
+            if name == 'read_plan_basis_v1':
+                value = original(name, request, payload, **kwargs)
+                captured.append((deepcopy(request), deepcopy(value)))
+                return value
+            if name == 'prepare_preview_v1' and forged_ready:
+                pages = [deepcopy(page) for _, page in captured]
+                for page in pages:
+                    if page['resource'] == 'heads':
+                        page['rows'] = [row for row in page['rows']
+                                        if row.get('kind') not in
+                                        ('accepted_stream', 'accepted_window')]
+                bundle = review_bundle.build_review_bundle(
+                    pages, preview_id=str(uuid.uuid4()), allocate_id=sequential_allocator())
+                if bundle['review']['state'] != 'READY' or bundle['plan'] is None:
+                    forged.append(('not_ready', bundle['review']['state']))
+                else:
+                    forged_raw = encode(bundle)
+                    try:
+                        original(name, dict(
+                            request, request_id=str(uuid.uuid4()),
+                            payload_bytes=len(forged_raw),
+                            bundle_digest=hashlib.sha256(forged_raw).hexdigest()),
+                            forged_raw, **kwargs)
+                    except WorkerCallError as error:
+                        forged.append(error.code)
+                    else:
+                        forged.append('accepted')
+            return original(name, request, payload, **kwargs)
+
+        with patch.object(sql, 'call', intercept), self.assertLogs(
+                'kurafolio.ingestion.worker', level='INFO') as logs:
+            outcome = self.worker()._prepare_once()
+        if expect_prepare is not None:
+            self.assertEqual(expect_prepare, outcome, logs.output)
+        if forged_ready:
+            self.assertEqual(forged, ['import_conflict'], forged)
+        _, review, plan = self.preview(set_result['id'])
+        response = None
+        if accept and review['state'] == 'READY':
+            response = self.accept(review, plan)
+            self.assertEqual(200, response.status_code, response.text)
+        return set_result, decisions, review, plan, response, captured
+
+    @staticmethod
+    def _page_rows(captured):
+        return [row for _, page in captured for row in page.get('rows', [])]
+
+    @staticmethod
+    def _review_rows(review, row_type):
+        return [row for row in review['content']['rows'] if row['type'] == row_type]
 
     def test_ac_imp_007x_02_base_conflict_and_independent_accept(self):
         """AC-IMP-007X-02: base overlap is CONFLICT authority; independent choice is READY."""
@@ -746,7 +845,8 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
             wider, window('2026-01-01T00:00:00+00:00', '2026-03-01T00:00:00+00:00'),
             [accepted_row['completed_at']])
         wider['coverage'][0]['scope_id'] = 'orders-wide'
-        # Capture the basis to prove a1 is served even though the review is READY.
+        # Capture the basis: b1 is known and has no named head, so no stream or
+        # window row is served even though the review is READY.
         supplied = []
         sql = self.worker_sql()
         original = sql.call
@@ -777,7 +877,8 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
         facts = [r for r in ready['content']['rows']
                  if r['type'] == 'fact' and r['collection'] == 'records']
         self.assertEqual([(r['local_id'], r['action']) for r in facts], [('0', 'duplicate')])
-        self.assertTrue(any(r['kind'] == 'accepted_stream' for r in supplied), supplied)
+        self.assertFalse(any(r['kind'] in ('accepted_stream', 'accepted_window')
+                             for r in supplied), supplied)
         response2 = self.accept(ready, ready_plan)
         self.assertEqual(200, response2.status_code, response2.text)
         with self.owner_db.engine.begin() as conn:
@@ -3249,6 +3350,413 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
         self.assertEqual(len(inst_windows[0]['instrument_scope']['instrument_ids']), 2)
         print('IMP-007X REAL BASIS SUBSET date-only, two-accounts, category, '
               'instruments=passed', flush=True)
+
+    def _accept_repeated(self, rows, *, connection=None, existing=None, time_window,
+                         scope_id='orders', parents=(), authorities=()):
+        minimal, raw, discovery = self._trade_fixture(rows)
+        minimal = self.minimal_window(minimal, time_window,
+                                      [row['completed_at'] for row in rows])
+        minimal['coverage'][0]['scope_id'] = scope_id
+        _, review, plan, response, decisions = self.accept_set(
+            minimal=minimal, raw=raw, discovery=discovery, connection=connection,
+            existing=existing, authorities=authorities, parents=parents)
+        self.assertEqual('READY', review['state'], review)
+        self.assertEqual(200, response.status_code, response.text)
+        revision = next(f['accepted_revision_id'] for f in plan['facts']
+                        if f['collection'] == 'records')
+        return review, plan, decisions, revision
+
+    def _account(self, existing):
+        return existing[('account', '0')]['id']
+
+    def test_ac_imp_007x_12_repeated_imports_named_heads(self):
+        """AC-IMP-007X-12: named heads serve repeated activities; builder equals database."""
+        # Row 1/2: b1 and b2 accepted in February; repeated wider with one or two choices.
+        self.provision('parser2')
+        a1 = self.trade_row('trade-a1', '2026-01-10T12:00:00+00:00')
+        _, _, a_decisions, a1_rev = self._accept_repeated(
+            [a1], time_window=window())
+        existing = self.existing_targets(a_decisions)
+        c2 = self.new_connection('Synthetic repeated b1 b2')
+        b1 = self.trade_row('trade-b1', '2026-02-10T12:00:00+00:00')
+        b2 = self.trade_row('trade-b2', '2026-02-11T12:00:00+00:00')
+        feb = window('2026-02-01T00:00:00+00:00', '2026-03-01T00:00:00+00:00')
+        _, _, b_decisions, _ = self._accept_repeated(
+            [b1, b2], connection=c2, existing=existing, time_window=feb)
+        existing2 = self.existing_targets(b_decisions)
+        wide = window('2026-01-01T00:00:00+00:00', '2026-03-01T00:00:00+00:00')
+        b_min, b_raw, b_disc = self._trade_fixture([b1, b2])
+        b_min = self.minimal_window(b_min, wide, [b1['completed_at'], b2['completed_at']])
+        b_min['coverage'][0]['scope_id'] = 'orders-wide'
+        set1, _, review1, plan1, resp1, captured1 = self._capture_import(
+            [(c2, b_min, b_raw, b_disc)], existing=existing2,
+            authorities=[(0, 'independent', 'records', '0', a1_rev)], forged_ready=True)
+        self.assertEqual('CONFLICT', review1['state'], review1)
+        self.assertIsNone(plan1)
+        self.assertIsNone(resp1)
+        heads1 = self._page_rows(captured1)
+        self.assertEqual(
+            [r['revision_id'] for r in heads1 if r.get('kind') == 'accepted_stream'],
+            [a1_rev])
+        facts1 = self._review_rows(review1, 'fact')
+        self.assertEqual(
+            [(r['local_id'], r['action'], r['required_decision'])
+             for r in facts1 if r['collection'] == 'records'],
+            [('0', 'duplicate', None), ('1', 'conflict', 'authority')])
+        competing1, = self._review_rows(review1, 'competing_streams')
+        self.assertEqual(competing1['pair_count'], '1')
+        pair1, = competing1['pairs']
+        self.assertEqual(
+            (pair1['local_id'], pair1['accepted_revision_id'], pair1['connection_id'],
+             pair1['account_id']),
+            ('1', a1_rev, self.connection['id'], self._account(existing2)))
+        # Row 2: choices for both duplicates give READY and confirm.
+        _, _, review2, plan2, resp2, captured2 = self._capture_import(
+            [(c2, b_min, b_raw, b_disc)], existing=existing2,
+            authorities=[(0, 'independent', 'records', '0', a1_rev),
+                         (0, 'independent', 'records', '1', a1_rev)],
+            accept=True)
+        self.assertEqual('READY', review2['state'], review2)
+        self.assertIsNotNone(plan2)
+        self.assertIsNotNone(resp2)
+        self.assertFalse(self._review_rows(review2, 'competing_streams'))
+        heads2 = self._page_rows(captured2)
+        self.assertEqual(
+            [r['revision_id'] for r in heads2 if r.get('kind') == 'accepted_stream'],
+            [a1_rev])
+
+        # Row 3: repeated b1 whose stored row has an economic reference to a1.
+        self.provision('parser2')
+        a1 = self.trade_row('trade-a1', '2026-01-10T12:00:00+00:00')
+        _, _, a_decisions, a1_rev = self._accept_repeated(
+            [a1], time_window=window())
+        existing = self.existing_targets(a_decisions)
+        c2 = self.new_connection('Synthetic repeated claim')
+        b1 = self.trade_row('trade-b1', '2026-02-10T12:00:00+00:00')
+        claim_a1 = self._claim('crypto_transactions', 'trade-a1', '', 'r1', account='crypto')
+        min_claim, raw_claim, disc_claim = self._trade_fixture([b1])
+        min_claim = self.minimal_window(min_claim, feb, [b1['completed_at']])
+        min_claim['records'][0]['economic_references'] = [deepcopy(claim_a1)]
+        _, review_c, plan_c, resp_c, decisions_c = self.accept_set(
+            minimal=min_claim, raw=raw_claim, discovery=disc_claim,
+            connection=c2, existing=existing)
+        self.assertEqual('READY', review_c['state'], review_c)
+        self.assertEqual(200, resp_c.status_code, resp_c.text)
+        existing2 = self.existing_targets(decisions_c)
+        min_wide, raw_wide, disc_wide = self._trade_fixture([b1])
+        min_wide = self.minimal_window(min_wide, wide, [b1['completed_at']])
+        min_wide['coverage'][0]['scope_id'] = 'orders-wide'
+        min_wide['records'][0]['economic_references'] = [deepcopy(claim_a1)]
+        set3, _, review3, plan3, resp3, captured3 = self._capture_import(
+            [(c2, min_wide, raw_wide, disc_wide)], existing=existing2,
+            forged_ready=True)
+        self.assertEqual('CONFLICT', review3['state'], review3)
+        self.assertIsNone(plan3)
+        self.assertIsNone(resp3)
+        heads3 = self._page_rows(captured3)
+        self.assertEqual(
+            [r['revision_id'] for r in heads3 if r.get('kind') == 'accepted_stream'],
+            [a1_rev])
+        competing3, = self._review_rows(review3, 'competing_streams')
+        self.assertEqual(competing3['pair_count'], '1')
+        self.assertEqual(competing3['pairs'][0]['accepted_revision_id'], a1_rev)
+
+        # Row 4: two members, d1 accepted Jan-Feb and d2 March; repeated windows do not overlap.
+        self.provision('parser2')
+        d1 = self.trade_row('trade-d1', '2026-01-10T12:00:00+00:00')
+        d2 = self.trade_row('trade-d2', '2026-03-10T12:00:00+00:00')
+        _, _, d1_decisions, d1_rev = self._accept_repeated(
+            [d1], time_window=window('2026-01-01T00:00:00+00:00', '2026-03-01T00:00:00+00:00'))
+        existing = self.existing_targets(d1_decisions)
+        c2 = self.new_connection('Synthetic repeated two members')
+        _, _, d2_decisions, d2_rev = self._accept_repeated(
+            [d2], connection=c2, existing=existing,
+            time_window=window('2026-03-01T00:00:00+00:00', '2026-04-01T00:00:00+00:00'))
+        existing = self.existing_targets(d2_decisions)
+        d1_min, d1_raw, d1_disc = self._trade_fixture([d1])
+        d1_min = self.minimal_window(
+            d1_min, window(), [d1['completed_at']])
+        d1_min['coverage'][0]['scope_id'] = 'orders-d1'
+        d2_min, d2_raw, d2_disc = self._trade_fixture([d2])
+        d2_min = self.minimal_window(
+            d2_min, window('2026-02-01T00:00:00+00:00', '2026-04-01T00:00:00+00:00'),
+            [d2['completed_at']])
+        d2_min['coverage'][0]['scope_id'] = 'orders-d2'
+        set4, _, review4, plan4, resp4, captured4 = self._capture_import(
+            [(self.connection['id'], d1_min, d1_raw, d1_disc),
+             (c2, d2_min, d2_raw, d2_disc)], existing=existing, forged_ready=True)
+        self.assertEqual('CONFLICT', review4['state'], review4)
+        self.assertIsNone(plan4)
+        self.assertIsNone(resp4)
+        heads4 = self._page_rows(captured4)
+        self.assertEqual(
+            {r['revision_id'] for r in heads4 if r.get('kind') == 'accepted_stream'},
+            {d1_rev, d2_rev})
+        competing4, = self._review_rows(review4, 'competing_streams')
+        self.assertEqual(competing4['pair_count'], '1')
+        pair4, = competing4['pairs']
+        self.assertEqual(
+            (pair4['member_id'], pair4['local_id'], pair4['accepted_revision_id']),
+            (set4['members'][1]['id'], '0', d1_rev))
+        facts4 = self._review_rows(review4, 'fact')
+        self.assertEqual(
+            {(r['member_id'], r['local_id']): r['required_decision']
+             for r in facts4 if r['collection'] == 'records'},
+            {(set4['members'][0]['id'], '0'): None,
+             (set4['members'][1]['id'], '0'): 'authority'})
+
+        # Row 5: a1 corrected to r2; repeat r1 on C1 and b1 with a wider window on C2.
+        self.provision('parser2')
+        a1 = self.trade_row('trade-a1', '2026-01-10T12:00:00+00:00')
+        min_r1, raw_r1, disc_r1 = self._trade_fixture([a1])
+        min_r1 = self.minimal_window(min_r1, window(), [a1['completed_at']])
+        min_r1['coverage'][0]['scope_id'] = 'orders'
+        _, review_a, plan_a, resp_a, decisions_a = self.accept_set(
+            minimal=min_r1, raw=raw_r1, discovery=disc_r1)
+        self.assertEqual('READY', review_a['state'], review_a)
+        self.assertEqual(200, resp_a.status_code, resp_a.text)
+        r1_rev = next(f['accepted_revision_id'] for f in plan_a['facts']
+                      if f['collection'] == 'records')
+        existing = self.existing_targets(decisions_a)
+        r2 = dict(a1, revision='r2', change='correction', reason='synthetic correction',
+                  payout_btc='0.01100000',
+                  parent=self._claim('crypto_transactions', 'trade-a1', '', 'r1', account='crypto'))
+        min_r2, raw_r2, disc_r2 = self._trade_fixture([r2])
+        min_r2 = self.minimal_window(
+            min_r2, window('2026-01-01T00:00:00+00:00', '2026-03-01T00:00:00+00:00'),
+            [r2['completed_at']])
+        min_r2['coverage'][0]['scope_id'] = 'orders-corr'
+        _, review_a2, plan_a2, resp_a2, _ = self.accept_set(
+            minimal=min_r2, raw=raw_r2, discovery=disc_r2, existing=existing,
+            parents=[('records', '0', r1_rev, 'explicit correction')])
+        self.assertEqual('READY', review_a2['state'], review_a2)
+        self.assertEqual(200, resp_a2.status_code, resp_a2.text)
+        r2_rev = next(f['accepted_revision_id'] for f in plan_a2['facts']
+                      if f['collection'] == 'records')
+        c2 = self.new_connection('Synthetic corrected stream')
+        b1 = self.trade_row('trade-b1', '2026-03-10T12:00:00+00:00')
+        _, _, b_decisions, b1_rev = self._accept_repeated(
+            [b1], connection=c2, existing=existing,
+            time_window=window('2026-03-01T00:00:00+00:00', '2026-04-01T00:00:00+00:00'))
+        existing = self.existing_targets(b_decisions)
+        a1_min, a1_raw, a1_disc = self._trade_fixture([a1])
+        a1_min = self.minimal_window(a1_min, window(), [a1['completed_at']])
+        a1_min['coverage'][0]['scope_id'] = 'orders-repeat-r1'
+        b1_min, b1_raw, b1_disc = self._trade_fixture([b1])
+        b1_min = self.minimal_window(
+            b1_min, window('2026-02-01T00:00:00+00:00', '2026-04-01T00:00:00+00:00'),
+            [b1['completed_at']])
+        b1_min['coverage'][0]['scope_id'] = 'orders-wide-b1'
+        set5, _, review5, plan5, resp5, captured5 = self._capture_import(
+            [(self.connection['id'], a1_min, a1_raw, a1_disc),
+             (c2, b1_min, b1_raw, b1_disc)], existing=existing, forged_ready=True)
+        self.assertEqual('CONFLICT', review5['state'], review5)
+        self.assertIsNone(plan5)
+        self.assertIsNone(resp5)
+        heads5 = self._page_rows(captured5)
+        self.assertEqual(
+            {r['revision_id'] for r in heads5 if r.get('kind') == 'accepted_stream'},
+            {r2_rev, b1_rev})
+        self.assertNotIn(r1_rev, {r['revision_id'] for r in heads5
+                                  if r.get('kind') == 'accepted_stream'})
+        competing5, = self._review_rows(review5, 'competing_streams')
+        self.assertEqual(competing5['pair_count'], '1')
+        pair5, = competing5['pairs']
+        self.assertEqual((pair5['member_id'], pair5['local_id'],
+                          pair5['accepted_revision_id']),
+                         (set5['members'][1]['id'], '0', r2_rev))
+
+    def test_ac_imp_007x_12_repeated_imports_rules(self):
+        """AC-IMP-007X-12: historical, mixed new, other account and different material."""
+        # Row 6: repeated activity whose stored accepted_change is historical; no named head.
+        self.provision('parser2')
+        a1 = self.trade_row('trade-a1', '2026-01-10T12:00:00+00:00')
+        _, _, a_decisions, a1_rev = self._accept_repeated([a1], time_window=window())
+        existing = self.existing_targets(a_decisions)
+        c2 = self.new_connection('Synthetic repeated historical')
+        b1 = self.trade_row('trade-b1', '2026-02-10T12:00:00+00:00')
+        feb = window('2026-02-01T00:00:00+00:00', '2026-03-01T00:00:00+00:00')
+        _, _, b_decisions, b1_rev = self._accept_repeated(
+            [b1], connection=c2, existing=existing, time_window=feb)
+        existing = self.existing_targets(b_decisions)
+        import psycopg
+        with psycopg.connect(**dict(self.admin, dbname=self.dbname), autocommit=True) as conn:
+            conn.execute('BEGIN')
+            conn.execute('SET LOCAL session_replication_role=replica')
+            conn.execute("UPDATE wl_ingestion.source_revisions SET accepted_change='historical' "
+                         "WHERE id=%s", (b1_rev,))
+            conn.execute("UPDATE wl_ingestion.activity_heads SET active=false WHERE revision_id=%s",
+                         (b1_rev,))
+            conn.execute('COMMIT')
+        min_hist, raw_hist, disc_hist = self._trade_fixture([b1])
+        min_hist = self.minimal_window(
+            min_hist, window('2026-01-01T00:00:00+00:00', '2026-03-01T00:00:00+00:00'),
+            [b1['completed_at']])
+        min_hist['coverage'][0]['scope_id'] = 'orders-wide'
+        _, _, review6, plan6, resp6, captured6 = self._capture_import(
+            [(c2, min_hist, raw_hist, disc_hist)], existing=existing, accept=True)
+        self.assertEqual('READY', review6['state'], review6)
+        self.assertIsNotNone(plan6)
+        self.assertIsNotNone(resp6)
+        self.assertEqual(
+            [r for r in self._page_rows(captured6)
+             if r.get('kind') in ('accepted_stream', 'accepted_window')], [])
+
+        # Row 7: repeated b1 and a new b2 of the same account and kind.
+        self.provision('parser2')
+        a1 = self.trade_row('trade-a1', '2026-01-10T12:00:00+00:00')
+        _, _, a_decisions, a1_rev = self._accept_repeated([a1], time_window=window())
+        existing = self.existing_targets(a_decisions)
+        c2 = self.new_connection('Synthetic repeated plus new')
+        b1 = self.trade_row('trade-b1', '2026-02-10T12:00:00+00:00')
+        _, _, b_decisions, _ = self._accept_repeated(
+            [b1], connection=c2, existing=existing, time_window=feb)
+        existing = self.existing_targets(b_decisions)
+        b2 = self.trade_row('trade-b2', '2026-01-15T12:00:00+00:00')
+        min7, raw7, disc7 = self._trade_fixture([b1, b2])
+        min7 = self.minimal_window(
+            min7, window('2026-01-01T00:00:00+00:00', '2026-03-01T00:00:00+00:00'),
+            [b1['completed_at'], b2['completed_at']])
+        min7['coverage'][0]['scope_id'] = 'orders-wide'
+        _, _, review7, plan7, resp7, captured7 = self._capture_import(
+            [(c2, min7, raw7, disc7)], existing=existing, forged_ready=True)
+        self.assertEqual('CONFLICT', review7['state'], review7)
+        self.assertIsNone(plan7)
+        self.assertIsNone(resp7)
+        heads7 = self._page_rows(captured7)
+        self.assertEqual(
+            [r['revision_id'] for r in heads7 if r.get('kind') == 'accepted_stream'],
+            [a1_rev])
+        facts7 = self._review_rows(review7, 'fact')
+        self.assertEqual(
+            [(r['local_id'], r['required_decision'])
+             for r in facts7 if r['collection'] == 'records'],
+            [('0', 'authority'), ('1', 'authority')])
+        competing7, = self._review_rows(review7, 'competing_streams')
+        self.assertEqual(competing7['pair_count'], '2')
+        self.assertEqual([p['local_id'] for p in competing7['pairs']], ['0', '1'])
+
+        # Row 8: repeated b1 and a new activity of another account.
+        self.provision('parser2')
+        a1 = self.trade_row('trade-a1', '2026-01-10T12:00:00+00:00')
+        _, _, a_decisions, _ = self._accept_repeated([a1], time_window=window())
+        existing = self.existing_targets(a_decisions)
+        c2 = self.new_connection('Synthetic repeated other account')
+        b1 = self.trade_row('trade-b1', '2026-02-10T12:00:00+00:00')
+        _, _, b_decisions, _ = self._accept_repeated(
+            [b1], connection=c2, existing=existing, time_window=feb)
+        existing = self.existing_targets(b_decisions)
+        b2 = self.trade_row('trade-b2', '2026-01-15T12:00:00+00:00')
+        min8, raw8, disc8 = self._trade_fixture([b1, b2])
+        min8 = self.minimal_window(
+            min8, window('2026-01-01T00:00:00+00:00', '2026-03-01T00:00:00+00:00'),
+            [b1['completed_at'], b2['completed_at']])
+        min8['coverage'][0]['scope_id'] = 'orders-wide'
+        min8['records'][1]['source_account_local_id'] = '1'
+        second_cov = deepcopy(min8['coverage'][0])
+        second_cov.update(local_id='1', account_local_id='1', scope_id='orders-wide-other')
+        min8['coverage'].append(second_cov)
+        _, _, review8, plan8, resp8, captured8 = self._capture_import(
+            [(c2, min8, raw8, disc8)], existing=existing, accept=True)
+        self.assertEqual('READY', review8['state'], review8)
+        self.assertIsNotNone(plan8)
+        self.assertIsNotNone(resp8)
+        account_t = self._account(existing)
+        self.assertFalse([r for r in self._page_rows(captured8)
+                          if r.get('kind') == 'accepted_stream' and r['account_id'] == account_t])
+
+        # Row 9: known source key and revision with different material beside repeated b1.
+        self.provision('parser2')
+        a1 = self.trade_row('trade-a1', '2026-01-10T12:00:00+00:00')
+        _, _, a_decisions, _ = self._accept_repeated([a1], time_window=window())
+        existing = self.existing_targets(a_decisions)
+        c2 = self.new_connection('Synthetic known different material')
+        b1 = self.trade_row('trade-b1', '2026-02-10T12:00:00+00:00')
+        b2 = self.trade_row('trade-b2', '2026-02-11T12:00:00+00:00')
+        _, _, b_decisions, _ = self._accept_repeated(
+            [b1, b2], connection=c2, existing=existing, time_window=feb)
+        existing = self.existing_targets(b_decisions)
+        b2_changed = dict(b2, payin_cad='701.00', payout_btc='0.01000000')
+        min9, raw9, disc9 = self._trade_fixture([b1, b2_changed])
+        min9 = self.minimal_window(
+            min9, window('2026-01-01T00:00:00+00:00', '2026-03-01T00:00:00+00:00'),
+            [b1['completed_at'], b2_changed['completed_at']])
+        min9['coverage'][0]['scope_id'] = 'orders-known-diff'
+        _, _, review9, plan9, resp9, captured9 = self._capture_import(
+            [(c2, min9, raw9, disc9)], existing=existing)
+        self.assertEqual('CONFLICT', review9['state'], review9)
+        self.assertIsNone(plan9)
+        self.assertIsNone(resp9)
+        facts9 = self._review_rows(review9, 'fact')
+        self.assertEqual(
+            [(r['local_id'], r['action'], r['required_decision'])
+             for r in facts9 if r['collection'] == 'records'],
+            [('0', 'duplicate', None), ('1', 'conflict', 'identity')])
+        self.assertEqual(
+            [r for r in self._page_rows(captured9)
+             if r.get('kind') in ('accepted_stream', 'accepted_window')], [])
+
+    def test_ac_imp_007x_07_named_head_guard(self):
+        """AC-IMP-007X-07: broken named heads raise internal_error in known-activity sets."""
+        import psycopg
+        for label in ('booking', 'account_target', 'lineage'):
+            with self.subTest(missing=label):
+                self.provision('parser2')
+                a1 = self.trade_row('trade-a1', '2026-01-10T12:00:00+00:00')
+                _, _, a_decisions, a1_rev = self._accept_repeated([a1], time_window=window())
+                existing = self.existing_targets(a_decisions)
+                c2 = self.new_connection('Synthetic named guard')
+                b1 = self.trade_row('trade-b1', '2026-02-10T12:00:00+00:00')
+                feb = window('2026-02-01T00:00:00+00:00', '2026-03-01T00:00:00+00:00')
+                _, _, b_decisions, _ = self._accept_repeated(
+                    [b1], connection=c2, existing=existing, time_window=feb)
+                existing = self.existing_targets(b_decisions)
+                min10, raw10, disc10 = self._trade_fixture([b1])
+                min10 = self.minimal_window(
+                    min10, window('2026-01-01T00:00:00+00:00', '2026-03-01T00:00:00+00:00'),
+                    [b1['completed_at']])
+                min10['coverage'][0]['scope_id'] = 'orders-repeat'
+                set_result = self.create_set(members=self.new_set_body(c2))
+                self.stage_member(set_result, set_result['members'][0], min10, raw10, disc10)
+                worker = self.worker()
+                with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+                    self.assertEqual('prepared', worker._prepare_once())
+                _, initial, _ = self.preview(set_result['id'])
+                self.assertEqual('NEEDS_MAPPING', initial['state'], initial)
+                self.decide_modes(
+                    set_result['id'], initial, existing=existing,
+                    authorities=[self.authority('independent', set_result['members'][0]['id'],
+                                                '0', a1_rev)])
+                with psycopg.connect(**dict(self.admin, dbname=self.dbname), autocommit=True) as conn:
+                    conn.execute('BEGIN')
+                    conn.execute('SET LOCAL session_replication_role=replica')
+                    if label == 'booking':
+                        conn.execute('DELETE FROM wl_ingestion.revision_bookings '
+                                     'WHERE revision_id=%s', (a1_rev,))
+                    elif label == 'account_target':
+                        conn.execute('UPDATE wl_ingestion.revision_bookings '
+                                     "SET account_target_bytes=NULL WHERE revision_id=%s",
+                                     (a1_rev,))
+                    else:
+                        conn.execute("DELETE FROM wl_ingestion.lineage "
+                                     "WHERE source_revision_id=%s AND collection='records'",
+                                     (a1_rev,))
+                    conn.execute('COMMIT')
+                with self.owner_db.engine.begin() as conn:
+                    before = execute(conn, 'SELECT count(*) FROM wl_ingestion.previews '
+                                           'WHERE set_id=:id', id=set_result['id']).scalar_one()
+                with self.assertLogs('kurafolio.ingestion.worker', level='WARNING') as logs:
+                    self.assertEqual('refused', self.worker()._prepare_once())
+                self.assertTrue(any('code=internal_error' in line and
+                                    'function=read_plan_basis_v1' in line for line in logs.output),
+                                logs.output)
+                with self.owner_db.engine.begin() as conn:
+                    after = execute(conn, 'SELECT count(*) FROM wl_ingestion.previews '
+                                          'WHERE set_id=:id', id=set_result['id']).scalar_one()
+                    plans = execute(conn, 'SELECT count(*) FROM wl_ingestion.previews '
+                                          'WHERE set_id=:id AND plan_bytes IS NOT NULL',
+                                    id=set_result['id']).scalar_one()
+                self.assertEqual((after, plans), (before, 0))
 
     def test_ac_imp_007x_09_upgrade_faults_and_second_run(self):
         """AC-IMP-007X-09: 0010->0011 rollback faults, unchanged tables, idempotent second run."""
