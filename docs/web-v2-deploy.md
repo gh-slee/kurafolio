@@ -250,8 +250,10 @@ private file modes. Do not paste setup links, keys or backups into issue reports
   `migrate-import-scale` refuses stored inputs, the transaction rolls back to
   `0009_market_prices`; when `migrate-competing-streams` refuses stored inputs,
   stages or Plans, it rolls back to `0010_import_scale`. The command prints only
-  this code with the two counts. Leave the project stopped, inspect the refused
-  documents and seek assistance before retrying `upgrade`.
+  this code with the two counts. Those two counts cover only refused accepted
+  inputs and stages: when a confirmable Plan fails validation, the command still
+  prints this code and the two counts can both be `0`. Leave the project stopped,
+  inspect the refused documents and seek assistance before retrying `upgrade`.
 - `operation_failed`: the operator command failed without a more specific
   documented code, and diagnostics are withheld. Do not edit state or database
   files; leave the project stopped and seek assistance.

@@ -818,8 +818,11 @@ indexes, policies, triggers and grants unchanged, and returns
 validates every stored accepted input, every non-terminal set stage, and every stored
 Plan that can still be confirmed with the unchanged `0010` validators. Refused
 accepted inputs or stages abort with `migration_target_invalid` and their counts;
-an `import_stale` Plan is counted as `stale_plans` and left untouched; an expired
-current READY Plan is counted as `expired_plans`. It never moves a generation
+a confirmable Plan that otherwise fails validation also aborts with
+`migration_target_invalid`, and its `refused_stages` and `refused_accepted_inputs`
+detail can both be `0` because those counts cover only refused inputs and stages,
+not Plans; an `import_stale` Plan is counted as `stale_plans` and left untouched;
+an expired current READY Plan is counted as `expired_plans`. It never moves a generation
 counter, so accepted rows, stored previews, Plans and links keep their bytes and an
 open READY preview can still be confirmed. A set previously refused by the database
 check is prepared again on its next claim and becomes CONFLICT with the authority
@@ -832,8 +835,9 @@ restore profile verifies the unchanged `0010` structure digest plus the `0011`
 function inventory. The `0011` worker and API understand the two new basis rows;
 an older worker cannot read them and an older image refuses the new revision.
 
-An accepted stream pair over 128 unresolved pairs is shown with the real
-`pair_count`; import a file with a shorter period or cancel the set to proceed.
+When more than 128 pairs are unresolved, the review shows the real `pair_count`
+and the first 128 pairs. Import a file with a shorter period or cancel the set to
+proceed.
 
 Long accepted histories can also exceed the 60-second prepare lease (55 seconds
 after the 5-second margin). With 50 incoming activities on a second connection
@@ -854,7 +858,7 @@ median totals at 500, 2,000 and 5,000 heads were 1.38 s, 1.30 s and 1.34 s on
 and kind brings the full stream read back; with 500 accepted activities on
 another connection in the measured set-up, an import of 50 known and 1 new
 activity gives up on both `0010_import_scale` and `0011_competing_streams`. The
-long non-overlapping history limit remains and is tracked outside this build.
+long non-overlapping history limit remains and is not fixed by this revision.
 
 ## Verify a synthetic 0004 backup and restore
 
