@@ -3,7 +3,7 @@
 Every test runs with outbound connections blocked; a test that tries to reach
 the network fails.
 """
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, localcontext
 from itertools import permutations
 import importlib.util
@@ -14,9 +14,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from kurafolio.market.contract import DelayClass, Listing, Quote
+from kurafolio.market.contract import DelayClass, FxBatch, FxRate, Listing, NoData, ProviderError, Quote
 from kurafolio.market.fake import (FakeQuoteProvider, ORACLE_AS_OF,
                                   ORACLE_FETCHED_AT)
+from kurafolio.market.fx_schedule import fx_due
 from kurafolio.market.refresh import NEEDED_CACHE_SECONDS, RefreshRunner
 from kurafolio.market.refresh_config import FLOORS, RefreshSettings
 from kurafolio.market.service import QuoteService
@@ -137,11 +138,11 @@ class SettingsTests(OfflineTestCase):
     def test_ac_mkt_009b_08_defaults_and_floors(self):
         """AC-MKT-009B-08: owner defaults, bounds and licensed-delay floors."""
         defaults = RefreshSettings()
-        self.assertEqual((defaults.btc, defaults.btc_interval_seconds,
+        self.assertEqual((defaults.btc, defaults.fx, defaults.btc_interval_seconds,
                           defaults.securities_interval_seconds, defaults.manual_min_seconds,
                           defaults.idle_after_seconds, defaults.idle_interval_seconds,
                           defaults.max_listings, defaults.lease_seconds, defaults.poll_seconds),
-                         (True, 300, 900, 60, 86400, 86400, 500, 60, 2))
+                         (True, True, 300, 900, 60, 86400, 86400, 500, 60, 2))
         self.assertEqual(FLOORS, {DelayClass.REAL_TIME: 60, DelayClass.DELAYED: 900,
                                   DelayClass.END_OF_DAY: 86400})
         with self.assertRaises(ValueError):
@@ -155,6 +156,10 @@ class SettingsTests(OfflineTestCase):
             RefreshSettings.from_mapping({'unknown': 1}, delay_class=DelayClass.DELAYED)
         with self.assertRaises(ValueError):
             RefreshSettings.from_mapping({'btc': 1}, delay_class=DelayClass.DELAYED)
+        with self.assertRaises(ValueError):
+            RefreshSettings.from_mapping({'fx': 'no'}, delay_class=DelayClass.DELAYED)
+        self.assertFalse(RefreshSettings.from_mapping(
+            {'fx': False}, delay_class=DelayClass.DELAYED).fx)
         with self.assertRaises(ValueError):
             RefreshSettings.from_mapping({'btc_interval_seconds': 59}, delay_class=DelayClass.REAL_TIME)
         self.assertEqual(RefreshSettings.from_mapping(
@@ -209,6 +214,62 @@ class SessionTests(OfflineTestCase):
                             at('2026-11-02T03:00:00Z'), settings, True))
         self.assertFalse(due(unknown, at('2026-11-02T03:00:00Z') - timedelta(hours=23, minutes=59),
                              at('2026-11-02T03:00:00Z'), settings, True))
+
+
+class FxScheduleTests(OfflineTestCase):
+    def at(self, text):
+        return datetime.fromisoformat(text.replace('Z', '+00:00')).astimezone(timezone.utc)
+
+    def check(self, status, text):
+        return {'status': status, 'last_checked_at': self.at(text)}
+
+    def test_ac_mkt_009c_04_daily_slots_and_weekend(self):
+        """AC-MKT-009C-04: BOC 17:00 Toronto, ECB 17:00 Berlin, CBC 18:00 Taipei."""
+        self.assertFalse(fx_due('boc', self.check('fresh', '2026-01-09T21:59:00Z'),
+                                date(2026, 1, 9), self.at('2026-01-09T21:59:00Z')))
+        self.assertTrue(fx_due('boc', self.check('fresh', '2026-01-09T21:59:00Z'),
+                               date(2026, 1, 9), self.at('2026-01-09T22:00:00Z')))
+        self.assertFalse(fx_due('boc', self.check('fresh', '2026-01-09T22:00:00Z'),
+                                date(2026, 1, 9), self.at('2026-01-12T21:59:00Z')))
+        self.assertTrue(fx_due('boc', self.check('fresh', '2026-01-09T22:00:00Z'),
+                               date(2026, 1, 9), self.at('2026-01-12T22:00:00Z')))
+        self.assertTrue(fx_due('boc', None, None, self.at('2026-01-10T03:00:00Z')))
+        self.assertTrue(fx_due('ecb', self.check('fresh', '2026-01-08T16:00:00Z'),
+                               date(2026, 1, 8), self.at('2026-01-09T16:00:00Z')))
+        self.assertTrue(fx_due('cbc', self.check('fresh', '2026-01-08T10:00:00Z'),
+                               date(2026, 1, 8), self.at('2026-01-09T10:00:00Z')))
+
+    def test_ac_mkt_009c_04_failure_retries_hourly_after_sixty_minutes(self):
+        """AC-MKT-009C-04: a failure retries after 60 minutes, not 59, and keeps retrying."""
+        check = self.check('failed', '2026-01-09T22:00:00Z')
+        self.assertFalse(fx_due('boc', check, None, self.at('2026-01-09T22:59:00Z')))
+        self.assertTrue(fx_due('boc', check, None, self.at('2026-01-09T23:00:00Z')))
+        later = self.check('failed', '2026-01-09T23:00:00Z')
+        self.assertFalse(fx_due('boc', later, None, self.at('2026-01-09T23:59:00Z')))
+        self.assertTrue(fx_due('boc', later, None, self.at('2026-01-10T00:00:00Z')))
+
+    def test_ac_mkt_009c_04_missing_slot_date_retries_for_four_hours(self):
+        """AC-MKT-009C-04: a holiday-style missing date retries hourly up to slot+4h."""
+        check = self.check('fresh', '2026-01-09T22:00:00Z')
+        self.assertFalse(fx_due('boc', check, date(2026, 1, 8), self.at('2026-01-09T22:30:00Z')))
+        self.assertTrue(fx_due('boc', check, date(2026, 1, 8), self.at('2026-01-09T23:00:00Z')))
+        self.assertTrue(fx_due('boc', self.check('fresh', '2026-01-10T01:00:00Z'),
+                               date(2026, 1, 8), self.at('2026-01-10T02:00:00Z')))
+        self.assertFalse(fx_due('boc', self.check('fresh', '2026-01-10T02:00:00Z'),
+                                date(2026, 1, 8), self.at('2026-01-10T03:00:00Z')))
+        self.assertFalse(fx_due('boc', self.check('fresh', '2026-01-10T02:00:00Z'),
+                                date(2026, 1, 8), self.at('2026-01-12T21:59:00Z')))
+        self.assertTrue(fx_due('boc', self.check('fresh', '2026-01-10T02:00:00Z'),
+                               date(2026, 1, 8), self.at('2026-01-12T22:00:00Z')))
+
+    def test_ac_mkt_009c_04_toronto_dst_boundary(self):
+        """AC-MKT-009C-04: Toronto 17:00 is 22:00Z before DST and 21:00Z after."""
+        before = self.check('fresh', '2026-03-06T22:00:00Z')
+        self.assertFalse(fx_due('boc', before, date(2026, 3, 6), self.at('2026-03-09T20:59:00Z')))
+        self.assertTrue(fx_due('boc', before, date(2026, 3, 6), self.at('2026-03-09T21:00:00Z')))
+        after = self.check('fresh', '2026-03-09T21:00:00Z')
+        self.assertFalse(fx_due('boc', after, date(2026, 3, 9), self.at('2026-03-10T20:59:00Z')))
+        self.assertTrue(fx_due('boc', after, date(2026, 3, 9), self.at('2026-03-10T21:00:00Z')))
 
 
 class BitcoinQuoteTests(OfflineTestCase):
@@ -686,6 +747,207 @@ class RunnerTests(OfflineTestCase):
         self.assertEqual(runner.tick(), {"leader": True, "round": None})
         self.assertEqual(store.needed_calls, 2)
         self.assertEqual(store.checks_calls, 2)
+
+    def test_ac_mkt_009c_04_fx_failure_keeps_other_sources_and_price_round(self):
+        """AC-MKT-009C-04: one FX source failure is logged and the price round still finishes."""
+        listing = {"kind": "security", "mic": "XOFF", "symbol": "A"}
+
+        class FxStore(FakeStore):
+            def __init__(self):
+                super().__init__(NOW, [listing])
+                self.fx_check_rows = {}
+                self.newest = {}
+                self.fx_records = []
+                self.fx_calls = []
+                self.fail_lease = False
+
+            def fx_checks(self):
+                self.fx_calls.append('checks')
+                return {k: dict(v) for k, v in self.fx_check_rows.items()}
+
+            def fx_newest_dates(self):
+                return dict(self.newest)
+
+            def record_fx(self, holder, token, results):
+                self.fx_calls.append('record')
+                if self.fail_lease:
+                    raise MarketError('market_lease_lost')
+                self.fx_records.append(results)
+                for item in results:
+                    source = item['source']
+                    if item['status'] == 'fresh':
+                        self.fx_check_rows[source] = {
+                            'status': 'fresh', 'reason': None,
+                            'last_checked_at': self.now, 'last_success_at': self.now}
+                        self.newest[source] = max(
+                            (date.fromisoformat(rate['effective_date'])
+                             for rate in item['rates']), default=None)
+                    else:
+                        existing = self.fx_check_rows.get(source, {}).get('last_success_at')
+                        self.fx_check_rows[source] = {
+                            'status': 'failed', 'reason': item['reason'],
+                            'last_checked_at': self.now, 'last_success_at': existing}
+                return {'ok': True}
+
+        class Source:
+            def __init__(self, name, answer):
+                self.name = name
+                self.answer = answer
+                self.calls = []
+
+            def fetch(self, day):
+                self.calls.append(day)
+                if isinstance(self.answer, Exception):
+                    raise self.answer
+                return self.answer
+
+        def batch(source, base, quote, rate):
+            return FxBatch(source, (FxRate(base, quote, D(rate), date(2026, 11, 6), source),),
+                           'https://example.invalid/' + source, NOW, 'a' * 64)
+
+        store = FxStore()
+        provider = self.make_provider([Listing("XOFF", "A")])
+        runner = RefreshRunner(
+            store, QuoteService(provider, cache_seconds=0, clock=lambda: store.now),
+            RefreshSettings(), btc_fetch=lambda *_: None, request_budget=30,
+            fx_sources=(Source('boc', batch('boc', 'USD', 'CAD', '1.40')),
+                        Source('ecb', ProviderError('provider_error')),
+                        Source('cbc', batch('cbc', 'USD', 'TWD', '32'))))
+        with self.assertLogs('kurafolio.market', level='WARNING') as captured:
+            result = runner.tick()
+        self.assertEqual(result['round'], 1)
+        self.assertEqual(result['quotes'], 1)
+        self.assertEqual(len(store.fx_records), 3)
+        statuses = {item[0]['source']: item[0]['status'] for item in store.fx_records}
+        self.assertEqual(statuses, {'boc': 'fresh', 'ecb': 'failed', 'cbc': 'fresh'})
+        self.assertTrue(any('code=provider_error' in line for line in captured.output))
+        self.assertEqual(len(provider.latest_calls), 1)
+
+    def test_ac_mkt_009c_04_fx_lost_lease_writes_nothing(self):
+        """AC-MKT-009c-04: a lease lost during FX recording stops without a price round."""
+        listing = {"kind": "security", "mic": "XOFF", "symbol": "A"}
+
+        class LeaseStore(FakeStore):
+            def __init__(self):
+                super().__init__(NOW, [listing])
+                self.fx_records = []
+                self.records = 0
+                self.fail_lease = True
+
+            def fx_checks(self):
+                return {}
+
+            def fx_newest_dates(self):
+                return {}
+
+            def record_fx(self, holder, token, results):
+                self.records += 1
+                if self.fail_lease:
+                    raise MarketError('market_lease_lost')
+                self.fx_records.append(results)
+                return {'ok': True}
+
+        class Source:
+            name = 'boc'
+
+            def __init__(self):
+                self.calls = 0
+
+            def fetch(self, day):
+                self.calls += 1
+                return FxBatch('boc', (FxRate('USD', 'CAD', D('1.4'), date(2026, 11, 6), 'boc'),),
+                               'https://example.invalid/boc', NOW, 'a' * 64)
+
+        source = Source()
+        store = LeaseStore()
+        runner = RefreshRunner(store, QuoteService(None, cache_seconds=0), RefreshSettings(),
+                               btc_fetch=lambda *_: None, fx_sources=(source,))
+        result = runner.tick()
+        self.assertEqual(result, {'leader': True, 'round': None})
+        self.assertEqual(store.fx_records, [])
+        self.assertEqual(store.records, 1)
+        self.assertNotIn('manual_pending', [call[0] for call in store.calls])
+
+    def test_ac_mkt_009c_04_two_runners_fetch_fx_once(self):
+        """AC-MKT-009C-04: only the lease holder runs the daily FX fetch."""
+        class LeaseStore(FakeStore):
+            def __init__(self):
+                super().__init__(NOW, [])
+                self.holder = None
+                self.fx_records = []
+
+            def acquire(self, holder, settings, *, seconds=None):
+                self.calls.append(("acquire", holder, dict(settings), seconds))
+                if self.holder is None or self.holder == holder:
+                    self.holder = holder
+                    return {"leader": True, "token": 1, "now": self.now}
+                return {"leader": False}
+
+            def fx_checks(self):
+                return {}
+
+            def fx_newest_dates(self):
+                return {}
+
+            def record_fx(self, holder, token, results):
+                self.fx_records.append(results)
+                return {"ok": True}
+
+        class Source:
+            name = 'boc'
+
+            def __init__(self):
+                self.calls = 0
+
+            def fetch(self, day):
+                self.calls += 1
+                return FxBatch('boc', (FxRate('USD', 'CAD', D('1.4'), date(2026, 11, 6), 'boc'),),
+                               'https://example.invalid/boc', NOW, 'a' * 64)
+
+        source = Source()
+        store = LeaseStore()
+        service = QuoteService(None, cache_seconds=0)
+        first = RefreshRunner(store, service, RefreshSettings(), btc_fetch=lambda *_: None,
+                              fx_sources=(source,), holder='00000000-0000-4000-8000-000000000001')
+        second = RefreshRunner(store, service, RefreshSettings(), btc_fetch=lambda *_: None,
+                               fx_sources=(source,), holder='00000000-0000-4000-8000-000000000002')
+        self.assertEqual(first.tick()['leader'], True)
+        self.assertEqual(source.calls, 1)
+        self.assertEqual(len(store.fx_records), 1)
+        self.assertFalse(second.tick()['leader'])
+        self.assertEqual(source.calls, 1)
+        self.assertEqual(len(store.fx_records), 1)
+
+    def test_ac_mkt_009c_04_fx_disabled_makes_no_request(self):
+        """AC-MKT-009C-04: fx=false turns off only the FX fetch."""
+        class Store(FakeStore):
+            def __init__(self):
+                super().__init__(NOW, [])
+                self.fxCalls = 0
+
+            def fx_checks(self):
+                self.fxCalls += 1
+                return {}
+
+            def fx_newest_dates(self):
+                self.fxCalls += 1
+                return {}
+
+            def record_fx(self, holder, token, results):
+                raise AssertionError('record_fx must not run when fx is false')
+
+        class Source:
+            name = 'boc'
+
+            def fetch(self, day):
+                raise AssertionError('fetch must not run when fx is false')
+
+        store = Store()
+        runner = RefreshRunner(store, QuoteService(None, cache_seconds=0),
+                               RefreshSettings(fx=False), btc_fetch=lambda *_: None,
+                               fx_sources=(Source(),))
+        runner.tick()
+        self.assertEqual(store.fxCalls, 0)
 
     def test_held_listings_with_no_mic_is_unlisted_not_none_listing(self):
         from dataclasses import replace

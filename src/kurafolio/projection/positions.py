@@ -1,8 +1,10 @@
 """Pure accepted-position calculator with injected prices and exchange rates."""
 from collections import defaultdict
+from datetime import datetime, time, timezone
 from decimal import (Context, Decimal, DivisionByZero, InvalidOperation, Overflow,
                      ROUND_HALF_EVEN, localcontext)
 
+from kurafolio.market import fx_paths
 from kurafolio.market.contract import Listing
 from .held import observed_before
 from .model import (AcceptedState, ActivityFact, Calculation, ClassResult,
@@ -28,16 +30,41 @@ _btc_equivalent = btc_equivalent
 
 
 def convert_money(money: Money, currency: str, fx: FxTable | None) -> Decimal | None:
-    """Convert under the caller's arithmetic context using the table's pivot."""
+    """Convert along the one directed path for this pair, or return None."""
     if money.currency == currency:
         return money.amount
     if fx is None:
         return None
-    source = Decimal(1) if money.currency == fx.pivot else fx.per_pivot.get(money.currency)
-    target = Decimal(1) if currency == fx.pivot else fx.per_pivot.get(currency)
-    if source is None or target is None:
+    legs = fx_paths.path(money.currency, currency)
+    if legs is None:
         return None
-    return money.amount / source * target
+    value = money.amount
+    with localcontext(ARITHMETIC):
+        for source, base, quote, operation in legs:
+            rate = fx.lookup(source, base, quote)
+            if rate is None:
+                return None
+            if operation == "multiply":
+                value = value * rate.rate
+            else:
+                value = value / rate.rate
+    return value
+
+
+def used_rates(currencies, target: str, fx: FxTable | None):
+    """Return the distinct FxRate values that conversions to ``target`` used."""
+    if fx is None:
+        return ()
+    found = {}
+    for currency in sorted(set(currencies)):
+        legs = fx_paths.path(currency, target)
+        if not legs:
+            continue
+        for source, base, quote, _ in legs:
+            rate = fx.lookup(source, base, quote)
+            if rate is not None:
+                found[(source, base, quote)] = rate
+    return tuple(found[key] for key in sorted(found))
 
 
 def _classify(fact: ActivityFact) -> tuple[str | None, tuple[Leg, ...]]:
@@ -255,8 +282,11 @@ def _calculate(state, inputs):
         if group['sales']:
             codes.add('sales_counted')
         elif cost is not None and value is not None:
-            converted = convert(value, cost.currency, account.id, instrument.id)
-            if converted is not None:
+            table = inputs.native_fx if inputs.native_fx is not None else inputs.fx
+            converted = convert_money(value, cost.currency, table)
+            if converted is None:
+                gap('fx_unavailable', account.id, instrument.id)
+            else:
                 gain = Money(converted - cost.amount, cost.currency)
         positions.append(result('crypto', account, instrument, quantity, value,
             'quote' if value is not None else None, as_of, cost, codes=codes, gain=gain, btc=btc,
@@ -285,10 +315,13 @@ def _calculate(state, inputs):
     classes = {name: aggregate([item for item in positions if item.asset_class == name],
                                sale_shape_gap and name == 'crypto')
                for name in ('securities', 'cash', 'crypto')}
+    fx_rates = inputs.fx.rates if inputs.fx else ()
+    fx_as_of = (datetime.combine(min(rate.effective_date for rate in fx_rates),
+                                 time.min, timezone.utc) if fx_rates else None)
+    fx_source = '; '.join(sorted({rate.source for rate in fx_rates})) if fx_rates else None
     return Calculation(calculation_id(state, inputs), state.tenant_id, state.portfolio_id,
         state.accepted_generation, state.mapping_generation, inputs.valuation_time,
-        inputs.report_currencies, inputs.fx.as_of if inputs.fx else None,
-        inputs.fx.source if inputs.fx else None, positions, tuple(observations), classes,
+        inputs.report_currencies, fx_as_of, fx_source, positions, tuple(observations), classes,
         aggregate(positions, sale_shape_gap), CryptoSummary('acquisitions_assumed_held',
             btc_quantity, purchases_counted, bool(sales_counted_count), sales_counted_count, excluded),
         tuple(Gap(*item) for item in sorted(gaps, key=lambda item: tuple(value or '' for value in item))),

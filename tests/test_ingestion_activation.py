@@ -129,8 +129,8 @@ class ActivationInputTests(unittest.TestCase):
         ingestion = Database(config, schema_mode='ingestion')
         self.addCleanup(ingestion.close)
         self.assertEqual(sorted(INVENTORIES), ['0009_market_prices', '0010_import_scale',
-                                              '0011_competing_streams'])
-        self.assertEqual(ingestion.revision, '0011_competing_streams')
+                                              '0011_competing_streams', '0012_market_fx'])
+        self.assertEqual(ingestion.revision, '0012_market_fx')
         foundation = Database(config)
         self.addCleanup(foundation.close)
         with patch.object(foundation.engine, 'begin', side_effect=AssertionError('must not connect')), \

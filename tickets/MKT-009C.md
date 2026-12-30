@@ -380,8 +380,8 @@ Nothing is open. Items 8 and 9 were answered by the owner on 2026-12-28 with "go
 
 ## Handoff
 
-- State: Claimed 2026-12-30 by opencode/deepseek-flash. Pre-claim checks passed against `origin/main` at `9567577`: spec `MATCHES` (sha256:dde223e781428a342c40bd834d511bca2feb47ba0d511328a0e88290daa0c697), gated sections unchanged, OPS-107 (#249) and IMP-007X (#248) merged and `done`. No implementation yet.
-- Next step: Verify merged OPS-107, IMP-007X and revision chain, recheck rate sources, then implement Parts A to H.
+- State: Claimed 2026-12-30 by opencode/deepseek-flash. Pre-claim checks passed against `origin/main` at `9567577`: spec `MATCHES` (sha256:dde223e781428a342c40bd834d511bca2feb47ba0d511328a0e88290daa0c697), gated sections unchanged, OPS-107 (#249) and IMP-007X (#248) merged and `done`. Implementation committed for checkpoints: Parts A-F code/tests, Part H core wiring, migration 0012 and PostgreSQL route tests. Docs (Part G), frontend fixture/schema refresh, deploy Docker tests and final verification remain.
+- Next step: Update docs, frontend fixtures, deployment tests; rerun full/revision/postgres suites; run Verify commands and draft PR body; leave `in_progress` for orchestrator review.
 - Verify: See Build plan, "Verify".
 - Gotchas: Use Frankfurter version 2 with `providers=ECB`; without it the rates are blended. Recheck the sources in Context before coding. The revision is expected `0012_market_fx` after `0011_competing_streams`. The ticket's older text saying OPS-107 and IMP-007X are not merged is out of date; both are merged. Set `"fx": false` in every Docker test that runs the refresh service. Do not push; the orchestrator obtains push approval.
 - Open questions: None.

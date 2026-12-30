@@ -37213,6 +37213,18 @@
           "read_plan_basis_v1",
           "prepare_preview_v1"
         ]
+      },
+      "0012_market_fx": {
+        "schema": "wl_market",
+        "tables": [
+          "fx_rates",
+          "fx_checks"
+        ],
+        "market_functions": [
+          "record_fx_v1"
+        ],
+        "guarded_functions": 39,
+        "functions_replaced": []
       }
     },
     "foreign_keys": [

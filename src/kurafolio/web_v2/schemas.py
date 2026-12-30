@@ -438,7 +438,7 @@ def install_import_openapi(app, routes):
 # Analysis read contract, version 1.
 DecimalString = Annotated[str, Field(
     min_length=1, max_length=256, pattern=r'^-?(0|[1-9][0-9]*)(\.[0-9]+)?$')]
-ReportCurrency = Literal['CAD', 'USD', 'TWD']
+ReportCurrency = Literal[DISPLAY_CURRENCIES]
 NativeCurrency = Annotated[str, Field(pattern=r'^[A-Z]{3}$')]
 DateString = Annotated[str, Field(pattern=r'^\d{4}-\d{2}-\d{2}$')]
 Text = Annotated[str, Field(min_length=0, max_length=4096)]
@@ -537,15 +537,15 @@ class BtcReference(Closed):
 
 
 class FxReference(Closed):
-    currency: Literal['CAD', 'TWD']
-    per_pivot: DecimalString
+    base: NativeCurrency
+    quote: NativeCurrency
+    rate: DecimalString
     effective_date: DateString
     source: Text
 
 
 class References(Closed):
     btc: BtcReference
-    fx_pivot: Literal['USD']
     fx: list[FxReference]
 
 
@@ -646,6 +646,25 @@ class MarketStatus(Closed):
     listings: list[MarketListing]
 
 
+
+class CurrencyNames(Closed):
+    en_CA: Text = Field(alias="en-CA")
+    zh_TW: Text = Field(alias="zh-TW")
+    zh_CN: Text = Field(alias="zh-CN")
+
+
+class CurrencyItem(Closed):
+    code: Literal[DISPLAY_CURRENCIES]
+    names: CurrencyNames
+    digits: Annotated[int, Field(strict=True, ge=0, le=3)]
+    status: Literal['available', 'unavailable']
+    rate_date: DateString | None
+    reason: Literal['provider_error', 'not_checked', 'rate_expired'] | None
+
+
+class Currencies(Closed):
+    items: list[CurrencyItem]
+
 ExportFormat = Literal['pdf', 'xlsx', 'ods', 'markdown']
 ExportLocale = Literal['en-CA', 'zh-TW', 'zh-CN']
 
@@ -657,8 +676,12 @@ class ExportRequest(Closed):
     locale: ExportLocale
 
 
+def _export_currency_pattern():
+    return '|'.join(DISPLAY_CURRENCIES)
+
+
 class ExportFile(Closed):
-    name: Annotated[str, Field(pattern=r'^kurafolio-analysis-\d{8}T\d{6}Z-(CAD|USD|TWD)-(en-CA|zh-TW|zh-CN)\.(pdf|xlsx|ods|md)$')]
+    name: Annotated[str, Field(pattern=r'^kurafolio-analysis-\d{8}T\d{6}Z-(' + _export_currency_pattern() + r')-(en-CA|zh-TW|zh-CN)\.(pdf|xlsx|ods|md)$')]
     media_type: Literal['application/pdf',
                         'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                         'application/vnd.oasis.opendocument.spreadsheet',

@@ -590,7 +590,16 @@
             "enum": [
               "CAD",
               "USD",
-              "TWD"
+              "TWD",
+              "EUR",
+              "GBP",
+              "JPY",
+              "AUD",
+              "CHF",
+              "HKD",
+              "SGD",
+              "CNY",
+              "KRW"
             ],
             "title": "Report Currency",
             "type": "string"
@@ -951,12 +960,9 @@
       "FxReference": {
         "additionalProperties": false,
         "properties": {
-          "currency": {
-            "enum": [
-              "CAD",
-              "TWD"
-            ],
-            "title": "Currency",
+          "base": {
+            "pattern": "^[A-Z]{3}$",
+            "title": "Base",
             "type": "string"
           },
           "effective_date": {
@@ -964,11 +970,16 @@
             "title": "Effective Date",
             "type": "string"
           },
-          "per_pivot": {
+          "quote": {
+            "pattern": "^[A-Z]{3}$",
+            "title": "Quote",
+            "type": "string"
+          },
+          "rate": {
             "maxLength": 256,
             "minLength": 1,
             "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
-            "title": "Per Pivot",
+            "title": "Rate",
             "type": "string"
           },
           "source": {
@@ -979,8 +990,9 @@
           }
         },
         "required": [
-          "currency",
-          "per_pivot",
+          "base",
+          "quote",
+          "rate",
           "effective_date",
           "source"
         ],
@@ -1142,16 +1154,10 @@
             },
             "title": "Fx",
             "type": "array"
-          },
-          "fx_pivot": {
-            "const": "USD",
-            "title": "Fx Pivot",
-            "type": "string"
           }
         },
         "required": [
           "btc",
-          "fx_pivot",
           "fx"
         ],
         "title": "References",
@@ -1221,7 +1227,16 @@
             "enum": [
               "CAD",
               "USD",
-              "TWD"
+              "TWD",
+              "EUR",
+              "GBP",
+              "JPY",
+              "AUD",
+              "CHF",
+              "HKD",
+              "SGD",
+              "CNY",
+              "KRW"
             ],
             "title": "Report Currency",
             "type": "string"
@@ -1334,7 +1349,16 @@
             "enum": [
               "CAD",
               "USD",
-              "TWD"
+              "TWD",
+              "EUR",
+              "GBP",
+              "JPY",
+              "AUD",
+              "CHF",
+              "HKD",
+              "SGD",
+              "CNY",
+              "KRW"
             ],
             "title": "Report Currency",
             "type": "string"
@@ -1403,7 +1427,16 @@
               "enum": [
                 "CAD",
                 "USD",
-                "TWD"
+                "TWD",
+                "EUR",
+                "GBP",
+                "JPY",
+                "AUD",
+                "CHF",
+                "HKD",
+                "SGD",
+                "CNY",
+                "KRW"
               ],
               "title": "Currency",
               "type": "string"
@@ -1567,7 +1600,16 @@
               "enum": [
                 "CAD",
                 "USD",
-                "TWD"
+                "TWD",
+                "EUR",
+                "GBP",
+                "JPY",
+                "AUD",
+                "CHF",
+                "HKD",
+                "SGD",
+                "CNY",
+                "KRW"
               ],
               "title": "Currency",
               "type": "string"
@@ -1731,7 +1773,16 @@
               "enum": [
                 "CAD",
                 "USD",
-                "TWD"
+                "TWD",
+                "EUR",
+                "GBP",
+                "JPY",
+                "AUD",
+                "CHF",
+                "HKD",
+                "SGD",
+                "CNY",
+                "KRW"
               ],
               "title": "Currency",
               "type": "string"

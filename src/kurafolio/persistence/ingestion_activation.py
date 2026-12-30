@@ -8,7 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from ..ingestion.activation_inputs import RECEIPT_MAX_AGE_SECONDS
 from ..ingestion.codec import sha256
 from ..ingestion.contracts import IngestionError
-from . import market_migration, market_schema, scale_migration, scale_schema, streams_migration, streams_schema
+from . import fx_migration, fx_schema, market_migration, market_schema, scale_migration, scale_schema, streams_migration, streams_schema
 from .context import execute
 from .errors import PersistenceError
 from .ingestion_migration import _checked_roles
@@ -16,7 +16,8 @@ from .source_migration import _source_operator_lock
 
 INVENTORIES = {market_schema.REVISION: market_migration.verify_inventory,
                scale_schema.REVISION: scale_migration.verify_inventory,
-               streams_schema.REVISION: streams_migration.verify_inventory}
+               streams_schema.REVISION: streams_migration.verify_inventory,
+               fx_schema.REVISION: fx_migration.verify_inventory}
 _BUCKETS = ('read', 'control', 'raw', 'storage')
 _CATALOG_STATE = 'SELECT * FROM wl_ingestion.instance_state WHERE id=1'
 

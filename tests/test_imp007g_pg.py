@@ -37,6 +37,7 @@ from kurafolio.persistence.invite_status_migration import migrate_invite_status
 from kurafolio.persistence.market_migration import migrate_market
 from kurafolio.persistence.scale_migration import migrate_import_scale
 from kurafolio.persistence.streams_migration import migrate_competing_streams
+from kurafolio.persistence.fx_migration import migrate_market_fx
 from kurafolio.persistence.preferences_migration import migrate_preferences
 from kurafolio.persistence.source_migration import migrate_sources
 from kurafolio.persistence.validator_migration import migrate_bounded_validators
@@ -291,6 +292,8 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
                              self.roles['worker'], self.roles['market'], self.key_digest, catalog)
         migrate_competing_streams(self.owner_db, self.roles['runtime'], self.roles['gateway'],
                                   self.roles['worker'], self.roles['market'], self.key_digest, catalog)
+        migrate_market_fx(self.owner_db, self.roles['runtime'], self.roles['gateway'],
+                          self.roles['worker'], self.roles['market'], self.key_digest, catalog)
         self.format_version = self.profile['format_versions'][0]
         self.catalog_digest = sha(wire_canonical(primitive(catalog)))
         if activate:
@@ -423,6 +426,8 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
                              self.roles['worker'], self.roles['market'], self.key_digest, catalog)
         migrate_competing_streams(self.owner_db, self.roles['runtime'], self.roles['gateway'],
                                   self.roles['worker'], self.roles['market'], self.key_digest, catalog)
+        migrate_market_fx(self.owner_db, self.roles['runtime'], self.roles['gateway'],
+                          self.roles['worker'], self.roles['market'], self.key_digest, catalog)
         self.catalog = catalog
         self.catalog_digest = sha(wire_canonical(primitive(catalog)))
         profiles = [profile for _, _, profile in members]
@@ -2995,7 +3000,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         with patch.dict(os.environ, {'PATH': str(tools) + os.pathsep + os.environ['PATH']}):
             receipt = backup_ingestion(self.configs['migration'], backup.resolve(), roles)['manifest_sha256']
             restored = restore_ingestion(config, backup.resolve(), receipt, roles)
-        self.assertEqual({'schema_revision': '0011_competing_streams', 'ready': False,
+        self.assertEqual({'schema_revision': '0012_market_fx', 'ready': False,
                           'quarantined': True}, restored)
         database = Database(config)
         try:
@@ -4450,7 +4455,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         import psycopg
         from kurafolio.ingestion import activation_inputs
         from kurafolio.persistence.errors import PersistenceError
-        from kurafolio.persistence.streams_migration import (
+        from kurafolio.persistence.fx_migration import (
             verify_inventory, verify_runtime_inventory)
         from kurafolio.persistence.ingestion_activation import activate_ingestion
         from kurafolio.persistence.identity import IdentityError
@@ -5075,7 +5080,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                         self.assertEqual((True, True), ready, label)
                         incarnation, epoch = execute(conn, """SELECT incarnation,restore_epoch
                             FROM wl_pg.instance_state WHERE id=1""").one()
-                        relations = _relation_evidence(conn, '0011_competing_streams')
+                        relations = _relation_evidence(conn, '0012_market_fx')
                 finally:
                     work_db.close()
                 work_conn = conninfo_to_dict(self.conninfo('migration', work))
@@ -5212,7 +5217,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             for name in targets:
                 config = self.make_config('migration', name)
                 result = restore_ingestion(config, backup.resolve(), receipt, roles)
-                self.assertEqual({'schema_revision': '0011_competing_streams', 'ready': False,
+                self.assertEqual({'schema_revision': '0012_market_fx', 'ready': False,
                                   'quarantined': True}, result)
                 database = Database(config)
                 try:

@@ -341,7 +341,9 @@ class PinnedExportWorkbookTests(unittest.TestCase):
         notes_sheet = next(sheet for sheet in book.sheets if sheet.key == "notes")
         references = next(table for table in notes_sheet.tables if table.key == "references")
         self.assertEqual(references.rows[0][1].style, "money")
-        self.assertTrue(all(row[1].style == "rate" for row in references.rows[1:]))
+        self.assertTrue(all(row[1].style == "text" for row in references.rows[1:]))
+        self.assertEqual([row[0].value for row in references.rows[1:]], ["USD / CAD"])
+        self.assertEqual(references.rows[1][1].value, "1.4")
         crypto_sheet = next(sheet for sheet in book.sheets if sheet.key == "crypto")
         detail = next(table for table in crypto_sheet.tables if table.key == "crypto_detail")
         with presentation_context("en-CA"):

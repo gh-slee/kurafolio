@@ -22,7 +22,8 @@ DATABASE = "kurafolio_v2"
 ROLES = ("kf_operator", "kf_runtime", "kf_identity", "kf_worker", "kf_market")
 CONFIGS = ("operator", "runtime", "identity", "worker", "market")
 CONFIG_DIRECTORIES = ("operator", "api", "api", "worker", "market")
-MARKET_REVISIONS = ("0009_market_prices", "0010_import_scale", "0011_competing_streams")
+MARKET_REVISIONS = ("0009_market_prices", "0010_import_scale", "0011_competing_streams",
+                    "0012_market_fx")
 TARGET = "kurafolio.source_builtin:import_registrations"
 NAMES = {"bullbitcoin": "Bull Bitcoin orders", "wealthsimple": "Wealthsimple holdings"}
 BACKUP_FILES = ("ingestion.dump", "manifest.json", "receipt.json")

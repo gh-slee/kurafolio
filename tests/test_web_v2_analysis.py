@@ -67,10 +67,58 @@ def purchases():
 
 def snapshot(*, quote=True, cad=True, twd=True):
     now = fixture.NOW
-    fx = tuple(FxRate(currency, D(amount), now.date(), 'Synthetic FX')
-               for currency, amount, enabled in (('CAD', '1.4', cad), ('TWD', '32', twd))
-               if enabled)
-    return ReferenceSnapshot(now, fixture.inputs().crypto_quotes['BTC'] if quote else None, fx)
+    rates = []
+    if cad:
+        rates.append(FxRate('USD', 'CAD', D('1.4'), now.date(), 'boc'))
+    if twd:
+        rates.append(FxRate('TWD', 'CAD', D('0.04375'), now.date(), 'boc'))
+        rates.append(FxRate('USD', 'TWD', D('32'), now.date(), 'cbc'))
+    return ReferenceSnapshot(now, fixture.inputs().crypto_quotes['BTC'] if quote else None,
+                             tuple(rates))
+
+
+ORACLE_RATES = (
+    ('boc', 'USD', 'CAD', '1.40'), ('boc', 'TWD', 'CAD', '0.04375'),
+    ('boc', 'EUR', 'CAD', '1.50'), ('boc', 'GBP', 'CAD', '1.80'),
+    ('boc', 'JPY', 'CAD', '0.0090'), ('boc', 'AUD', 'CAD', '0.90'),
+    ('boc', 'CHF', 'CAD', '1.60'), ('boc', 'HKD', 'CAD', '0.18'),
+    ('boc', 'SGD', 'CAD', '1.05'), ('boc', 'CNY', 'CAD', '0.20'),
+    ('boc', 'KRW', 'CAD', '0.0010'),
+    ('ecb', 'EUR', 'USD', '1.08'), ('ecb', 'EUR', 'GBP', '0.84'),
+    ('ecb', 'EUR', 'JPY', '170'), ('ecb', 'EUR', 'AUD', '1.65'),
+    ('ecb', 'EUR', 'CHF', '0.93'), ('ecb', 'EUR', 'HKD', '8.4'),
+    ('ecb', 'EUR', 'SGD', '1.4'), ('ecb', 'EUR', 'CNY', '7.6'),
+    ('ecb', 'EUR', 'KRW', '1500'),
+    ('cbc', 'USD', 'TWD', '32'),
+)
+G07 = {
+    'CAD': ('2200.00', '2520.00', '4720.00'),
+    'USD': ('1571.43', '1800.00', '3371.43'),
+    'TWD': ('50285.71', '57600.00', '107885.71'),
+    'EUR': ('1459.26', '1666.67', '3125.93'),
+    'GBP': ('1222.22', '1400.00', '2622.22'),
+    'JPY': ('246296', '283333', '529630'),
+    'AUD': ('2416.67', '2750.00', '5166.67'),
+    'CHF': ('1361.11', '1550.00', '2911.11'),
+    'HKD': ('12222.22', '14000.00', '26222.22'),
+    'SGD': ('2058.20', '2333.33', '4391.53'),
+    'CNY': ('11037.04', '12666.67', '23703.70'),
+    'KRW': ('2188889', '2500000', '4688889'),
+}
+
+
+def oracle_rates(*, skip=()):
+    from kurafolio.market.contract import FxRate
+    day = __import__('datetime').date(2026, 1, 9)
+    return tuple(FxRate(base, quote, D(rate), day, source)
+                 for source, base, quote, rate in ORACLE_RATES
+                 if (source, base, quote) not in skip)
+
+
+def oracle_snapshot(*, skip=(), quote=True):
+    return ReferenceSnapshot(fixture.NOW,
+                             fixture.inputs().crypto_quotes['BTC'] if quote else None,
+                             oracle_rates(skip=skip))
 
 
 def document(scope, currency, holdings=(), activities=(), reference=None, entities=EMPTY_ENTITIES,
@@ -411,6 +459,157 @@ ROUTES = [f'/api/v2/analysis/{scope}' for scope in MODELS]
 FIXED_SCHEMA = ROOT / 'tests/fixtures/web_v2/analysis-openapi.json'
 
 
+class MarketFxAnalysisTests(unittest.TestCase):
+    def rounded(self, value, code):
+        from kurafolio.market.currencies import round_minor
+        self.assertIsNotNone(value)
+        return round_minor(D(value), code)
+
+    def test_ac_mkt_009c_01_g07_all_three_endpoints_for_cad_usd_twd(self):
+        """AC-MKT-009C-01: G07 CAD, USD and TWD figures on securities, crypto and total."""
+        reference = oracle_snapshot()
+        for currency, (sec_expected, btc_expected, total_expected) in (
+                (code, G07[code]) for code in ('CAD', 'USD', 'TWD')):
+            with self.subTest(currency=currency):
+                sec_doc, _ = document('securities', currency, securities(), purchases(), reference)
+                crypto_doc, _ = document('crypto', currency, securities(), purchases(), reference)
+                total_doc, _ = document('total', currency, securities(), purchases(), reference)
+                self.assertEqual(self.rounded(sec_doc['value']['complete_total'], currency),
+                                 D(sec_expected))
+                self.assertEqual(self.rounded(crypto_doc['value']['complete_total'], currency),
+                                 D(btc_expected))
+                self.assertEqual(self.rounded(total_doc['value']['complete_total'], currency),
+                                 D(total_expected))
+                self.assertEqual(total_doc['report_currency'], currency)
+                self.assertEqual(total_doc['value']['reasons'], [])
+                rates = {(row['base'], row['quote'], row['source'])
+                         for row in total_doc['references']['fx']}
+                if currency == 'CAD':
+                    self.assertEqual(rates, {('USD', 'CAD', 'boc')})
+                else:
+                    self.assertTrue({('USD', 'CAD', 'boc')} <= rates)
+
+    def test_ac_mkt_009c_02_nine_additional_currencies_and_native_amounts(self):
+        """AC-MKT-009C-02: the nine other oracle rows and unchanged native amounts."""
+        reference = oracle_snapshot()
+        baseline = document('total', 'CAD', securities(), purchases(), reference)[0]
+        native_baseline = [(row['instrument']['id'], row['quantity'], row['value'], row['cost'],
+                            row['unrealized_gain']) for row in baseline['rows']]
+        for currency, (sec_expected, btc_expected, total_expected) in (
+                (code, G07[code]) for code in
+                ('EUR', 'GBP', 'JPY', 'AUD', 'CHF', 'HKD', 'SGD', 'CNY', 'KRW')):
+            with self.subTest(currency=currency):
+                sec_doc, _ = document('securities', currency, securities(), purchases(), reference)
+                crypto_doc, _ = document('crypto', currency, securities(), purchases(), reference)
+                total_doc, _ = document('total', currency, securities(), purchases(), reference)
+                self.assertEqual(self.rounded(sec_doc['value']['complete_total'], currency),
+                                 D(sec_expected))
+                self.assertEqual(self.rounded(crypto_doc['value']['complete_total'], currency),
+                                 D(btc_expected))
+                self.assertEqual(self.rounded(total_doc['value']['complete_total'], currency),
+                                 D(total_expected))
+                self.assertEqual([(row['instrument']['id'], row['quantity'], row['value'],
+                                   row['cost'], row['unrealized_gain'])
+                                  for row in total_doc['rows']], native_baseline)
+                for row in total_doc['references']['fx']:
+                    self.assertEqual(row['effective_date'], '2026-01-09')
+
+    def test_ac_mkt_009c_02_changed_ecb_krw_rate_leaves_cad_calculation_id(self):
+        """AC-MKT-009C-02: rates outside quotes_for(CAD) do not change a CAD calculation_id."""
+        from kurafolio.market.contract import FxRate
+        from dataclasses import replace
+        original = oracle_snapshot()
+        changed = tuple(rate if (rate.source, rate.base, rate.quote) != ('ecb', 'EUR', 'KRW')
+                        else replace(rate, rate=D('1600')) for rate in original.fx)
+        before, _ = document('total', 'CAD', securities(), purchases(), original)
+        after, _ = document('total', 'CAD', securities(), purchases(),
+                            replace(original, fx=changed))
+        self.assertEqual(before['calculation_id'], after['calculation_id'])
+        self.assertEqual(before['value'], after['value'])
+        self.assertEqual(before['references'], after['references'])
+
+    def test_ac_mkt_009c_03_missing_usd_twd_and_boc_jpy_paths(self):
+        """AC-MKT-009C-03: missing one leg leaves only that conversion unknown."""
+        no_twd = oracle_snapshot(skip={('cbc', 'USD', 'TWD')})
+        twd, _ = document('total', 'TWD', securities(), purchases(), no_twd)
+        self.assertIsNone(twd['value']['complete_total'])
+        self.assertEqual(self.rounded(twd['value']['known_subtotal'], 'TWD'), D('18285.71'))
+        self.assertIn('fx_unavailable', {gap['code'] for gap in twd['gaps']})
+        for currency, expected in (('CAD', '4720.00'), ('USD', '3371.43')):
+            doc, _ = document('total', currency, securities(), purchases(), no_twd)
+            self.assertEqual(self.rounded(doc['value']['complete_total'], currency),
+                             D(expected))
+            self.assertEqual(doc['value']['reasons'], [])
+        no_jpy = oracle_snapshot(skip={('boc', 'JPY', 'CAD')})
+        jpy, _ = document('total', 'JPY', securities(), purchases(), no_jpy)
+        self.assertIsNone(jpy['value']['complete_total'])
+        self.assertEqual(self.rounded(jpy['value']['known_subtotal'], 'JPY'), D('440741'))
+        self.assertIn('fx_unavailable', {gap['code'] for gap in jpy['gaps']})
+        # Range check: the ECB EUR/JPY rate is still present but is not a second path.
+
+    def test_ac_mkt_009c_03_g09_unknown_holding_keeps_known_total(self):
+        """AC-MKT-009C-03: G09 known CAD 3920.00 with one unknown asset."""
+        doc, _ = document('total', 'CAD', securities(missing_value=True), purchases(),
+                          oracle_snapshot())
+        self.assertEqual(self.rounded(doc['value']['known_subtotal'], 'CAD'), D('3920.00'))
+        self.assertIsNone(doc['value']['complete_total'])
+        self.assertEqual(doc['value']['counted_count'], 2)
+        self.assertEqual(doc['value']['position_count'], 3)
+
+    def test_ac_mkt_009c_03_request_time_and_no_references(self):
+        """AC-MKT-009C-03: stored-free live fill and no-reference degradation."""
+        from kurafolio.projection.references import NoReferences
+        from types import SimpleNamespace
+
+        class Mutable:
+            def snapshot(self):
+                return ReferenceSnapshot(fixture.NOW, fixture.inputs().crypto_quotes['BTC'], ())
+
+            def rates(self, sources, now):
+                self.calls.append(tuple(sources))
+                return oracle_rates()
+
+            calls = []
+
+        references = Mutable()
+        service = AnalysisService(lambda: object(), references)
+        unit = SimpleNamespace(connection=object(), incarnation='first', epoch=0)
+
+        @contextmanager
+        def transaction(context, *, readonly):
+            yield unit
+
+        state = fixture.state(purchases(), securities())
+        with patch('kurafolio.web_v2.analysis.RequestDatabase') as database, \
+                patch('kurafolio.web_v2.analysis.read_accepted_state', return_value=state), \
+                patch('kurafolio.web_v2.analysis.read_current_entities', return_value=EMPTY_ENTITIES):
+            database.return_value.transaction.side_effect = transaction
+            principal = SimpleNamespace(user_id=id_(100),
+                                        context=SimpleNamespace(tenant_id=id_(101),
+                                                                portfolio_id=id_(102)))
+            doc = service.read(principal, 'total', 'CAD')
+        self.assertEqual(self.rounded(doc['value']['complete_total'], 'CAD'), D('4720.00'))
+        self.assertTrue(references.calls)
+        no_refs = AnalysisService(lambda: object(), NoReferences())
+        self.assertIsNone(no_refs._no_references.snapshot().btc)
+        self.assertEqual(NoReferences().rates(['boc'], fixture.NOW), ())
+
+    def test_ac_mkt_009c_04_saturday_reference_snapshot(self):
+        """AC-MKT-009C-04: a Saturday uses Friday's rate and shows Friday's date."""
+        from datetime import date, timezone
+        from kurafolio.market.contract import FxRate
+        saturday = fixture.NOW.replace(year=2026, month=1, day=10,
+                                       tzinfo=timezone.utc)
+        rates = (FxRate('USD', 'CAD', D('1.40'), date(2026, 1, 9), 'boc'),
+                 FxRate('USD', 'CAD', D('1.50'), date(2026, 1, 12), 'boc'))
+        reference = ReferenceSnapshot(saturday, fixture.inputs().crypto_quotes['BTC'], rates)
+        doc, _ = document('total', 'CAD', securities(), purchases(), reference)
+        self.assertEqual(self.rounded(doc['value']['complete_total'], 'CAD'), D('4720.00'))
+        self.assertEqual([(row['base'], row['quote'], row['rate'], row['effective_date'],
+                           row['source']) for row in doc['references']['fx']],
+                         [('USD', 'CAD', '1.40', '2026-01-09', 'boc')])
+
+
 class AnalysisServiceTests(unittest.TestCase):
     def setUp(self):
         self.state = fixture.state((), securities())
@@ -541,6 +740,29 @@ class AnalysisHttpTests(unittest.TestCase):
     def assert_error(self, response, expected):
         self.assertEqual((response.status_code, response.json()['error']['code']), expected)
 
+    def test_ac_mkt_009c_05_missing_or_unknown_currency_is_typed_validation_error(self):
+        """AC-MKT-009C-05: absent, unlisted, lowercase, empty or repeated currency gives 422."""
+        client, app = self.client()
+        calls = []
+
+        def read(principal, scope, currency):
+            calls.append((scope, currency))
+            return document(scope, 'CAD', securities())[0] | {'report_currency': 'CAD'}
+
+        app.state.analysis = SimpleNamespace(read=read)
+        for query in ('currency=SEK', 'currency=cad', 'currency=XXX', 'currency=',
+                      'currency=CAD&currency=USD', 'currency=EUR'):
+            with self.subTest(query=query):
+                response = client.get('/api/v2/analysis/securities?' + query)
+                if query == 'currency=EUR':
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual(calls[-1], ('securities', 'EUR'))
+                else:
+                    self.assert_error(response, (422, 'invalid_input'))
+        self.assertEqual([call for call in calls if call[1] != 'EUR'], [])
+        response = client.get('/api/v2/analysis/total')
+        self.assert_error(response, (422, 'invalid_input'))
+
     def test_ac_04_profile_session_and_query_boundary(self):
         """AC-ANL-012A-04: scope overrides never reach the service."""
         client, app = self.client()
@@ -551,7 +773,7 @@ class AnalysisHttpTests(unittest.TestCase):
             return document(scope, currency, securities())[0]
 
         app.state.analysis = SimpleNamespace(read=read)
-        for query in ('', 'currency=CAD&currency=USD', 'currency=cad', 'currency=EUR',
+        for query in ('', 'currency=CAD&currency=USD', 'currency=cad', 'currency=SEK',
                       'currency=CAD&' + 'portfolio_id=' + id_(88),
                       'currency=CAD&' + 'user_id=' + id_(89),
                       'currency=CAD&' + 'tenant_id=' + id_(90), 'currency=CAD&other=0'):
@@ -624,7 +846,7 @@ class AnalysisHttpTests(unittest.TestCase):
             parameter, = parameters
             self.assertEqual((parameter['name'], parameter['required'], parameter['in']),
                              ('currency', True, 'query'))
-            self.assertEqual(parameter['schema']['enum'], ['CAD', 'USD', 'TWD'])
+            self.assertEqual(parameter['schema']['enum'], ['CAD', 'USD', 'TWD', 'EUR', 'GBP', 'JPY', 'AUD', 'CHF', 'HKD', 'SGD', 'CNY', 'KRW'])
 
         base = ('contract_version calculation_id fact_generation valuation_time report_currency '
                 'references value cost unrealized_gain lines rows observations assumptions gaps scope')
@@ -641,8 +863,8 @@ class AnalysisHttpTests(unittest.TestCase):
             'Observation': 'account_id observed_at coverage_status position_count',
             'GapItem': 'code account_id instrument_id',
             'BtcReference': 'status price as_of source',
-            'FxReference': 'currency per_pivot effective_date source',
-            'References': 'btc fx_pivot fx',
+            'FxReference': 'base quote rate effective_date source',
+            'References': 'btc fx',
             'SecuritiesAnalysis': base,
             'TotalAnalysis': base,
             'CryptoAnalysis': base + ' crypto',
@@ -669,7 +891,7 @@ class AnalysisHttpTests(unittest.TestCase):
             'Amount': 'amount',
             'Figure': 'known_subtotal complete_total',
             'AnalysisRow': 'quantity value_converted cost_converted unrealized_gain_converted',
-            'FxReference': 'per_pivot',
+            'FxReference': 'rate',
             'CountedActivityRow': 'quantity',
             'CryptoDetail': 'btc_equivalent_quantity btc_equivalent_purchased_quantity',
         }

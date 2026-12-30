@@ -117,7 +117,7 @@
             "type": "string"
           },
           "name": {
-            "pattern": "^kurafolio-analysis-\\d{8}T\\d{6}Z-(CAD|USD|TWD)-(en-CA|zh-TW|zh-CN)\\.(pdf|xlsx|ods|md)$",
+            "pattern": "^kurafolio-analysis-\\d{8}T\\d{6}Z-(CAD|USD|TWD|EUR|GBP|JPY|AUD|CHF|HKD|SGD|CNY|KRW)-(en-CA|zh-TW|zh-CN)\\.(pdf|xlsx|ods|md)$",
             "title": "Name",
             "type": "string"
           },
@@ -163,7 +163,16 @@
             "enum": [
               "CAD",
               "USD",
-              "TWD"
+              "TWD",
+              "EUR",
+              "GBP",
+              "JPY",
+              "AUD",
+              "CHF",
+              "HKD",
+              "SGD",
+              "CNY",
+              "KRW"
             ],
             "title": "Currency",
             "type": "string"
@@ -285,7 +294,16 @@
             "enum": [
               "CAD",
               "USD",
-              "TWD"
+              "TWD",
+              "EUR",
+              "GBP",
+              "JPY",
+              "AUD",
+              "CHF",
+              "HKD",
+              "SGD",
+              "CNY",
+              "KRW"
             ],
             "title": "Currency",
             "type": "string"

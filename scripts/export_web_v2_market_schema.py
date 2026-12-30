@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT / 'src'))
 def export_schema():
     from fastapi import FastAPI
     from kurafolio.web_v2.api import ERROR_STATUSES
+    from kurafolio.web_v2.currencies import install_routes as install_currency_routes
     from kurafolio.web_v2.market import install_routes
     from kurafolio.web_v2.schemas import Error
 
@@ -19,7 +20,9 @@ def export_schema():
         raise RuntimeError('The schema export does not handle requests')
 
     app = FastAPI(title='Kurafolio V2 identity API', version='2')
-    install_routes(app, no_service, {status: {'model': Error} for status in ERROR_STATUSES})
+    errors = {status: {'model': Error} for status in ERROR_STATUSES}
+    install_routes(app, no_service, errors)
+    install_currency_routes(app, no_service, errors)
     return app.openapi()
 
 

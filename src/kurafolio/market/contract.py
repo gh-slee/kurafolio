@@ -77,6 +77,65 @@ def _common(currency, source, delay_class):
         raise ValueError("Delay class is invalid")
 
 
+
+@dataclass(frozen=True, slots=True)
+class FxRate:
+    """One directed daily reference rate: ``rate`` quote units per base unit."""
+    base: str
+    quote: str
+    rate: Decimal
+    effective_date: date
+    source: str
+
+    def __post_init__(self):
+        if not isinstance(self.base, str) or not _CURRENCY.fullmatch(self.base):
+            raise ValueError("FX base must be a three-letter currency code")
+        if not isinstance(self.quote, str) or not _CURRENCY.fullmatch(self.quote):
+            raise ValueError("FX quote must be a three-letter currency code")
+        if self.base == self.quote:
+            raise ValueError("FX base and quote must differ")
+        if not isinstance(self.rate, Decimal) or not self.rate.is_finite() or self.rate <= 0:
+            raise ValueError("FX rate must be a positive finite Decimal")
+        if not isinstance(self.effective_date, date) or isinstance(self.effective_date, datetime):
+            raise ValueError("FX effective_date must be a date")
+        if not isinstance(self.source, str) or not self.source:
+            raise ValueError("FX source is required")
+
+
+@dataclass(frozen=True, slots=True)
+class FxBatch:
+    """One source response with the evidence needed to store and trace its rates."""
+    source: str
+    rates: tuple[FxRate, ...]
+    source_url: str
+    fetched_at: datetime
+    evidence_sha256: str
+
+    def __post_init__(self):
+        if not isinstance(self.source, str) or not self.source:
+            raise ValueError("FX batch source is required")
+        try:
+            rates = tuple(self.rates)
+        except TypeError:
+            raise ValueError("FX batch rates must be a sequence") from None
+        if any(not isinstance(rate, FxRate) or rate.source != self.source for rate in rates):
+            raise ValueError("FX batch rates must belong to its source")
+        object.__setattr__(self, "rates", rates)
+        if not isinstance(self.source_url, str) or not self.source_url:
+            raise ValueError("FX batch source_url is required")
+        if not isinstance(self.fetched_at, datetime) or self.fetched_at.tzinfo is None:
+            raise ValueError("FX fetched_at must be a timezone-aware datetime")
+        object.__setattr__(self, "fetched_at", self.fetched_at.astimezone(timezone.utc))
+        if not isinstance(self.evidence_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", self.evidence_sha256):
+            raise ValueError("FX evidence hash is invalid")
+
+
+class FxSource(Protocol):
+    name: str
+
+    def fetch(self, day: date) -> "FxBatch | NoData":
+        """Return one source batch up to ``day``, ``NoData`` or raise ProviderError."""
+
 @dataclass(frozen=True, slots=True)
 class Quote:
     """The latest observed price for one listing, with its evidence.

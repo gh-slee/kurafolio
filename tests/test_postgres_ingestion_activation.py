@@ -25,7 +25,8 @@ from tests.test_ingestion_activation import (CATALOG_DIGEST, FLAGS, INSTALLATION
 ROOT = Path(__file__).resolve().parents[1]
 REVISIONS = (None, '0001_foundation', '0002_identity', '0003_source_lifecycle',
              '0004_ingestion', '0005_invite_status', '0006_user_preferences', '0007_account_closures',
-             '0008_bounded_validators', '0009_market_prices', '0010_import_scale', '0011_competing_streams')
+             '0008_bounded_validators', '0009_market_prices', '0010_import_scale', '0011_competing_streams',
+             '0012_market_fx')
 STRUCTURE = EXPECTED_STRUCTURE_SHA256_0011
 TABLES = ('instance_state', 'instance_budgets', 'workers')
 EMPTY = ([], [], [])
@@ -75,7 +76,7 @@ class ActivationPostgresTests(unittest.TestCase):
         cls.key = cls.key_path.read_bytes()
         cls.key_digest = hashlib.sha256(cls.key).hexdigest()
 
-    def provision(self, level=11):
+    def provision(self, level=12):
         import psycopg
         from psycopg import sql
         from psycopg.conninfo import conninfo_to_dict, make_conninfo
@@ -92,6 +93,7 @@ class ActivationPostgresTests(unittest.TestCase):
         from kurafolio.persistence.market_migration import migrate_market
         from kurafolio.persistence.scale_migration import migrate_import_scale
         from kurafolio.persistence.streams_migration import migrate_competing_streams
+        from kurafolio.persistence.fx_migration import migrate_market_fx
 
         dbname = 'wl_test_imp007s_' + uuid.uuid4().hex[:12]
         self.paths = self.directory / dbname
@@ -125,9 +127,10 @@ class ActivationPostgresTests(unittest.TestCase):
             if level >= 4:
                 self.initialize_identity()
                 chain = (migrate_ingestion, migrate_invite_status, migrate_preferences, migrate_account_closures,
-                         migrate_bounded_validators, migrate_market, migrate_import_scale, migrate_competing_streams)
+                         migrate_bounded_validators, migrate_market, migrate_import_scale, migrate_competing_streams,
+                         migrate_market_fx)
                 for command in chain[:level-3]:
-                    if command in (migrate_market, migrate_import_scale, migrate_competing_streams):
+                    if command in (migrate_market, migrate_import_scale, migrate_competing_streams, migrate_market_fx):
                         command(self.owner, runtime, gateway, worker, market, self.key_digest, empty)
                     else:
                         command(self.owner, runtime, gateway, worker, self.key_digest, empty)
@@ -269,7 +272,7 @@ class ActivationPostgresTests(unittest.TestCase):
     def test_ac_imp_007s_01_04_05_06_activate_live_import_route(self):
         """AC-IMP-007S-01, AC-IMP-007S-04, AC-IMP-007S-05, AC-IMP-007S-06."""
         from kurafolio.persistence.ingestion_migration import _structure_digest
-        from kurafolio.persistence.streams_migration import verify_inventory
+        from kurafolio.persistence.fx_migration import verify_inventory
 
         self.provision()
         post = self.open_client()
@@ -303,7 +306,7 @@ class ActivationPostgresTests(unittest.TestCase):
             FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
             WHERE n.nspname='wl_ingestion' AND p.proname='_guard_worker_v1'""")
         self.assertEqual(len(guard), 1)
-        self.assertIn("'0011_competing_streams'", guard[0])
+        self.assertIn("'0012_market_fx'", guard[0])
 
     def test_ac_imp_007s_02_06_ready_last_and_fault_rollback(self):
         """AC-IMP-007S-02, AC-IMP-007S-06: observe the last write before rollback."""
@@ -390,12 +393,12 @@ class ActivationPostgresTests(unittest.TestCase):
 
     def test_ac_imp_007s_03_06_unserved_revisions_and_unknown(self):
         """AC-IMP-007S-03, AC-IMP-007S-06: reject unserved revisions before row locks."""
-        for level in range(12):
+        for level in range(13):
             with self.subTest(level=level):
                 self.provision(level)
                 recorded = REVISIONS[level]
-                if level == 11:
-                    recorded = '0012_unknown'
+                if level == 12:
+                    recorded = '0013_unknown'
                     self.verb('UPDATE wl_pg.alembic_version SET version_num=:revision', revision=recorded)
                 self.run_cli(error='schema_unsupported', migrated=level >= 2)
                 if level == 0:

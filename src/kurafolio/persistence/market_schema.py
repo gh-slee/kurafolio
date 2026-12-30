@@ -712,7 +712,7 @@ def function_ddl():
     ))
 
 
-def policies_ddl(runtime_role, market_role, owner_role):
+def policies_ddl(runtime_role, market_role, owner_role, *, tables=None):
     roles = (runtime_role, market_role, owner_role)
     for role in roles:
         if (type(role) is not str or role == 'public'
@@ -721,7 +721,7 @@ def policies_ddl(runtime_role, market_role, owner_role):
     if len(set(roles)) != 3:
         raise ValueError('Separate migration roles required')
     statements = []
-    for name in TABLES:
+    for name in (TABLES if tables is None else tables):
         statements.extend([
             f'CREATE POLICY market_read ON wl_market.{name} FOR SELECT TO "{runtime_role}", "{market_role}" USING(true);',
             f'CREATE POLICY operator_scope ON wl_market.{name} TO "{owner_role}" USING(true) WITH CHECK(true);',

@@ -1149,19 +1149,29 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
                 self.assertEqual(scale_migration.verify_inventory(
                     conn, **roles, quarantined=True),
                     {'schema_revision': '0010_import_scale', 'functions': 71})
-            else:
+            elif revision == '0011_competing_streams':
                 self.assertEqual(streams_migration.verify_inventory(
                     conn, **roles, quarantined=True),
                     {'schema_revision': '0011_competing_streams', 'functions': 71})
+            else:
+                from kurafolio.persistence import fx_migration
+                self.assertEqual(fx_migration.verify_inventory(
+                    conn, **roles, quarantined=True),
+                    {'schema_revision': '0012_market_fx', 'functions': 71})
             if expected_rows is not None:
                 for table, count in expected_rows.items():
-                    self.assertEqual(execute(conn, f'SELECT count(*) FROM wl_ingestion.{table}').scalar_one(),
+                    relation = table if '.' in table else 'wl_ingestion.' + table
+                    self.assertEqual(execute(conn, f'SELECT count(*) FROM {relation}').scalar_one(),
                                      count, table)
         return target_name
 
     def convert_catalog_to_0010(self):
         from kurafolio.persistence import scale_migration, scale_schema
         with self.owner_db.engine.begin() as conn:
+            conn.exec_driver_sql('DROP TABLE wl_market.fx_rates, wl_market.fx_checks',
+                                 execution_options={'no_parameters': True})
+            conn.exec_driver_sql('DROP FUNCTION wl_market.record_fx_v1(uuid,bigint,jsonb)',
+                                 execution_options={'no_parameters': True})
             conn.exec_driver_sql(scale_schema.guard_replacements(),
                                  execution_options={'no_parameters': True})
             conn.exec_driver_sql(scale_schema.function_ddl(),
@@ -1172,6 +1182,25 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
                 conn, runtime_role=self.roles['runtime'], gateway_role=self.roles['gateway'],
                 worker_role=self.roles['worker'], market_role=self.roles['market']),
                 {'schema_revision': '0010_import_scale', 'functions': 71})
+
+
+    def convert_catalog_to_0011(self):
+        from kurafolio.persistence import fx_migration, streams_migration, streams_schema
+        with self.owner_db.engine.begin() as conn:
+            conn.exec_driver_sql('DROP TABLE wl_market.fx_rates, wl_market.fx_checks',
+                                 execution_options={'no_parameters': True})
+            conn.exec_driver_sql('DROP FUNCTION wl_market.record_fx_v1(uuid,bigint,jsonb)',
+                                 execution_options={'no_parameters': True})
+            conn.exec_driver_sql(streams_schema.guard_replacements(),
+                                 execution_options={'no_parameters': True})
+            conn.exec_driver_sql(streams_schema.function_ddl(),
+                                 execution_options={'no_parameters': True})
+            execute(conn, "UPDATE wl_pg.alembic_version SET version_num='0011_competing_streams'")
+        roles = dict(runtime_role=self.roles['runtime'], gateway_role=self.roles['gateway'],
+                     worker_role=self.roles['worker'], market_role=self.roles['market'])
+        with self.owner_db.engine.begin() as conn:
+            self.assertEqual(streams_migration.verify_inventory(conn, **roles),
+                             {'schema_revision': '0011_competing_streams', 'functions': 71})
 
     def test_ac_imp_007x_07_second_tenant_and_empty_portfolio(self):
         """AC-IMP-007X-07: another tenant/portfolio leaves no row in our basis; empty B is READY."""

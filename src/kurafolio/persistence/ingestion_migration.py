@@ -344,7 +344,8 @@ EXPECTED_RESTORED_STRUCTURE_SHA256 = "7008e006523e3bb88f72b7816061f4658f1eade299
 
 
 def verify_grants(conn, runtime_role, gateway_role, worker_role, *, quarantined=False, owner=None,
-                  extra_gateway=(), extra_read=(), market_role=None):
+                  extra_gateway=(), extra_read=(), market_role=None,
+                  market_tables=None, market_functions=None, runtime_functions=None):
     """Reject extra ACLs, grant options, role powers, or missing grants."""
     from . import identity_schema
     from .context import execute
@@ -379,14 +380,18 @@ def verify_grants(conn, runtime_role, gateway_role, worker_role, *, quarantined=
     if market_role is not None:
         from . import market_schema
         names = (*names, "wl_market")
+        tables = market_schema.TABLES if market_tables is None else market_tables
+        functions = market_schema.MARKET_FUNCTIONS if market_functions is None else market_functions
+        runtime_functions = (market_schema.RUNTIME_FUNCTIONS if runtime_functions is None
+                             else runtime_functions)
         for role in (runtime_role, market_role):
             expected.add(("wl_market", "schema", "wl_market", role, "USAGE"))
-            expected.update(("wl_market", "table", table, role, "SELECT") for table in market_schema.TABLES)
+            expected.update(("wl_market", "table", table, role, "SELECT") for table in tables)
         expected.update(("wl_market", "function", name, runtime_role, "EXECUTE")
-                        for name in market_schema.RUNTIME_FUNCTIONS)
+                        for name in runtime_functions)
         expected.update(("wl_market", "function", name, market_role, "EXECUTE")
-                        for name in market_schema.MARKET_FUNCTIONS
-                        if name not in market_schema.RUNTIME_FUNCTIONS)
+                        for name in functions
+                        if name not in runtime_functions)
     namespace_list = "(" + ",".join("'" + name + "'" for name in names) + ")"
     if quarantined:
         expected.clear()

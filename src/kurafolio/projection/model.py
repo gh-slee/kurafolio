@@ -1,13 +1,14 @@
 """Frozen calculation inputs and JSON-safe outputs; no persistence or registration."""
 from dataclasses import dataclass, field, fields, is_dataclass
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
 import hashlib
 from typing import Mapping
 
 from kurafolio.ingestion.codec import encode
-from kurafolio.market.contract import Listing, Quote
+from kurafolio.market import fx_paths
+from kurafolio.market.contract import FxRate, Listing, Quote
 
 GAP_CODES = frozenset(('value_unavailable', 'quote_unavailable', 'quote_currency_mismatch',
     'fx_unavailable', 'valuation_not_implemented', 'unsupported_position',
@@ -129,10 +130,23 @@ class CryptoQuote:
 
 @dataclass(frozen=True, slots=True)
 class FxTable:
-    pivot: str
-    per_pivot: Mapping[str, Decimal]
-    as_of: datetime
-    source: str
+    rates: tuple[FxRate, ...]
+
+    def __post_init__(self):
+        rates = tuple(self.rates)
+        if any(not isinstance(rate, FxRate) for rate in rates):
+            raise ValueError("FX table rates must be FxRate values")
+        ordered = tuple(sorted(rates, key=lambda rate: (
+            rate.source, rate.base, rate.quote, rate.effective_date)))
+        object.__setattr__(self, "rates", ordered)
+
+    def lookup(self, source: str, base: str, quote: str):
+        """Return the usable FxRate for one source and ordered pair, or None."""
+        matches = [rate for rate in self.rates
+                   if rate.source == source and rate.base == base and rate.quote == quote]
+        if not matches:
+            return None
+        return max(matches, key=lambda rate: rate.effective_date)
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +157,7 @@ class ValuationInputs:
     security_quotes: Mapping[Listing, Quote]
     crypto_quotes: Mapping[str, CryptoQuote]
     split_flags: Mapping[Listing, datetime] = field(default_factory=dict)
+    native_fx: FxTable | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,6 +241,8 @@ def _document(value):
         return format(value, 'f')
     if isinstance(value, datetime):
         return value.isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
     if is_dataclass(value):
         return {field.name: _document(getattr(value, field.name)) for field in fields(value)}
     if isinstance(value, Mapping):
@@ -240,12 +257,39 @@ def to_document(calculation: Calculation) -> dict:
     return _document(calculation)
 
 
+def _native_rate_inputs(state: AcceptedState, inputs: ValuationInputs):
+    if inputs.native_fx is None:
+        return []
+    quotes = {quote.currency for quote in inputs.crypto_quotes.values()}
+    costs = set()
+    for head in state.holdings:
+        if head.account.role == 'funding':
+            continue
+        for fact in head.positions:
+            if fact.cost_native is not None:
+                costs.add(fact.cost_native.currency)
+    for activity in state.activities:
+        if activity.acquisition_cost is not None:
+            costs.add(activity.acquisition_cost.currency)
+    keys = set()
+    for source in quotes:
+        for target in costs:
+            legs = fx_paths.path(source, target)
+            if legs:
+                keys.update((leg[0], leg[1], leg[2]) for leg in legs)
+    rates = [rate for rate in inputs.native_fx.rates
+             if (rate.source, rate.base, rate.quote) in keys]
+    return [_document(rate) for rate in sorted(rates, key=lambda rate: (
+        rate.source, rate.base, rate.quote, rate.effective_date))]
+
+
 def calculation_id(state: AcceptedState, inputs: ValuationInputs) -> str:
     """Bind one accepted generation pair to every injected valuation input."""
     canonical = {
         'valuation_time': inputs.valuation_time.isoformat(),
         'report_currencies': list(inputs.report_currencies),
         'fx': _document(inputs.fx),
+        'native_fx': _native_rate_inputs(state, inputs),
         'security_quotes': [{'key': listing.key(), 'quote': _document(quote)}
                             for listing, quote in sorted(inputs.security_quotes.items())],
         'crypto_quotes': [{'key': symbol, 'quote': _document(quote)}

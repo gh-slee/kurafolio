@@ -58,7 +58,7 @@ class MarketPostgresMixin:
             cls, conn, context, holdings, activities, old_heads=old_heads,
             mapping_rows=True, append=append)
 
-    def provision_database(self, *, with_market=True, scale=True, prefix='wl_market_'):
+    def provision_database(self, *, with_market=True, scale=True, fx=True, prefix='wl_market_'):
         import psycopg
         from psycopg import sql
         from psycopg.conninfo import conninfo_to_dict, make_conninfo
@@ -69,6 +69,7 @@ class MarketPostgresMixin:
         from kurafolio.persistence.market_migration import migrate_market
         from kurafolio.persistence.scale_migration import migrate_import_scale
         from kurafolio.persistence.streams_migration import migrate_competing_streams
+        from kurafolio.persistence.fx_migration import migrate_market_fx
         from kurafolio.persistence.preferences_migration import migrate_preferences
         from kurafolio.persistence.closure_migration import migrate_account_closures
         from kurafolio.persistence.source_migration import migrate_sources
@@ -124,6 +125,9 @@ class MarketPostgresMixin:
                                      self.market_role, key_digest, catalog)
                 migrate_competing_streams(owner, roles['runtime_role'], roles['gateway_role'], roles['worker_role'],
                                           self.market_role, key_digest, catalog)
+                if fx:
+                    migrate_market_fx(owner, roles['runtime_role'], roles['gateway_role'], roles['worker_role'],
+                                      self.market_role, key_digest, catalog)
         descriptor = encode({'plugin_id': 'synthetic.market', 'provider_id': 'synthetic.market',
                              'adapter_id': 'synthetic.market'})
         installation = hashlib.sha256(descriptor).hexdigest()
@@ -486,6 +490,299 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
             wrapper.chmod(0o700)
         return tools
 
+    def fx_item(self, source='boc', base='USD', quote='CAD', rate='1.40',
+                effective='2026-01-09', *, fetched='2026-01-09T22:00:00.000000Z',
+                url='https://www.bankofcanada.ca/valet/observations/group/FX_RATES_DAILY/json',
+                evidence='a' * 64):
+        return {'source': source, 'status': 'fresh', 'source_url': url,
+                'fetched_at': fetched, 'evidence_sha256': evidence,
+                'rates': [{'base': base, 'quote': quote, 'rate': rate,
+                           'effective_date': effective}]}
+
+    def fx_failed(self, source='boc', reason='provider_error'):
+        return {'source': source, 'status': 'failed', 'reason': reason}
+
+    def acquire_fx_lease(self, store=None):
+        store = store or self.new_store()
+        holder = identity()
+        acquired = store.acquire(holder, {'manual_min_seconds': 60, 'btc_interval_seconds': 300})
+        self.assertTrue(acquired['leader'])
+        return store, holder, acquired['token']
+
+    def insert_fx_rate(self, source, base, quote, day, token, *, fetched=None,
+                       url='https://example.invalid/fx', evidence='b' * 64, database=None):
+        from kurafolio.persistence.context import execute
+        with (self.owner if database is None else database).engine.begin() as conn:
+            execute(conn, """
+                INSERT INTO wl_market.fx_rates(source,base,quote,effective_date,rate,rate_token,
+                    source_url,fetched_at,evidence_sha256,recorded_at)
+                VALUES(:source,:base,:quote,:day,CAST(:token AS numeric),:token,:url,:fetched,
+                    :evidence,pg_catalog.clock_timestamp())
+            """, source=source, base=base, quote=quote, day=day, token=token, url=url,
+                fetched=fetched or datetime(2026, 1, 9, 22, tzinfo=timezone.utc),
+                evidence=evidence)
+
+    def insert_fx_check(self, source, status, reason, checked, success=None, *, database=None):
+        from kurafolio.persistence.context import execute
+        with (self.owner if database is None else database).engine.begin() as conn:
+            execute(conn, """
+                INSERT INTO wl_market.fx_checks(source,status,reason,last_checked_at,last_success_at)
+                VALUES(:source,:status,:reason,:checked,:success)
+                ON CONFLICT(source) DO UPDATE SET status=EXCLUDED.status, reason=EXCLUDED.reason,
+                    last_checked_at=EXCLUDED.last_checked_at, last_success_at=EXCLUDED.last_success_at
+            """, source=source, status=status, reason=reason, checked=checked, success=success)
+
+    def test_ac_mkt_009c_04_fx_store_rules_rls_and_record_function(self):
+        """AC-MKT-009C-04/07: record_fx_v1 validates leases, pairs and payloads; first rate wins."""
+        from sqlalchemy.exc import DBAPIError
+        from kurafolio.persistence.context import execute
+        store, holder, token = self.acquire_fx_lease()
+        result = store.record_fx(holder, token, [self.fx_item(rate='1.40')])
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['rates'], 1)
+        self.assertEqual(store.fx_checks()['boc']['status'], 'fresh')
+        self.assertEqual(store.fx_newest_dates()['boc'], date(2026, 1, 9))
+        # The first stored value for a date stays; the check is still refreshed.
+        result = store.record_fx(holder, token, [self.fx_item(rate='1.50')])
+        self.assertEqual(result['rates'], 0)
+        with self.owner.engine.begin() as conn:
+            row = execute(conn, "SELECT rate, rate_token, source_url, evidence_sha256"
+                          " FROM wl_market.fx_rates").one()
+        self.assertEqual((row[0], row[1]), (Decimal('1.40'), '1.40'))
+        # A failed item updates only the check and keeps earlier rates.
+        result = store.record_fx(holder, token, [self.fx_failed('boc', 'provider_error')])
+        self.assertTrue(result['ok'])
+        self.assertEqual(store.fx_checks()['boc']['status'], 'failed')
+        self.assertEqual(store.fx_checks()['boc']['reason'], 'provider_error')
+        self.assertEqual(store.fx_newest_dates()['boc'], date(2026, 1, 9))
+        with self.owner.engine.begin() as conn:
+            self.assertEqual(execute(conn, 'SELECT count(*) FROM wl_market.fx_rates').scalar_one(), 1)
+        # A second successful item stores digits and reports fresh again.
+        result = store.record_fx(holder, token, [
+            self.fx_item('ecb', 'EUR', 'USD', '1.08', '2026-01-09',
+                         url='https://api.frankfurter.dev/v2/rates'),
+            self.fx_item('cbc', 'USD', 'TWD', '32', '2026-01-09',
+                         url='https://www.cbc.gov.tw/tw/mp-1.html'),
+        ])
+        self.assertEqual(result['rates'], 2)
+        self.assertEqual(store.fx_checks()['boc']['status'], 'failed')
+        self.assertEqual(store.fx_checks()['ecb']['status'], 'fresh')
+        self.assertEqual(store.fx_checks()['cbc']['status'], 'fresh')
+        self.assertEqual(set(store.fx_checks()), {'boc', 'ecb', 'cbc'})
+        # Stale token/lease writes nothing.
+        with self.assertRaises(MarketError) as caught:
+            store.record_fx(holder, token + 1, [self.fx_item('ecb', 'EUR', 'GBP', '0.84',
+                                                             '2026-01-10')])
+        self.assertEqual(caught.exception.code, 'market_lease_lost')
+        for bad in (
+            [],
+            [self.fx_item(), self.fx_item(), self.fx_item(), self.fx_item()],
+            [{**self.fx_item(), 'extra': 1}],
+            [self.fx_item(quote='EUR')],
+            [self.fx_item(source='cbc', base='EUR', quote='TWD', rate='32')],
+            [self.fx_item(source='ecb', base='USD', quote='EUR', rate='1.08')],
+            [self.fx_item(rate='0')],
+            [self.fx_item(rate='-1')],
+            [self.fx_item(rate='NaN')],
+            [{**self.fx_item(), 'rates': []}],
+            [{**self.fx_item(), 'rates': [
+                {'base': 'USD', 'quote': 'CAD', 'rate': '1.4',
+                 'effective_date': '2026-01-09'} for _ in range(201)]}],
+            [{**self.fx_item(), 'source_url': 'x' * 1025}],
+            [{**self.fx_failed(), 'reason': 'BAD'}],
+            [{**self.fx_failed(), 'extra': 1}],
+            [dict(self.fx_item(), source_url='x' * 1000) | {'padding': 'x' * 262000}],
+        ):
+            with self.subTest(bad=str(bad)[:80]):
+                with self.assertRaises(MarketError) as caught:
+                    store.record_fx(holder, token, bad)
+                self.assertEqual(caught.exception.code, 'invalid_results')
+        # Direct writes are refused for both read-only roles; runtime cannot execute record_fx_v1.
+        for role in ('runtime', 'market'):
+            engine = self.role_engine(role)
+            with engine.begin() as conn:
+                self.assertEqual(execute(conn, 'SELECT count(*) FROM wl_market.fx_rates').scalar_one(), 3)
+                self.assertEqual(execute(conn, 'SELECT count(*) FROM wl_market.fx_checks').scalar_one(), 3)
+            for statement in (
+                "INSERT INTO wl_market.fx_rates(source,base,quote,effective_date,rate,rate_token,"
+                "source_url,fetched_at,evidence_sha256,recorded_at) VALUES("
+                "'boc','USD','CAD','2026-01-08',1.2,'1.2','https://x',now(),'" + 'c' * 64 + "',now())",
+                "UPDATE wl_market.fx_rates SET rate=2",
+                "DELETE FROM wl_market.fx_rates",
+                "INSERT INTO wl_market.fx_checks(source,status,reason,last_checked_at,last_success_at)"
+                " VALUES('boc','fresh',NULL,now(),now())",
+                "UPDATE wl_market.fx_checks SET status='failed'",
+                "DELETE FROM wl_market.fx_checks",
+            ):
+                with self.assertRaises(DBAPIError) as error, engine.begin() as conn:
+                    execute(conn, statement)
+                self.assertEqual(error.exception.orig.sqlstate, '42501')
+        runtime_engine = self.role_engine('runtime')
+        with self.assertRaises(DBAPIError) as error, runtime_engine.begin() as conn:
+            execute(conn, "SELECT wl_market.record_fx_v1(NULL,NULL,NULL)")
+        self.assertEqual(error.exception.orig.sqlstate, '42501')
+        with self.owner.engine.begin() as conn:
+            rls = execute(conn, """SELECT relname, relrowsecurity, relforcerowsecurity
+                FROM pg_catalog.pg_class WHERE relnamespace='wl_market'::regnamespace
+                  AND relname IN ('fx_rates','fx_checks') ORDER BY relname""").all()
+            self.assertEqual(rls, [('fx_checks', True, True), ('fx_rates', True, True)])
+            policies = execute(conn, """SELECT tablename, policyname FROM pg_catalog.pg_policies
+                WHERE schemaname='wl_market' AND tablename IN ('fx_rates','fx_checks')
+                ORDER BY tablename, policyname""").all()
+        self.assertEqual(policies, [('fx_checks', 'market_read'), ('fx_checks', 'operator_scope'),
+                                    ('fx_rates', 'market_read'), ('fx_rates', 'operator_scope')])
+
+    def test_ac_mkt_009c_04_fx_reader_window_saturday_and_newest(self):
+        """AC-MKT-009C-04: stored reader returns newest usable rate <= day, 10-day window only."""
+        from kurafolio.market.store import MarketReader
+        self.insert_fx_rate('boc', 'USD', 'CAD', date(2026, 1, 8), '1.30')
+        self.insert_fx_rate('boc', 'USD', 'CAD', date(2026, 1, 9), '1.40')
+        self.insert_fx_rate('boc', 'USD', 'CAD', date(2026, 1, 12), '1.50')
+        self.insert_fx_rate('cbc', 'USD', 'TWD', date(2026, 1, 9), '32')
+        self.insert_fx_rate('ecb', 'EUR', 'USD', date(2026, 1, 10), '1.08')
+        self.insert_fx_rate('boc', 'AUD', 'CAD', date(2026, 1, 9), '0.90')
+        self.insert_fx_check('cbc', 'failed', 'provider_error',
+                             datetime(2026, 1, 10, 10, 30, tzinfo=timezone.utc))
+        reader = MarketReader()
+        with self.runtime.engine.begin() as conn:
+            fx = reader.fx(conn, date(2026, 1, 10))
+        self.assertEqual({(r.source, r.base, r.quote): (r.rate, r.effective_date, format(r.rate, 'f'))
+                          for r in fx.rates},
+                         {('boc', 'USD', 'CAD'): (Decimal('1.40'), date(2026, 1, 9), '1.40'),
+                          ('boc', 'AUD', 'CAD'): (Decimal('0.90'), date(2026, 1, 9), '0.90'),
+                          ('cbc', 'USD', 'TWD'): (Decimal('32'), date(2026, 1, 9), '32'),
+                          ('ecb', 'EUR', 'USD'): (Decimal('1.08'), date(2026, 1, 10), '1.08')})
+        self.assertEqual(fx.checks['cbc']['reason'], 'provider_error')
+        with self.runtime.engine.begin() as conn:
+            ten = reader.fx(conn, date(2026, 1, 19))
+        # 2026-01-09 is exactly 10 days before 2026-01-19 and is usable; 01-08 is 11 days old.
+        self.assertIn(('boc', 'AUD', 'CAD', date(2026, 1, 9)),
+                      {(r.source, r.base, r.quote, r.effective_date) for r in ten.rates})
+        self.assertIn(('boc', 'USD', 'CAD', date(2026, 1, 12)),
+                      {(r.source, r.base, r.quote, r.effective_date) for r in ten.rates})
+        with self.runtime.engine.begin() as conn:
+            old = reader.fx(conn, date(2026, 1, 20))
+        self.assertNotIn(('boc', 'AUD', 'CAD', date(2026, 1, 9)),
+                         {(r.source, r.base, r.quote, r.effective_date) for r in old.rates})
+        self.assertIn(('boc', 'USD', 'CAD', date(2026, 1, 12)),
+                      {(r.source, r.base, r.quote, r.effective_date) for r in old.rates})
+        self.assertNotIn('cbc', {r.source for r in old.rates})
+
+    def test_ac_mkt_009c_04_migration_0011_to_0012_faults_and_restore(self):
+        """AC-MKT-009C-04/07: transactional 0011->0012 migration, faults, inventory and backup."""
+        from psycopg import connect, sql
+        from psycopg.conninfo import conninfo_to_dict, make_conninfo
+        from kurafolio.persistence import fx_migration, fx_schema, ingestion_restore, streams_migration
+        from kurafolio.persistence.context import execute
+        data = self.provision_database(fx=False)
+        owner = data['owner']
+        self.addCleanup(owner.close)
+        roles = dict(runtime_role=self.fixture['runtime_role'], gateway_role=self.fixture['identity_role'],
+                     worker_role=self.worker_role, market_role=self.market_role)
+        with owner.engine.begin() as conn:
+            execute(conn, "INSERT INTO wl_ingestion.instance_state VALUES"
+                          "(1,convert_to('[]','UTF8'),encode(sha256(convert_to('[]','UTF8')),'hex'),"
+                          "repeat('a',64),false)")
+            execute(conn, "UPDATE wl_ingestion.instance_state SET ready=true WHERE id=1")
+        arguments = (owner, roles['runtime_role'], roles['gateway_role'], roles['worker_role'],
+                     roles['market_role'], data['key_digest'], data['catalog'])
+        points = [name for name, _ in fx_schema.phases(
+            roles['runtime_role'], roles['market_role'], self.fixture['migration_role'])]
+        points += ['after_grants', 'before_commit']
+        for point in points:
+            with self.subTest(fault=point):
+                def fault(name, expected=point):
+                    if name == expected:
+                        raise RuntimeError('synthetic fx fault')
+                with self.assertRaisesRegex(RuntimeError, 'synthetic fx fault'):
+                    fx_migration.migrate_market_fx(*arguments, fault=fault)
+                with owner.engine.begin() as conn:
+                    self.assertEqual(execute(conn, 'SELECT version_num FROM wl_pg.alembic_version').scalar_one(),
+                                     '0011_competing_streams')
+                    self.assertEqual(execute(conn, """
+                        SELECT pg_catalog.to_regclass('wl_market.fx_rates') IS NULL,
+                               pg_catalog.to_regclass('wl_market.fx_checks') IS NULL,
+                               pg_catalog.to_regprocedure('wl_market.record_fx_v1(uuid,bigint,jsonb)') IS NULL
+                    """).one(), (True, True, True))
+                    self.assertEqual(streams_migration.verify_inventory(conn, **roles),
+                                     {'schema_revision': '0011_competing_streams', 'functions': 71})
+        # A 0011 predecessor backup still restores under the new code.
+        target = 'wl_fx_restore_' + identity().replace('-', '')[:10]
+        with connect(**self.admin, autocommit=True) as conn:
+            conn.execute(sql.SQL('CREATE DATABASE {} OWNER {}').format(
+                sql.Identifier(target), sql.Identifier(self.fixture['migration_role'])))
+            conn.execute(sql.SQL('REVOKE CONNECT,TEMP ON DATABASE {} FROM PUBLIC').format(sql.Identifier(target)))
+        options = conninfo_to_dict(self.configs['migration'].conninfo)
+        target_config = PostgresConfig(make_conninfo(**dict(options, dbname=target)), pool_size=1)
+        backup = self.path / ('fx-backup-0011-' + identity().replace('-', '')[:8])
+        backup.mkdir(mode=0o700)
+        with patch.dict(os.environ, {'PATH': str(self.pg_tools()) + os.pathsep + os.environ['PATH']}):
+            receipt = ingestion_restore.backup_ingestion(
+                data['configs']['migration'], backup.resolve(), roles)['manifest_sha256']
+            manifest = json.loads((backup / 'manifest.json').read_text())
+            self.assertEqual({key: manifest[key] for key in ingestion_restore.PROFILE_0011},
+                             ingestion_restore.PROFILE_0011)
+            restored_before = ingestion_restore.restore_ingestion(
+                target_config, backup.resolve(), receipt, roles)
+        self.assertEqual(restored_before, {'schema_revision': '0011_competing_streams',
+                                           'ready': False, 'quarantined': True})
+        # Install 0012.
+        result = fx_migration.migrate_market_fx(*arguments)
+        self.assertEqual(result, {
+            'schema_revision': '0012_market_fx', 'functions': 71,
+            'refused_stages': 0, 'refused_accepted_inputs': 0, 'stale_plans': 0,
+            'expired_plans': 0, 'validated_plans': 0, 'ready': True,
+        })
+        from kurafolio.persistence.context import Database
+        runtime = Database(data['configs']['runtime'], schema_mode='ingestion')
+        self.addCleanup(runtime.close)
+        with owner.engine.begin() as conn:
+            self.assertEqual(fx_migration.verify_inventory(conn, **roles),
+                             {'schema_revision': '0012_market_fx', 'functions': 71})
+        with runtime.engine.begin() as conn:
+            self.assertEqual(fx_migration.verify_runtime_inventory(conn, **roles),
+                             {'schema_revision': '0012_market_fx', 'functions': 71})
+        second = fx_migration.migrate_market_fx(*arguments)
+        self.assertEqual(second['schema_revision'], '0012_market_fx')
+        self.assertEqual((second['refused_stages'], second['refused_accepted_inputs'],
+                          second['stale_plans'], second['expired_plans'], second['validated_plans']),
+                         (0, 0, 0, 0, 0))
+        # Store rows in the new tables, then back up and restore 0012 keeping both tables.
+        self.insert_fx_rate('boc', 'USD', 'CAD', date(2026, 1, 9), '1.40', database=owner)
+        self.insert_fx_rate('cbc', 'USD', 'TWD', date(2026, 1, 9), '32', database=owner,
+                            url='https://www.cbc.gov.tw/tw/mp-1.html')
+        self.insert_fx_check('cbc', 'failed', 'provider_error',
+                             datetime(2026, 1, 10, tzinfo=timezone.utc),
+                             datetime(2026, 1, 9, 10, tzinfo=timezone.utc), database=owner)
+        target12 = 'wl_fx_restore12_' + identity().replace('-', '')[:10]
+        with connect(**self.admin, autocommit=True) as conn:
+            conn.execute(sql.SQL('CREATE DATABASE {} OWNER {}').format(
+                sql.Identifier(target12), sql.Identifier(self.fixture['migration_role'])))
+            conn.execute(sql.SQL('REVOKE CONNECT,TEMP ON DATABASE {} FROM PUBLIC')
+                         .format(sql.Identifier(target12)))
+        target12_config = PostgresConfig(make_conninfo(**dict(options, dbname=target12)), pool_size=1)
+        backup12 = self.path / ('fx-backup-0012-' + identity().replace('-', '')[:8])
+        backup12.mkdir(mode=0o700)
+        with patch.dict(os.environ, {'PATH': str(self.pg_tools()) + os.pathsep + os.environ['PATH']}):
+            receipt12 = ingestion_restore.backup_ingestion(
+                data['configs']['migration'], backup12.resolve(), roles)['manifest_sha256']
+            manifest12 = json.loads((backup12 / 'manifest.json').read_text())
+            self.assertEqual({key: manifest12[key] for key in ingestion_restore.PROFILE_0012},
+                             ingestion_restore.PROFILE_0012)
+            self.assertEqual(manifest12['relations']['wl_market.fx_rates']['rows'], '2')
+            self.assertEqual(manifest12['relations']['wl_market.fx_checks']['rows'], '1')
+            restored12 = ingestion_restore.restore_ingestion(
+                target12_config, backup12.resolve(), receipt12, roles)
+        self.assertEqual(restored12, {'schema_revision': '0012_market_fx',
+                                      'ready': False, 'quarantined': True})
+        from kurafolio.persistence.context import Database
+        target12_db = Database(target12_config)
+        self.addCleanup(target12_db.close)
+        with target12_db.engine.begin() as conn:
+            self.assertEqual(fx_migration.verify_inventory(conn, **roles, quarantined=True),
+                             {'schema_revision': '0012_market_fx', 'functions': 71})
+            self.assertEqual(execute(conn, 'SELECT count(*) FROM wl_market.fx_rates').scalar_one(), 2)
+            self.assertEqual(execute(conn, 'SELECT count(*) FROM wl_market.fx_checks').scalar_one(), 1)
     def test_ac_mkt_009b_migration_0008_to_0009_and_faults(self):
         """AC-MKT-009B-01/07/08: transactional 0008→0009 migration, inventory and fault rollback."""
         from kurafolio.persistence import ingestion_migration, market_migration, validator_migration
@@ -966,7 +1263,7 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
         """m2: refresh-market refuses the operator and a BYPASSRLS role."""
         from psycopg import connect, sql
         from psycopg.conninfo import conninfo_to_dict, make_conninfo
-        from kurafolio.persistence.streams_migration import verify_market_runtime
+        from kurafolio.persistence.fx_migration import verify_market_runtime
         with self.assertRaises(PersistenceError) as caught, self.owner.engine.begin() as conn:
             verify_market_runtime(conn)
         self.assertEqual(caught.exception.code, 'migration_role_required')
@@ -1019,7 +1316,7 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
 
     def test_r2_verify_market_runtime_raises_statement_timeout(self):
         """R2: verify_market_runtime sets a 30s local timeout for needed_listings_v1."""
-        from kurafolio.persistence.streams_migration import verify_market_runtime
+        from kurafolio.persistence.fx_migration import verify_market_runtime
         with self.owner.engine.begin() as conn:
             execute(conn, """
                 CREATE OR REPLACE FUNCTION wl_market.needed_listings_v1()
@@ -1037,7 +1334,7 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
         with market.begin() as conn:
             conn.execute(text("SET statement_timeout = '100ms'"))
             self.assertEqual(verify_market_runtime(conn),
-                             {'schema_revision': '0011_competing_streams', 'ready': True})
+                             {'schema_revision': '0012_market_fx', 'ready': True})
 
     def test_r3_abandoned_round_closed_when_nothing_is_due(self):
         """R3: a follower tick closes an abandoned round even when no listing is due."""
@@ -1632,9 +1929,9 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
                     finally:
                         transaction.rollback()
 
-    def test_ac_imp_117_06_jit_inventory_in_0011(self):
-        """AC-IMP-117-06: 0011 inventory refuses any jit setting on project functions."""
-        from kurafolio.persistence import streams_migration as scale_migration
+    def test_ac_imp_117_06_jit_inventory_in_0012(self):
+        """AC-IMP-117-06: 0012 inventory refuses any jit setting on project functions."""
+        from kurafolio.persistence import fx_migration as scale_migration
         roles = dict(runtime_role=self.fixture['runtime_role'], gateway_role=self.fixture['identity_role'],
                      worker_role=self.worker_role, market_role=self.market_role)
         with self.owner.engine.begin() as conn:
@@ -1681,6 +1978,10 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
         streams_migration.migrate_competing_streams(
             data['owner'], roles['runtime_role'], roles['gateway_role'],
             roles['worker_role'], roles['market_role'], data['key_digest'], data['catalog'])
+        from kurafolio.persistence.fx_migration import migrate_market_fx
+        migrate_market_fx(
+            data['owner'], roles['runtime_role'], roles['gateway_role'],
+            roles['worker_role'], roles['market_role'], data['key_digest'], data['catalog'])
         self.bind_fixture(data)
         veqt, vti = self.instruments()
         self.seed_user('U', (pure.head((self.position('veqt', veqt, '100', '4100', '3000'),
@@ -1698,7 +1999,7 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
         """AC-IMP-117-08: an 0010 backup records both lookup tables and market rows and restores quarantined."""
         from psycopg import connect, sql
         from psycopg.conninfo import conninfo_to_dict, make_conninfo
-        from kurafolio.persistence import ingestion_restore, streams_migration as scale_migration
+        from kurafolio.persistence import ingestion_restore, fx_migration as scale_migration
         self.insert_quote('XTSE:VEQT', 'security', 'XTSE', 'VEQT', Decimal('41.27'), 'CAD',
                           ORACLE_AS_OF, ORACLE_FETCHED_AT)
         roles = dict(runtime_role=self.fixture['runtime_role'], gateway_role=self.fixture['identity_role'],
@@ -1715,15 +2016,16 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
         with patch.dict(os.environ, {'PATH': str(self.pg_tools()) + os.pathsep + os.environ['PATH']}):
             receipt = ingestion_restore.backup_ingestion(self.configs['migration'], backup.resolve(), roles)['manifest_sha256']
             manifest = json.loads((backup / 'manifest.json').read_text())
-            self.assertEqual({key: manifest[key] for key in ingestion_restore.PROFILE_0011},
-                             ingestion_restore.PROFILE_0011)
+            self.assertEqual({key: manifest[key] for key in ingestion_restore.PROFILE_0012},
+                             ingestion_restore.PROFILE_0012)
             for relation in ('wl_ingestion.account_closures', 'wl_ingestion.revision_bookings',
                              'wl_ingestion.head_effects', 'wl_market.quotes', 'wl_market.checks',
-                             'wl_market.split_flags', 'wl_market.runner'):
+                             'wl_market.split_flags', 'wl_market.runner', 'wl_market.fx_rates',
+                             'wl_market.fx_checks'):
                 self.assertIn(relation, manifest['relations'])
             self.assertEqual(manifest['relations']['wl_market.quotes']['rows'], '1')
             result = ingestion_restore.restore_ingestion(target_config, backup.resolve(), receipt, roles)
-        self.assertEqual(result, {'schema_revision': '0011_competing_streams', 'ready': False,
+        self.assertEqual(result, {'schema_revision': '0012_market_fx', 'ready': False,
                                   'quarantined': True})
         target_db = Database(target_config)
         self.addCleanup(target_db.close)
@@ -1731,7 +2033,272 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
             self.assertEqual(scale_migration.verify_inventory(
                 conn, runtime_role=roles['runtime_role'], gateway_role=roles['gateway_role'],
                 worker_role=roles['worker_role'], market_role=roles['market_role'], quarantined=True),
-                {'schema_revision': '0011_competing_streams', 'functions': 71})
+                {'schema_revision': '0012_market_fx', 'functions': 71})
+
+
+import test_competing_streams_postgres as _streams_fixture  # noqa: E402
+
+
+@unittest.skipUnless(os.environ.get('KURAFOLIO_INGESTION_TEST') == '1',
+                     'Opt-in isolated ingestion PostgreSQL acceptance')
+class FxStoredDocumentsPostgresTests(_streams_fixture.CompetingStreamsPostgresTests):
+    """AC-MKT-009C-04/07: 0011->0012 checks stored documents once and rolls back faults."""
+    isolation = os.environ.get('KURAFOLIO_TEST_ISOLATION') or 'wl-mkt-009c-fx'
+    port_base = int(os.environ.get('KURAFOLIO_TEST_PORT')
+                    or os.environ.get('KURAFOLIO_PORT_BASE') or 54329)
+
+    def test_ac_mkt_009c_04_stored_documents_upgrade_and_refusals(self):
+        import psycopg
+        from kurafolio.ingestion.codec import encode
+        from kurafolio.persistence import fx_migration, fx_schema
+        from kurafolio.persistence.context import execute
+        from kurafolio.persistence.errors import PersistenceError
+
+        self.provision('parser2')
+        window = _streams_fixture.window
+        row = self.trade_row('trade-a1', '2026-01-20T12:00:00+00:00')
+        minimal, raw, discovery = self._trade_fixture([row])
+        minimal = self.minimal_window(minimal, window(), [row['completed_at']])
+        set_result, review, plan, response, decisions = self.accept_set(
+            minimal=minimal, raw=raw, discovery=discovery)
+        self.assertEqual(200, response.status_code, response.text)
+        self.assertEqual('READY', review['state'], review)
+        existing = self.existing_targets(decisions)
+
+        def pending_set(source_id, event):
+            record = self.trade_row(source_id, event)
+            minimal, raw, discovery = self._trade_fixture([record])
+            minimal = self.minimal_window(minimal, window(), [event])
+            set_data = self.create_set(members=self.new_set_body(self.connection['id']))
+            self.stage_member(set_data, set_data['members'][0], minimal, raw, discovery)
+            worker = self.worker()
+            with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+                self.assertEqual('prepared', worker._prepare_once())
+            _, review_data, _ = self.preview(set_data['id'])
+            self.assertEqual('NEEDS_MAPPING', review_data['state'], review_data)
+            self.decide_modes(set_data['id'], review_data, existing=existing)
+            self.hide_pending(set_data['id'])
+            return set_data
+
+        def prepare_ready(set_data):
+            self.unhide_pending(set_data['id'])
+            worker = self.worker()
+            with self.assertLogs('kurafolio.ingestion.worker', level='INFO'):
+                self.assertEqual('prepared', worker._prepare_once())
+            _, review_data, plan_data = self.preview(set_data['id'])
+            self.assertEqual('READY', review_data['state'], review_data)
+            self.assertIsNotNone(plan_data)
+            return review_data, plan_data
+
+        expired_set = pending_set('expired-ready', '2026-01-23T12:00:00+00:00')
+        stale_set = pending_set('stale-ready', '2026-01-24T12:00:00+00:00')
+        open_set = pending_set('open-ready', '2026-01-22T12:00:00+00:00')
+        prepare_ready(expired_set)
+        prepare_ready(stale_set)
+        open_review, open_plan = prepare_ready(open_set)
+        with psycopg.connect(**dict(self.admin, dbname=self.dbname), autocommit=True) as conn:
+            conn.execute('BEGIN')
+            conn.execute('SET LOCAL session_replication_role=replica')
+            conn.execute("""UPDATE wl_ingestion.previews
+                SET expires_at=pg_catalog.clock_timestamp()-interval '1 day'
+                WHERE set_id=%s""", (expired_set['id'],))
+            plan_id, stale_bytes, stale_digest = conn.execute("""
+                SELECT id, plan_bytes, plan_digest FROM wl_ingestion.previews
+                WHERE set_id=%s AND plan_bytes IS NOT NULL ORDER BY created_at DESC LIMIT 1
+            """, (stale_set['id'],)).fetchone()
+            stale_bytes = bytes(stale_bytes)
+            altered_stale = json.loads(stale_bytes)
+            altered_stale['expected_set_revision'] = str(
+                max(0, int(altered_stale['expected_set_revision']) - 1))
+            altered_stale_bytes = encode(altered_stale)
+            import hashlib
+            conn.execute("""UPDATE wl_ingestion.previews SET plan_bytes=%s, plan_digest=%s
+                WHERE id=%s""", (altered_stale_bytes,
+                                    hashlib.sha256(altered_stale_bytes).hexdigest(), plan_id))
+            conn.execute('COMMIT')
+
+        # One open stage that is not in a final state, created after the ready sets so
+        # the worker does not claim it during their prepares.
+        open_stage = self.create_set(members=self.new_set_body(self.connection['id']))
+        stage_row = self.trade_row('stage-open', '2026-01-21T12:00:00+00:00')
+        stage_minimal, stage_raw, stage_discovery = self._trade_fixture([stage_row])
+        stage_minimal = self.minimal_window(stage_minimal, window(), [stage_row['completed_at']])
+        self.stage_member(open_stage, open_stage['members'][0], stage_minimal, stage_raw,
+                          stage_discovery)
+
+        # Convert the served 0012 catalog back to its exact 0011 predecessor.
+        self.convert_catalog_to_0011()
+        with self.owner_db.engine.begin() as conn:
+            preview_id, plan_bytes, plan_digest = execute(conn, """
+                SELECT id, plan_bytes, plan_digest FROM wl_ingestion.previews
+                WHERE set_id=:s AND plan_bytes IS NOT NULL
+                ORDER BY created_at DESC LIMIT 1
+            """, s=open_set['id']).one()
+            plan_bytes = bytes(plan_bytes)
+            input_id, input_bytes, input_digest = execute(conn, """
+                SELECT id, canonical_bytes, digest FROM wl_ingestion.accepted_inputs
+                ORDER BY id LIMIT 1
+            """).one()
+            input_bytes = bytes(input_bytes)
+            stage_bytes, stage_digest = execute(conn, """
+                SELECT minimal_bytes, digest FROM wl_ingestion.stages
+                WHERE set_id=:s LIMIT 1
+            """, s=open_stage['id']).one()
+            stage_bytes = bytes(stage_bytes)
+
+        roles = dict(runtime_role=self.roles['runtime'], gateway_role=self.roles['gateway'],
+                     worker_role=self.roles['worker'], market_role=self.roles['market'])
+        arguments = (self.owner_db, roles['runtime_role'], roles['gateway_role'],
+                     roles['worker_role'], roles['market_role'], self.key_digest, self.catalog)
+        before = self.snapshot_ingestion()
+        # Faults at every phase, after validation and before commit, leave 0011 intact.
+        points = [name for name, _ in fx_schema.phases(
+            roles['runtime_role'], roles['market_role'], self.roles['migration'])]
+        points += ['after_grants', 'before_commit']
+        for point in points:
+            with self.subTest(fault=point):
+                def fault(name, expected=point):
+                    if name == expected:
+                        raise RuntimeError('synthetic fx upgrade fault')
+                with self.assertRaisesRegex(RuntimeError, 'synthetic fx upgrade fault'):
+                    fx_migration.migrate_market_fx(*arguments, fault=fault)
+                with self.owner_db.engine.begin() as conn:
+                    self.assertEqual(execute(conn, 'SELECT version_num FROM wl_pg.alembic_version')
+                                     .scalar_one(), '0011_competing_streams')
+                    self.assertEqual(execute(conn, """
+                        SELECT pg_catalog.to_regclass('wl_market.fx_rates') IS NULL,
+                               pg_catalog.to_regclass('wl_market.fx_checks') IS NULL,
+                               pg_catalog.to_regprocedure(
+                                 'wl_market.record_fx_v1(uuid,bigint,jsonb)') IS NULL
+                    """).one(), (True, True, True))
+                self.assertEqual(self.snapshot_ingestion(), before)
+
+        def alter(sql, params, restore):
+            with psycopg.connect(**dict(self.admin, dbname=self.dbname), autocommit=True) as conn:
+                conn.execute('BEGIN')
+                conn.execute('SET LOCAL session_replication_role=replica')
+                conn.execute(sql, params)
+                conn.execute('COMMIT')
+            try:
+                with self.assertRaises(PersistenceError) as caught:
+                    fx_migration.migrate_market_fx(*arguments)
+                self.assertEqual(caught.exception.code, 'migration_target_invalid')
+                self.assertEqual(str(caught.exception), 'migration_target_invalid')
+                self.assertNotIn('SYNTHETIC_MARKER_MKT009C', repr(caught.exception.args))
+                with self.owner_db.engine.begin() as conn:
+                    self.assertEqual(execute(conn, 'SELECT version_num FROM wl_pg.alembic_version')
+                                     .scalar_one(), '0011_competing_streams')
+                    self.assertEqual(execute(conn, """
+                        SELECT pg_catalog.to_regclass('wl_market.fx_rates') IS NULL,
+                               pg_catalog.to_regclass('wl_market.fx_checks') IS NULL,
+                               pg_catalog.to_regprocedure(
+                                 'wl_market.record_fx_v1(uuid,bigint,jsonb)') IS NULL
+                    """).one(), (True, True, True))
+                return caught.exception
+            finally:
+                restore()
+
+        import hashlib
+        marker_bytes = encode({'marker': 'SYNTHETIC_MARKER_MKT009C'})
+        marker_digest = hashlib.sha256(marker_bytes).hexdigest()
+
+        def restore_input():
+            with psycopg.connect(**dict(self.admin, dbname=self.dbname), autocommit=True) as conn:
+                conn.execute('BEGIN')
+                conn.execute('SET LOCAL session_replication_role=replica')
+                conn.execute('UPDATE wl_ingestion.accepted_inputs SET canonical_bytes=%s, digest=%s'
+                             ' WHERE id=%s', (input_bytes, input_digest, input_id))
+                conn.execute('COMMIT')
+        with self.subTest(altered='accepted-input'):
+            error = alter('UPDATE wl_ingestion.accepted_inputs SET canonical_bytes=%s, digest=%s'
+                          ' WHERE id=%s', (marker_bytes, marker_digest, input_id), restore_input)
+            self.assertEqual(getattr(error, 'refused_accepted_inputs', None), 1)
+            self.assertEqual(getattr(error, 'refused_stages', None), 0)
+        self.assertEqual(self.snapshot_ingestion(), before)
+
+        with self.subTest(altered='stage'):
+            with self.owner_db.engine.begin() as conn:
+                stage_member = execute(conn, """
+                    SELECT member_id FROM wl_ingestion.stages WHERE set_id=:s LIMIT 1
+                """, s=open_stage['id']).scalar_one()
+            def restore_stage_by_member():
+                with psycopg.connect(**dict(self.admin, dbname=self.dbname), autocommit=True) as conn:
+                    conn.execute('BEGIN')
+                    conn.execute('SET LOCAL session_replication_role=replica')
+                    conn.execute('UPDATE wl_ingestion.stages SET minimal_bytes=%s, digest=%s'
+                                 ' WHERE set_id=%s AND member_id=%s',
+                                 (stage_bytes, stage_digest, open_stage['id'], stage_member))
+                    conn.execute('COMMIT')
+            error = alter('UPDATE wl_ingestion.stages SET minimal_bytes=%s, digest=%s'
+                          ' WHERE set_id=%s AND member_id=%s',
+                          (marker_bytes, marker_digest, open_stage['id'], stage_member),
+                          restore_stage_by_member)
+            self.assertEqual(getattr(error, 'refused_stages', None), 1)
+            self.assertEqual(getattr(error, 'refused_accepted_inputs', None), 0)
+        self.assertEqual(self.snapshot_ingestion(), before)
+
+        altered_plan = json.loads(plan_bytes)
+        altered_plan['facts'][0]['financial_digest'] = '0' * 64
+        altered_bytes = encode(altered_plan)
+        altered_digest = hashlib.sha256(altered_bytes).hexdigest()
+        def restore_plan():
+            with psycopg.connect(**dict(self.admin, dbname=self.dbname), autocommit=True) as conn:
+                conn.execute('BEGIN')
+                conn.execute('SET LOCAL session_replication_role=replica')
+                conn.execute('UPDATE wl_ingestion.previews SET plan_bytes=%s, plan_digest=%s'
+                             ' WHERE id=%s', (plan_bytes, plan_digest, preview_id))
+                conn.execute('COMMIT')
+        with self.subTest(altered='confirmable-plan'):
+            error = alter('UPDATE wl_ingestion.previews SET plan_bytes=%s, plan_digest=%s WHERE id=%s',
+                          (altered_bytes, altered_digest, preview_id), restore_plan)
+            self.assertEqual(getattr(error, 'refused_stages', None), 0)
+            self.assertEqual(getattr(error, 'refused_accepted_inputs', None), 0)
+        self.assertEqual(self.snapshot_ingestion(), before)
+        # A predecessor 0011 backup restores unchanged under the new code.
+        self.backup_restore(self.configs['migration'], '0011_competing_streams',
+                            expected_rows={'accepted_inputs': 1})
+        # Successful upgrade keeps every ingestion row and counts expired/stale/validated plans.
+        result = fx_migration.migrate_market_fx(*arguments)
+        self.assertEqual(result, {
+            'schema_revision': '0012_market_fx', 'functions': 71,
+            'refused_stages': 0, 'refused_accepted_inputs': 0, 'stale_plans': 1,
+            'expired_plans': 1, 'validated_plans': 1, 'ready': True,
+        })
+        self.assertEqual(self.snapshot_ingestion(), before)
+        with self.owner_db.engine.begin() as conn:
+            self.assertEqual(fx_migration.verify_inventory(conn, **roles),
+                             {'schema_revision': '0012_market_fx', 'functions': 71})
+            execute(conn, """
+                INSERT INTO wl_market.fx_rates(source,base,quote,effective_date,rate,rate_token,
+                    source_url,fetched_at,evidence_sha256,recorded_at)
+                VALUES('boc','USD','CAD','2026-01-09',1.40,'1.40','https://x',now(),:e,now()),
+                      ('cbc','USD','TWD','2026-01-09',32,'32','https://y',now(),:e,now())
+            """, e='a' * 64)
+            execute(conn, """INSERT INTO wl_market.fx_checks(source,status,reason,
+                last_checked_at,last_success_at)
+                VALUES('cbc','failed','provider_error',now(),NULL)""")
+        # A second run only verifies inventory and changes nothing.
+        second = fx_migration.migrate_market_fx(*arguments)
+        self.assertEqual(second['schema_revision'], '0012_market_fx')
+        self.assertEqual((second['refused_stages'], second['refused_accepted_inputs'],
+                          second['stale_plans'], second['expired_plans'], second['validated_plans']),
+                         (0, 0, 0, 0, 0))
+        self.assertEqual(self.snapshot_ingestion(), before)
+        # Backup and restore keep both new tables.
+        self.backup_restore(self.configs['migration'], '0012_market_fx',
+                            expected_rows={'accepted_inputs': 1, 'wl_market.fx_rates': 2,
+                                           'wl_market.fx_checks': 1})
+        # The confirmed open READY preview still confirms through the product path.
+        response = self.accept(open_review, open_plan)
+        self.assertEqual(200, response.status_code, response.text)
+        with self.owner_db.engine.begin() as conn:
+            self.assertEqual(execute(conn, 'SELECT state FROM wl_ingestion.sets WHERE id=:id',
+                                     id=open_set['id']).scalar_one(), 'COMMITTED')
+
+
+for _name in dir(_streams_fixture.CompetingStreamsPostgresTests):
+    if _name.startswith('test_'):
+        setattr(FxStoredDocumentsPostgresTests, _name, None)
 
 if __name__ == '__main__':
     unittest.main()

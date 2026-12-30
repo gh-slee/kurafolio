@@ -515,6 +515,8 @@ class InviteStatusHttpTests(unittest.TestCase):
         migrate_import_scale(database, *roles, self.market_role, key, empty)
         from kurafolio.persistence.streams_migration import migrate_competing_streams
         migrate_competing_streams(database, *roles, self.market_role, key, empty)
+        from kurafolio.persistence.fx_migration import migrate_market_fx
+        migrate_market_fx(database, *roles, self.market_role, key, empty)
         client = TestClient(create_app(settings), base_url='http://localhost')
         client.__enter__()
         self.addCleanup(client.__exit__, None, None, None)

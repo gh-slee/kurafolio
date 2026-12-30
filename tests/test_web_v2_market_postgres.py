@@ -508,6 +508,188 @@ class WebMarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
                           datetime(2026, 11, 6, 21, tzinfo=UTC)])
 
 
+    def set_references(self, references):
+        self.app.state.analysis._references = references
+        self.app.state.currencies._references = references
+
+    def insert_oracle_fx(self, *, skip=(), future=False):
+        from kurafolio.persistence.context import execute
+        with self.owner.engine.begin() as conn:
+            for rate in analysis_fixture.oracle_rates():
+                if (rate.source, rate.base, rate.quote) in skip:
+                    continue
+                execute(conn, """
+                    INSERT INTO wl_market.fx_rates(source,base,quote,effective_date,rate,rate_token,
+                        source_url,fetched_at,evidence_sha256,recorded_at)
+                    VALUES(:source,:base,:quote,:day,CAST(:token AS numeric),:token,:url,:fetched,
+                        :evidence,pg_catalog.clock_timestamp())
+                """, source=rate.source, base=rate.base, quote=rate.quote,
+                    day=rate.effective_date, token=format(rate.rate, 'f'),
+                    url='https://example.invalid/' + rate.source,
+                    fetched=datetime(2026, 1, 9, 22, tzinfo=UTC), evidence='a' * 64)
+            if future:
+                execute(conn, """
+                    INSERT INTO wl_market.fx_rates(source,base,quote,effective_date,rate,rate_token,
+                        source_url,fetched_at,evidence_sha256,recorded_at)
+                    VALUES('boc','USD','CAD','2026-01-12',1.50,'1.50',
+                        'https://example.invalid/boc',:fetched,:evidence,pg_catalog.clock_timestamp())
+                """, fetched=datetime(2026, 1, 12, 22, tzinfo=UTC), evidence='b' * 64)
+
+    def test_ac_mkt_009c_01_06_g07_all_currencies_and_currencies_route_postgres(self):
+        """AC-MKT-009C-01/02/06: G07 over HTTP at 0012 and the twelve-item currencies route."""
+        from decimal import ROUND_HALF_UP
+        from kurafolio.market.currencies import CURRENCY_NAMES, DISPLAY_CURRENCIES, MINOR_DIGITS
+        self.seed_user('U', analysis_fixture.securities(), analysis_fixture.purchases())
+        self.set_references(analysis_fixture.FixedReferences(analysis_fixture.oracle_snapshot()))
+        # AC-01: CAD, USD and TWD on every analysis endpoint that reports the amount.
+        for currency in ('CAD', 'USD', 'TWD'):
+            sec_expected, btc_expected, total_expected = analysis_fixture.G07[currency]
+            quantum = Decimal(1).scaleb(-MINOR_DIGITS[currency])
+            for scope, expected in (('securities', sec_expected), ('crypto', btc_expected),
+                                    ('total', total_expected)):
+                with self.subTest(currency=currency, scope=scope):
+                    response = self.client('U').get(f'/api/v2/analysis/{scope}?currency={currency}')
+                    self.assertEqual(response.status_code, 200, response.text)
+                    document = response.json()
+                    amount = document['value']['complete_total']
+                    self.assertIsNotNone(amount, document['value'])
+                    self.assertEqual(Decimal(amount).quantize(quantum, rounding=ROUND_HALF_UP),
+                                     Decimal(expected))
+        # AC-02: the nine additional currencies on the total endpoint.
+        for currency, (_, _, expected) in analysis_fixture.G07.items():
+            if currency in ('CAD', 'USD', 'TWD'):
+                continue
+            with self.subTest(currency=currency):
+                response = self.client('U').get(f'/api/v2/analysis/total?currency={currency}')
+                self.assertEqual(response.status_code, 200, response.text)
+                quantum = Decimal(1).scaleb(-MINOR_DIGITS[currency])
+                self.assertEqual(
+                    Decimal(response.json()['value']['complete_total']).quantize(
+                        quantum, rounding=ROUND_HALF_UP), Decimal(expected))
+        with self.owner.engine.begin() as conn:
+            from kurafolio.persistence.context import execute
+            self.assertEqual(execute(conn, 'SELECT count(*) FROM wl_market.fx_rates').scalar_one(), 0)
+        # AC-06: all twelve currencies are available with names, digits and the oracle date.
+        response = self.client('U').get('/api/v2/currencies')
+        self.assertEqual(response.status_code, 200, response.text)
+        items = response.json()['items']
+        self.assertEqual([item['code'] for item in items], list(DISPLAY_CURRENCIES))
+        for item in items:
+            self.assertEqual(item['names'], CURRENCY_NAMES[item['code']])
+            self.assertEqual(item['digits'], MINOR_DIGITS[item['code']])
+            self.assertEqual((item['status'], item['rate_date'], item['reason']),
+                             ('available', '2026-01-09', None))
+
+    def test_ac_mkt_009c_04_stored_oracle_saturday_and_currencies(self):
+        """AC-MKT-009C-04/06: stored Friday rate used on Saturday; future row ignored."""
+        from dataclasses import replace
+        from kurafolio.market.contract import FxRate
+        from kurafolio.projection.references import ReferenceSnapshot
+        self.seed_user('U', analysis_fixture.securities())
+        saturday = datetime(2026, 1, 10, 12, tzinfo=UTC)
+        self.insert_oracle_fx(future=True)
+        self.set_references(analysis_fixture.FixedReferences(
+            ReferenceSnapshot(saturday, None, ())))
+        response = self.client('U').get('/api/v2/analysis/securities?currency=CAD')
+        self.assertEqual(response.status_code, 200, response.text)
+        document = response.json()
+        self.assertEqual(Decimal(document['value']['complete_total']), Decimal('2200'))
+        self.assertEqual([(r['base'], r['quote'], r['rate'], r['effective_date'], r['source'])
+                          for r in document['references']['fx']],
+                         [('USD', 'CAD', '1.40', '2026-01-09', 'boc')])
+        # Currencies route uses the same stored Friday rate and reports its date.
+        currencies = self.client('U').get('/api/v2/currencies')
+        self.assertEqual(currencies.status_code, 200, currencies.text)
+        by_code = {item['code']: item for item in currencies.json()['items']}
+        self.assertEqual((by_code['CAD']['status'], by_code['CAD']['rate_date']), ('available', '2026-01-09'))
+        self.assertEqual((by_code['TWD']['status'], by_code['TWD']['rate_date']), ('available', '2026-01-09'))
+
+    def test_ac_mkt_009c_04_request_time_rates_and_60_second_failure_cache(self):
+        """AC-MKT-009C-04: stored rate wins; only missing source called; live failure cached 60s."""
+        from dataclasses import replace
+        from datetime import timedelta
+        from urllib.parse import urlparse
+        from kurafolio.projection.references import LiveReferences, NoReferences
+        self.seed_user('U', analysis_fixture.securities(), analysis_fixture.purchases())
+        # Stored rates cover everything except CBC USD/TWD: only that source is called.
+        self.insert_oracle_fx(skip={('cbc', 'USD', 'TWD')})
+        snapshot = replace(analysis_fixture.oracle_snapshot(), fx=())
+        class Recording:
+            calls = []
+            def snapshot(self):
+                return snapshot
+            def rates(self, sources, now):
+                names = (sources,) if isinstance(sources, str) else tuple(sources)
+                self.calls.append(tuple(names))
+                return analysis_fixture.oracle_rates()
+        recording = Recording()
+        self.set_references(recording)
+        response = self.client('U').get('/api/v2/analysis/total?currency=TWD')
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(Decimal(response.json()['value']['complete_total']).quantize(
+            Decimal('0.01'), rounding=__import__('decimal').ROUND_HALF_UP), Decimal('107885.71'))
+        self.assertEqual(recording.calls, [('cbc',)])
+        # A stored rate is not replaced by a changed live rate.
+        from kurafolio.market.contract import FxRate
+        stored_usd = next(r for r in analysis_fixture.oracle_rates()
+                          if (r.source, r.base, r.quote) == ('boc', 'USD', 'CAD'))
+        changed = tuple(replace(r, rate=Decimal('9.99'), effective_date=stored_usd.effective_date)
+                        if (r.source, r.base, r.quote) == ('boc', 'USD', 'CAD') else r
+                        for r in analysis_fixture.oracle_rates())
+        class Changed:
+            calls = []
+            def snapshot(self):
+                return snapshot
+            def rates(self, sources, now):
+                self.calls.append(tuple(sources) if not isinstance(sources, str) else (sources,))
+                return changed
+        self.set_references(Changed())
+        response = self.client('U').get('/api/v2/analysis/securities?currency=CAD')
+        self.assertEqual(response.status_code, 200, response.text)
+        document = response.json()
+        self.assertEqual(Decimal(document['value']['complete_total']), Decimal('2200'))
+        self.assertEqual([r['rate'] for r in document['references']['fx']], ['1.40'])
+        # With NoReferences stored rates are still used but no live call or fetch happens.
+        with self.owner.engine.begin() as conn:
+            from kurafolio.persistence.context import execute
+            execute(conn, "DELETE FROM wl_market.fx_rates WHERE source='cbc'")
+        no_refs = NoReferences(clock=lambda: pure.NOW)
+        self.set_references(no_refs)
+        before = None
+        with self.owner.engine.begin() as conn:
+            before = execute(conn, 'SELECT count(*) FROM wl_market.fx_rates').scalar_one()
+        response = self.client('U').get('/api/v2/analysis/total?currency=TWD')
+        self.assertEqual(response.status_code, 200, response.text)
+        twd = response.json()
+        self.assertIsNone(twd['value']['complete_total'])
+        self.assertIn('fx_unavailable', {gap['code'] for gap in twd['gaps']})
+        with self.owner.engine.begin() as conn:
+            self.assertEqual(execute(conn, 'SELECT count(*) FROM wl_market.fx_rates').scalar_one(), before)
+        # A live provider failure is cached for 60 seconds: a second read calls nothing new.
+        with self.owner.engine.begin() as conn:
+            execute(conn, 'DELETE FROM wl_market.fx_rates')
+        calls = []
+        fixed_now = pure.NOW
+        def fetch(url, timeout):
+            host = urlparse(url).hostname
+            calls.append(host)
+            if host == 'api.exchange.coinbase.com':
+                start = int((fixed_now - timedelta(minutes=6)).timestamp())
+                return f'[[{start}, 1, 2, 3, 60000, 4]]'.encode()
+            return b'not a source response'
+        live = LiveReferences(fetch=fetch, clock=lambda: fixed_now)
+        self.set_references(live)
+        first = self.client('U').get('/api/v2/analysis/total?currency=TWD')
+        self.assertEqual(first.status_code, 200, first.text)
+        # Without FX every foreign value is unavailable, but the request is served with gaps.
+        self.assertIsNone(first.json()['value']['complete_total'])
+        first_counts = {host: calls.count(host) for host in set(calls)}
+        second = self.client('U').get('/api/v2/analysis/total?currency=TWD')
+        self.assertEqual(second.status_code, 200, second.text)
+        self.assertEqual({host: calls.count(host) for host in set(calls)}, first_counts)
+        self.assertIn('www.cbc.gov.tw', first_counts)
+        self.assertIn('www.bankofcanada.ca', first_counts)
+
 @unittest.skipUnless(os.environ.get('KURAFOLIO_INGESTION_TEST') == '1',
                      'Opt-in isolated ingestion PostgreSQL acceptance')
 class NewerImportMarketPostgresTests(account_fixture.ClosureImportPostgresTests):

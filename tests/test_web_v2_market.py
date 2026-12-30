@@ -17,6 +17,7 @@ from tests.test_web_v2_imports import FakeAuth, ID
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / 'tests/fixtures/web_v2/market-openapi.json'
+CURRENCIES = '/api/v2/currencies'
 STATUS = '/api/v2/market/status'
 REFRESH = '/api/v2/market/refresh'
 
@@ -148,14 +149,16 @@ class MarketHttpTests(unittest.TestCase):
                             '--output', str(output)], check=True, capture_output=True)
             self.assertEqual(output.read_bytes(), FIXTURE.read_bytes())
         frozen = json.loads(FIXTURE.read_text())
-        self.assertEqual(set(frozen['paths']), {STATUS, REFRESH})
+        self.assertEqual(set(frozen['paths']), {STATUS, REFRESH, CURRENCIES})
         self.assertEqual(sorted(frozen['paths'][STATUS]), ['get'])
         self.assertEqual(sorted(frozen['paths'][REFRESH]), ['post'])
+        self.assertEqual(sorted(frozen['paths'][CURRENCIES]), ['get'])
         client, _, _ = self.client()
         live = client.get('/api/v2/openapi.json').json()
-        for path in (STATUS, REFRESH):
+        for path in (STATUS, REFRESH, CURRENCIES):
             self.assertEqual(live['paths'][path], frozen['paths'][path])
-        for name in ('MarketListing', 'MarketRefresh', 'MarketRefreshRequest', 'MarketStatus'):
+        for name in ('MarketListing', 'MarketRefresh', 'MarketRefreshRequest', 'MarketStatus',
+                     'Currencies', 'CurrencyItem', 'CurrencyNames'):
             self.assertEqual(live['components']['schemas'][name],
                              frozen['components']['schemas'][name])
         self.assertEqual(
@@ -171,8 +174,8 @@ class MarketHttpTests(unittest.TestCase):
 
 
 class MarketRefreshCliWiringTests(unittest.TestCase):
-    def test_refresh_market_uses_streams_runtime_check(self):
-        """F1: refresh-market calls the 0011 market runtime check, not the 0010 copy."""
+    def test_refresh_market_uses_fx_runtime_check(self):
+        """F1: refresh-market calls the 0012 market runtime check, not an earlier copy."""
         import contextlib
         import os
         from types import SimpleNamespace
@@ -196,11 +199,11 @@ class MarketRefreshCliWiringTests(unittest.TestCase):
             def tick(self):
                 return {'leader': True, 'round': 1}
 
+        def fx_check(conn):
+            calls.append(('fx', conn))
+
         def streams_check(conn):
             calls.append(('streams', conn))
-
-        def scale_check(conn):
-            calls.append(('scale', conn))
 
         args = SimpleNamespace(market_file=Path('market.conninfo'),
                                market_config=Path('market.json'),
@@ -218,6 +221,8 @@ class MarketRefreshCliWiringTests(unittest.TestCase):
                 patch('kurafolio.market.store.MarketStore.from_config',
                       return_value=Store()), \
                 patch('kurafolio.market.refresh.RefreshRunner', Runner), \
+                patch('kurafolio.persistence.fx_migration.verify_market_runtime',
+                      fx_check), \
                 patch('kurafolio.persistence.streams_migration.verify_market_runtime',
                       streams_check), \
                 patch('kurafolio.persistence.scale_migration.verify_market_runtime',
@@ -225,7 +230,7 @@ class MarketRefreshCliWiringTests(unittest.TestCase):
                 patch('builtins.print'):
             self.assertEqual(0, _refresh_market(args))
         self.assertEqual([item[0] if isinstance(item, tuple) else item for item in calls],
-                         ['streams', 'runner', 'close'])
+                         ['fx', 'runner', 'close'])
 
 
 if __name__ == '__main__':
