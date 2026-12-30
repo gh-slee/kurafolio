@@ -14,6 +14,7 @@ from .currencies import DISPLAY_CURRENCIES
 
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 TIMEOUT_SECONDS = 4
+CLIENT_NAME = "Kurafolio/0.1"
 WINDOW_DAYS = 10
 
 BOC_URL = "https://www.bankofcanada.ca/valet/observations/group/FX_RATES_DAILY/json"
@@ -33,7 +34,7 @@ def download_fx(url, timeout=TIMEOUT_SECONDS):
     """Fetch one public source with TLS verification, no redirect and a byte cap."""
     from kurafolio import prices
 
-    request = Request(url, headers={"User-Agent": "Kurafolio/1.0"})
+    request = Request(url, headers={"User-Agent": CLIENT_NAME})
     opener = build_opener(HTTPSHandler(context=prices.tls_context()), _NoRedirect())
     with opener.open(request, timeout=timeout) as response:
         if response.status != 200:

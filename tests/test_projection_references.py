@@ -16,7 +16,7 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlparse
 from unittest.mock import patch
 
-from kurafolio.market.contract import FxRate
+from kurafolio.market.contract import FxBatch, FxRate
 from kurafolio.projection.references import (
     FixedReferences, LiveReferences, NoReferences, ReferenceSnapshot,
 )
@@ -245,6 +245,74 @@ class ReferenceTests(unittest.TestCase):
         self.now += timedelta(seconds=1)
         reader.rates(['cbc'], self.now)
         self.assertEqual(sum(url.hostname == TWD for url, _ in self.calls), 3)
+
+
+    def test_mkt_009c_concurrent_rates_share_one_inflight_source_fetch(self):
+        """MKT-009C A3: concurrent FX reads perform one source fetch, not one each."""
+        entered = Event()
+        second_entered = Event()
+        release = Event()
+        calls = []
+        class Source:
+            name = 'boc'
+            def fetch(self, day):
+                calls.append(day)
+                if len(calls) > 1:
+                    second_entered.set()
+                entered.set()
+                if not release.wait(5):
+                    raise TimeoutError('synthetic fetch wait')
+                return FxBatch('boc', (FxRate('USD', 'CAD', Decimal('1.4'),
+                                                date(2026, 1, 15), 'boc'),),
+                               'https://example.invalid/boc', NOW, 'a' * 64)
+        reader = LiveReferences(fetch=lambda *_: None, clock=lambda: NOW,
+                                fx_sources=(Source(),))
+        with ThreadPoolExecutor(2) as pool:
+            first = pool.submit(reader.rates, ['boc'], NOW)
+            self.assertTrue(entered.wait(3))
+            second = pool.submit(reader.rates, ['boc'], NOW)
+            second_entered.wait(0.5)
+            self.assertFalse(second_entered.is_set(),
+                             'second concurrent read started a duplicate fetch')
+            release.set()
+            self.assertEqual(len(first.result(timeout=5)), 1)
+            self.assertEqual(len(second.result(timeout=5)), 1)
+        self.assertEqual(len(calls), 1)
+
+    def test_mkt_009c_fx_retry_counts_from_actual_attempt_not_snapshot_time(self):
+        """MKT-009C A3: a failure cached at t0+59 is not retried at t0+61."""
+        self.changes[TWD] = OSError()
+        reader = LiveReferences(fetch=self.fetch, clock=lambda: self.now)
+        first = reader.snapshot()
+        self.now += timedelta(seconds=59)
+        self.assertEqual(reader.rates(['cbc'], first.valuation_time), ())
+        self.assertEqual(sum(url.hostname == TWD for url, _ in self.calls), 1)
+        self.now += timedelta(seconds=2)
+        second = reader.snapshot()
+        self.assertNotEqual(second.valuation_time, first.valuation_time)
+        self.assertEqual(reader.rates(['cbc'], second.valuation_time), ())
+        self.assertEqual(sum(url.hostname == TWD for url, _ in self.calls), 1,
+                         'failure was retried after two seconds instead of 60')
+        self.now += timedelta(seconds=58)
+        reader.rates(['cbc'], self.now)
+        self.assertEqual(sum(url.hostname == TWD for url, _ in self.calls), 2)
+
+    def test_mkt_009c_fx_success_cache_counts_from_actual_attempt(self):
+        """MKT-009C A3: a success cached at t0+59 is still fresh at t0+3601."""
+        reader = LiveReferences(fetch=self.fetch, clock=lambda: self.now)
+        first = reader.snapshot()
+        self.now += timedelta(seconds=59)
+        self.assertEqual(len(reader.rates(['cbc'], first.valuation_time)), 1)
+        self.assertEqual(sum(url.hostname == TWD for url, _ in self.calls), 1)
+        self.now += timedelta(seconds=3542)
+        later = reader.snapshot()
+        self.assertEqual(later.valuation_time, self.now)
+        self.assertEqual(len(reader.rates(['cbc'], later.valuation_time)), 1)
+        self.assertEqual(sum(url.hostname == TWD for url, _ in self.calls), 1,
+                         'success was retried before one hour from its actual attempt')
+        self.now += timedelta(seconds=59)
+        reader.rates(['cbc'], self.now)
+        self.assertEqual(sum(url.hostname == TWD for url, _ in self.calls), 2)
 
 
 if __name__ == '__main__':

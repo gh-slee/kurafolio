@@ -34,6 +34,8 @@ class CurrenciesService:
         check = stored_checks.get(source)
         if check is not None:
             if check.get('status') == 'failed':
+                if check.get('reason') == 'no_data':
+                    return 'rate_expired'
                 return 'provider_error'
             if check.get('status') == 'fresh':
                 return 'rate_expired'

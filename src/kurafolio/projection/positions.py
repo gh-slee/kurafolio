@@ -110,6 +110,45 @@ def counted_activities(state: AcceptedState) -> tuple[CountedActivity, ...]:
     return tuple(result)
 
 
+def crypto_gain_pairs(state: AcceptedState, quote_currency: str | None):
+    """Return native value-to-cost pairs for counted crypto gains."""
+    if not quote_currency:
+        return ()
+    groups = {}
+    for fact in sorted(state.activities, key=lambda item: item.economic_group_id):
+        excluded, eligible = _classify(fact)
+        if excluded is not None:
+            continue
+        for key, legs in _legs_by_position(eligible).items():
+            group = groups.setdefault(key, {
+                'instrument': legs[0].instrument, 'bought': _ZERO, 'sold': _ZERO,
+                'costs': [], 'sales': False,
+            })
+            quantity = sum((leg.quantity for leg in legs), _ZERO)
+            if fact.kind == 'BUY':
+                group['bought'] += quantity
+                group['costs'].append(fact.acquisition_cost)
+            else:
+                group['sold'] -= quantity
+                group['sales'] = True
+    pairs = set()
+    for group in groups.values():
+        if group['sales'] or not _btc_equivalent(group['instrument']):
+            continue
+        if group['bought'] - group['sold'] < 0:
+            continue
+        costs = group['costs']
+        if not costs or any(cost is None for cost in costs):
+            continue
+        currencies = {cost.currency for cost in costs}
+        if len(currencies) != 1:
+            continue
+        cost_currency = currencies.pop()
+        if cost_currency != quote_currency:
+            pairs.add((quote_currency, cost_currency))
+    return tuple(sorted(pairs))
+
+
 def calculate(state, inputs) -> Calculation:
     """Calculate without fetching, persisting, logging values or reading files."""
     with localcontext(_ARITHMETIC):

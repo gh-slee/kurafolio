@@ -105,6 +105,44 @@ G07 = {
     'CNY': ('11037.04', '12666.67', '23703.70'),
     'KRW': ('2188889', '2500000', '4688889'),
 }
+CRYPTO_GAIN_MINOR = {
+    'CAD': '320.00', 'USD': '228.57', 'TWD': '7314.29', 'EUR': '213.33',
+    'GBP': '177.78', 'JPY': '35556', 'AUD': '355.56', 'CHF': '200.00',
+    'HKD': '1777.78', 'SGD': '304.76', 'CNY': '1600.00', 'KRW': '320000',
+}
+
+
+class EmptyFxMarket:
+    """Service-level empty FX store for request-time fallback tests."""
+    def __init__(self, stored=()):
+        from kurafolio.market.store import StoredFx
+        self.stored = StoredFx(tuple(stored), {})
+
+    def read(self, connection, held):
+        return None
+
+    def fx(self, connection, day):
+        return self.stored
+
+
+class LiveOracleReferences:
+    """Live references stub that answers only the sources requested."""
+    def __init__(self, snapshot=None, live=None):
+        self.snapshot_value = snapshot or ReferenceSnapshot(
+            fixture.NOW, fixture.inputs().crypto_quotes['BTC'], ())
+        self.live = oracle_rates() if live is None else tuple(live)
+        self.calls = []
+
+    def snapshot(self):
+        return self.snapshot_value
+
+    def rates(self, sources, now):
+        names = (sources,) if isinstance(sources, str) else tuple(sources)
+        self.calls.append(tuple(names))
+        allowed = set(names)
+        return tuple(rate for rate in self.live if rate.source in allowed)
+
+
 
 
 def oracle_rates(*, skip=()):
@@ -520,6 +558,19 @@ class MarketFxAnalysisTests(unittest.TestCase):
                                    row['cost'], row['unrealized_gain'])
                                   for row in total_doc['rows']], native_baseline)
 
+    def test_ac_mkt_009c_02_references_list_only_rates_used_in_scope(self):
+        """AC-MKT-009C-02: securities omits the crypto gain rate; total includes it."""
+        securities_doc, _ = document('securities', 'TWD', securities(), purchases(),
+                                     oracle_snapshot())
+        keys = {(row['source'], row['base'], row['quote'])
+                for row in securities_doc['references']['fx']}
+        self.assertEqual(keys, {('boc', 'TWD', 'CAD'), ('cbc', 'USD', 'TWD')})
+        self.assertNotIn(('boc', 'USD', 'CAD'), keys)
+        total_doc, _ = document('total', 'TWD', securities(), purchases(), oracle_snapshot())
+        total_keys = {(row['source'], row['base'], row['quote'])
+                      for row in total_doc['references']['fx']}
+        self.assertEqual(total_keys, keys | {('boc', 'USD', 'CAD')})
+
     def test_ac_mkt_009c_02_changed_ecb_krw_rate_leaves_cad_calculation_id(self):
         """AC-MKT-009C-02: rates outside quotes_for(CAD) do not change a CAD calculation_id."""
         from kurafolio.market.contract import FxRate
@@ -727,6 +778,111 @@ class AnalysisServiceTests(unittest.TestCase):
         result = service.read(self.principal, 'crypto', 'CAD')
         self.assertEqual(result['references']['btc']['status'], 'unavailable')
         self.assertEqual(result['value']['reasons'], ['quote_unavailable'])
+
+
+class AnalysisServiceFxFixTests(unittest.TestCase):
+    def setUp(self):
+        self.state = fixture.state((), securities())
+        self.unit = SimpleNamespace(connection=object(), incarnation='first', epoch=0)
+        self.context = SimpleNamespace(tenant_id=id_(101), portfolio_id=id_(102))
+        self.principal = SimpleNamespace(user_id=id_(100), context=self.context)
+        self.database = patch('kurafolio.web_v2.analysis.RequestDatabase').start()
+        self.addCleanup(patch.stopall)
+        self.accepted = patch('kurafolio.web_v2.analysis.read_accepted_state',
+                              return_value=self.state).start()
+        self.entities = patch('kurafolio.web_v2.analysis.read_current_entities',
+                              return_value=EMPTY_ENTITIES).start()
+        self.database.return_value.transaction.side_effect = self.transaction
+
+    @contextmanager
+    def transaction(self, context, *, readonly):
+        self.assertTrue(readonly)
+        yield self.unit
+
+    def native_rows(self, doc):
+        return [(row['instrument']['id'], row['quantity'], row['value'], row['cost'],
+                 row['unrealized_gain']) for row in doc['rows']]
+
+    def crypto_row(self, doc):
+        return next(row for row in doc['rows'] if row['asset_class'] == 'crypto')
+
+    def assert_crypto_gain(self, doc, currency):
+        from kurafolio.market.currencies import round_minor
+        row = self.crypto_row(doc)
+        self.assertIsNotNone(row['unrealized_gain'])
+        self.assertEqual(row['unrealized_gain']['currency'], 'CAD')
+        self.assertEqual(D(row['unrealized_gain']['amount']), D('320'))
+        self.assertIsNotNone(row['unrealized_gain_converted'])
+        self.assertEqual(round_minor(D(row['unrealized_gain_converted']), currency),
+                         D(CRYPTO_GAIN_MINOR[currency]))
+
+    def test_ac_mkt_009c_03_request_time_gain_all_currencies_and_native_unchanged(self):
+        """AC-MKT-009C-03: empty store live rates keep native amounts and gain in all currencies."""
+        from kurafolio.market.currencies import DISPLAY_CURRENCIES
+        self.accepted.return_value = fixture.state(purchases(), securities())
+        references = LiveOracleReferences()
+        service = AnalysisService(lambda: object(), references, market=EmptyFxMarket())
+        docs = {currency: service.read(self.principal, 'total', currency)
+                for currency in DISPLAY_CURRENCIES}
+        baseline = self.native_rows(docs['CAD'])
+        for currency in DISPLAY_CURRENCIES:
+            with self.subTest(currency=currency):
+                self.assertEqual(self.native_rows(docs[currency]), baseline)
+                self.assert_crypto_gain(docs[currency], currency)
+        self.assertTrue(references.calls)
+
+    def test_ac_mkt_009c_03_missing_boc_usd_cad_only_fetches_boc(self):
+        """AC-MKT-009C-03: only boc USD/CAD missing from the store fetches only boc."""
+        from kurafolio.market.currencies import DISPLAY_CURRENCIES
+        self.accepted.return_value = fixture.state(purchases(), securities())
+        stored = oracle_rates(skip={('boc', 'USD', 'CAD')})
+        references = LiveOracleReferences()
+        service = AnalysisService(lambda: object(), references,
+                                  market=EmptyFxMarket(stored))
+        for currency in DISPLAY_CURRENCIES:
+            with self.subTest(currency=currency):
+                doc = service.read(self.principal, 'total', currency)
+                self.assert_crypto_gain(doc, currency)
+        self.assertEqual(len(references.calls), len(DISPLAY_CURRENCIES))
+        self.assertTrue(all(call == ('boc',) for call in references.calls), references.calls)
+
+    def test_ac_mkt_009c_03_pinned_export_from_request_time_rates(self):
+        """AC-MKT-009C-03: a pinned export keeps request-time rates after they change."""
+        from kurafolio.analysis_export.render import render_export
+        self.accepted.return_value = fixture.state(purchases(), securities())
+        references = LiveOracleReferences()
+        service = AnalysisService(lambda: object(), references, market=EmptyFxMarket())
+        doc = service.read(self.principal, 'total', 'TWD')
+        self.assert_crypto_gain(doc, 'TWD')
+        pin = service.pin(self.principal, doc['calculation_id'])
+        self.assertIsNotNone(pin)
+        references.live = oracle_rates(skip={('boc', 'USD', 'CAD'),
+                                             ('cbc', 'USD', 'TWD')})
+        documents = service.pinned_documents(self.principal, pin)
+        self.assertEqual(documents['total']['value'], doc['value'])
+        self.assertEqual(documents['total']['references'], doc['references'])
+        self.assert_crypto_gain(documents['total'], 'TWD')
+        keys = {(row['source'], row['base'], row['quote'])
+                for row in documents['total']['references']['fx']}
+        self.assertIn(('boc', 'USD', 'CAD'), keys)
+        with TemporaryDirectory() as directory:
+            target = Path(directory) / 'markdown'
+            target.mkdir()
+            rendered = render_export(documents, 'markdown', 'en-CA', target)
+            text = (target / rendered.name).read_text(encoding='utf-8')
+        self.assertIn('USD / CAD', text)
+        self.assertIn('1.4', text)
+
+    def test_ac_mkt_009c_04_securities_only_fetches_no_unused_quote_currency(self):
+        """AC-MKT-009C-04: a securities-only response does not fetch the BTC quote currency."""
+        self.accepted.return_value = fixture.state(
+            (), (fixture.head((fixture.position('b', B, '8', '800', '600', 'CAD',
+                                                account=BROKER),), BROKER),))
+        references = LiveOracleReferences()
+        service = AnalysisService(lambda: object(), references)
+        doc = service.read(self.principal, 'total', 'CAD')
+        self.assertEqual(doc['value']['complete_total'], '800')
+        self.assertEqual(references.calls, [])
 
 
 class AnalysisHttpTests(unittest.TestCase):

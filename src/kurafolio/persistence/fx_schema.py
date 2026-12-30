@@ -108,7 +108,7 @@ def _record_fx():
   RETURN pg_catalog.jsonb_build_object('ok',false,'code','invalid_results');
  END IF;
  SELECT runner.holder, runner.token, runner.lease_expires_at INTO r_holder, r_token, r_expires
-  FROM wl_market.runner AS runner WHERE runner.id=1;
+  FROM wl_market.runner AS runner WHERE runner.id=1 FOR UPDATE;
  n := pg_catalog.clock_timestamp();
  IF p_holder IS NULL OR p_token IS NULL OR r_holder IS DISTINCT FROM p_holder
     OR r_token IS DISTINCT FROM p_token OR r_expires IS NULL OR r_expires <= n THEN

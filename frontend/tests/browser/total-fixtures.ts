@@ -68,7 +68,10 @@ const oracle = {
 } as const;
 
 export function totalB(currency: Currency = "CAD"): TotalAnalysis {
-  const amounts = oracle[currency as keyof typeof oracle] ?? oracle.CAD;
+  const amounts = oracle[currency as keyof typeof oracle];
+  if (amounts === undefined) {
+    throw new Error(`Unsupported synthetic currency: ${currency}`);
+  }
   const equity: Row = {
     asset_class: "securities",
     account: a1,

@@ -308,6 +308,17 @@ class RefreshRunner:
                 self._logger.warning("market fx refresh failed source=%s code=%s", source_name, code)
                 if code == "market_lease_lost":
                     return False
+                try:
+                    self._store.record_fx(self._holder, self._token, [
+                        {"source": source_name, "status": "failed",
+                         "reason": "invalid_results"}])
+                except Exception as retry_error:
+                    retry_code = (retry_error.code if isinstance(retry_error, MarketError)
+                                  else "operation_failed")
+                    self._logger.warning("market fx refresh failed source=%s code=%s",
+                                         source_name, retry_code)
+                    if retry_code == "market_lease_lost":
+                        return False
                 continue
             if not self._renew():
                 self._logger.warning("market fx refresh failed source=%s code=market_lease_lost",

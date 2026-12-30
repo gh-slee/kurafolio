@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from kurafolio.market.contract import NoData, ProviderError
+from kurafolio.market import fx_sources
 from kurafolio.market.fx_sources import (
     BankOfCanadaFx, CbcFx, EcbFx, MAX_RESPONSE_BYTES, TIMEOUT_SECONDS,
 )
@@ -169,6 +170,28 @@ class SourceTests(OfflineTestCase):
                 with self.assertRaises(ProviderError) as caught:
                     self.adapter(cls, TimeoutError()).fetch(DAY)
                 self.assertEqual(caught.exception.code, 'provider_error')
+
+
+    def test_ac_mkt_009c_07_download_client_name_matches_market_adapters(self):
+        """AC-MKT-009C-07: FX requests identify as the existing Kurafolio/0.1 client."""
+        captured = {}
+        class Response:
+            status = 200
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def read(self, limit=-1):
+                return b'{}'
+        class Opener:
+            def open(self, request, timeout):
+                captured['agent'] = request.get_header('User-agent')
+                captured['timeout'] = timeout
+                return Response()
+        with patch.object(fx_sources, 'build_opener', return_value=Opener()), \
+                patch.object(fx_sources, 'HTTPSHandler'):
+            self.assertEqual(fx_sources.download_fx('https://example.invalid', 4), b'{}')
+        self.assertEqual(captured, {'agent': 'Kurafolio/0.1', 'timeout': 4})
 
 
 if __name__ == '__main__':

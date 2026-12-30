@@ -64,9 +64,9 @@ def fx_due(source, check, newest_date, now) -> bool:
     if last_checked < slot:
         return True
     status = _field(check, "status")
-    if status == "failed":
+    if status == "failed" and _field(check, "reason") != "no_data":
         return now >= last_checked + timedelta(seconds=CHECK_SECONDS)
-    if status == "fresh":
+    if status in ("fresh", "failed"):
         newest = _day(newest_date)
         if newest is not None and newest >= slot_date:
             return False

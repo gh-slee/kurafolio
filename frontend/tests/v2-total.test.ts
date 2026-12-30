@@ -27,6 +27,10 @@ const equal = (actual: string | null, expected: string) =>
     true,
   );
 
+test("MKT-009C synthetic fixtures reject currencies without an oracle row", () => {
+  expect(() => totalB("EUR")).toThrow(/Unsupported synthetic currency/);
+});
+
 test("AC-ANL-012D-01 distinguishes empty, snapshot-only and content", () => {
   expect([totalE(), totalO(), totalB()].map(totalPageState)).toEqual([
     "empty",

@@ -19,7 +19,7 @@ from kurafolio.projection.model import Money, ValuationInputs, calculation_id
 from kurafolio.market import fx_paths
 from kurafolio.market.currencies import DISPLAY_CURRENCIES
 from kurafolio.projection.positions import (ARITHMETIC, calculate, convert_money,
-                                           counted_activities, used_rates)
+                                           counted_activities, crypto_gain_pairs, used_rates)
 from kurafolio.projection.references import NoReferences, ReferenceSnapshot, usable_rates
 from .fx_rates import resolve_rates
 
@@ -292,10 +292,14 @@ def build_document(calculation, state, snapshot, scope, currency, entities, coun
         native_fx = snapshot_inputs.native_fx
         if native_fx is not None:
             extra = {}
-            for item in calculation.positions:
-                if (item.value is not None and item.cost is not None
-                        and item.value.currency != item.cost.currency):
-                    legs = fx_paths.path(item.value.currency, item.cost.currency)
+            for row in rows:
+                document = row.document
+                if (document['unrealized_gain'] is not None
+                        and document['value'] is not None
+                        and document['cost'] is not None
+                        and document['value']['currency'] != document['cost']['currency']):
+                    legs = fx_paths.path(document['value']['currency'],
+                                         document['cost']['currency'])
                     for source, base, quote, _ in legs or ():
                         rate = native_fx.lookup(source, base, quote)
                         if rate is not None:
@@ -358,6 +362,21 @@ def build_document(calculation, state, snapshot, scope, currency, entities, coun
         return document
 
 
+def _needs_crypto_quote(state):
+    for head in state.holdings:
+        if head.account.role == 'funding':
+            continue
+        for fact in head.positions:
+            if fact.instrument.kind == 'CRYPTO' and fact.account.role != 'crypto':
+                return True
+    for fact in state.activities:
+        if (fact.active and not fact.mirror and fact.kind in ('BUY', 'SELL')
+                and fact.status == 'completed' and not fact.unsupported_reasons
+                and any(leg.instrument.kind == 'CRYPTO' for leg in fact.legs)):
+            return True
+    return False
+
+
 def _held_currencies(state, snapshot, stored):
     currencies = set()
     for head in state.holdings:
@@ -376,9 +395,10 @@ def _held_currencies(state, snapshot, stored):
     for activity in state.activities:
         if activity.acquisition_cost is not None:
             currencies.add(activity.acquisition_cost.currency)
-    quote = stored.btc if stored is not None and stored.btc is not None else snapshot.btc
-    if quote is not None:
-        currencies.add(quote.currency)
+    if _needs_crypto_quote(state):
+        quote = stored.btc if stored is not None and stored.btc is not None else snapshot.btc
+        if quote is not None:
+            currencies.add(quote.currency)
     return currencies
 
 
@@ -473,6 +493,13 @@ class AnalysisService:
         required = set()
         for native in _held_currencies(state, snapshot, stored):
             legs = fx_paths.path(native, currency)
+            if legs:
+                required.update((source, base, quote)
+                                for source, base, quote, _ in legs)
+        quote = snapshot.btc
+        for value_currency, cost_currency in crypto_gain_pairs(
+                state, quote.currency if quote is not None else None):
+            legs = fx_paths.path(value_currency, cost_currency)
             if legs:
                 required.update((source, base, quote)
                                 for source, base, quote, _ in legs)

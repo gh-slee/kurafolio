@@ -632,6 +632,45 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
         self.assertEqual(policies, [('fx_checks', 'market_read'), ('fx_checks', 'operator_scope'),
                                     ('fx_rates', 'market_read'), ('fx_rates', 'operator_scope')])
 
+    def test_ac_mkt_009c_04_record_fx_locks_runner_against_takeover(self):
+        """AC-MKT-009C-04: an uncommitted record_fx_v1 holds the runner row lock."""
+        import time
+        import psycopg
+        from kurafolio.persistence.context import execute
+        store, holder, token = self.acquire_fx_lease()
+        with self.owner.engine.begin() as conn:
+            execute(conn, "UPDATE wl_market.runner SET lease_expires_at = "
+                          "pg_catalog.clock_timestamp() + interval '1 second' WHERE id=1")
+        connection = psycopg.connect(self.market_config.conninfo, autocommit=False)
+        self.addCleanup(connection.close)
+        value = connection.execute(
+            "SELECT wl_market.record_fx_v1(CAST(%s AS uuid), %s, CAST(%s AS jsonb))",
+            (str(holder), int(token), json.dumps([self.fx_item(rate='1.41')])),
+        ).fetchone()[0]
+        self.assertEqual(value, {'ok': True, 'rates': 1, 'checks': 1})
+        time.sleep(1.2)
+        second_holder = identity()
+        second_store = self.new_store()
+        acquired = {}
+        finished = threading.Event()
+        def takeover():
+            acquired.update(second_store.acquire(
+                second_holder, {'manual_min_seconds': 60, 'btc_interval_seconds': 300}))
+            finished.set()
+        thread = threading.Thread(target=takeover)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.assertFalse(finished.wait(0.25),
+                         'takeover finished while record_fx_v1 was uncommitted')
+        connection.commit()
+        self.assertTrue(finished.wait(5))
+        thread.join(timeout=5)
+        self.assertTrue(acquired.get('leader'))
+        self.assertEqual(acquired['token'], token + 1)
+        with self.owner.engine.begin() as conn:
+            self.assertEqual(execute(conn,
+                "SELECT count(*) FROM wl_market.fx_rates WHERE source='boc'").scalar_one(), 1)
+
     def test_ac_mkt_009c_04_fx_reader_window_saturday_and_newest(self):
         """AC-MKT-009C-04: stored reader returns newest usable rate <= day, 10-day window only."""
         from kurafolio.market.store import MarketReader

@@ -262,6 +262,19 @@ class FxScheduleTests(OfflineTestCase):
         self.assertTrue(fx_due('boc', self.check('fresh', '2026-01-10T02:00:00Z'),
                                date(2026, 1, 8), self.at('2026-01-12T22:00:00Z')))
 
+    def test_ac_mkt_009c_04_no_data_uses_missing_date_schedule(self):
+        """AC-MKT-009C-04: an answered no-data check follows the missing-date window."""
+        check = {'status': 'failed', 'reason': 'no_data',
+                 'last_checked_at': self.at('2026-01-10T02:00:00Z')}
+        self.assertFalse(fx_due('boc', check, None, self.at('2026-01-10T03:00:00Z')))
+        self.assertTrue(fx_due('boc', check, None, self.at('2026-01-12T22:00:00Z')))
+        hourly = {'status': 'failed', 'reason': 'no_data',
+                  'last_checked_at': self.at('2026-01-09T22:00:00Z')}
+        self.assertFalse(fx_due('boc', hourly, None, self.at('2026-01-09T22:59:00Z')))
+        self.assertTrue(fx_due('boc', hourly, None, self.at('2026-01-09T23:00:00Z')))
+        self.assertTrue(fx_due('boc', hourly, None, self.at('2026-01-10T02:00:00Z')))
+        self.assertFalse(fx_due('boc', hourly, None, self.at('2026-01-10T02:01:00Z')))
+
     def test_ac_mkt_009c_04_toronto_dst_boundary(self):
         """AC-MKT-009C-04: Toronto 17:00 is 22:00Z before DST and 21:00Z after."""
         before = self.check('fresh', '2026-03-06T22:00:00Z')
@@ -917,6 +930,54 @@ class RunnerTests(OfflineTestCase):
         self.assertFalse(second.tick()['leader'])
         self.assertEqual(source.calls, 1)
         self.assertEqual(len(store.fx_records), 1)
+
+    def test_ac_mkt_009c_04_rejected_fx_payload_records_failed_check(self):
+        """AC-MKT-009C-04: a rejected FX result saves a failed check and waits an hour."""
+        class RejectStore(FakeStore):
+            def __init__(self):
+                super().__init__(NOW, [])
+                self.rows = {}
+                self.observed = []
+
+            def fx_checks(self):
+                return {key: dict(value) for key, value in self.rows.items()}
+
+            def fx_newest_dates(self):
+                return {}
+
+            def record_fx(self, holder, token, results):
+                self.observed.append([dict(item) for item in results])
+                item = results[0]
+                if item['status'] == 'fresh':
+                    raise MarketError('invalid_results')
+                self.rows[item['source']] = {
+                    'status': 'failed', 'reason': item.get('reason'),
+                    'last_checked_at': self.now, 'last_success_at': None}
+                return {'ok': True}
+
+        class Source:
+            name = 'boc'
+            def __init__(self):
+                self.calls = 0
+            def fetch(self, day):
+                self.calls += 1
+                return FxBatch('boc', (FxRate('USD', 'CAD', D('1.4'),
+                                               date(2026, 11, 6), 'boc'),),
+                               'https://example.invalid/boc', NOW, 'a' * 64)
+
+        store = RejectStore()
+        source = Source()
+        runner = RefreshRunner(store, QuoteService(None, cache_seconds=0), RefreshSettings(),
+                               btc_fetch=lambda *_: None, fx_sources=(source,))
+        with self.assertLogs('kurafolio.market', level='WARNING'):
+            runner.tick()
+        self.assertEqual(source.calls, 1)
+        self.assertEqual(store.rows['boc']['status'], 'failed')
+        self.assertEqual(store.rows['boc']['reason'], 'invalid_results')
+        self.assertEqual(len(store.observed), 2)
+        store.now = NOW + timedelta(seconds=1)
+        runner.tick()
+        self.assertEqual(source.calls, 1)
 
     def test_ac_mkt_009c_04_fx_disabled_makes_no_request(self):
         """AC-MKT-009C-04: fx=false turns off only the FX fetch."""
