@@ -259,7 +259,7 @@ In short:
   says. `python3 scripts/tickets.py next --plan`
   lists tickets that need one. `next` marks a ticket of any tier without one
   `no build plan`; a builder skips it and reports it as needing planning. Only one planning session works at a time. It
-  plans one or more tickets on its own branch from `origin/main` without claiming
+  plans one or more tickets on its own branch from `origin/main` in `work/worktrees/plan-<id>` without claiming
   them, edits only their Context, Build plan, Plan and Decisions needed (the planning exception to the rule below), records a Gate A the owner gave in that planning conversation, quoting the owner, marks any proposed change to a gated section for the
   owner, records the plan PR in each ticket's Log and opens one docs pull request.
   Template:
@@ -380,6 +380,11 @@ branch, that branch is kept too; check its PR is merged and remove it by hand.
 Ignored files inside a removed worktree, such as `node_modules/` or `work/`
 evidence, are deleted with it, so move anything you still need first. Run
 `git fetch origin` before it so the base is current.
+
+Planning worktrees are there too, at `work/worktrees/plan-<id>`. They have no claim.
+`cleanup` removes one after its plan merges, but keeps it once a later change to
+`main`, usually the ticket's build, edits the same lines. Run `cleanup` after the
+plan merges and before the build starts.
 
 Agent names use `tool/model`. Use the board names in
 [AGENTS.md](../AGENTS.md#models-and-roles), for example `claude-code/sonnet-5.5`,

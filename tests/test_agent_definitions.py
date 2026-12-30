@@ -700,6 +700,35 @@ class AgentDefinitionTests(unittest.TestCase):
         codex = self.flat(text.split('**Codex.**', 1)[1].split('**OpenCode.**', 1)[0])
         self.assertEqual(codex, CODEX_BULLET_ON_MAIN)
 
+    def test_ac_eng_135_01_02_planner_worktree_rule(self):
+        """AC-ENG-135-01, AC-ENG-135-02: both planners state the path, the collision rule and the gap exception."""
+        opencode = (ROOT / OPENCODE_PREFIX / 'planner.md').read_text(encoding='utf-8')
+        claude = (ROOT / CLAUDE_AGENTS['planner']).read_text(encoding='utf-8')
+        start = '- Create your planning worktree'
+        opencode_bullet = self.flat(self.bullet(opencode, start))
+        claude_bullet = self.flat(self.bullet(claude, start))
+        self.assertEqual(opencode_bullet, claude_bullet)
+        for phrase in ('`work/worktrees/plan-<id>`', 'in the primary checkout',
+                       'lowercase', "first ticket's ID", 'otherwise stop and report',
+                       'Never remove an existing worktree', "the ticket's own worktree"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, opencode_bullet)
+
+    def test_ac_eng_135_03_docs_name_planning_worktree_path(self):
+        """AC-ENG-135-03: the ticket guide and spec guide name the path and the cleanup window."""
+        readme = (ROOT / 'tickets/README.md').read_text(encoding='utf-8')
+        guide = (ROOT / 'docs/spec-development.md').read_text(encoding='utf-8')
+        texts = {
+            'tickets/README.md Build plan bullet': self.flat(self.bullet(readme, '- **Build plan.**')),
+            'tickets/README.md Script reference': self.flat(self.section(readme, '## Script reference')),
+            'docs/spec-development.md The ticket is the spec': self.flat(
+                self.section(guide, '## The ticket is the spec')),
+        }
+        for name, text in texts.items():
+            with self.subTest(file=name):
+                self.assertIn('`work/worktrees/plan-<id>`', text)
+        self.assertIn('edits the same lines', texts['tickets/README.md Script reference'])
+
 
 if __name__ == '__main__':
     unittest.main()
