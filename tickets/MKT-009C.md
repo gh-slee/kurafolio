@@ -321,15 +321,15 @@ Set the ticket to `blocked` with the question when:
 - [x] Owner answers Decisions needed items 1 to 7 (2026-12-27).
 - [x] Owner approves the changed gated text; `spec_approved` records its hash (2026-12-28).
 - [x] Owner answers Decisions needed items 8 and 9 (2026-12-28).
-- [ ] OPS-107 and IMP-007X are merged.
-- [ ] A: registry and conversion paths.
-- [ ] B: source adapters.
-- [ ] C: storage, migration and store.
-- [ ] D: daily refresh.
-- [ ] E: conversion in the analysis service and exports.
-- [ ] F: `GET /api/v2/currencies`.
-- [ ] G: documentation, contracts and CI.
-- [ ] H: one-command deployment, its guide, offline tests and Docker journey.
+- [x] OPS-107 and IMP-007X are merged.
+- [x] A: registry and conversion paths.
+- [x] B: source adapters.
+- [x] C: storage, migration and store.
+- [x] D: daily refresh.
+- [x] E: conversion in the analysis service and exports.
+- [x] F: `GET /api/v2/currencies`.
+- [x] G: documentation, contracts and CI.
+- [x] H: one-command deployment, its guide, offline tests and Docker journey.
 - [ ] Independent QA and Architect reviews.
 
 ## Decisions needed
@@ -380,8 +380,12 @@ Nothing is open. Items 8 and 9 were answered by the owner on 2026-12-28 with "go
 
 ## Handoff
 
-- State: Claimed 2026-12-30 by opencode/deepseek-flash. Pre-claim checks passed against `origin/main` at `9567577`: spec `MATCHES` (sha256:dde223e781428a342c40bd834d511bca2feb47ba0d511328a0e88290daa0c697), gated sections unchanged, OPS-107 (#249) and IMP-007X (#248) merged and `done`. Parts A-F code/tests, 0012 migration, PostgreSQL FX tests, docs, OpenAPI/TypeScript schema refresh, frontend typed fixtures, deployment offline checks and Docker test updates are committed. Frontend build, tests and check:source pass locally; focused unit suite passes.
-- Next step: Run full suite, postgres-market gated modules, opt-in Docker journey, language/publication checks, draft and validate PR body, then run check_pr_image and leave `in_progress` for orchestrator review.
+- State: Claimed 2026-12-30 by opencode/deepseek-flash. Pre-claim checks passed against `origin/main` at `9567577`: spec `MATCHES` (sha256:dde223e781428a342c40bd834d511bca2feb47ba0d511328a0e88290daa0c697), gated sections unchanged, OPS-107 (#249) and IMP-007X (#248) merged and `done`. Parts A-H implementation, migration `0012_market_fx`, docs, OpenAPI/TypeScript schemas, frontend typed fixtures, deployment offline checks and Docker journey updates are complete and committed on the ticket branch. Local verification is complete; no push, PR or merge was performed. Ticket stays `in_progress` for orchestrator review.
+- Next step: Orchestrator opens the PR from this branch and starts fresh-context independent QA and Architect reviews. No Decisions needed items remain.
+- Verify: Full Python suite `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v`: 2342 tests OK, 603 skipped (938.147s). Focused suite `test_fx test_fx_paths test_fx_sources test_web_v2_currencies test_web_v2_analysis test_market_refresh test_v2_mvp_script` included in that run; targeted `test_web_v2_analysis test_web_v2_export_formats` 36 tests OK (20.144s). `postgres-market` gated modules under claim isolation `wl-mkt-009c-0524`: `test_market_postgres.py` 31 tests OK, 0 skipped (446.079s); `test_web_v2_market_postgres.py` 13 tests OK, 0 skipped (135.217s). Opt-in Docker journey (`KURAFOLIO_V2_DEPLOY_TEST=1`, isolation `wl-mkt-009c-0524`, port base 41800): 4 tests OK (1281.698s), covering fresh install, 0007 repair, 0010 upgrade, 0011 active-project upgrade, backup/restore and refresh timing. Frontend: `npm --prefix frontend run build` passed, `npm --prefix frontend test` 12 files/99 tests passed, `npm --prefix frontend run check:source` 82 files/0 violations, `format:check` passed. `scripts/check_language.py` passed (743 files); `scripts/check_publication.py --worktree`, `--staged` and `--all-history` (433 commits) passed; final `scripts/check_pr_image.py` receipt is recorded in the PR body from the final commit.
+- AC coverage: AC-01/02/03/04 in `test_web_v2_analysis.py`, `test_fx_paths.py`, `test_market_refresh.py`, `test_market_postgres.py` and `test_web_v2_market_postgres.py`; AC-05 in `test_web_v2_analysis.py`; AC-06 in `test_web_v2_currencies.py` and `test_web_v2_market_postgres.py`; AC-07 network guards in the new offline/focused modules and deployment tests.
+- Gotchas: Use Frankfurter version 2 with `providers=ECB`; without it rates are blended. `0012_market_fx` reuses the unchanged `0011` validation step and frozen ingestion digests; do not regenerate those digests casually. Every Docker journey refresh config sets `"btc": false` and `"fx": false`. Builder does not push; orchestrator obtains approval. Independent QA and Architect reviews are NOT RUN here; orchestrator starts fresh-context reviewer sessions.
+- Open questions: None.
 - Verify: See Build plan, "Verify".
 - Gotchas: Use Frankfurter version 2 with `providers=ECB`; without it the rates are blended. Recheck the sources in Context before coding. The revision is expected `0012_market_fx` after `0011_competing_streams`. The ticket's older text saying OPS-107 and IMP-007X are not merged is out of date; both are merged. Set `"fx": false` in every Docker test that runs the refresh service. Do not push; the orchestrator obtains push approval.
 - Open questions: None.
@@ -400,3 +404,4 @@ Nothing is open. Items 8 and 9 were answered by the owner on 2026-12-28 with "go
 - 2026-12-28 opencode/opus-5.6: the owner answered Decisions needed items 8 and 9 in the orchestrator session with "go rec", after the orchestrator presented both with their options, consequences and recommendations. Item 8 (a): added `ingestion-operator` to `resources`. Item 9 (a): the upgrade validates stored documents once with the unchanged validators, reusing the step IMP-007X merges, and aborts on a refusal; open previews can still be confirmed. Wrote this into Part C, Part H, the tests and the stop rules. The answer is not a Gate A, and it does not separately confirm `depends_on` or `container-distribution`. No gated section, approval or status changed.
 - 2026-12-28 opencode/opus-5.6: the plan-correction pull request is https://github.com/gh-slee/kurafolio/pull/246; the owner approved its publication with "approve".
 - 2026-12-30 opencode/deepseek-flash: claimed for a build (isolation `wl-mkt-009c-0524`, port base 41800). Pre-claim rechecks against `origin/main` at `9567577` passed: spec matches approved hash, gated sections unchanged, Build plan present, OPS-107 (#249) and IMP-007X (#248) merged and `done`. Ticket status set to `in_progress`.
+- 2026-12-30 opencode/deepseek-flash: built Parts A-H on branch `ticket/mkt-009c-add-the-display-currency-list-and-daily` (migration `0012_market_fx`, markets/FX adapters and store, refresh runner, analysis/export conversion, currencies route, docs/schemas/frontend typed fixtures and one-command deployment). Verification: full Python suite 2342 tests OK (603 skipped, 938.147s); gated PostgreSQL `test_market_postgres.py` 31 tests OK and `test_web_v2_market_postgres.py` 13 tests OK (0 skipped); opt-in Docker journey 4 tests OK (1281.698s, isolation `wl-mkt-009c-0524`, port base 41800); frontend build/test (99 tests)/check:source/format check passed; language and publication checks passed. Independent QA and Architect reviews are NOT RUN; ready for orchestrator review and PR/push approval.
