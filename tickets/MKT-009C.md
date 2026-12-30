@@ -2,7 +2,7 @@
 id: MKT-009C
 title: Add the display currency list and daily FX rates for it
 priority: P0
-status: ready
+status: in_progress
 type: feature
 parent: MKT-009
 depends_on: [MKT-009B, OPS-107, IMP-007X]
@@ -13,11 +13,11 @@ agent_tier: frontier
 gate: owner
 gate_approval: "owner 2026-11-11, post-MVP scope as written in this ticket; owner 2026-12-28, the changed spec text at the hash in spec_approved"
 review: independent
-branch:
+branch: ticket/mkt-009c-add-the-display-currency-list-and-daily
 pr:
 spec:
 spec_approved: sha256:dde223e781428a342c40bd834d511bca2feb47ba0d511328a0e88290daa0c697
-updated: 2026-12-28
+updated: 2026-12-30
 ---
 
 # MKT-009C: Add the display currency list and daily FX rates for it
@@ -380,10 +380,10 @@ Nothing is open. Items 8 and 9 were answered by the owner on 2026-12-28 with "go
 
 ## Handoff
 
-- State: Build plan merged in #242 and corrected on 2026-12-28 to include the one-command deployment (Part H). The gated text and its approval are unchanged. The owner's answers to items 8 and 9 are included. Do not claim yet: OPS-107 and IMP-007X are not merged.
-- Next step: The owner merges the correction. After OPS-107 and IMP-007X merge, a builder follows "Before you claim".
+- State: Claimed 2026-12-30 by opencode/deepseek-flash. Pre-claim checks passed against `origin/main` at `9567577`: spec `MATCHES` (sha256:dde223e781428a342c40bd834d511bca2feb47ba0d511328a0e88290daa0c697), gated sections unchanged, OPS-107 (#249) and IMP-007X (#248) merged and `done`. No implementation yet.
+- Next step: Verify merged OPS-107, IMP-007X and revision chain, recheck rate sources, then implement Parts A to H.
 - Verify: See Build plan, "Verify".
-- Gotchas: Use Frankfurter version 2 with `providers=ECB`; without it the rates are blended. Recheck the sources in Context before coding. The revision number is fixed at claim time. OPS-107's offline test fails until Part H is done. The validation step of Part C comes from IMP-007X's unmerged branch; recheck it. Set `"fx": false` in every Docker test that runs the refresh service.
+- Gotchas: Use Frankfurter version 2 with `providers=ECB`; without it the rates are blended. Recheck the sources in Context before coding. The revision is expected `0012_market_fx` after `0011_competing_streams`. The ticket's older text saying OPS-107 and IMP-007X are not merged is out of date; both are merged. Set `"fx": false` in every Docker test that runs the refresh service. Do not push; the orchestrator obtains push approval.
 - Open questions: None.
 
 ## Log
@@ -399,3 +399,4 @@ Nothing is open. Items 8 and 9 were answered by the owner on 2026-12-28 with "go
 - 2026-12-28 opencode/opus-5.6: corrected the merged plan, which excluded `scripts/v2_mvp.py` although this ticket adds a migration. The owner asked for the correction with "go rec" to the orchestrator's recommendation. Checked against OPS-107 as merged (Requirement 11, Decisions needed item 7 (a)) and its unmerged branch at `6c5b0c1`. Added Part H with tests and documentation, the claim preconditions, `depends_on` OPS-107 and IMP-007X and the resource `container-distribution`; reworded the revision and stop rules. Opened Decisions needed items 8 and 9. No gated section, approval or status changed.
 - 2026-12-28 opencode/opus-5.6: the owner answered Decisions needed items 8 and 9 in the orchestrator session with "go rec", after the orchestrator presented both with their options, consequences and recommendations. Item 8 (a): added `ingestion-operator` to `resources`. Item 9 (a): the upgrade validates stored documents once with the unchanged validators, reusing the step IMP-007X merges, and aborts on a refusal; open previews can still be confirmed. Wrote this into Part C, Part H, the tests and the stop rules. The answer is not a Gate A, and it does not separately confirm `depends_on` or `container-distribution`. No gated section, approval or status changed.
 - 2026-12-28 opencode/opus-5.6: the plan-correction pull request is https://github.com/gh-slee/kurafolio/pull/246; the owner approved its publication with "approve".
+- 2026-12-30 opencode/deepseek-flash: claimed for a build (isolation `wl-mkt-009c-0524`, port base 41800). Pre-claim rechecks against `origin/main` at `9567577` passed: spec matches approved hash, gated sections unchanged, Build plan present, OPS-107 (#249) and IMP-007X (#248) merged and `done`. Ticket status set to `in_progress`.
