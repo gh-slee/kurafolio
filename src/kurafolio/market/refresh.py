@@ -19,6 +19,7 @@ LOGGER = logging.getLogger("kurafolio.market")
 BTC_TIMEOUT = 4
 NEEDED_CACHE_SECONDS = 60
 BACKOFF_SECONDS = 60
+FX_WRITE_FAILURE_PAUSE = timedelta(hours=1)
 
 _UUID_PATTERN = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 _MIC = re.compile(r"^[A-Z0-9]{4}$")
@@ -168,6 +169,7 @@ class RefreshRunner:
         self._checks = None
         self._backoff_until = None
         self._abandoned_round = None
+        self._fx_paused_until = {}
 
     def _settings_payload(self):
         return {"manual_min_seconds": self._settings.manual_min_seconds,
@@ -271,6 +273,11 @@ class RefreshRunner:
         order += tuple(sorted(name for name in self._fx_sources if name not in order))
         day = now.astimezone(timezone.utc).date()
         for source_name in order:
+            paused_until = self._fx_paused_until.get(source_name)
+            if paused_until is not None:
+                if now < paused_until:
+                    continue
+                self._fx_paused_until.pop(source_name, None)
             check = checks.get(source_name)
             if not fx_due(source_name, check, newest.get(source_name), now):
                 continue
@@ -301,8 +308,10 @@ class RefreshRunner:
                     code = "provider_error"
                 item = {"source": source_name, "status": "failed", "reason": code}
                 self._logger.warning("market fx refresh failed source=%s code=%s", source_name, code)
+            stored = False
             try:
                 self._store.record_fx(self._holder, self._token, [item])
+                stored = True
             except Exception as error:
                 code = error.code if isinstance(error, MarketError) else "operation_failed"
                 if not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", code):
@@ -313,6 +322,7 @@ class RefreshRunner:
                 try:
                     self._store.record_fx(self._holder, self._token, [
                         {"source": source_name, "status": "failed", "reason": code}])
+                    stored = True
                 except Exception as retry_error:
                     retry_code = (retry_error.code if isinstance(retry_error, MarketError)
                                   else "operation_failed")
@@ -326,11 +336,17 @@ class RefreshRunner:
                     self._logger.warning("market fx refresh failed source=%s code=market_lease_lost",
                                          source_name)
                     return False
+                if stored:
+                    self._fx_paused_until.pop(source_name, None)
+                else:
+                    self._fx_paused_until[source_name] = now + FX_WRITE_FAILURE_PAUSE
                 continue
             if not self._renew():
                 self._logger.warning("market fx refresh failed source=%s code=market_lease_lost",
                                      source_name)
                 return False
+            if stored:
+                self._fx_paused_until.pop(source_name, None)
         return True
 
     def tick(self):

@@ -115,13 +115,12 @@ class FakeReferences:
     def snapshot(self):
         return self.snapshot_value
 
-    def rates(self, sources, now):
+    def rates_with_outcomes(self, sources, now):
         names = (sources,) if isinstance(sources, str) else tuple(sources)
         self.calls.append(tuple(names))
-        return tuple(rate for rate in self.fetched if rate.source in set(names))
-
-    def rate_outcomes(self, sources):
-        return dict(self.outcomes)
+        rates = tuple(rate for rate in self.fetched if rate.source in set(names))
+        outcomes = {name: self.outcomes[name] for name in names if name in self.outcomes}
+        return rates, outcomes
 
 
 class CurrenciesServiceTests(OfflineTestCase):

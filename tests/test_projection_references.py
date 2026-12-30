@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import tempfile
 from threading import Event
+import time
 import unittest
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlparse
@@ -229,21 +230,21 @@ class ReferenceTests(unittest.TestCase):
         """MKT-009C: rates cache one hour on success and 60s on failure, with outcomes."""
         self.changes[TWD] = OSError()
         reader = LiveReferences(fetch=self.fetch, clock=lambda: self.now)
-        self.assertEqual(reader.rates(['cbc'], self.now), ())
-        self.assertEqual(reader.rate_outcomes(['cbc']), {'cbc': 'failed'})
+        self.assertEqual(reader.rates_with_outcomes(['cbc'], self.now), ((), {'cbc': 'failed'}))
         self.now += timedelta(seconds=59)
-        reader.rates(['cbc'], self.now)
+        self.assertEqual(reader.rates_with_outcomes(['cbc'], self.now)[1], {'cbc': 'failed'})
         self.assertEqual(sum(url.hostname == TWD for url, _ in self.calls), 1)
         self.now += timedelta(seconds=1)
         del self.changes[TWD]
-        self.assertEqual(len(reader.rates(['cbc'], self.now)), 1)
-        self.assertEqual(reader.rate_outcomes(['cbc']), {'cbc': 'ok'})
+        rates, outcomes = reader.rates_with_outcomes(['cbc'], self.now)
+        self.assertEqual(len(rates), 1)
+        self.assertEqual(outcomes, {'cbc': 'ok'})
         self.assertEqual(sum(url.hostname == TWD for url, _ in self.calls), 2)
         self.now += timedelta(seconds=3599)
-        reader.rates(['cbc'], self.now)
+        self.assertEqual(reader.rates_with_outcomes(['cbc'], self.now)[1], {'cbc': 'ok'})
         self.assertEqual(sum(url.hostname == TWD for url, _ in self.calls), 2)
         self.now += timedelta(seconds=1)
-        reader.rates(['cbc'], self.now)
+        reader.rates_with_outcomes(['cbc'], self.now)
         self.assertEqual(sum(url.hostname == TWD for url, _ in self.calls), 3)
 
 
@@ -313,6 +314,188 @@ class ReferenceTests(unittest.TestCase):
         self.now += timedelta(seconds=59)
         reader.rates(['cbc'], self.now)
         self.assertEqual(sum(url.hostname == TWD for url, _ in self.calls), 2)
+
+
+    def test_mkt_009c_waiting_reader_returns_at_timeout_without_new_fetch(self):
+        """MKT-009C B1: a waiter returns empty at the fetch limit without another call."""
+        entered = Event()
+        release = Event()
+        calls = []
+        class Source:
+            name = 'boc'
+            def fetch(self, day):
+                calls.append(day)
+                entered.set()
+                if not release.wait(5):
+                    raise TimeoutError('synthetic fetch wait')
+                return FxBatch('boc', (FxRate('USD', 'CAD', Decimal('1.4'),
+                                                date(2026, 1, 15), 'boc'),),
+                               'https://example.invalid/boc', NOW, 'a' * 64)
+        reader = LiveReferences(fetch=lambda *_: None, clock=lambda: NOW,
+                                fx_sources=(Source(),), timeout=0.05)
+        with ThreadPoolExecutor(2) as pool:
+            owner = pool.submit(reader.rates, ['boc'], NOW)
+            try:
+                self.assertTrue(entered.wait(3))
+                waiter = pool.submit(reader.rates, ['boc'], NOW)
+                try:
+                    result = waiter.result(timeout=0.5)
+                except TimeoutError:
+                    result = 'blocked'
+            finally:
+                release.set()
+            self.assertEqual(len(owner.result(timeout=5)), 1)
+        self.assertEqual(result, ())
+        self.assertEqual(len(calls), 1)
+
+    def test_mkt_009c_waiting_reader_returns_failed_outcome_at_limit(self):
+        """MKT-009C B1: outcomes belong to the timed-out waiter's own call."""
+        entered = Event()
+        release = Event()
+        calls = []
+        class Source:
+            name = 'boc'
+            def fetch(self, day):
+                calls.append(day)
+                entered.set()
+                if not release.wait(5):
+                    raise TimeoutError('synthetic fetch wait')
+                return FxBatch('boc', (FxRate('USD', 'CAD', Decimal('1.4'),
+                                                date(2026, 1, 15), 'boc'),),
+                               'https://example.invalid/boc', NOW, 'a' * 64)
+        reader = LiveReferences(fetch=lambda *_: None, clock=lambda: NOW,
+                                fx_sources=(Source(),), timeout=0.05)
+        with ThreadPoolExecutor(2) as pool:
+            owner = pool.submit(reader.rates_with_outcomes, ['boc'], NOW)
+            try:
+                self.assertTrue(entered.wait(3))
+                waiter = pool.submit(reader.rates_with_outcomes, ['boc'], NOW)
+                rates, outcomes = waiter.result(timeout=2)
+                self.assertEqual(rates, ())
+                self.assertEqual(outcomes, {'boc': 'failed'})
+                self.assertFalse(owner.done())
+                self.assertEqual(len(calls), 1)
+            finally:
+                release.set()
+            owner_rates, owner_outcomes = owner.result(timeout=5)
+        self.assertEqual(len(owner_rates), 1)
+        self.assertEqual(owner_outcomes, {'boc': 'ok'})
+        cached_rates, cached_outcomes = reader.rates_with_outcomes(['boc'], NOW)
+        self.assertEqual(len(cached_rates), 1)
+        self.assertEqual(cached_outcomes, {'boc': 'ok'})
+        self.assertEqual(len(calls), 1)
+
+    def test_mkt_009c_reader_after_wait_limit_does_not_wait(self):
+        """MKT-009C B1: a reader after the monotonic fetch limit returns immediately."""
+        entered = Event()
+        release = Event()
+        calls = []
+        monotonic_now = [0.0]
+        class Source:
+            name = 'boc'
+            def fetch(self, day):
+                calls.append(day)
+                entered.set()
+                if not release.wait(5):
+                    raise TimeoutError('synthetic fetch wait')
+                return FxBatch('boc', (FxRate('USD', 'CAD', Decimal('1.4'),
+                                                date(2026, 1, 15), 'boc'),),
+                               'https://example.invalid/boc', NOW, 'a' * 64)
+        reader = LiveReferences(fetch=lambda *_: None, clock=lambda: NOW,
+                                fx_sources=(Source(),), timeout=4,
+                                monotonic=lambda: monotonic_now[0])
+        with ThreadPoolExecutor(2) as pool:
+            owner = pool.submit(reader.rates_with_outcomes, ['boc'], NOW)
+            try:
+                self.assertTrue(entered.wait(3))
+                monotonic_now[0] = 5.0
+                started = time.monotonic()
+                result = reader.rates_with_outcomes(['boc'], NOW)
+                elapsed = time.monotonic() - started
+                self.assertEqual(result, ((), {'boc': 'failed'}))
+                self.assertLess(elapsed, 1.0)
+                self.assertEqual(len(calls), 1)
+            finally:
+                release.set()
+            self.assertEqual(len(owner.result(timeout=5)[0]), 1)
+
+    def test_mkt_009c_two_blocked_sources_still_return_third_rate(self):
+        """MKT-009C B1: one request gives up on two blocked sources and keeps the third."""
+        class Source:
+            def __init__(self, name, base, quote, *, blocked):
+                self.name = name
+                self.base, self.quote = base, quote
+                self.blocked = blocked
+                self.calls = 0
+                self.entered = Event()
+                self.release = Event()
+            def fetch(self, day):
+                self.calls += 1
+                if self.blocked:
+                    self.entered.set()
+                    if not self.release.wait(5):
+                        raise TimeoutError('synthetic fetch wait')
+                return FxBatch(self.name, (FxRate(self.base, self.quote,
+                                                 Decimal('1.4'), date(2026, 1, 15), self.name),),
+                               'https://example.invalid/' + self.name, NOW, 'a' * 64)
+        boc = Source('boc', 'USD', 'CAD', blocked=True)
+        ecb = Source('ecb', 'EUR', 'USD', blocked=True)
+        cbc = Source('cbc', 'USD', 'TWD', blocked=False)
+        reader = LiveReferences(fetch=lambda *_: None, clock=lambda: NOW,
+                                fx_sources=(boc, ecb, cbc), timeout=0.05)
+        with ThreadPoolExecutor(3) as pool:
+            first = pool.submit(reader.rates_with_outcomes, ['boc'], NOW)
+            second = pool.submit(reader.rates_with_outcomes, ['ecb'], NOW)
+            try:
+                self.assertTrue(boc.entered.wait(3))
+                self.assertTrue(ecb.entered.wait(3))
+                rates, outcomes = reader.rates_with_outcomes(['boc', 'ecb', 'cbc'], NOW)
+                self.assertEqual([rate.source for rate in rates], ['cbc'])
+                self.assertEqual(outcomes, {'boc': 'failed', 'ecb': 'failed', 'cbc': 'ok'})
+            finally:
+                boc.release.set()
+                ecb.release.set()
+            first.result(timeout=5)
+            second.result(timeout=5)
+        self.assertEqual((boc.calls, ecb.calls, cbc.calls), (1, 1, 1))
+
+    def test_mkt_009c_fx_failure_window_counts_from_end_of_slow_attempt(self):
+        """MKT-009C B2: a 60-second failure pause starts after the failed attempt."""
+        calls = []
+        def slow_fetch(url, timeout):
+            calls.append(url)
+            self.now += timedelta(seconds=10)
+            raise OSError('synthetic slow failure')
+        reader = LiveReferences(fetch=slow_fetch, clock=lambda: self.now)
+        started = self.now
+        self.assertEqual(reader.rates(['cbc'], started), ())
+        self.assertEqual(len(calls), 1)
+        self.now = started + timedelta(seconds=60)
+        self.assertEqual(reader.rates(['cbc'], self.now), ())
+        self.assertEqual(len(calls), 1,
+                         'failure pause counted from the start instead of the end')
+        self.now = started + timedelta(seconds=70)
+        reader.rates(['cbc'], self.now)
+        self.assertEqual(len(calls), 2)
+
+    def test_mkt_009c_fx_success_window_counts_from_end_of_slow_attempt(self):
+        """MKT-009C B2: the one-hour success cache starts after the successful attempt."""
+        calls = []
+        def slow_fetch(url, timeout):
+            calls.append(url)
+            self.now += timedelta(seconds=10)
+            return self.twd()
+        reader = LiveReferences(fetch=slow_fetch, clock=lambda: self.now)
+        started = self.now
+        self.assertEqual(len(reader.rates(['cbc'], started)), 1)
+        self.assertEqual(len(calls), 1)
+        self.now = started + timedelta(seconds=3600)
+        self.assertEqual(len(reader.rates(['cbc'], self.now)), 1)
+        self.assertEqual(len(calls), 1,
+                         'success cache counted from the start instead of the end')
+        self.now = started + timedelta(seconds=3610)
+        reader.rates(['cbc'], self.now)
+        self.assertEqual(len(calls), 2)
 
 
 if __name__ == '__main__':

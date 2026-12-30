@@ -4,6 +4,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 import json
 from threading import Event, Lock
+import time as _time
 from typing import Protocol
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
@@ -65,6 +66,8 @@ class References(Protocol):
 
     def rates(self, sources, now: datetime): ...
 
+    def rates_with_outcomes(self, sources, now: datetime): ...
+
 
 class FixedReferences:
     def __init__(self, snapshot: ReferenceSnapshot):
@@ -72,6 +75,9 @@ class FixedReferences:
 
     def snapshot(self) -> ReferenceSnapshot:
         return self._snapshot
+
+    def rates_with_outcomes(self, sources, now: datetime):
+        return self.rates(sources, now), {}
 
     def rates(self, sources, now: datetime):
         names = (sources,) if isinstance(sources, str) else tuple(dict.fromkeys(sources))
@@ -116,6 +122,9 @@ class NoReferences(_SnapshotCache):
     def _refresh(self, time):
         return ReferenceSnapshot(time, None, ())
 
+    def rates_with_outcomes(self, sources, now: datetime):
+        return (), {}
+
     def rates(self, sources, now: datetime):
         return ()
 
@@ -153,12 +162,14 @@ def btc_quote(fetch, now: datetime, timeout: float) -> tuple[CryptoQuote, bytes]
 
 class LiveReferences(_SnapshotCache):
     def __init__(self, *, fetch=None, clock=utc_now, snapshot_seconds=60,
-                 fx_seconds=3600, retry_seconds=60, timeout=4, fx_sources=None):
+                 fx_seconds=3600, retry_seconds=60, timeout=4, monotonic=None,
+                 fx_sources=None):
         super().__init__(clock, snapshot_seconds)
         self._fetch = fetch if fetch is not None else _download
         self._fx_window = timedelta(seconds=fx_seconds)
         self._retry_window = timedelta(seconds=retry_seconds)
         self._timeout = timeout
+        self._monotonic = _time.monotonic if monotonic is None else monotonic
         self._sources = {}
         self._clock = clock
         if fx_sources is None:
@@ -187,32 +198,48 @@ class LiveReferences(_SnapshotCache):
     def _btc(self, now):
         return btc_quote(self._fetch, now, self._timeout)[0]
 
-    def rates(self, sources, now: datetime):
+    def rates_with_outcomes(self, sources, now: datetime):
         names = (sources,) if isinstance(sources, str) else tuple(dict.fromkeys(sources))
         if not isinstance(now, datetime) or now.tzinfo is None:
             raise ValueError('FX clock must be timezone-aware')
         day = now.astimezone(timezone.utc).date()
-        attempted_at = self._clock().astimezone(timezone.utc)
         result = []
+        outcomes = {}
         for name in names:
             adapter = self._fx_sources.get(name)
             if adapter is None:
                 continue
-            while True:
-                with self._fx_lock:
-                    cached = self._fx_cache.get(name)
-                    if cached is not None and attempted_at < cached[0]:
-                        outcome, rates = cached[1], cached[2]
-                        owner = False
-                        pending = None
-                        break
-                    pending = self._fx_pending.get(name)
-                    if pending is None:
-                        pending = Event()
-                        self._fx_pending[name] = pending
-                        owner = True
-                        break
-                pending.wait()
+            rates, outcome = self._source_rates(name, adapter, day)
+            outcomes[name] = outcome
+            if outcome in ('ok', 'no_data'):
+                result.extend(rates)
+        return tuple(result), outcomes
+
+    def rates(self, sources, now: datetime):
+        return self.rates_with_outcomes(sources, now)[0]
+
+    def _source_rates(self, name, adapter, day):
+        while True:
+            with self._fx_lock:
+                checked_at = self._clock().astimezone(timezone.utc)
+                cached = self._fx_cache.get(name)
+                if cached is not None and checked_at < cached[0]:
+                    return cached[2], cached[1]
+                pending = self._fx_pending.get(name)
+                if pending is None:
+                    event = Event()
+                    started = self._monotonic()
+                    self._fx_pending[name] = (event, started)
+                    owner = True
+                    remaining = None
+                    wait_event = None
+                else:
+                    event, started = pending
+                    remaining = self._timeout - (self._monotonic() - started)
+                    if remaining <= 0:
+                        return (), 'failed'
+                    owner = False
+                    wait_event = event
             if owner:
                 try:
                     try:
@@ -225,20 +252,16 @@ class LiveReferences(_SnapshotCache):
                             outcome, rates = 'failed', ()
                     except Exception:
                         outcome, rates = 'failed', ()
-                    expiry = attempted_at + (self._fx_window if outcome in ('ok', 'no_data')
-                                             else self._retry_window)
+                    finished_at = self._clock().astimezone(timezone.utc)
+                    expiry = finished_at + (self._fx_window if outcome in ('ok', 'no_data')
+                                            else self._retry_window)
                     with self._fx_lock:
                         self._fx_cache[name] = (expiry, outcome, rates)
+                    return rates, outcome
                 finally:
                     with self._fx_lock:
                         self._fx_pending.pop(name, None)
-                        pending.set()
-            if outcome in ('ok', 'no_data'):
-                result.extend(rates)
-        return tuple(result)
-
-    def rate_outcomes(self, sources):
-        names = (sources,) if isinstance(sources, str) else tuple(dict.fromkeys(sources))
-        with self._fx_lock:
-            return {name: self._fx_cache[name][1] for name in names
-                    if name in self._fx_cache}
+                        event.set()
+            if wait_event.wait(remaining):
+                continue
+            return (), 'failed'

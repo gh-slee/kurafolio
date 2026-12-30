@@ -618,10 +618,10 @@ class WebMarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
                 self.calls = []
             def snapshot(self):
                 return base
-            def rates(self, sources, now):
+            def rates_with_outcomes(self, sources, now):
                 names = (sources,) if isinstance(sources, str) else tuple(sources)
                 self.calls.append(tuple(names))
-                return analysis_fixture.oracle_rates()
+                return analysis_fixture.oracle_rates(), {name: 'ok' for name in names}
         live = LiveStub()
         self.set_references(live)
         for currency in ('CAD', 'USD', 'TWD'):
@@ -655,10 +655,10 @@ class WebMarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
             calls = []
             def snapshot(self):
                 return snapshot
-            def rates(self, sources, now):
+            def rates_with_outcomes(self, sources, now):
                 names = (sources,) if isinstance(sources, str) else tuple(sources)
                 self.calls.append(tuple(names))
-                return analysis_fixture.oracle_rates()
+                return analysis_fixture.oracle_rates(), {name: 'ok' for name in names}
         recording = Recording()
         self.set_references(recording)
         response = self.client('U').get('/api/v2/analysis/total?currency=TWD')
@@ -677,9 +677,10 @@ class WebMarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
             calls = []
             def snapshot(self):
                 return snapshot
-            def rates(self, sources, now):
-                self.calls.append(tuple(sources) if not isinstance(sources, str) else (sources,))
-                return changed
+            def rates_with_outcomes(self, sources, now):
+                names = (sources,) if isinstance(sources, str) else tuple(sources)
+                self.calls.append(tuple(names))
+                return changed, {name: 'ok' for name in names}
         self.set_references(Changed())
         response = self.client('U').get('/api/v2/analysis/securities?currency=CAD')
         self.assertEqual(response.status_code, 200, response.text)

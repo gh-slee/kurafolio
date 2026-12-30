@@ -981,6 +981,83 @@ class RunnerTests(OfflineTestCase):
         runner.tick()
         self.assertEqual(source.calls, 1)
 
+    def test_ac_mkt_009c_04_fx_write_failure_pauses_source_for_an_hour_in_memory(self):
+        """MKT-009C B4: when both FX writes fail, pause that source for one hour in memory."""
+        class Store(FakeStore):
+            def __init__(self):
+                super().__init__(NOW, [])
+                self.fx_rows = {}
+                self.newest = {}
+                self.boc_fail = True
+                self.fx_records = []
+
+            def fx_checks(self):
+                return {key: dict(value) for key, value in self.fx_rows.items()}
+
+            def fx_newest_dates(self):
+                return dict(self.newest)
+
+            def record_fx(self, holder, token, results):
+                item = results[0]
+                self.fx_records.append((item['source'], item['status'], item.get('reason')))
+                if item['source'] == 'boc' and self.boc_fail:
+                    raise MarketError('schema_unsupported')
+                if item['status'] == 'fresh':
+                    self.fx_rows[item['source']] = {
+                        'status': 'fresh', 'reason': None,
+                        'last_checked_at': self.now, 'last_success_at': self.now}
+                    self.newest[item['source']] = max(
+                        (date.fromisoformat(rate['effective_date'])
+                         for rate in item['rates']), default=None)
+                else:
+                    existing = self.fx_rows.get(item['source'], {}).get('last_success_at')
+                    self.fx_rows[item['source']] = {
+                        'status': 'failed', 'reason': item['reason'],
+                        'last_checked_at': self.now, 'last_success_at': existing}
+                return {'ok': True}
+
+        class Source:
+            def __init__(self, name, base, quote, rate):
+                self.name = name
+                self.base, self.quote, self.rate = base, quote, rate
+                self.calls = 0
+
+            def fetch(self, day):
+                self.calls += 1
+                return FxBatch(self.name, (FxRate(self.base, self.quote, D(self.rate),
+                                                  date(2026, 11, 6), self.name),),
+                               'https://example.invalid/' + self.name, NOW, 'a' * 64)
+
+        store = Store()
+        boc = Source('boc', 'USD', 'CAD', '1.4')
+        cbc = Source('cbc', 'USD', 'TWD', '32')
+        runner = RefreshRunner(store, QuoteService(None, cache_seconds=0), RefreshSettings(),
+                               btc_fetch=lambda *_: None, fx_sources=(boc, cbc))
+        with self.assertLogs('kurafolio.market', level='WARNING'):
+            runner.tick()
+        self.assertEqual((boc.calls, cbc.calls), (1, 1))
+        self.assertEqual(store.fx_records, [
+            ('boc', 'fresh', None), ('boc', 'failed', 'schema_unsupported'),
+            ('cbc', 'fresh', None)])
+        self.assertNotIn('boc', store.fx_rows)
+        self.assertEqual(store.fx_rows['cbc']['status'], 'fresh')
+        runner._clear_caches()
+        store.now = NOW + timedelta(minutes=59)
+        runner.tick()
+        self.assertEqual((boc.calls, cbc.calls), (1, 1))
+        store.now = NOW + timedelta(minutes=60)
+        with self.assertLogs('kurafolio.market', level='WARNING'):
+            runner.tick()
+        self.assertEqual((boc.calls, cbc.calls), (2, 1))
+        self.assertEqual(store.fx_records[-2:], [
+            ('boc', 'fresh', None), ('boc', 'failed', 'schema_unsupported')])
+        # A new runner has no in-memory pause and fetches the still-unstored source.
+        restarted = RefreshRunner(store, QuoteService(None, cache_seconds=0), RefreshSettings(),
+                                  btc_fetch=lambda *_: None, fx_sources=(boc, cbc))
+        with self.assertLogs('kurafolio.market', level='WARNING'):
+            restarted.tick()
+        self.assertEqual((boc.calls, cbc.calls), (3, 1))
+
     def test_ac_mkt_009c_04_fx_disabled_makes_no_request(self):
         """AC-MKT-009C-04: fx=false turns off only the FX fetch."""
         class Store(FakeStore):

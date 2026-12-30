@@ -91,20 +91,40 @@ holiday uses the newest earlier published rate and reports that rate's date.
 
 A stored daily rate takes precedence over a live one. Only rates missing from
 the store are fetched at request time, one call per missing source, and fetched
-rates are not written. The required set also includes every value-to-cost leg
-that a counted crypto gain needs, whatever the report currency; the native
-gain does not depend on the report currency. `--no-reference-fetch` stops request-time fetches; stored
-rates remain usable. A stored Bitcoin price within twice the runner's
-`btc_interval_seconds` (ten minutes when no settings are published) takes
-precedence; an older stored price falls back to the request-time Coinbase quote
-when one is available, and is otherwise kept with its own `as_of` time. The
-reference provider uses Coinbase Exchange, Bank of Canada, Frankfurter with
-`providers=ECB` and the Taiwan central bank. It refreshes the shared snapshot
-after 60 seconds, accepts a Bitcoin candle up to five minutes old, and caches a
-successful FX source for one hour and a failed one for 60 seconds. Missing
-inputs can produce `quote_unavailable` or `fx_unavailable` without discarding
-independently known values or native amounts. A missing rate makes only that
-currency's converted `complete_total` null, with `known_subtotal` kept.
+rates are not written. The required set contains only amounts that `calculate`
+or `build_document` converts: held positions and their costs, the costs of
+counted purchases in `counted_activities(state)`, the quote currency only when
+a held or counted crypto position has a quote, and every value-to-cost leg that
+a counted crypto gain needs, whatever the report currency. Excluded activities
+need no rate, and the native gain does not depend on the report currency.
+`--no-reference-fetch` stops request-time fetches; stored rates remain usable.
+A stored Bitcoin price within twice the runner's `btc_interval_seconds` (ten
+minutes when no settings are published) takes precedence; an older stored price
+falls back to the request-time Coinbase quote when one is available, and is
+otherwise kept with its own `as_of` time. The reference provider uses Coinbase
+Exchange, Bank of Canada, Frankfurter with `providers=ECB` and the Taiwan
+central bank. It refreshes the shared snapshot after 60 seconds and accepts a
+Bitcoin candle up to five minutes old. A successful FX source is cached for one
+hour and a failed source for 60 seconds; both windows count from the end of the
+attempt, when the clock is read again.
+
+One reader fetches a source and other readers wait for it only until 4 seconds
+after that fetch started, measured with a monotonic clock. Sources are read one
+after another, so a request waits at most 4 seconds for each source another
+reader is fetching, or 12 seconds for all three. A reader that gives up treats
+that source as failed for its own request: its rates are missing, analysis
+reports `fx_unavailable`, and currencies reports `provider_error`. It does not
+write the cache, end the running fetch or start a second fetch. When the fetch
+ends, its result is cached as usual and later requests use it. Outcomes belong
+to the same call as the rates. Known limitation: the fetching reader itself has
+no total limit; the 4 seconds apply to each socket operation, so a source that
+sends bytes very slowly can hold one request. At most three requests, one per
+source, can be held this way, out of the eight the API serves at once.
+
+Missing inputs can produce `quote_unavailable` or `fx_unavailable` without
+discarding independently known values or native amounts. A missing rate makes
+only that currency's converted `complete_total` null, with `known_subtotal`
+kept.
 
 The same stored rates serve `GET /api/v2/currencies`, which lists all twelve
 approved currencies with localized names in en-CA, zh-TW and zh-CN, minor-unit

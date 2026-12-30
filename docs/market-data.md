@@ -238,7 +238,11 @@ that answers with no rows is stored as a failed check with reason `no_data`,
 but the schedule treats it as an answered check without the slot's date: it is
 retried hourly for up to four hours after the slot, and the currencies route
 reports `rate_expired` rather than `provider_error`. The same retry window
-applies to a successful check without the new date. FX also runs on an idle
+applies to a successful check without the new date. When the runner can store
+neither a source's result nor its failed check and the lease is still held, it
+remembers the source in memory and does not fetch it again for one hour. A
+later stored result clears the entry; clearing the other caches does not.
+Nothing else is stored, so a restart forgets it. FX also runs on an idle
 instance and is never part of a manual
 price refresh. Set `"fx": false` in the refresh configuration to stop the daily
 fetch. When no stored rate is usable, the analysis and currencies endpoints fetch

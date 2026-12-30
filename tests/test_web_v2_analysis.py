@@ -136,11 +136,14 @@ class LiveOracleReferences:
     def snapshot(self):
         return self.snapshot_value
 
-    def rates(self, sources, now):
+    def rates_with_outcomes(self, sources, now):
         names = (sources,) if isinstance(sources, str) else tuple(sources)
         self.calls.append(tuple(names))
         allowed = set(names)
-        return tuple(rate for rate in self.live if rate.source in allowed)
+        rates = tuple(rate for rate in self.live if rate.source in allowed)
+        outcomes = {name: ('ok' if any(rate.source == name for rate in rates)
+                           else 'no_data') for name in names}
+        return rates, outcomes
 
 
 
@@ -673,9 +676,9 @@ class MarketFxAnalysisTests(unittest.TestCase):
             def snapshot(self):
                 return ReferenceSnapshot(fixture.NOW, fixture.inputs().crypto_quotes['BTC'], ())
 
-            def rates(self, sources, now):
+            def rates_with_outcomes(self, sources, now):
                 self.calls.append(tuple(sources))
-                return oracle_rates()
+                return oracle_rates(), {name: 'ok' for name in sources}
 
             calls = []
 
@@ -940,6 +943,99 @@ class AnalysisServiceFxFixTests(unittest.TestCase):
         self.assertIsNotNone(row['unrealized_gain_converted'])
         self.assertEqual(round_minor(D(row['unrealized_gain_converted']), 'TWD'), D('3200'))
         self.assertTrue(any('boc' in call for call in references.calls), references.calls)
+
+    def test_ac_mkt_009c_04_eth_only_calls_no_fx_source_for_cad(self):
+        """MKT-009C B3: a portfolio holding only ETH needs no BTC quote rate for CAD."""
+        eth = replace(BTC, id=id_(31), symbol='ETH', network='ethereum')
+        activity = fixture.buy(id_(32), '1', '700', EXCHANGE, eth)
+        self.accepted.return_value = fixture.state((activity,), ())
+        references = LiveOracleReferences()
+        service = AnalysisService(lambda: object(), references, market=EmptyFxMarket())
+        doc = service.read(self.principal, 'total', 'CAD')
+        self.assertEqual(doc['rows'][0]['instrument']['symbol'], 'ETH')
+        self.assertEqual(references.calls, [])
+
+    def test_ac_mkt_009c_04_voided_foreign_btc_purchase_calls_no_fx_source(self):
+        """MKT-009C B3: an excluded foreign-cost purchase needs no request-time rate."""
+        from kurafolio.projection.model import Money
+        voided = replace(
+            fixture.buy(id_(33), '0.010', '700', EXCHANGE, BTC),
+            active=False, acquisition_cost=Money(D('700'), 'USD'))
+        self.accepted.return_value = fixture.state((voided,), ())
+        references = LiveOracleReferences()
+        service = AnalysisService(lambda: object(), references, market=EmptyFxMarket())
+        doc = service.read(self.principal, 'total', 'CAD')
+        self.assertIsNone(doc['value']['complete_total'])
+        self.assertEqual(references.calls, [])
+
+    def test_ac_mkt_009c_04_counted_foreign_purchase_still_requests_its_legs(self):
+        """MKT-009C B3: a counted purchase with a foreign cost still requests its FX leg."""
+        from kurafolio.projection.model import Money
+        purchase = replace(
+            fixture.buy(id_(34), '0.010', '700', EXCHANGE, BTC),
+            acquisition_cost=Money(D('700'), 'USD'))
+        self.accepted.return_value = fixture.state((purchase,), ())
+        references = LiveOracleReferences()
+        service = AnalysisService(lambda: object(), references, market=EmptyFxMarket())
+        doc = service.read(self.principal, 'total', 'CAD')
+        self.assertIsNotNone(doc['rows'][0]['cost_converted'])
+        self.assertEqual(references.calls, [('boc',)])
+
+    def test_ac_mkt_009c_03_waiting_reader_timeout_is_fx_unavailable(self):
+        """MKT-009C B1/B3: an analysis request that gives up on a fetch leaves only FX missing."""
+        from concurrent.futures import ThreadPoolExecutor
+        from datetime import date, timedelta
+        from threading import Event
+        from kurafolio.market.contract import FxBatch, FxRate
+        from kurafolio.projection.references import LiveReferences
+        self.accepted.return_value = fixture.state(purchases(), securities())
+        baseline_service = AnalysisService(
+            lambda: object(), FixedReferences(oracle_snapshot()), market=EmptyFxMarket())
+        baseline = baseline_service.read(self.principal, 'total', 'TWD')
+        entered = Event()
+        release = Event()
+        class Boc:
+            name = 'boc'
+            def fetch(self, day):
+                return FxBatch('boc', (
+                    FxRate('USD', 'CAD', D('1.40'), date(2026, 1, 9), 'boc'),
+                    FxRate('TWD', 'CAD', D('0.04375'), date(2026, 1, 9), 'boc'),
+                ), 'https://example.invalid/boc', fixture.NOW, 'a' * 64)
+        class Cbc:
+            name = 'cbc'
+            def fetch(self, day):
+                entered.set()
+                if not release.wait(5):
+                    raise TimeoutError('synthetic fetch wait')
+                return FxBatch('cbc', (FxRate('USD', 'TWD', D('32'), date(2026, 1, 9), 'cbc'),),
+                               'https://example.invalid/cbc', fixture.NOW, 'a' * 64)
+        def btc_fetch(url, timeout):
+            start = int(fixture.NOW.timestamp()) - 360
+            return f'[[{start}, 1, 2, 3, 60000, 4]]'.encode()
+        references = LiveReferences(fetch=btc_fetch, clock=lambda: fixture.NOW,
+                                    fx_sources=(Boc(), Cbc()), timeout=0.05)
+        references.snapshot()
+        service = AnalysisService(lambda: object(), references, market=EmptyFxMarket())
+        with ThreadPoolExecutor(3) as pool:
+            owner = pool.submit(references.rates_with_outcomes, ['cbc'], fixture.NOW)
+            try:
+                self.assertTrue(entered.wait(3))
+                request = pool.submit(service.read, self.principal, 'total', 'TWD')
+                try:
+                    document = request.result(timeout=2)
+                except TimeoutError:
+                    self.fail('analysis request waited past the fetch start limit')
+            finally:
+                release.set()
+            owner.result(timeout=5)
+        self.assertIsNone(document['value']['complete_total'])
+        self.assertIn('fx_unavailable', {gap['code'] for gap in document['gaps']})
+        for left, right in zip(document['rows'], baseline['rows']):
+            self.assertEqual(
+                (left['instrument']['id'], left['quantity'], left['value'],
+                 left['cost'], left['unrealized_gain']),
+                (right['instrument']['id'], right['quantity'], right['value'],
+                 right['cost'], right['unrealized_gain']))
 
     def test_ac_mkt_009c_04_securities_only_fetches_no_unused_quote_currency(self):
         """AC-MKT-009C-04: a securities-only response does not fetch the BTC quote currency."""
