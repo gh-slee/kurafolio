@@ -2633,6 +2633,39 @@ class StartTests(unittest.TestCase):
                         self.assertEqual(state["schema_step"], v2_mvp.REVISION)
                     self.assertTrue(state["activated"])
 
+    def test_ac_mkt_009c_resume_from_0011_and_refused_fx_counts(self):
+        """AC-MKT-009C, AC-OPS-107-02/11: active 0011 resumes FX only; zero-count refusal changes nothing."""
+        project, state, events = self.make_project("0011_competing_streams")
+        state.update(schema_step="0011_competing_streams", ingestion_installed=True, activated=True)
+        project.start()
+        self.assertEqual([entry.args[0] for entry in project.migrate_step.call_args_list],
+                         ["migrate-market-fx"])
+        self.assertIn("--market-role", project.migrate_step.call_args.args)
+        self.assertNotIn("activate-ingestion",
+                         [entry.args[0] for entry in project.migrate_step.call_args_list])
+        self.assertEqual(state["schema_step"], "0012_market_fx")
+        self.assertTrue(state["activated"])
+
+        error = "migration_target_invalid (refused_stages=0, refused_accepted_inputs=0)"
+        project, state, events = self.make_project("0011_competing_streams")
+        state.update(schema_step="0011_competing_streams", ingestion_installed=True, activated=True)
+        project.migrate_step.side_effect = v2_mvp.DeploymentError(error)
+        with self.assertRaises(v2_mvp.DeploymentError) as failed:
+            project.start()
+        self.assertEqual(str(failed.exception), error)
+        self.assertEqual([entry.args[0] for entry in project.migrate_step.call_args_list],
+                         ["migrate-market-fx"])
+        self.assertEqual(state["schema_step"], "0011_competing_streams")
+        self.assertEqual(project.update_state.call_args_list, [])
+        self.assertEqual(project.up.call_args_list, [call("postgres")])
+        self.assertNotIn(call("operator", "worker", full=True), events.mock_calls)
+        stdout, stderr = io.StringIO(), io.StringIO()
+        fake = SimpleNamespace(load=Mock(), start=Mock(side_effect=v2_mvp.DeploymentError(error)))
+        with (patch.object(v2_mvp, "Project", return_value=fake),
+              redirect_stdout(stdout), redirect_stderr(stderr)):
+            self.assertEqual(v2_mvp.main(["start", "--project", "synthetic-test-v2"]), 1)
+        self.assertEqual((stdout.getvalue(), stderr.getvalue()), ("", error + "\n"))
+
     def test_start_on_sources_revision_runs_all_chain_steps_with_checkpoints(self):
         """AC-OPS-021-01: a fresh 0003 start runs all eight migrations and records each step."""
         project, state, events = self.make_project("0003_source_lifecycle")

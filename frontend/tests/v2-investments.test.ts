@@ -92,7 +92,6 @@ const good: SecuritiesAnalysis = {
   references: {
     btc: { status: "unavailable", as_of: null, price: null, source: null },
     fx: [],
-    fx_pivot: "USD",
   },
   lines: [],
   rows: [

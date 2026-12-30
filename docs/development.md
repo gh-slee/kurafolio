@@ -192,7 +192,9 @@ Use [report spec](report-spec.md), [ODS implementation](workbook.md) and
   normalizing partial coverage. Sector needs explicit official GICS; retain other
   issuer taxonomies separately. Country needs official classification, not guesses
   from MIC/currency/ISIN. Region grouping is not revenue geography.
-- CAD/USD/TWD are alternative equivalents. Freeze historical references. Replaying
+- In V2 analysis, CAD, USD, TWD, EUR, GBP, JPY, AUD, CHF, HKD, SGD, CNY and KRW
+  are alternative views of one total at stored or request-time daily FX rates;
+  never add amounts across display currencies. Freeze historical references. Replaying
   `--lookthrough-run-id` requires the same financial fingerprint and no new input.
 - Formats share one payload/templates. ODS writes standard ODF, formulas, numeric
   caches, embedded PNG charts and licensed fonts; do not replace this with unverified
@@ -553,7 +555,9 @@ The `postgres-ingestion` CI job pulls the image pinned in
 `postgres-closures` job uses the same pinned image and
 `KURAFOLIO_INGESTION_TEST=1` to run the closure suite and the `0008` upgrade tests.
 The separate `postgres-market` job uses the same pinned image and
-`KURAFOLIO_INGESTION_TEST=1` to run the `0009` market storage, refresh and route suites.
+`KURAFOLIO_INGESTION_TEST=1` to run the `0009` market storage, refresh and route
+suites together with the `0012` FX tables, migration, request-time rates and
+`GET /api/v2/currencies` tests.
 The `postgres-import-scale` job uses that image with a 60-minute timeout for the
 `0010` scale measurement, its upgrade test and the 52-set history smoke
 (`KURAFOLIO_INGESTION_SCALE_TEST=1`, `KURAFOLIO_INGESTION_SCALE_SETS=52`); the

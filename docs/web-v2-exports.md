@@ -16,7 +16,8 @@ profile only, and reject any query string with 422 `invalid_input`.
 | `GET /api/v2/exports/{export_id}/file` | 200 with the rendered bytes, the file's `Content-Type` and `Content-Disposition: attachment; filename="<name>"`. |
 
 `format` is `pdf`, `xlsx`, `ods` or `markdown`; `currency` is the report
-currency of the pinned calculation (`CAD`, `USD` or `TWD`); `locale` is `en-CA`,
+currency of the pinned calculation, one of the twelve display currencies (CAD,
+USD, TWD, EUR, GBP, JPY, AUD, CHF, HKD, SGD, CNY or KRW); `locale` is `en-CA`,
 `zh-TW` or `zh-CN`. The request body is closed: unknown keys, duplicate keys,
 another format, another currency or a mismatched currency give 422
 `invalid_input`. The routes keep the normal boundary checks: host, origin, CSRF
@@ -95,7 +96,9 @@ Values and times:
   quantities to eight places, rates to four places and weights as percentages.
   Rounding happens only in the PDF and Markdown display strings: money and
   subtotal cells use two places (including the BTC reference price and purchase
-  rate), while rate cells (FX rates per USD) use four places.
+  rate), while the Notes table shows each used FX rate with its published digits
+  as text, its `base / quote` pair, effective date and source. The zero-decimal
+  display of JPY and KRW in exports is ANL-116.
 - A weight is the exact fraction `value_converted / value.known_subtotal` for its
   document, matching the page's share rule.
 - A null amount is an "Unavailable" warning cell and never zero or blank. Costs

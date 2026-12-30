@@ -57,7 +57,6 @@ const empty: SecuritiesAnalysis = {
   references: {
     btc: { status: "unavailable", as_of: null, price: null, source: null },
     fx: [],
-    fx_pivot: "USD",
   },
   valuation_time: "2026-12-01T15:00:00Z",
   assumptions: [],

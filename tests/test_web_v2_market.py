@@ -225,8 +225,6 @@ class MarketRefreshCliWiringTests(unittest.TestCase):
                       fx_check), \
                 patch('kurafolio.persistence.streams_migration.verify_market_runtime',
                       streams_check), \
-                patch('kurafolio.persistence.scale_migration.verify_market_runtime',
-                      scale_check), \
                 patch('builtins.print'):
             self.assertEqual(0, _refresh_market(args))
         self.assertEqual([item[0] if isinstance(item, tuple) else item for item in calls],

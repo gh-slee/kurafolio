@@ -68,7 +68,7 @@ const oracle = {
 } as const;
 
 export function totalB(currency: Currency = "CAD"): TotalAnalysis {
-  const amounts = oracle[currency];
+  const amounts = oracle[currency as keyof typeof oracle] ?? oracle.CAD;
   const equity: Row = {
     asset_class: "securities",
     account: a1,
@@ -158,17 +158,18 @@ export function totalB(currency: Currency = "CAD"): TotalAnalysis {
         price: money("100000.00", "USD"),
         source: "Synthetic quote",
       },
-      fx_pivot: "USD",
       fx: [
         {
-          currency: "CAD",
-          per_pivot: "1.25",
+          base: "USD",
+          quote: "CAD",
+          rate: "1.25",
           effective_date: "2026-11-30",
           source: "Synthetic FX",
         },
         {
-          currency: "TWD",
-          per_pivot: "32.00",
+          base: "USD",
+          quote: "TWD",
+          rate: "32.00",
           effective_date: "2026-11-30",
           source: "Synthetic FX",
         },

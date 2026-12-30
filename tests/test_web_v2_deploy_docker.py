@@ -77,8 +77,10 @@ class V2DeploymentTests(unittest.TestCase):
         self.port = int(os.environ["KURAFOLIO_V2_TEST_PORT_BASE"])
         if self._testMethodName == "test_legacy_project_upgrade_to_latest_migration":
             self.port += 10
-        elif self._testMethodName == "test_0010_project_upgrade_to_0011_and_restore":
+        elif self._testMethodName == "test_0010_project_upgrade_to_latest_and_restore":
             self.port += 4
+        elif self._testMethodName == "test_ac_mkt_009c_active_0011_project_upgrade":
+            self.port += 6
         self.assertTrue(1024 <= self.port <= 65531)
         self.assertFalse(set(range(self.port, self.port + 3)) & {8000, 8001})
         self.origin = f"http://127.0.0.1:{self.port}"
@@ -397,7 +399,7 @@ print(json.dumps({'holder': row[0], 'expires_at': row[1], 'live': bool(row[2]), 
         self.prepare_instance()
         self.cli("start", "--no-reference-fetch")
         state = json.loads(self.cli("status"))
-        self.assertEqual(state["schema_revision"], "0011_competing_streams")
+        self.assertEqual(state["schema_revision"], "0012_market_fx")
         self.assertEqual(set(state["services"]), {"postgres", "api", "api-forward", "import-worker", "import-launcher"})
         self.assertEqual(state["health"], {"/healthz": 200, "/readyz": 200})
         self.assert_container_isolation()
@@ -518,7 +520,7 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
         }
 
         # Case 3: 180-second lease, plain start must fail at 120s with only refresh-market named.
-        long_refresh_text = '{"btc":false,"lease_seconds":180}'
+        long_refresh_text = '{"btc":false,"fx":false,"lease_seconds":180}'
         long_file = configured / "long-refresh.json"
         long_file.write_text(long_refresh_text)
         _, long_config = self.timed_start(
@@ -628,7 +630,7 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
             release_wait = time.monotonic() - release_started
         default_refresh_file = configured / "refresh.json"
         default_refresh_text = default_refresh_file.read_text()
-        self.assertEqual(default_refresh_text, '{"btc":false}')
+        self.assertEqual(default_refresh_text, '{"btc":false,"fx":false}')
         _, case7 = self.timed_start(
             ["--reference-fetch", "--refresh-config", default_refresh_file], expect_success=True)
         self.assertEqual(self.refresh_container()["State"]["Health"]["Status"], "healthy")
@@ -719,7 +721,7 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
         market_file = configured / "market.json"
         refresh_file = configured / "refresh.json"
         market_text = '{"provider":"none","cache_seconds":120}'
-        refresh_text = '{"btc":false}'
+        refresh_text = '{"btc":false,"fx":false}'
         market_file.write_text(market_text)
         refresh_file.write_text(refresh_text)
         clean_started = time.monotonic()
@@ -760,7 +762,7 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
         self.assertEqual(self.stored_config(), stored)
         self.cli("start", "--no-reference-fetch")
         stopped = json.loads(self.cli("status"))
-        self.assertEqual(stopped["schema_revision"], "0011_competing_streams")
+        self.assertEqual(stopped["schema_revision"], "0012_market_fx")
         self.assertNotIn("refresh-market", stopped["services"])
         self.assertEqual(self.stored_config(), stored)
         self.cli("start")
@@ -772,7 +774,7 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
         self.assertEqual(project.settings["images"]["child"], child)
         self.assertFalse(project.settings["reference_fetch"])
         status = json.loads(self.cli("status"))
-        self.assertEqual(status["schema_revision"], "0011_competing_streams")
+        self.assertEqual(status["schema_revision"], "0012_market_fx")
         self.assertEqual(status["health"], {"/healthz": 200, "/readyz": 200})
         self.assertNotIn("refresh-market", status["services"])
         self.assertEqual(self.stored_config(), stored)
@@ -797,7 +799,7 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
         self.assertFalse(any(resources(self.b).values()))
         receipt_file.write_bytes(original)
         restored = json.loads(self.cli("restore", *restore, project=self.b))
-        self.assertEqual(restored, {"schema_revision": "0011_competing_streams", "ready": False, "quarantined": True})
+        self.assertEqual(restored, {"schema_revision": "0012_market_fx", "ready": False, "quarantined": True})
         target = self.sql_state(self.b)
         self.assertNotEqual(target[0], source[0])
         self.assertEqual(target[1:], [source[1] + 1, 0, source[3]])
@@ -819,8 +821,8 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
         self.assertEqual(resources(self.a), before)
         self.assertEqual(self.get(receipt_path).json(), receipt)
 
-    def test_0010_project_upgrade_to_0011_and_restore(self):
-        """AC-OPS-107-03, AC-OPS-107-10: a real 0010 project upgrades to 0011 and restores at 0011."""
+    def test_0010_project_upgrade_to_latest_and_restore(self):
+        """AC-OPS-107-03, AC-OPS-107-10: a real 0010 project upgrades to the latest revision and restores."""
         old_commit = "5b528e82b68fc39c2683964ce0d291bf0af0db7f"
         archived = subprocess.run(
             ["git", "-C", str(ROOT), "cat-file", "-e", old_commit + "^{commit}"],
@@ -877,7 +879,7 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
         project.load()
         self.assertEqual(project.settings["schema_target"], v2_mvp.REVISION)
         status = json.loads(self.cli("status"))
-        self.assertEqual(status["schema_revision"], "0011_competing_streams")
+        self.assertEqual(status["schema_revision"], "0012_market_fx")
         self.assertEqual(status["health"], {"/healthz": 200, "/readyz": 200})
         self.assertNotIn("refresh-market", status["services"])
         self.login()
@@ -890,11 +892,93 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
         restore = ("--from", backup, "--key-file", key, "--port", self.port + 1,
                    "--db-subnet", self.subnet_b)
         restored = json.loads(self.cli("restore", *restore, project=self.b))
-        self.assertEqual(restored, {"schema_revision": "0011_competing_streams",
+        self.assertEqual(restored, {"schema_revision": "0012_market_fx",
                                     "ready": False, "quarantined": True})
         self.assertEqual(self.connect_probe(self.b),
                          {"runtime": False, "identity": False, "worker": False, "market": False})
         self.assertEqual(json.loads(self.cli("status", project=self.b))["services"], ["postgres"])
+
+    def test_ac_mkt_009c_active_0011_project_upgrade(self):
+        """AC-MKT-009C, AC-OPS-107-03: an active 0011 project with one import upgrades to 0012."""
+        old_commit = "9567577bae0b95dcda2c7872b43be43c4cc252c9"
+        archived = subprocess.run(
+            ["git", "-C", str(ROOT), "cat-file", "-e", old_commit + "^{commit}"],
+            capture_output=True, text=True)
+        if archived.returncode:
+            self.fail("Local commit 9567577 is required for the 0011 upgrade test; it was not fetched")
+        old_root = self.work / "old-0011"
+        archive = self.work / "old-0011.tar"
+        subprocess.run(["git", "-C", str(ROOT), "archive", "--format=tar",
+                        "-o", str(archive), old_commit], check=True, timeout=120)
+        old_root.mkdir()
+        with tarfile.open(archive) as bundle:
+            bundle.extractall(old_root, filter="data")
+        env = dict(os.environ)
+        env.pop("PYTHONPATH", None)
+
+        def old_cli(action, *args, project=None, failure=None):
+            result = subprocess.run(
+                [sys.executable, "scripts/v2_mvp.py", action, "--project", project or self.a,
+                 *map(str, args)],
+                cwd=old_root, env=env, capture_output=True, text=True, timeout=1800)
+            if failure is None:
+                self.assertEqual(result.returncode, 0,
+                                 f"old {action}: {result.stderr.strip()}")
+            else:
+                self.assertNotEqual(result.returncode, 0, f"old {action} unexpectedly succeeded")
+                self.assertIn(failure, result.stderr)
+            return result.stdout.strip()
+
+        old_cli("init", "--port", self.port, "--db-subnet", self.subnet_a)
+        old_cli("migrate")
+        link = old_cli("admin")
+        self.assertTrue(bool(re.fullmatch(re.escape(self.origin) + r"/setup\?token=[A-Za-z0-9_-]+", link)),
+                        "Old 0011 admin did not return a valid private setup link")
+        markup = self.get("/setup")
+        self.assertIn("text/html", markup.headers["Content-Type"])
+        asset = re.search(r'(?:src|href)="(/assets/[^"]+)"', markup.text)[1]
+        self.get(asset)
+        self.change("POST", "/api/v2/auth/setup", status=201, headers=self.auth_headers(),
+                    body=self.credentials | {"setup_token": parse_qs(urlsplit(link).query)["token"][0]})
+        old_cli("start", "--no-reference-fetch")
+        old_status = json.loads(old_cli("status"))
+        self.assertEqual(old_status["schema_revision"], "0011_competing_streams")
+        self.assertEqual(old_status["health"], {"/healthz": 200, "/readyz": 200})
+        self.assertIn("api", old_status["services"])
+        old_settings_path = old_root / "work/v2" / self.a / "settings.json"
+        old_settings = json.loads(old_settings_path.read_text())
+        old_child = old_settings["images"]["child"]
+        receipt = self.imported_receipt()
+        receipt_path = "/api/v2/import-receipts/" + receipt["id"]
+        analysis = self.securities()
+        # The old project's settings are copied to the new checkout before upgrade.
+        current_settings_path = ROOT / "work/v2" / self.a / "settings.json"
+        v2_mvp.save_settings(current_settings_path, old_settings, new=True)
+        old_cli("stop")
+
+        self.cli("upgrade", "--no-reference-fetch")
+        project = Project(self.a)
+        project.load()
+        self.assertEqual(project.settings["schema_target"], v2_mvp.REVISION)
+        self.assertEqual(project.settings["images"]["child"], old_child)
+        status = json.loads(self.cli("status"))
+        self.assertEqual(status["schema_revision"], "0012_market_fx")
+        self.assertEqual(status["health"], {"/healthz": 200, "/readyz": 200})
+        self.assertNotIn("refresh-market", status["services"])
+        self.login()
+        self.assertEqual(self.get(receipt_path).json(), receipt)
+        self.assertEqual(self.securities(), analysis)
+        self.assertTrue(project.state()["activated"])
+        program = """
+import json, pathlib, psycopg
+with psycopg.connect(pathlib.Path('/run/kurafolio/market/market.conninfo').read_text()) as connection:
+    rows = connection.execute('SELECT count(*) FROM wl_market.fx_checks').fetchone()[0]
+    rates = connection.execute('SELECT count(*) FROM wl_market.fx_rates').fetchone()[0]
+print(json.dumps({'fx_checks': rows >= 0, 'fx_rates': rates >= 0}))
+"""
+        self.assertEqual(json.loads(project.operator(
+            "-c", program, entrypoint="python", full=True).stdout),
+            {"fx_checks": True, "fx_rates": True})
 
     def test_legacy_project_upgrade_to_latest_migration(self):
         """AC-OPS-107-03, AC-OPS-107-06, AC-OPS-107-08: a real c95e544 project is repaired and imports."""
@@ -1010,7 +1094,7 @@ print(json.dumps({'regular': stat.S_ISREG(info.st_mode), 'sha256': hashlib.sha25
         self.assertGreater(new_receipt["checked_at"]["token"], old_receipt["checked_at"]["token"])
         self.assertIn(old_child["id"].removeprefix("sha256:"), new_receipt["image_digests"])
         status = json.loads(self.cli("status"))
-        self.assertEqual(status["schema_revision"], "0011_competing_streams")
+        self.assertEqual(status["schema_revision"], "0012_market_fx")
         self.assertEqual(status["health"], {"/healthz": 200, "/readyz": 200})
         self.assertEqual(set(status["services"]),
                          {"postgres", "api", "api-forward", "import-worker", "import-launcher"})

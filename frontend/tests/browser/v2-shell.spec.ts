@@ -81,7 +81,6 @@ async function mockV2(page: Page) {
     references: {
       btc: { status: "unavailable", as_of: null, price: null, source: null },
       fx: [],
-      fx_pivot: "USD",
     },
     rows: [],
     observations: [],
@@ -116,7 +115,6 @@ async function mockV2(page: Page) {
     references: {
       btc: { status: "unavailable", as_of: null, price: null, source: null },
       fx: [],
-      fx_pivot: "USD",
     },
     rows: [],
     observations: [],
