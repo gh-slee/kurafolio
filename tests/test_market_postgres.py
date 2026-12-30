@@ -671,6 +671,47 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
             self.assertEqual(execute(conn,
                 "SELECT count(*) FROM wl_market.fx_rates WHERE source='boc'").scalar_one(), 1)
 
+    def test_ac_mkt_009c_04_inventory_detects_changed_wl_market_function_body(self):
+        """AC-MKT-009C-04: inventory compares full bodies for record_fx_v1 and siblings."""
+        from kurafolio.persistence import fx_migration
+        from kurafolio.persistence.errors import PersistenceError
+        roles = dict(runtime_role=self.fixture['runtime_role'], gateway_role=self.fixture['identity_role'],
+                     worker_role=self.worker_role, market_role=self.market_role)
+        with self.owner.engine.begin() as conn:
+            self.assertEqual(fx_migration.verify_inventory(conn, **roles),
+                             {'schema_revision': '0012_market_fx', 'functions': 71})
+        statements = {
+            'record_fx_v1': """
+                CREATE OR REPLACE FUNCTION wl_market.record_fx_v1(
+                    p_holder pg_catalog.uuid, p_token pg_catalog.int8,
+                    p_results pg_catalog.jsonb) RETURNS pg_catalog.jsonb
+                LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $x$
+                BEGIN RETURN pg_catalog.jsonb_build_object('ok',false,'code','invalid_results'); END
+                $x$
+            """,
+            'release_lease_v1': """
+                CREATE OR REPLACE FUNCTION wl_market.release_lease_v1(
+                    p_holder pg_catalog.uuid, p_token pg_catalog.int8) RETURNS pg_catalog.jsonb
+                LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $x$
+                BEGIN RETURN pg_catalog.jsonb_build_object('released',false); END
+                $x$
+            """,
+        }
+        for name, statement in statements.items():
+            with self.subTest(function=name):
+                with self.owner.engine.connect() as conn:
+                    transaction = conn.begin()
+                    try:
+                        conn.exec_driver_sql(statement)
+                        with self.assertRaises(PersistenceError) as caught:
+                            fx_migration.verify_inventory(conn, **roles)
+                        self.assertEqual(caught.exception.code, 'migration_target_invalid')
+                    finally:
+                        transaction.rollback()
+        with self.owner.engine.begin() as conn:
+            self.assertEqual(fx_migration.verify_inventory(conn, **roles),
+                             {'schema_revision': '0012_market_fx', 'functions': 71})
+
     def test_ac_mkt_009c_04_fx_reader_window_saturday_and_newest(self):
         """AC-MKT-009C-04: stored reader returns newest usable rate <= day, 10-day window only."""
         from kurafolio.market.store import MarketReader

@@ -220,7 +220,10 @@ A failed check updates only `wl_market.fx_checks` and keeps earlier rates.
 The built-in sources are the Bank of Canada Valet API for every `<code>/CAD`
 pair, the European Central Bank daily reference rates through Frankfurter
 version 2 with `providers=ECB` for `EUR/<code>`, and the Central Bank of the
-Republic of China (Taiwan) page for `USD/TWD`. Conversion follows one stated
+Republic of China (Taiwan) page for `USD/TWD`. Analysis responses and exports
+name these providers as `Bank of Canada`, `European Central Bank` and
+`Central Bank of the Republic of China (Taiwan)`; the codes `boc`, `ecb` and
+`cbc` remain internal in storage, checks, paths and logs. Conversion follows one stated
 path per pair: the Bank of Canada rate when a pair includes CAD; the Taiwan
 central bank `USD/TWD` rate joined at USD with ECB rates for pairs with TWD and
 without CAD; and ECB rates through EUR otherwise. Inverse conversion is exact
@@ -230,9 +233,13 @@ earlier published rate and reports that rate's date.
 
 When a source publishes, the refresh process checks it once per day: Bank of
 Canada at 17:00 `America/Toronto`, ECB at 17:00 `Europe/Berlin`, and the Taiwan
-central bank at 18:00 `Asia/Taipei`. A failed check is retried hourly. A check
-that succeeded without the new date is retried hourly for up to four hours
-after the slot. FX also runs on an idle instance and is never part of a manual
+central bank at 18:00 `Asia/Taipei`. A failed check is retried hourly. A source
+that answers with no rows is stored as a failed check with reason `no_data`,
+but the schedule treats it as an answered check without the slot's date: it is
+retried hourly for up to four hours after the slot, and the currencies route
+reports `rate_expired` rather than `provider_error`. The same retry window
+applies to a successful check without the new date. FX also runs on an idle
+instance and is never part of a manual
 price refresh. Set `"fx": false` in the refresh configuration to stop the daily
 fetch. When no stored rate is usable, the analysis and currencies endpoints fetch
 the missing source at request time with a four-second timeout and no write to

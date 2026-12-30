@@ -260,23 +260,12 @@ def to_document(calculation: Calculation) -> dict:
 def _native_rate_inputs(state: AcceptedState, inputs: ValuationInputs):
     if inputs.native_fx is None:
         return []
-    quotes = {quote.currency for quote in inputs.crypto_quotes.values()}
-    costs = set()
-    for head in state.holdings:
-        if head.account.role == 'funding':
-            continue
-        for fact in head.positions:
-            if fact.cost_native is not None:
-                costs.add(fact.cost_native.currency)
-    for activity in state.activities:
-        if activity.acquisition_cost is not None:
-            costs.add(activity.acquisition_cost.currency)
+    from .positions import crypto_gain_pairs
     keys = set()
-    for source in quotes:
-        for target in costs:
-            legs = fx_paths.path(source, target)
-            if legs:
-                keys.update((leg[0], leg[1], leg[2]) for leg in legs)
+    for value_currency, cost_currency in crypto_gain_pairs(state, inputs.crypto_quotes):
+        legs = fx_paths.path(value_currency, cost_currency)
+        if legs:
+            keys.update((leg[0], leg[1], leg[2]) for leg in legs)
     rates = [rate for rate in inputs.native_fx.rates
              if (rate.source, rate.base, rate.quote) in keys]
     return [_document(rate) for rate in sorted(rates, key=lambda rate: (

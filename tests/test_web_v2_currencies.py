@@ -26,6 +26,21 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / 'tests/fixtures/web_v2/market-openapi.json'
 NOW = datetime(2026, 1, 15, 12, tzinfo=timezone.utc)
 DAY = date(2026, 1, 9)
+EXPECTED_CURRENCY_NAMES = {
+    'CAD': {'en-CA': 'Canadian dollar', 'zh-TW': '\u52a0\u5e63', 'zh-CN': '\u52a0\u5143'},
+    'USD': {'en-CA': 'US dollar', 'zh-TW': '\u7f8e\u5143', 'zh-CN': '\u7f8e\u5143'},
+    'TWD': {'en-CA': 'New Taiwan dollar', 'zh-TW': '\u65b0\u53f0\u5e63', 'zh-CN': '\u65b0\u53f0\u5e01'},
+    'EUR': {'en-CA': 'Euro', 'zh-TW': '\u6b50\u5143', 'zh-CN': '\u6b27\u5143'},
+    'GBP': {'en-CA': 'British pound', 'zh-TW': '\u82f1\u938a', 'zh-CN': '\u82f1\u9551'},
+    'JPY': {'en-CA': 'Japanese yen', 'zh-TW': '\u65e5\u5713', 'zh-CN': '\u65e5\u5143'},
+    'AUD': {'en-CA': 'Australian dollar', 'zh-TW': '\u6fb3\u5e63', 'zh-CN': '\u6fb3\u5143'},
+    'CHF': {'en-CA': 'Swiss franc', 'zh-TW': '\u745e\u58eb\u6cd5\u90ce', 'zh-CN': '\u745e\u58eb\u6cd5\u90ce'},
+    'HKD': {'en-CA': 'Hong Kong dollar', 'zh-TW': '\u6e2f\u5e63', 'zh-CN': '\u6e2f\u5143'},
+    'SGD': {'en-CA': 'Singapore dollar', 'zh-TW': '\u65b0\u52a0\u5761\u5e63', 'zh-CN': '\u65b0\u52a0\u5761\u5143'},
+    'CNY': {'en-CA': 'Chinese yuan', 'zh-TW': '\u4eba\u6c11\u5e63', 'zh-CN': '\u4eba\u6c11\u5e01'},
+    'KRW': {'en-CA': 'South Korean won', 'zh-TW': '\u97d3\u5143', 'zh-CN': '\u97e9\u5143'},
+}
+
 ORACLE = (
     ("boc", "USD", "CAD", "1.40"), ("boc", "TWD", "CAD", "0.04375"),
     ("boc", "EUR", "CAD", "1.50"), ("boc", "GBP", "CAD", "1.80"),
@@ -133,7 +148,7 @@ class CurrenciesServiceTests(OfflineTestCase):
         self.assertEqual([item['code'] for item in items], list(DISPLAY_CURRENCIES))
         for item in items:
             code = item['code']
-            self.assertEqual(item['names'], CURRENCY_NAMES[code])
+            self.assertEqual(item['names'], EXPECTED_CURRENCY_NAMES[code])
             self.assertEqual(set(item['names']), {'en-CA', 'zh-TW', 'zh-CN'})
             self.assertEqual(item['digits'], MINOR_DIGITS[code])
             self.assertEqual(item['status'], 'available')
@@ -232,7 +247,7 @@ class CurrenciesServiceTests(OfflineTestCase):
 class CurrenciesHttpTests(OfflineTestCase):
     def payload(self):
         return {'items': [
-            {'code': code, 'names': dict(CURRENCY_NAMES[code]), 'digits': MINOR_DIGITS[code],
+            {'code': code, 'names': dict(EXPECTED_CURRENCY_NAMES[code]), 'digits': MINOR_DIGITS[code],
              'status': 'available', 'rate_date': '2026-01-09', 'reason': None}
             for code in DISPLAY_CURRENCIES
         ]}

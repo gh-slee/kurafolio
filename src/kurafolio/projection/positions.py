@@ -110,32 +110,37 @@ def counted_activities(state: AcceptedState) -> tuple[CountedActivity, ...]:
     return tuple(result)
 
 
-def crypto_gain_pairs(state: AcceptedState, quote_currency: str | None):
+def _add_crypto_group(groups, fact, eligible):
+    for key, legs in _legs_by_position(eligible).items():
+        group = groups.setdefault(key, {
+            'account': legs[0].account, 'instrument': legs[0].instrument,
+            'purchased': _ZERO, 'sold': _ZERO, 'costs': [], 'sales': False,
+        })
+        quantity = sum((leg.quantity for leg in legs), _ZERO)
+        if fact.kind == 'BUY':
+            group['purchased'] += quantity
+            group['costs'].append(fact.acquisition_cost)
+        else:
+            group['sold'] -= quantity
+            group['sales'] = True
+
+
+def crypto_gain_pairs(state: AcceptedState, quotes):
     """Return native value-to-cost pairs for counted crypto gains."""
-    if not quote_currency:
+    if not quotes:
         return ()
     groups = {}
     for fact in sorted(state.activities, key=lambda item: item.economic_group_id):
         excluded, eligible = _classify(fact)
         if excluded is not None:
             continue
-        for key, legs in _legs_by_position(eligible).items():
-            group = groups.setdefault(key, {
-                'instrument': legs[0].instrument, 'bought': _ZERO, 'sold': _ZERO,
-                'costs': [], 'sales': False,
-            })
-            quantity = sum((leg.quantity for leg in legs), _ZERO)
-            if fact.kind == 'BUY':
-                group['bought'] += quantity
-                group['costs'].append(fact.acquisition_cost)
-            else:
-                group['sold'] -= quantity
-                group['sales'] = True
+        _add_crypto_group(groups, fact, eligible)
     pairs = set()
     for group in groups.values():
-        if group['sales'] or not _btc_equivalent(group['instrument']):
+        if group['sales']:
             continue
-        if group['bought'] - group['sold'] < 0:
+        quantity = group['purchased'] - group['sold']
+        if quantity < 0:
             continue
         costs = group['costs']
         if not costs or any(cost is None for cost in costs):
@@ -143,8 +148,15 @@ def crypto_gain_pairs(state: AcceptedState, quote_currency: str | None):
         currencies = {cost.currency for cost in costs}
         if len(currencies) != 1:
             continue
-        cost_currency = currencies.pop()
-        if cost_currency != quote_currency:
+        instrument = group['instrument']
+        quote = quotes.get('BTC' if _btc_equivalent(instrument) else instrument.symbol)
+        if quote is None:
+            continue
+        quote_currency = quote if isinstance(quote, str) else getattr(quote, 'currency', None)
+        if not quote_currency:
+            continue
+        cost_currency = next(iter(currencies))
+        if quote_currency != cost_currency:
             pairs.add((quote_currency, cost_currency))
     return tuple(sorted(pairs))
 
@@ -292,16 +304,7 @@ def _calculate(state, inputs):
             sales_counted_count += 1
             assumptions.add('sales_counted')
         # One activity may list several acquisition legs in the same position.
-        for key, legs in _legs_by_position(eligible).items():
-            group = groups.setdefault(key, {'account': legs[0].account, 'instrument': legs[0].instrument,
-                'purchased': _ZERO, 'sold': _ZERO, 'costs': [], 'sales': False})
-            quantity = sum((leg.quantity for leg in legs), _ZERO)
-            if fact.kind == 'BUY':
-                group['purchased'] += quantity
-                group['costs'].append(fact.acquisition_cost)
-            else:
-                group['sold'] -= quantity
-                group['sales'] = True
+        _add_crypto_group(groups, fact, eligible)
 
     for _, group in sorted(groups.items()):
         account, instrument = group['account'], group['instrument']

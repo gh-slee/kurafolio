@@ -19,6 +19,7 @@ from kurafolio.persistence.context import TenantContext
 from tests import test_projection_positions as pure
 from tests import test_web_v2_analysis as analysis_fixture
 from tests import test_account_closures_postgres as account_fixture
+from tests.test_web_v2_currencies import EXPECTED_CURRENCY_NAMES
 from tests.test_market_postgres import MarketPostgresMixin, identity
 
 UTC = timezone.utc
@@ -576,7 +577,7 @@ class WebMarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
         items = response.json()['items']
         self.assertEqual([item['code'] for item in items], list(DISPLAY_CURRENCIES))
         for item in items:
-            self.assertEqual(item['names'], CURRENCY_NAMES[item['code']])
+            self.assertEqual(item['names'], EXPECTED_CURRENCY_NAMES[item['code']])
             self.assertEqual(item['digits'], MINOR_DIGITS[item['code']])
             self.assertEqual((item['status'], item['rate_date'], item['reason']),
                              ('available', '2026-01-09', None))
@@ -597,7 +598,7 @@ class WebMarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
         self.assertEqual(Decimal(document['value']['complete_total']), Decimal('2200'))
         self.assertEqual([(r['base'], r['quote'], r['rate'], r['effective_date'], r['source'])
                           for r in document['references']['fx']],
-                         [('USD', 'CAD', '1.40', '2026-01-09', 'boc')])
+                         [('USD', 'CAD', '1.40', '2026-01-09', 'Bank of Canada')])
         # Currencies route uses the same stored Friday rate and reports its date.
         currencies = self.client('U').get('/api/v2/currencies')
         self.assertEqual(currencies.status_code, 200, currencies.text)

@@ -88,6 +88,21 @@ class ProjectionPositionsTests(unittest.TestCase):
         return calculate(state(purchases() if activities is None else activities, holdings),
                          inputs() if valuation is None else valuation)
 
+    def test_mkt_009c_crypto_gain_pairs_match_calculate_rules(self):
+        """MKT-009C item 10: crypto_gain_pairs selects exactly counted gain conversions."""
+        from kurafolio.projection.positions import crypto_gain_pairs
+        quotes = {'BTC': CryptoQuote('BTC', D(60000), 'USD', NOW, 'fixture')}
+        self.assertEqual(crypto_gain_pairs(state(purchases()), quotes), (('USD', 'CAD'),))
+        other_btc = replace(BTC, id='other-btc', symbol='BTC', network='ethereum')
+        other = buy('other', '.010', '700', instrument=other_btc)
+        self.assertEqual(crypto_gain_pairs(state((other,)), quotes), (('USD', 'CAD'),))
+        sold = state((buy('x', '.010', '700'), sale('.005')))
+        self.assertEqual(crypto_gain_pairs(sold, quotes), ())
+        krw = replace(A, id='krw', currency='KRW', ticker='DEMO-KRW', mic='XTSE')
+        held = (head((position('krw', krw, '100', '1000', '800', 'KRW'),)),)
+        self.assertEqual(crypto_gain_pairs(state((), held), quotes), ())
+        self.assertEqual(crypto_gain_pairs(state(purchases()), {}), ())
+
     def test_ac_anl_008_01_fixed_oracle(self):
         """AC-ANL-008-01: literal G05 purchase oracle."""
         result = self.calc()

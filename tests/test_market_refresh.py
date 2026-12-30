@@ -949,7 +949,7 @@ class RunnerTests(OfflineTestCase):
                 self.observed.append([dict(item) for item in results])
                 item = results[0]
                 if item['status'] == 'fresh':
-                    raise MarketError('invalid_results')
+                    raise MarketError('schema_unsupported')
                 self.rows[item['source']] = {
                     'status': 'failed', 'reason': item.get('reason'),
                     'last_checked_at': self.now, 'last_success_at': None}
@@ -969,12 +969,14 @@ class RunnerTests(OfflineTestCase):
         source = Source()
         runner = RefreshRunner(store, QuoteService(None, cache_seconds=0), RefreshSettings(),
                                btc_fetch=lambda *_: None, fx_sources=(source,))
-        with self.assertLogs('kurafolio.market', level='WARNING'):
+        with self.assertLogs('kurafolio.market', level='WARNING') as captured:
             runner.tick()
         self.assertEqual(source.calls, 1)
         self.assertEqual(store.rows['boc']['status'], 'failed')
-        self.assertEqual(store.rows['boc']['reason'], 'invalid_results')
+        self.assertEqual(store.rows['boc']['reason'], 'schema_unsupported')
         self.assertEqual(len(store.observed), 2)
+        self.assertTrue(any('code=schema_unsupported' in line for line in captured.output))
+        self.assertEqual(sum(1 for call in store.calls if call[0] == 'acquire'), 2)
         store.now = NOW + timedelta(seconds=1)
         runner.tick()
         self.assertEqual(source.calls, 1)

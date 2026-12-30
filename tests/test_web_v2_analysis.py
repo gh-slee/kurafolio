@@ -523,9 +523,9 @@ class MarketFxAnalysisTests(unittest.TestCase):
                 rates = {(row['base'], row['quote'], row['source'])
                          for row in total_doc['references']['fx']}
                 if currency == 'CAD':
-                    self.assertEqual(rates, {('USD', 'CAD', 'boc')})
+                    self.assertEqual(rates, {('USD', 'CAD', 'Bank of Canada')})
                 else:
-                    self.assertTrue({('USD', 'CAD', 'boc')} <= rates)
+                    self.assertTrue({('USD', 'CAD', 'Bank of Canada')} <= rates)
 
     def test_ac_mkt_009c_02_nine_additional_currencies_and_native_amounts(self):
         """AC-MKT-009C-02: the nine other oracle rows and unchanged native amounts."""
@@ -564,12 +564,13 @@ class MarketFxAnalysisTests(unittest.TestCase):
                                      oracle_snapshot())
         keys = {(row['source'], row['base'], row['quote'])
                 for row in securities_doc['references']['fx']}
-        self.assertEqual(keys, {('boc', 'TWD', 'CAD'), ('cbc', 'USD', 'TWD')})
-        self.assertNotIn(('boc', 'USD', 'CAD'), keys)
+        self.assertEqual(keys, {('Bank of Canada', 'TWD', 'CAD'),
+                                ('Central Bank of the Republic of China (Taiwan)', 'USD', 'TWD')})
+        self.assertNotIn(('Bank of Canada', 'USD', 'CAD'), keys)
         total_doc, _ = document('total', 'TWD', securities(), purchases(), oracle_snapshot())
         total_keys = {(row['source'], row['base'], row['quote'])
                       for row in total_doc['references']['fx']}
-        self.assertEqual(total_keys, keys | {('boc', 'USD', 'CAD')})
+        self.assertEqual(total_keys, keys | {('Bank of Canada', 'USD', 'CAD')})
 
     def test_ac_mkt_009c_02_changed_ecb_krw_rate_leaves_cad_calculation_id(self):
         """AC-MKT-009C-02: rates outside quotes_for(CAD) do not change a CAD calculation_id."""
@@ -584,6 +585,56 @@ class MarketFxAnalysisTests(unittest.TestCase):
         self.assertEqual(before['calculation_id'], after['calculation_id'])
         self.assertEqual(before['value'], after['value'])
         self.assertEqual(before['references'], after['references'])
+
+    def test_ac_mkt_009c_02_gain_pairs_govern_calculation_id(self):
+        """AC-MKT-009C-02 item 10: only actual gain-pair legs change the ID."""
+        krw = replace(A, id=id_(7), currency='KRW', ticker='DEMO-KRW', mic='XTSE')
+        holdings = (fixture.head((fixture.position(
+            'krw', krw, '100', '1000', '800', 'KRW', account=BROKER),), BROKER),)
+        base = oracle_snapshot()
+        changed_krw = replace(base, fx=tuple(
+            replace(rate, rate=D('1600')) if (rate.source, rate.base, rate.quote) == ('ecb', 'EUR', 'KRW')
+            else rate for rate in base.fx))
+        cad_before, _ = document('total', 'CAD', holdings, purchases(), base)
+        cad_after, _ = document('total', 'CAD', holdings, purchases(), changed_krw)
+        self.assertEqual(cad_before['calculation_id'], cad_after['calculation_id'])
+        changed_boc = replace(base, fx=tuple(
+            replace(rate, rate=D('1.50')) if (rate.source, rate.base, rate.quote) == ('boc', 'USD', 'CAD')
+            else rate for rate in base.fx))
+        twd_before, _ = document('total', 'TWD', holdings, purchases(), base)
+        twd_after, _ = document('total', 'TWD', holdings, purchases(), changed_boc)
+        self.assertNotEqual(twd_before['calculation_id'], twd_after['calculation_id'])
+
+    def test_ac_mkt_009c_01_source_names_are_literals_in_api_and_export(self):
+        """AC-MKT-009C-01 item 11: API and export print the three provider names."""
+        from kurafolio.analysis_export.render import render_export
+        eur = replace(A, id=id_(9), currency='EUR', ticker='DEMO-EUR', mic='XTSE')
+        holdings = (fixture.head((
+            fixture.position('a', A, '10', '1000', '800', 'USD', account=BROKER),
+            fixture.position('b', B, '8', '800', '600', 'CAD', account=BROKER),
+            fixture.position('e', eur, '10', '1000', '800', 'EUR', account=BROKER),
+        ), BROKER),)
+        reference = oracle_snapshot()
+        sec_doc, _ = document('securities', 'TWD', holdings, purchases(), reference)
+        crypto_doc, _ = document('crypto', 'TWD', holdings, purchases(), reference)
+        total_doc, _ = document('total', 'TWD', holdings, purchases(), reference)
+        expected = {
+            ('Bank of Canada', 'TWD', 'CAD'),
+            ('Bank of Canada', 'USD', 'CAD'),
+            ('European Central Bank', 'EUR', 'USD'),
+            ('Central Bank of the Republic of China (Taiwan)', 'USD', 'TWD'),
+        }
+        self.assertEqual({(row['source'], row['base'], row['quote'])
+                          for row in total_doc['references']['fx']}, expected)
+        documents = {'securities': sec_doc, 'crypto': crypto_doc, 'total': total_doc}
+        with TemporaryDirectory() as directory:
+            target = Path(directory) / 'markdown'
+            target.mkdir()
+            rendered = render_export(documents, 'markdown', 'en-CA', target)
+            text = (target / rendered.name).read_text(encoding='utf-8')
+        for name in ('Bank of Canada', 'European Central Bank',
+                     'Central Bank of the Republic of China (Taiwan)'):
+            self.assertIn(name, text)
 
     def test_ac_mkt_009c_03_missing_usd_twd_and_boc_jpy_paths(self):
         """AC-MKT-009C-03: missing one leg leaves only that conversion unknown."""
@@ -664,7 +715,7 @@ class MarketFxAnalysisTests(unittest.TestCase):
         self.assertEqual(self.rounded(doc['value']['complete_total'], 'CAD'), D('4720.00'))
         self.assertEqual([(row['base'], row['quote'], row['rate'], row['effective_date'],
                            row['source']) for row in doc['references']['fx']],
-                         [('USD', 'CAD', '1.40', '2026-01-09', 'boc')])
+                         [('USD', 'CAD', '1.40', '2026-01-09', 'Bank of Canada')])
 
 
 class AnalysisServiceTests(unittest.TestCase):
@@ -864,7 +915,7 @@ class AnalysisServiceFxFixTests(unittest.TestCase):
         self.assert_crypto_gain(documents['total'], 'TWD')
         keys = {(row['source'], row['base'], row['quote'])
                 for row in documents['total']['references']['fx']}
-        self.assertIn(('boc', 'USD', 'CAD'), keys)
+        self.assertIn(('Bank of Canada', 'USD', 'CAD'), keys)
         with TemporaryDirectory() as directory:
             target = Path(directory) / 'markdown'
             target.mkdir()
@@ -872,6 +923,23 @@ class AnalysisServiceFxFixTests(unittest.TestCase):
             text = (target / rendered.name).read_text(encoding='utf-8')
         self.assertIn('USD / CAD', text)
         self.assertIn('1.4', text)
+
+    def test_ac_mkt_009c_03_symbol_btc_other_network_uses_same_gain_legs(self):
+        """AC-MKT-009C-03 item 10: symbol BTC on another network requests its gain legs."""
+        from kurafolio.market.currencies import round_minor
+        other = replace(BTC, id=id_(8), symbol='BTC', network='ethereum')
+        activity = fixture.buy('other-btc', '0.010', '700', EXCHANGE, other)
+        self.accepted.return_value = fixture.state((activity,), ())
+        references = LiveOracleReferences()
+        service = AnalysisService(lambda: object(), references, market=EmptyFxMarket())
+        doc = service.read(self.principal, 'total', 'TWD')
+        row = next(row for row in doc['rows'] if row['asset_class'] == 'crypto')
+        self.assertIsNotNone(row['unrealized_gain'])
+        self.assertEqual(row['unrealized_gain']['currency'], 'CAD')
+        self.assertEqual(D(row['unrealized_gain']['amount']), D('140'))
+        self.assertIsNotNone(row['unrealized_gain_converted'])
+        self.assertEqual(round_minor(D(row['unrealized_gain_converted']), 'TWD'), D('3200'))
+        self.assertTrue(any('boc' in call for call in references.calls), references.calls)
 
     def test_ac_mkt_009c_04_securities_only_fetches_no_unused_quote_currency(self):
         """AC-MKT-009C-04: a securities-only response does not fetch the BTC quote currency."""

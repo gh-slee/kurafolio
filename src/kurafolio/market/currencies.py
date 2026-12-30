@@ -6,18 +6,24 @@ DISPLAY_CURRENCIES = ("CAD", "USD", "TWD", "EUR", "GBP", "JPY", "AUD", "CHF", "H
 MINOR_DIGITS = {code: (0 if code in ("JPY", "KRW") else 2) for code in DISPLAY_CURRENCIES}
 
 CURRENCY_NAMES = {
-    "CAD": {"en-CA": "Canadian dollar", "zh-TW": "加拿大元", "zh-CN": "加拿大元"},
-    "USD": {"en-CA": "US dollar", "zh-TW": "美元", "zh-CN": "美元"},
-    "TWD": {"en-CA": "New Taiwan dollar", "zh-TW": "新臺幣", "zh-CN": "新台币"},
-    "EUR": {"en-CA": "Euro", "zh-TW": "歐元", "zh-CN": "欧元"},
-    "GBP": {"en-CA": "British pound", "zh-TW": "英鎊", "zh-CN": "英镑"},
-    "JPY": {"en-CA": "Japanese yen", "zh-TW": "日圓", "zh-CN": "日元"},
-    "AUD": {"en-CA": "Australian dollar", "zh-TW": "澳幣", "zh-CN": "澳元"},
-    "CHF": {"en-CA": "Swiss franc", "zh-TW": "瑞士法郎", "zh-CN": "瑞士法郎"},
-    "HKD": {"en-CA": "Hong Kong dollar", "zh-TW": "港幣", "zh-CN": "港币"},
-    "SGD": {"en-CA": "Singapore dollar", "zh-TW": "新加坡元", "zh-CN": "新加坡元"},
-    "CNY": {"en-CA": "Chinese yuan", "zh-TW": "人民幣", "zh-CN": "人民币"},
-    "KRW": {"en-CA": "South Korean won", "zh-TW": "韓元", "zh-CN": "韩元"},
+    "CAD": {"en-CA": "Canadian dollar", "zh-TW": "\u52a0\u5e63", "zh-CN": "\u52a0\u5143"},
+    "USD": {"en-CA": "US dollar", "zh-TW": "\u7f8e\u5143", "zh-CN": "\u7f8e\u5143"},
+    "TWD": {"en-CA": "New Taiwan dollar", "zh-TW": "\u65b0\u53f0\u5e63", "zh-CN": "\u65b0\u53f0\u5e01"},
+    "EUR": {"en-CA": "Euro", "zh-TW": "\u6b50\u5143", "zh-CN": "\u6b27\u5143"},
+    "GBP": {"en-CA": "British pound", "zh-TW": "\u82f1\u938a", "zh-CN": "\u82f1\u9551"},
+    "JPY": {"en-CA": "Japanese yen", "zh-TW": "\u65e5\u5713", "zh-CN": "\u65e5\u5143"},
+    "AUD": {"en-CA": "Australian dollar", "zh-TW": "\u6fb3\u5e63", "zh-CN": "\u6fb3\u5143"},
+    "CHF": {"en-CA": "Swiss franc", "zh-TW": "\u745e\u58eb\u6cd5\u90ce", "zh-CN": "\u745e\u58eb\u6cd5\u90ce"},
+    "HKD": {"en-CA": "Hong Kong dollar", "zh-TW": "\u6e2f\u5e63", "zh-CN": "\u6e2f\u5143"},
+    "SGD": {"en-CA": "Singapore dollar", "zh-TW": "\u65b0\u52a0\u5761\u5e63", "zh-CN": "\u65b0\u52a0\u5761\u5143"},
+    "CNY": {"en-CA": "Chinese yuan", "zh-TW": "\u4eba\u6c11\u5e63", "zh-CN": "\u4eba\u6c11\u5e01"},
+    "KRW": {"en-CA": "South Korean won", "zh-TW": "\u97d3\u5143", "zh-CN": "\u97e9\u5143"},
+}
+
+FX_SOURCE_NAMES = {
+    "boc": "Bank of Canada",
+    "ecb": "European Central Bank",
+    "cbc": "Central Bank of the Republic of China (Taiwan)",
 }
 
 

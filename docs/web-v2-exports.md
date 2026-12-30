@@ -97,8 +97,9 @@ Values and times:
   Rounding happens only in the PDF and Markdown display strings: money and
   subtotal cells use two places (including the BTC reference price and purchase
   rate), while the Notes table shows each used FX rate with its published digits
-  as text, its `base / quote` pair, effective date and source. The zero-decimal
-  display of JPY and KRW in exports is ANL-116.
+  as text, its `base / quote` pair, effective date and provider display name
+  (`Bank of Canada`, `European Central Bank` or `Central Bank of the Republic of
+  China (Taiwan)`). The zero-decimal display of JPY and KRW in exports is ANL-116.
 - A weight is the exact fraction `value_converted / value.known_subtotal` for its
   document, matching the page's share rule.
 - A null amount is an "Unavailable" warning cell and never zero or blank. Costs

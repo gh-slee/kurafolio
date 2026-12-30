@@ -17,7 +17,7 @@ from kurafolio.projection.entities import read_current_entities
 from kurafolio.projection.held import held_listings
 from kurafolio.projection.model import Money, ValuationInputs, calculation_id
 from kurafolio.market import fx_paths
-from kurafolio.market.currencies import DISPLAY_CURRENCIES
+from kurafolio.market.currencies import DISPLAY_CURRENCIES, FX_SOURCE_NAMES
 from kurafolio.projection.positions import (ARITHMETIC, calculate, convert_money,
                                            counted_activities, crypto_gain_pairs, used_rates)
 from kurafolio.projection.references import NoReferences, ReferenceSnapshot, usable_rates
@@ -197,7 +197,8 @@ def _references(snapshot, used=()):
             'as_of': _timestamp(quote.as_of), 'source': quote.source} if quote is not None else
            {'status': 'unavailable', 'price': None, 'as_of': None, 'source': None})
     fx = [{'base': rate.base, 'quote': rate.quote, 'rate': _decimal(rate.rate),
-           'effective_date': rate.effective_date.isoformat(), 'source': rate.source}
+           'effective_date': rate.effective_date.isoformat(),
+           'source': FX_SOURCE_NAMES.get(rate.source, rate.source)}
           for rate in used]
     return {'btc': btc, 'fx': fx}
 
@@ -496,9 +497,8 @@ class AnalysisService:
             if legs:
                 required.update((source, base, quote)
                                 for source, base, quote, _ in legs)
-        quote = snapshot.btc
-        for value_currency, cost_currency in crypto_gain_pairs(
-                state, quote.currency if quote is not None else None):
+        quotes = {'BTC': snapshot.btc} if snapshot.btc is not None else {}
+        for value_currency, cost_currency in crypto_gain_pairs(state, quotes):
             legs = fx_paths.path(value_currency, cost_currency)
             if legs:
                 required.update((source, base, quote)

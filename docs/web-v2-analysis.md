@@ -78,7 +78,10 @@ value show zero. Broker cash is a separate line on Total.
 
 `references` contains the latest available BTC/USD quote with its date and
 source and `fx`, a list of only the rates the response used, each with `base`,
-`quote`, published `rate`, `effective_date` and `source`. The old `fx_pivot`
+`quote`, published `rate`, `effective_date` and `source`. The rate `source` is
+the provider display name `Bank of Canada`, `European Central Bank` or
+`Central Bank of the Republic of China (Taiwan)`, not the internal `boc`, `ecb`
+or `cbc` code; names are not translated. The old `fx_pivot`
 field is removed. Conversion follows one path per pair: Bank of Canada when a
 pair includes CAD; the Taiwan central bank USD/TWD rate joined at USD with ECB
 rates for pairs with TWD and without CAD; and ECB rates through EUR otherwise.
@@ -88,7 +91,9 @@ holiday uses the newest earlier published rate and reports that rate's date.
 
 A stored daily rate takes precedence over a live one. Only rates missing from
 the store are fetched at request time, one call per missing source, and fetched
-rates are not written. `--no-reference-fetch` stops request-time fetches; stored
+rates are not written. The required set also includes every value-to-cost leg
+that a counted crypto gain needs, whatever the report currency; the native
+gain does not depend on the report currency. `--no-reference-fetch` stops request-time fetches; stored
 rates remain usable. A stored Bitcoin price within twice the runner's
 `btc_interval_seconds` (ten minutes when no settings are published) takes
 precedence; an older stored price falls back to the request-time Coinbase quote
