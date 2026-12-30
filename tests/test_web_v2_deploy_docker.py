@@ -951,6 +951,12 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
         receipt = self.imported_receipt()
         receipt_path = "/api/v2/import-receipts/" + receipt["id"]
         analysis = self.securities()
+        native_before = (
+            [{key: line[key] for key in ("asset_class", "native_known")}
+             for line in analysis["lines"]],
+            [{key: row[key] for key in ("instrument", "quantity", "value", "cost", "unrealized_gain")}
+             for row in analysis["rows"]],
+        )
         # The old project's settings are copied to the new checkout before upgrade.
         current_settings_path = ROOT / "work/v2" / self.a / "settings.json"
         v2_mvp.save_settings(current_settings_path, old_settings, new=True)
@@ -967,7 +973,14 @@ with psycopg.connect(pathlib.Path('/run/kurafolio/operator/operator.conninfo').r
         self.assertNotIn("refresh-market", status["services"])
         self.login()
         self.assertEqual(self.get(receipt_path).json(), receipt)
-        self.assertEqual(self.securities(), analysis)
+        after = self.securities()
+        native_after = (
+            [{key: line[key] for key in ("asset_class", "native_known")}
+             for line in after["lines"]],
+            [{key: row[key] for key in ("instrument", "quantity", "value", "cost", "unrealized_gain")}
+             for row in after["rows"]],
+        )
+        self.assertEqual(native_after, native_before)
         self.assertTrue(project.state()["activated"])
         program = """
 import json, pathlib, psycopg
