@@ -1399,7 +1399,7 @@ class MarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
 
     def test_n1_n2_decode_helper_contract_roles_and_tamper_rejection(self):
         """N1/N2: helper volatility matches convert_from; values, roles and inventory guard."""
-        from kurafolio.persistence import streams_migration as scale_migration
+        from kurafolio.persistence import fx_migration as scale_migration
         from kurafolio.persistence.errors import PersistenceError
         with self.owner.engine.begin() as conn:
             convert = execute(conn,

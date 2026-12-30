@@ -1,4 +1,5 @@
 """Market routes, stored prices and split status on disposable PostgreSQL 18."""
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import importlib.util
@@ -603,6 +604,41 @@ class WebMarketPostgresTests(MarketPostgresMixin, unittest.TestCase):
         by_code = {item['code']: item for item in currencies.json()['items']}
         self.assertEqual((by_code['CAD']['status'], by_code['CAD']['rate_date']), ('available', '2026-01-09'))
         self.assertEqual((by_code['TWD']['status'], by_code['TWD']['rate_date']), ('available', '2026-01-09'))
+
+    def test_ac_mkt_009c_03_empty_store_live_g07_and_store_stays_empty(self):
+        """AC-MKT-009C-03/01: empty store fills G07 from request-time rates without writing."""
+        from decimal import ROUND_HALF_UP
+        from kurafolio.market.currencies import MINOR_DIGITS
+        from kurafolio.projection.references import ReferenceSnapshot
+        self.seed_user('U', analysis_fixture.securities(), analysis_fixture.purchases())
+        base = replace(analysis_fixture.oracle_snapshot(), fx=())
+        class LiveStub:
+            def __init__(self):
+                self.calls = []
+            def snapshot(self):
+                return base
+            def rates(self, sources, now):
+                names = (sources,) if isinstance(sources, str) else tuple(sources)
+                self.calls.append(tuple(names))
+                return analysis_fixture.oracle_rates()
+        live = LiveStub()
+        self.set_references(live)
+        for currency in ('CAD', 'USD', 'TWD'):
+            with self.subTest(currency=currency):
+                response = self.client('U').get(f'/api/v2/analysis/total?currency={currency}')
+                self.assertEqual(response.status_code, 200, response.text)
+                expected = analysis_fixture.G07[currency][2]
+                quantum = Decimal(1).scaleb(-MINOR_DIGITS[currency])
+                self.assertEqual(
+                    Decimal(response.json()['value']['complete_total']).quantize(
+                        quantum, rounding=ROUND_HALF_UP), Decimal(expected))
+        self.assertTrue(live.calls)
+        self.assertTrue(all(source in ('boc', 'cbc')
+                            for call in live.calls for source in call))
+        with self.owner.engine.begin() as conn:
+            from kurafolio.persistence.context import execute
+            self.assertEqual(execute(conn, 'SELECT count(*) FROM wl_market.fx_rates').scalar_one(), 0)
+            self.assertEqual(execute(conn, 'SELECT count(*) FROM wl_market.fx_checks').scalar_one(), 0)
 
     def test_ac_mkt_009c_04_request_time_rates_and_60_second_failure_cache(self):
         """AC-MKT-009C-04: stored rate wins; only missing source called; live failure cached 60s."""

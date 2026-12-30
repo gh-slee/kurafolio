@@ -513,6 +513,12 @@ class MarketFxAnalysisTests(unittest.TestCase):
                                   for row in total_doc['rows']], native_baseline)
                 for row in total_doc['references']['fx']:
                     self.assertEqual(row['effective_date'], '2026-01-09')
+        for currency in ('CAD', 'USD', 'TWD'):
+            with self.subTest(native_currency=currency):
+                total_doc, _ = document('total', currency, securities(), purchases(), reference)
+                self.assertEqual([(row['instrument']['id'], row['quantity'], row['value'],
+                                   row['cost'], row['unrealized_gain'])
+                                  for row in total_doc['rows']], native_baseline)
 
     def test_ac_mkt_009c_02_changed_ecb_krw_rate_leaves_cad_calculation_id(self):
         """AC-MKT-009C-02: rates outside quotes_for(CAD) do not change a CAD calculation_id."""
