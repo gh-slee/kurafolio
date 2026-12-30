@@ -36,6 +36,7 @@ from kurafolio.persistence.ingestion_migration import migrate_ingestion
 from kurafolio.persistence.invite_status_migration import migrate_invite_status
 from kurafolio.persistence.market_migration import migrate_market
 from kurafolio.persistence.scale_migration import migrate_import_scale
+from kurafolio.persistence.streams_migration import migrate_competing_streams
 from kurafolio.persistence.preferences_migration import migrate_preferences
 from kurafolio.persistence.source_migration import migrate_sources
 from kurafolio.persistence.validator_migration import migrate_bounded_validators
@@ -55,7 +56,8 @@ from test_ingestion_activation import (
     profile as activation_profile, receipt,
 )
 from test_imp007g_support import (
-    DELTA_ZERO, ROOT, a07_11_chain, canonical as cjson, digest, expected, load_vectors, materialize,
+    DELTA_ZERO, ROOT, a07_11_chain, canonical as cjson, combined_snapshot_vectors, digest,
+    expected, load_vectors, materialize,
 )
 
 UTC = timezone.utc
@@ -287,6 +289,8 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
                        self.roles['worker'], self.roles['market'], self.key_digest, catalog)
         migrate_import_scale(self.owner_db, self.roles['runtime'], self.roles['gateway'],
                              self.roles['worker'], self.roles['market'], self.key_digest, catalog)
+        migrate_competing_streams(self.owner_db, self.roles['runtime'], self.roles['gateway'],
+                                  self.roles['worker'], self.roles['market'], self.key_digest, catalog)
         self.format_version = self.profile['format_versions'][0]
         self.catalog_digest = sha(wire_canonical(primitive(catalog)))
         if activate:
@@ -323,17 +327,29 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
         body['profile_digest'] = digest(cjson(body))
         return body
 
-    def combined_exact_members(self):
-        """Return the exact frozen A07-01 combined catalog and its four members.
+    def _active_catalog(self, descriptors):
+        """One catalog with every given descriptor ACTIVE, in canonical order."""
+        descriptors = tuple(sorted(descriptors, key=installation_id))
+        definition_rows = {}
+        for descriptor in descriptors:
+            definition_rows.setdefault(descriptor.plugin_id,
+                                       Definition(descriptor.plugin_id, descriptor.provider_id,
+                                                  'Synthetic', 'Synthetic test', None))
+        definitions = tuple(definition_rows[name] for name in sorted(definition_rows))
+        availability = tuple(Availability(installation_id(item), 'ACTIVE', '1') for item in descriptors)
+        return CatalogSnapshot(1, '1', definitions, descriptors, availability)
 
-        The helper follows the owner's eventual resolution of IMP-133 (r7 fixture
-        plugin identity or catalog contract); no builder-invented alias is used.
+    def combined_exact_members(self):
+        """Return the exact A07-01 combined catalog and its four members.
+
+        The snapshot importer uses the IMP-133 supplement identity approved under
+        Gate A; every other member keeps its sealed or built-in vectors.
         """
         from kurafolio.data_sources.compatibility_v1 import builtin_descriptors, import_descriptors
         parser_descriptor = decode_contract(Descriptor, ORACLE['descriptor-parser2.json'])
         parser_profile = deepcopy(ORACLE['wrapper-parser2.json'])
-        snapshot_descriptor = decode_contract(Descriptor, ORACLE['descriptor-snapshot.json'])
-        snapshot_profile = deepcopy(ORACLE['wrapper-snapshot.json'])
+        snapshot_descriptor_body, snapshot_profile = combined_snapshot_vectors()
+        snapshot_descriptor = decode_contract(Descriptor, snapshot_descriptor_body)
         ws_descriptor = next(item for item in builtin_descriptors(
             package_distribution='kurafolio', package_version='0.1.0',
             artifact_sha256='1' * 64, execution_image_digest='b' * 64,
@@ -351,19 +367,8 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
                    ('wealthsimple', ws_descriptor, ws_profile),
                    ('bullbitcoin', bull_descriptor, bull_profile)]
         members.sort(key=lambda item: installation_id(item[1]))
-        descriptors = tuple(item[1] for item in members)
-        definition_rows = {}
-        for descriptor in descriptors:
-            definition_rows.setdefault(descriptor.plugin_id,
-                                       Definition(descriptor.plugin_id, descriptor.provider_id,
-                                                  'Synthetic', 'Synthetic test', None))
-        definitions = tuple(definition_rows[name] for name in sorted(definition_rows))
-        availability = tuple(Availability(installation_id(item), 'ACTIVE', '1') for item in descriptors)
-        catalog = CatalogSnapshot(1, '1', definitions, descriptors, availability)
+        catalog = self._active_catalog(tuple(item[1] for item in members))
         return catalog, members
-
-    def combined_exact_catalog(self):
-        return self.combined_exact_members()[0]
 
     def provision_combined(self):
         """Provision one fresh activated product instance with the exact combined catalog."""
@@ -416,6 +421,8 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
                        self.roles['worker'], self.roles['market'], self.key_digest, catalog)
         migrate_import_scale(self.owner_db, self.roles['runtime'], self.roles['gateway'],
                              self.roles['worker'], self.roles['market'], self.key_digest, catalog)
+        migrate_competing_streams(self.owner_db, self.roles['runtime'], self.roles['gateway'],
+                                  self.roles['worker'], self.roles['market'], self.key_digest, catalog)
         self.catalog = catalog
         self.catalog_digest = sha(wire_canonical(primitive(catalog)))
         profiles = [profile for _, _, profile in members]
@@ -468,6 +475,8 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
                 'descriptor': descriptor, 'profile': profile, 'installation': install,
                 'format_version': profile['format_versions'][0],
                 'connection': created.json()['resource']}
+        self.create_body = {}  # create_set supplies operation_id and members
+        self.profile = self.combined_info['parser2']['profile']
         auth = self.app.state.auth
         self.principal = auth.resolve(self.client.cookies.get(self.settings.cookie_name))
         self.gateway = auth.imports
@@ -475,6 +484,35 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
         os.chmod(self.journal, 0o700)
         self.addCleanup(shutil.rmtree, self.journal, True)
         return self
+
+    def _assert_combined_active(self):
+        """AC-IMP-133-02: every combined descriptor is ACTIVE, enabled and connected."""
+        self.assertEqual(4, len(self.catalog.availability))
+        self.assertEqual({'ACTIVE'}, {entry.status for entry in self.catalog.availability})
+        synthetic = {family: self.combined_info[family] for family in ('parser2', 'snapshot')}
+        self.assertEqual(
+            {'parser2': 'synthetic.qa', 'snapshot': 'synthetic.qa.snapshot'},
+            {family: info['descriptor'].plugin_id for family, info in synthetic.items()})
+        self.assertEqual(
+            {'parser2': 'synthetic.qa', 'snapshot': 'synthetic.qa'},
+            {family: info['descriptor'].provider_id for family, info in synthetic.items()})
+        self.assertNotEqual(synthetic['parser2']['installation'],
+                            synthetic['snapshot']['installation'])
+        listing = self.client.get('/api/v2/sources', headers=self.headers).json()
+        items = {item['plugin_id']: item for item in listing['items']}
+        for family, info in self.combined_info.items():
+            plugin_id = info['descriptor'].plugin_id
+            item = items[plugin_id]
+            self.assertEqual(info['descriptor'].provider_id, item['provider_id'], family)
+            capability, = [entry for entry in item['capabilities']
+                           if entry['capability'] == 'FILE_IMPORT']
+            self.assertEqual('ENABLED', capability['status'], family)
+            self.assertEqual(1, capability['connection_count'], family)
+            self.assertEqual(info['installation'],
+                             capability['active_installation_id'], family)
+            self.assertEqual('ENABLED', info['connection']['status'], family)
+            self.assertEqual(info['installation'],
+                             info['connection']['installation_id'], family)
 
     def _combined_member_fixture(self, family):
         if family == 'parser2':
@@ -1422,14 +1460,6 @@ class Imp007gBase(pg.IngestionAppendOnlyPostgresTests):
             self.admin_target_sql(original)
             self.assertEqual(before_digest, self.snapshot_structure_digest())
 
-    def _migrate_exact_combined_sources(self):
-        """Drive the exact r7 mixed/four-member catalog through product migrate_sources."""
-        from kurafolio.persistence.source_migration import migrate_sources
-        name = self.fresh_database()
-        owner = self.database('migration', name, 'sources')
-        return migrate_sources(owner, self.roles['runtime'], self.roles['gateway'],
-                               self.key_digest, self.combined_exact_catalog())
-
     def finalize_restored_target(self, target_db):
         """Attempt the IMP-109 operator finalize-ingestion-restore command."""
         secret = self.path / ('finalize-' + uuid.uuid4().hex[:8] + '.conninfo')
@@ -1647,18 +1677,11 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.assertEqual(derived['source_revisions'], after['source_revisions'])
         self.assertEqual(derived['lineage'], after['lineage'])
 
-    def test_defect_a07_01_exact_combined_catalog_observed_imp_133(self):
-        """IMP-133 defect signature (delete when owner resolves the spec conflict)."""
-        from kurafolio.data_sources.contract_v1 import ContractError
-        with self.assertRaises(ContractError) as caught:
-            self._migrate_exact_combined_sources()
-        self.assertEqual('source_context_invalid', caught.exception.code)
-
-    @unittest.expectedFailure
     def test_a07_01_combined_mixed_and_four_member_sets_imp_133(self):
-        """A07-01; AC-IMP-007G-01; IMP-133: exact mixed/four-member booking."""
+        """A07-01; AC-IMP-007G-01; AC-IMP-133-02, AC-IMP-133-03, AC-IMP-133-04, AC-IMP-133-07: exact mixed/four-member booking."""
         mixed_expected = expected('A07-01', 'mixed')
         self.provision_combined()
+        self._assert_combined_active()
         mixed_delta = self._combined_book_part('mixed')
         self._assert_combined_inserted_rows(mixed_expected['inserted_rows'], mixed_delta)
         self.assertEqual(mixed_expected['accepted_generation_delta'],
@@ -1667,6 +1690,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                          mixed_delta['mapping_generation_delta'])
         four_expected = expected('A07-01', 'four')
         self.provision_combined()
+        self._assert_combined_active()
         four_delta = self._combined_book_part('four')
         self._assert_combined_inserted_rows(four_expected['inserted_rows'], four_delta)
         self.assertEqual(four_expected['accepted_generation_delta'],
@@ -1674,8 +1698,61 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         self.assertEqual(four_expected['mapping_generation_delta'],
                          four_delta['mapping_generation_delta'])
 
+    def test_a07_01_two_active_installations_of_one_plugin_refused(self):
+        """AC-IMP-133-06: the sealed descriptors cannot both be ACTIVE; nothing is written."""
+        from kurafolio.data_sources.catalog_v1 import ContentProof, _PROOF_SEAL
+        from kurafolio.data_sources.contract_v1 import ContractError
+        from kurafolio.persistence.source_migration import migrate_sources
+        parser_descriptor = decode_contract(Descriptor, ORACLE['descriptor-parser2.json'])
+        snapshot_descriptor = decode_contract(Descriptor, ORACLE['descriptor-snapshot.json'])
+        descriptors = (parser_descriptor, snapshot_descriptor)
+        conflicting = self._active_catalog(descriptors)
+        proofs = tuple(
+            ContentProof(installation_id(descriptor), descriptor.artifact_sha256,
+                         descriptor.execution_image_digest, '0' * 64, 0, _PROOF_SEAL)
+            for descriptor in descriptors)
+
+        # Case A: an empty database keeps no source, identity or foundation schema.
+        empty_name = self.fresh_database()
+        empty = self.database('migration', empty_name, 'sources')
+        with self.assertRaises(ContractError) as caught:
+            migrate_sources(empty, self.roles['runtime'], self.roles['gateway'],
+                            self.key_digest, conflicting, proofs=proofs)
+        self.assertEqual('source_context_invalid', caught.exception.code)
+        namespaces = {row[0] for row in self.admin_sql(
+            'SELECT nspname FROM pg_catalog.pg_namespace', database=empty_name)}
+        for schema in ('wl_pg', 'wl_identity', 'wl_sources'):
+            self.assertNotIn(schema, namespaces)
+
+        # Case B: an already migrated parser-only catalog keeps every source row.
+        migrated_name = self.fresh_database()
+        migrated = self.database('migration', migrated_name, 'sources')
+        migrate_sources(migrated, self.roles['runtime'], self.roles['gateway'],
+                        self.key_digest, self._active_catalog((parser_descriptor,)),
+                        proofs=proofs[:1])
+
+        def source_rows():
+            with migrated.engine.begin() as conn:
+                return {
+                    'installations': execute(
+                        conn, 'SELECT to_jsonb(t)::text FROM wl_sources.installations t ORDER BY 1'
+                    ).scalars().all(),
+                    'catalog_state': execute(
+                        conn, 'SELECT to_jsonb(t)::text FROM wl_sources.catalog_state t ORDER BY 1'
+                    ).scalars().all(),
+                }
+
+        before = source_rows()
+        self.assertEqual(1, len(before['installations']))
+        self.assertEqual(1, len(before['catalog_state']))
+        with self.assertRaises(ContractError) as caught:
+            migrate_sources(migrated, self.roles['runtime'], self.roles['gateway'],
+                            self.key_digest, conflicting, proofs=proofs)
+        self.assertEqual('source_context_invalid', caught.exception.code)
+        self.assertEqual(before, source_rows())
+
     def test_a07_01_fifth_member_refused_with_delta_zero(self):
-        """A07-01; AC-IMP-007G-01, AC-IMP-007G-06: a fifth member is refused independently of IMP-133."""
+        """A07-01; AC-IMP-007G-01, AC-IMP-007G-06, AC-IMP-133-05: a fifth member is refused."""
         self.provision('parser2')
         member = dict(self.create_body['members'][0])
         before = self.counts()
@@ -2698,15 +2775,6 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             prestate=prestate)
         return prestate, result, review_conflict, plan_conflict, response_conflict
 
-    def test_defect_a07_09_unresolved_observed_imp_129(self):
-        """IMP-129 defect signature (delete when CONFLICT review is offered)."""
-        prestate, result, review_conflict, plan_conflict, response_conflict = self._unresolved_two_connections()
-        self.assertEqual('RECONCILING', review_conflict['state'])
-        self.assertTrue(any('code=import_conflict' in line for line in review_conflict['refused']))
-        self.assertIsNone(response_conflict, review_conflict)
-        self.assert_financial_prestate(prestate['rows'], prestate['counts'])
-
-    @unittest.expectedFailure
     def test_a07_09_unresolved_two_connections_imp_129(self):
         """A07-09; AC-IMP-007G-01; IMP-129 (IMP-007X): unresolved streams CONFLICT review."""
         prestate, result, review_conflict, plan_conflict, response_conflict = self._unresolved_two_connections()
@@ -2927,7 +2995,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         with patch.dict(os.environ, {'PATH': str(tools) + os.pathsep + os.environ['PATH']}):
             receipt = backup_ingestion(self.configs['migration'], backup.resolve(), roles)['manifest_sha256']
             restored = restore_ingestion(config, backup.resolve(), receipt, roles)
-        self.assertEqual({'schema_revision': '0010_import_scale', 'ready': False,
+        self.assertEqual({'schema_revision': '0011_competing_streams', 'ready': False,
                           'quarantined': True}, restored)
         database = Database(config)
         try:
@@ -4382,7 +4450,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
         import psycopg
         from kurafolio.ingestion import activation_inputs
         from kurafolio.persistence.errors import PersistenceError
-        from kurafolio.persistence.scale_migration import (
+        from kurafolio.persistence.streams_migration import (
             verify_inventory, verify_runtime_inventory)
         from kurafolio.persistence.ingestion_activation import activate_ingestion
         from kurafolio.persistence.identity import IdentityError
@@ -5007,7 +5075,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
                         self.assertEqual((True, True), ready, label)
                         incarnation, epoch = execute(conn, """SELECT incarnation,restore_epoch
                             FROM wl_pg.instance_state WHERE id=1""").one()
-                        relations = _relation_evidence(conn, '0010_import_scale')
+                        relations = _relation_evidence(conn, '0011_competing_streams')
                 finally:
                     work_db.close()
                 work_conn = conninfo_to_dict(self.conninfo('migration', work))
@@ -5144,7 +5212,7 @@ class Imp007gBookingPostgresTests(Imp007gBase):
             for name in targets:
                 config = self.make_config('migration', name)
                 result = restore_ingestion(config, backup.resolve(), receipt, roles)
-                self.assertEqual({'schema_revision': '0010_import_scale', 'ready': False,
+                self.assertEqual({'schema_revision': '0011_competing_streams', 'ready': False,
                                   'quarantined': True}, result)
                 database = Database(config)
                 try:

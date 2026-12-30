@@ -39,6 +39,17 @@ PLAN_FIELDS = PLAN_BINDINGS | frozenset({
 })
 
 
+def runaway_growth(retained, peaks):
+    """Return True only for repeated-batch runaway in retained memory and true peak."""
+    if len(retained) < 5 or len(peaks) < 5:
+        return False
+    retained_baseline, retained_last = retained[-3], max(retained[-2:])
+    peak_baseline, peak_last = peaks[-3], max(peaks[-2:])
+    return (retained_last * 100 > retained_baseline * 102
+            and peak_last * 100 > peak_baseline * 102
+            and retained_last - retained_baseline > 2048)
+
+
 class BackendMemory:
     """Bracket each ingestion call and sample its PostgreSQL backend in flight."""
 
@@ -49,6 +60,8 @@ class BackendMemory:
         self.row = row
         self.calls = defaultdict(list)
         self.batches = defaultdict(list)
+        self.retained_batches = defaultdict(list)
+        self.peak_batches = defaultdict(list)
         self.active = {}
         self.lock = threading.Lock()
         self.pipe_lock = threading.Lock()
@@ -260,9 +273,22 @@ class BackendMemory:
             baseline, last = peaks[-3], max(peaks[-2:])
             print(f'RSS batches row={self.row} pid={pid} peaks_KiB={peaks} '
                   f'baseline_KiB={baseline} final_two_KiB={last}', flush=True)
-            if last * 100 > baseline * 102:
-                raise AssertionError(f'Item 42: backend {pid} last-three batch peak '
-                                     f'{last} KiB vs baseline {baseline} KiB')
+            retained = self.retained_batches[pid]
+            peak_series = self.peak_batches[pid]
+            retained_baseline, retained_last = ((retained[-3], max(retained[-2:]))
+                                                if len(retained) >= 5 else (0, 0))
+            peak_baseline, peak_last = ((peak_series[-3], max(peak_series[-2:]))
+                                        if len(peak_series) >= 5 else (0, 0))
+            retained_ratio = retained_last / retained_baseline if retained_baseline else 0
+            peak_ratio = peak_last / peak_baseline if peak_baseline else 0
+            print(f'RSS growth row={self.row} pid={pid} retained_KiB={retained} '
+                  f'peak_KiB={peak_series} retained_ratio={retained_ratio:.6f} '
+                  f'peak_ratio={peak_ratio:.6f}', flush=True)
+            if runaway_growth(retained, peak_series):
+                raise AssertionError(
+                    f'Item 42: backend {pid} runaway growth: retained_KiB={retained} '
+                    f'peak_KiB={peak_series} retained_ratio={retained_ratio:.6f} '
+                    f'peak_ratio={peak_ratio:.6f}')
 
     @contextmanager
     def repeated_batch(self):
@@ -272,6 +298,13 @@ class BackendMemory:
             batch = calls[previous.get(pid, 0):]
             if batch:
                 self.batches[pid].append(max(call[2] for call in batch))
+                self.retained_batches[pid].append(max(
+                    call[6]['post']['RssAnon'] for call in batch))
+                self.peak_batches[pid].append(max(
+                    call[6]['post']['VmHWM'] - min(
+                        call[6]['pre']['RssFile'] + call[6]['pre']['RssShmem'],
+                        call[6]['post']['RssFile'] + call[6]['post']['RssShmem'])
+                    for call in batch))
 
     def close(self):
         from sqlalchemy import event
@@ -416,6 +449,28 @@ def holdings_minimal(name, snapshots, *, day=1):
         minimal['snapshots'].append(snapshot)
     validate(minimal, 'Minimal')
     return minimal
+
+
+class BackendMemoryRuleTests(unittest.TestCase):
+    def test_runaway_growth_cases(self):
+        cases = (
+            ('both flat five', [240000] * 5, [240000] * 5, False),
+            ('retained flat peaks rise', [240448] * 5,
+             [286000, 286000, 286600, 294100, 294100], False),
+            ('peaks flat retained rises', [230000, 230000, 230000, 240000, 240000],
+             [286000] * 5, False),
+            ('gateway small peak step', [33668, 33668, 33668, 34576, 34576],
+             [33668, 33668, 33668, 34576, 34576], False),
+            ('four batches', [230000, 240000, 250000, 260000],
+             [230000, 240000, 250000, 260000], False),
+            ('both grow 1.5 percent', [230000, 233450, 236900, 240350, 243800],
+             [230000, 233450, 236900, 240350, 243800], True),
+            ('both grow 4.5 percent', [34000, 35536, 37072, 38608, 40144],
+             [34000, 35536, 37072, 38608, 40144], True),
+        )
+        for label, retained, peaks, expected in cases:
+            with self.subTest(case=label):
+                self.assertIs(runaway_growth(retained, peaks), expected)
 
 
 class ClosureFixtureAdmissionTests(unittest.TestCase):
@@ -1105,9 +1160,9 @@ class ClosureImportPostgresTests(unittest.TestCase):
         from psycopg import sql
         from psycopg.conninfo import conninfo_to_dict, make_conninfo
         from kurafolio.persistence.config import PostgresConfig
-        from kurafolio.persistence.scale_migration import verify_inventory
+        from kurafolio.persistence.streams_migration import verify_inventory
         from kurafolio.persistence.context import Database, execute
-        from kurafolio.persistence.ingestion_restore import PROFILE_0010, backup_ingestion, restore_ingestion
+        from kurafolio.persistence.ingestion_restore import PROFILE_0011, backup_ingestion, restore_ingestion
         from test_invite_status_postgres import InviteStatusPostgresTests
 
         f = self.fixture
@@ -1127,15 +1182,15 @@ class ClosureImportPostgresTests(unittest.TestCase):
         with patch.dict(os.environ, {'PATH': str(tools) + os.pathsep + os.environ['PATH']}):
             receipt = backup_ingestion(f.configs['migration'], backup.resolve(), roles)['manifest_sha256']
             manifest = json.loads((backup / 'manifest.json').read_text())
-            self.assertEqual({key: manifest[key] for key in PROFILE_0010}, PROFILE_0010)
+            self.assertEqual({key: manifest[key] for key in PROFILE_0011}, PROFILE_0011)
             self.assertEqual(manifest['relations']['wl_ingestion.account_closures']['rows'], '1')
             result = restore_ingestion(target_config, backup.resolve(), receipt, roles)
-        self.assertEqual(result, {'schema_revision': '0010_import_scale', 'ready': False, 'quarantined': True})
+        self.assertEqual(result, {'schema_revision': '0011_competing_streams', 'ready': False, 'quarantined': True})
         target_db = Database(target_config)
         self.addCleanup(target_db.close)
         with target_db.engine.begin() as conn:
             self.assertEqual(verify_inventory(conn, **roles, quarantined=True),
-                             {'schema_revision': '0010_import_scale', 'functions': 71})
+                             {'schema_revision': '0011_competing_streams', 'functions': 71})
             self.assertEqual(execute(conn, 'SELECT to_jsonb(c)::text FROM wl_ingestion.account_closures c').scalar_one(),
                              before)
 

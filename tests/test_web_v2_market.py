@@ -170,5 +170,63 @@ class MarketHttpTests(unittest.TestCase):
             {'outcome', 'round', 'checked_at', 'running'})
 
 
+class MarketRefreshCliWiringTests(unittest.TestCase):
+    def test_refresh_market_uses_streams_runtime_check(self):
+        """F1: refresh-market calls the 0011 market runtime check, not the 0010 copy."""
+        import contextlib
+        import os
+        from types import SimpleNamespace
+        from kurafolio.web_v2.__main__ import _refresh_market
+
+        calls = []
+
+        class Engine:
+            @contextlib.contextmanager
+            def begin(self):
+                yield object()
+
+        class Store:
+            engine = Engine()
+            def close(self):
+                calls.append('close')
+
+        class Runner:
+            def __init__(self, *args, **kwargs):
+                calls.append('runner')
+            def tick(self):
+                return {'leader': True, 'round': 1}
+
+        def streams_check(conn):
+            calls.append(('streams', conn))
+
+        def scale_check(conn):
+            calls.append(('scale', conn))
+
+        args = SimpleNamespace(market_file=Path('market.conninfo'),
+                               market_config=Path('market.json'),
+                               refresh_config=None, once=True)
+        env = {key: '' for key in os.environ if key.startswith('PG')}
+        with patch.dict(os.environ, env, clear=False), \
+                patch('kurafolio.market.config.MarketSettings.from_file',
+                      return_value=SimpleNamespace(max_requests_per_minute=1)), \
+                patch('kurafolio.market.config.build_quote_service',
+                      return_value=SimpleNamespace(provider=None)), \
+                patch('kurafolio.market.refresh_config.RefreshSettings.from_mapping',
+                      return_value=SimpleNamespace(lease_seconds=90)), \
+                patch('kurafolio.persistence.config.PostgresConfig.from_secret_file',
+                      return_value=object()), \
+                patch('kurafolio.market.store.MarketStore.from_config',
+                      return_value=Store()), \
+                patch('kurafolio.market.refresh.RefreshRunner', Runner), \
+                patch('kurafolio.persistence.streams_migration.verify_market_runtime',
+                      streams_check), \
+                patch('kurafolio.persistence.scale_migration.verify_market_runtime',
+                      scale_check), \
+                patch('builtins.print'):
+            self.assertEqual(0, _refresh_market(args))
+        self.assertEqual([item[0] if isinstance(item, tuple) else item for item in calls],
+                         ['streams', 'runner', 'close'])
+
+
 if __name__ == '__main__':
     unittest.main()

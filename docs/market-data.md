@@ -111,10 +111,17 @@ gateway and worker roles). It can read the public `wl_market` tables and call th
 refresh functions, and has no access to any other schema. Before `migrate-market`,
 take a `0008` `backup-ingestion`. Run `migrate-market` after
 `migrate-bounded-validators` with `--market-role`, then take a `0009`
-`backup-ingestion` with the same `--market-role` and run `migrate-import-scale`
-with the four roles. Later run `restore-ingestion`, `serve` and
-`activate-ingestion` with `--market-role`; backups from `0009` and `0010`
+`backup-ingestion` with the same `--market-role`, run `migrate-import-scale`
+with the four roles, then run `migrate-competing-streams` with the four roles. Later run `restore-ingestion`, `serve` and
+`activate-ingestion` with `--market-role`; backups from `0009`, `0010` and `0011`
 require it.
+
+The V2 deployment runs this process automatically as the `refresh-market`
+service and provisions its `kf_market` login and private connection file. To
+change the two configuration files in that deployment, pass `start
+--market-config FILE` and `start --refresh-config FILE`; the script validates
+both files with the merged settings code and stores them in the project. See
+[the deployment guide](web-v2-deploy.md#market-configuration-and-the-refresh-service).
 
 The configuration file is a small JSON object of at most 4096 bytes. Unknown keys,
 wrong types and out-of-range values are refused. The four defaults approved by the

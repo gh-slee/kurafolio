@@ -24,6 +24,7 @@ def validate_review_bundle(data, *, stages):
     if review['content_digest'] != digest(review['content']):
         raise IngestionError('import_invalid', '$.review.content_digest')
     _closure_bindings(review['state'], rows, plan, stages)
+    _stream_bindings(review['state'], rows)
     _review_evidence(review, plan, stages)
     if review['state'] != 'READY':
         if plan is not None or review['plan_digest'] is not None:
@@ -57,6 +58,22 @@ def validate_review_bundle(data, *, stages):
         raise IngestionError('import_invalid', '$.review.content.rows')
     verify_staged_material(plan, stages)
     return bundle
+
+
+def _stream_bindings(state, rows):
+    competing = [x for x in rows if x['type'] == 'competing_streams']
+    if len(competing) > 1 or (competing and state != 'CONFLICT'):
+        raise IngestionError('import_invalid', '$.review.content.rows')
+    if not competing:
+        return
+    row = competing[0]
+    pairs = row['pairs']
+    count = int(row['pair_count'])
+    if count < len(pairs) or (len(pairs) < 128 and count != len(pairs)):
+        raise IngestionError('import_invalid', '$.review.content.rows')
+    keys = [(pair['member_id'], int(pair['local_id']), pair['accepted_revision_id']) for pair in pairs]
+    if any(left >= right for left, right in zip(keys, keys[1:])):
+        raise IngestionError('import_invalid', '$.review.content.rows')
 
 
 def _closure_bindings(state, rows, plan, stages):

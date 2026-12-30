@@ -201,8 +201,8 @@ ingestion. Then run `operator migrate-ingestion`, `operator migrate-invite-statu
 `operator migrate-preferences`, `operator migrate-account-closures`,
 `operator migrate-bounded-validators`, `operator migrate-market`,
 `backup-ingestion --market-role <market role>`, `operator migrate-import-scale`,
-then `activate-ingestion --market-role <market role>`. The `ingestion` profile serves only
-`0010_import_scale`. Configure both the worker and launcher and obtain
+`operator migrate-competing-streams`, then `activate-ingestion --market-role <market role>`. The `ingestion` profile serves only
+`0011_competing_streams`. Configure both the worker and launcher and obtain
 a passing receipt from [the readiness probe](#readiness-probe) before activation.
 
 ```bash
