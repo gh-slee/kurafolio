@@ -309,3 +309,4 @@ None open. On 2026-12-31 the owner approved option (a) of items 1 to 3 together 
 
 - 2026-12-31 opencode/opus-5.6: filed and planned from `main` at `ee23423` on branch `plan/app-011d-slim`, after the owner answered "yes" to the orchestrator's proposal for a smaller first import page. That answer covers the direction, not this text.
 - 2026-12-31 opencode/opus-5.6: Gate A. The orchestrator asked the owner to approve the text at sha256:d9f420be77459b0614c3d01f73169bd6de17470c2ff074a32542af7d6ec47176, option (a) of Decisions needed 1 to 3, and publication of this plan. The owner answered: "approve but this session is for planning and orchestrating v2 progress only". Recorded `gate_approval`, `spec_approved` and `status: ready`. No gated text changed. The answer does not start a build in that session.
+- 2026-12-31 opencode/opus-5.6: planning pull request opened: https://github.com/gh-slee/kurafolio/pull/262
