@@ -1244,7 +1244,7 @@ class ClosureImportPostgresTests(unittest.TestCase):
         return holdings_minimal(name, [[('P', 'all', ('PA', 'PB'))]], day=day)
 
     def test_ac_imp_007t_01_03_05_close_and_replay(self):
-        """AC-IMP-007T-01, AC-IMP-007T-03, AC-IMP-007T-05: closure and receipt replay.
+        """AC-IMP-007T-01, AC-IMP-007T-03, AC-IMP-007T-05, AC-ANL-112-01, AC-ANL-112-05: closure and receipt replay.
 
         PG18.6 peak gateway/worker RSS: 432,080/561,036 KiB.
         """
@@ -1323,7 +1323,7 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assert_scoped_reader_and_immutable()
 
     def test_ac_imp_007t_06_new_scope_reopening(self):
-        """AC-IMP-007T-06: old existing/new-scope files cannot reopen; F7 can.
+        """AC-IMP-007T-06, AC-ANL-112-03: old existing/new-scope files cannot reopen; F7 can.
 
         PG18.6 peak gateway/worker RSS: 430,616/548,672 KiB.
         """
@@ -1402,7 +1402,7 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertEqual(f.scalar('SELECT to_jsonb(c)::text FROM wl_ingestion.account_closures c'), closure)
 
     def test_ac_imp_007t_06_existing_head_reopens(self):
-        """AC-IMP-007T-06: F4 reopens Q's existing scope and F5 asks again.
+        """AC-IMP-007T-06, AC-ANL-112-02: F4 reopens Q's existing scope and F5 asks again.
 
         PG18.6 peak gateway/worker RSS: 430,700/561,252 KiB.
         """
@@ -1916,7 +1916,7 @@ class ClosureImportPostgresTests(unittest.TestCase):
             time.sleep(float(seconds))
 
     def test_ac_imp_007t_03_06_partial_reopening(self):
-        """AC-IMP-007T-03, AC-IMP-007T-06: Q2 closes two heads and reopens one.
+        """AC-IMP-007T-03, AC-IMP-007T-06, AC-ANL-112-02: Q2 closes two heads and reopens one.
 
         PG18.6: 11.133 s; worker/gateway peaks 549,864/432,836 KiB,
         maximum basis 0.219 s, reference/rewrite equivalence 0.007/0.003 s.
