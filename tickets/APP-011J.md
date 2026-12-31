@@ -2,7 +2,7 @@
 id: APP-011J
 title: Add a first V2 Import Data page for files that only add new data
 priority: P0
-status: ready
+status: in_progress
 type: feature
 parent: APP-011
 depends_on: [APP-011A, APP-011C, IMP-007E, IMP-007U, IMP-007T, IMP-117, IMP-119]
@@ -13,7 +13,7 @@ agent_tier: standard
 gate: owner
 gate_approval: "owner 2026-12-31, \"approve but this session is for planning and orchestrating v2 progress only\", in the orchestrator session, to Gate A on the full Goal, Requirements and Acceptance criteria of APP-011J at sha256:d9f420be77459b0614c3d01f73169bd6de17470c2ff074a32542af7d6ec47176"
 review: independent
-branch:
+branch: ticket/app-011j-add-a-first-v2-import-data-page-for-file
 pr:
 spec:
 spec_approved: sha256:d9f420be77459b0614c3d01f73169bd6de17470c2ff074a32542af7d6ec47176
@@ -299,8 +299,8 @@ None open. On 2026-12-31 the owner approved option (a) of items 1 to 3 together 
 
 ## Handoff
 
-- State: Gate A is recorded and the Build plan is written. Not started.
-- Next step: the owner merges the plan pull request, then a builder claims the ticket in a new session.
+- State: Claimed by opencode/deepseek-flash; build starting.
+- Next step: Plan step 1, imports-model.ts and unit tests.
 - Verify: `npm --prefix frontend run build`; `npm --prefix frontend test`; `npm --prefix frontend run check:source`; `npm --prefix frontend run format:check`; `npm --prefix frontend run test:e2e`
 - Gotchas: The browser suite needs local port binding and a headless browser; set `KURAFOLIO_E2E_PORT` to the claim's `port_base`. The fakes cannot prove the real upload path; ENG-023 covers that, so try one synthetic file on a disposable V2 instance if one is available and report whether that ran.
 - Open questions: none.
@@ -310,3 +310,4 @@ None open. On 2026-12-31 the owner approved option (a) of items 1 to 3 together 
 - 2026-12-31 opencode/opus-5.6: filed and planned from `main` at `ee23423` on branch `plan/app-011d-slim`, after the owner answered "yes" to the orchestrator's proposal for a smaller first import page. That answer covers the direction, not this text.
 - 2026-12-31 opencode/opus-5.6: Gate A. The orchestrator asked the owner to approve the text at sha256:d9f420be77459b0614c3d01f73169bd6de17470c2ff074a32542af7d6ec47176, option (a) of Decisions needed 1 to 3, and publication of this plan. The owner answered: "approve but this session is for planning and orchestrating v2 progress only". Recorded `gate_approval`, `spec_approved` and `status: ready`. No gated text changed. The answer does not start a build in that session.
 - 2026-12-31 opencode/opus-5.6: planning pull request opened: https://github.com/gh-slee/kurafolio/pull/262
+- 2026-12-31 opencode/deepseek-flash: claimed in worktree `work/worktrees/app-011j` on branch `ticket/app-011j-add-a-first-v2-import-data-page-for-file`; started Plan step 1.
