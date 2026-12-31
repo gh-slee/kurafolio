@@ -278,9 +278,9 @@ Python, SQL, contracts, the V1 import page, the analysis pages, `importableSourc
 ## Plan
 
 - [x] 1. `imports-model.ts` with unit tests, `upload`, the exports from `sources.tsx`, the route and the shell fakes.
-- [ ] 2. Step 1, waiting and re-upload (cases 09 and 11).
-- [ ] 3. Step 2 with matching, review and refusal (cases 02 to 06).
-- [ ] 4. Step 3 and "Upload again" (cases 01, 07 and 08), then history (case 10).
+- [x] 2. Step 1, waiting and re-upload (cases 09 and 11).
+- [x] 3. Step 2 with matching, review and refusal (cases 02 to 06).
+- [x] 4. Step 3 and "Upload again" (cases 01, 07 and 08), then history (case 10).
 - [ ] 5. Three locales, accessibility and layout (case 12), docs, and synthetic screenshots for the pull request. No README image shows this page.
 
 ## Decisions needed
@@ -299,8 +299,8 @@ None open. On 2026-12-31 the owner approved option (a) of items 1 to 3 together 
 
 ## Handoff
 
-- State: Plan step 1 committed: `imports-model.ts` with 25 unit tests, `upload` in `api.ts`, exports from `sources.tsx`, the `/app/import` route and the shell/settings fakes. `ImportPage` is still a placeholder notice.
-- Next step: Plan step 2, step 1 UI, waiting and re-upload in `imports.tsx`.
+- State: Plan steps 1 to 4 committed: model, upload transport, route, step 1, waiting and re-upload, matching/review/refusal, step 3, Upload again, history, locale keys (182 app011j keys) and browser tests. `v2-import.spec.ts` has 27 passing tests; unit tests 26 passing. Docs and synthetic screenshots remain.
+- Next step: Plan step 5: docs in `docs/web-frontend.md`, `docs/capability-status.md`, `docs/web-v2-deploy.md`, synthetic screenshots, full command runs and PR body.
 - Verify: `npm --prefix frontend run build`; `npm --prefix frontend test`; `npm --prefix frontend run check:source`; `npm --prefix frontend run format:check`; `npm --prefix frontend run test:e2e`
 - Gotchas: The browser suite needs local port binding and a headless browser; set `KURAFOLIO_E2E_PORT` to the claim's `port_base`. The fakes cannot prove the real upload path; ENG-023 covers that, so try one synthetic file on a disposable V2 instance if one is available and report whether that ran.
 - Open questions: none.
@@ -310,4 +310,4 @@ None open. On 2026-12-31 the owner approved option (a) of items 1 to 3 together 
 - 2026-12-31 opencode/opus-5.6: filed and planned from `main` at `ee23423` on branch `plan/app-011d-slim`, after the owner answered "yes" to the orchestrator's proposal for a smaller first import page. That answer covers the direction, not this text.
 - 2026-12-31 opencode/opus-5.6: Gate A. The orchestrator asked the owner to approve the text at sha256:d9f420be77459b0614c3d01f73169bd6de17470c2ff074a32542af7d6ec47176, option (a) of Decisions needed 1 to 3, and publication of this plan. The owner answered: "approve but this session is for planning and orchestrating v2 progress only". Recorded `gate_approval`, `spec_approved` and `status: ready`. No gated text changed. The answer does not start a build in that session.
 - 2026-12-31 opencode/opus-5.6: planning pull request opened: https://github.com/gh-slee/kurafolio/pull/262
-- 2026-12-31 opencode/deepseek-flash: claimed in worktree `work/worktrees/app-011j` on branch `ticket/app-011j-add-a-first-v2-import-data-page-for-file`; completed Plan step 1 (`imports-model.ts`, unit tests, `upload`, route, fakes).
+- 2026-12-31 opencode/deepseek-flash: claimed in worktree `work/worktrees/app-011j` on branch `ticket/app-011j-add-a-first-v2-import-data-page-for-file`; completed Plan steps 1 to 4 (model, upload transport, route, UI for steps 1 to 3, history, locale keys, unit tests and browser spec).

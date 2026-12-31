@@ -1062,5 +1062,10 @@
   "app011j.error.operation": "此次匯入已變更。請重新讀取其狀態。",
   "app011j.error.general": "匯入未能完成。請重試。",
   "app011j.error.uncertain": "無法確認是否已儲存。請重試。",
-  "app011j.notFound": "此次匯入已不再可用。"
+  "app011j.notFound": "此次匯入已不再可用。",
+  "app011j.match.questions": "核對這些帳戶",
+  "app011j.match.unknownConnection": "此連線",
+  "app011j.entity.account": "帳戶",
+  "app011j.entity.security": "證券",
+  "app011j.entity.issuer": "發行機構"
 }

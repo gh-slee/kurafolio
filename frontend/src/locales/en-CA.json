@@ -1062,5 +1062,10 @@
   "app011j.error.operation": "This import changed. Read its state again.",
   "app011j.error.general": "The import could not finish. Try again.",
   "app011j.error.uncertain": "We could not confirm whether this was saved. Try again.",
-  "app011j.notFound": "This import is no longer available."
+  "app011j.notFound": "This import is no longer available.",
+  "app011j.match.questions": "Check these accounts",
+  "app011j.match.unknownConnection": "this connection",
+  "app011j.entity.account": "Account",
+  "app011j.entity.security": "Security",
+  "app011j.entity.issuer": "Issuer"
 }

@@ -621,6 +621,34 @@ describe("AC-APP-011J-02, AC-APP-011J-03 and AC-APP-011J-06 review", () => {
     });
   });
 
+  it("treats a snapshot authority conflict and its children as older", () => {
+    const rows: PreviewRow[] = [
+      fact({
+        collection: "snapshots",
+        local_id: "1",
+        action: "conflict",
+        required_decision: "authority",
+      }),
+      fact({
+        collection: "records",
+        local_id: "2",
+        action: "conflict",
+        required_decision: "authority",
+      }),
+      fact({
+        collection: "coverage",
+        local_id: "3",
+        action: "conflict",
+        required_decision: "authority",
+      }),
+    ];
+    expect(refusalReasons(rows)).toEqual({
+      reasons: ["older"],
+      affected: { records: 1, coverage: 1, snapshots: 1, membership: 0 },
+      missingAccounts: [],
+    });
+  });
+
   it("classifies records-level identity, unsupported and invented actions", () => {
     for (const required_decision of ["identity", "unsupported"]) {
       const result = refusalReasons([

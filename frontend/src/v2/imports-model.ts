@@ -650,7 +650,7 @@ export function refusalReasons(rows: PreviewRow[]): Refusal {
       }
       const slot = collection as FactCollection;
       const specific =
-        slot === "snapshots" && required === "authority"
+        required === "authority"
           ? "older"
           : slot === "membership" && required === "parent"
             ? "accountList"

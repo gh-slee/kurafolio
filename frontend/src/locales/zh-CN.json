@@ -1062,5 +1062,10 @@
   "app011j.error.operation": "此次导入已更改。请重新读取其状态。",
   "app011j.error.general": "导入未能完成。请重试。",
   "app011j.error.uncertain": "无法确认是否已保存。请重试。",
-  "app011j.notFound": "此次导入已不再可用。"
+  "app011j.notFound": "此次导入已不再可用。",
+  "app011j.match.questions": "核对这些账户",
+  "app011j.match.unknownConnection": "此连接",
+  "app011j.entity.account": "账户",
+  "app011j.entity.security": "证券",
+  "app011j.entity.issuer": "发行机构"
 }
