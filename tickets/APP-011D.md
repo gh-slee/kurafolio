@@ -5,7 +5,7 @@ priority: P0
 status: ready
 type: feature
 parent: APP-011
-depends_on: [APP-011A, IMP-007E, IMP-007U, IMP-007T, IMP-117, IMP-119, IMP-143, IMP-144, APP-011J]
+depends_on: [APP-011A, IMP-007E, IMP-007U, IMP-007T, IMP-117, IMP-119, IMP-143, IMP-144, APP-011J, ANL-112]
 resources: [frontend-imports-ui]
 risk: medium
 size: M
@@ -359,3 +359,4 @@ None open. On 2026-12-28 the owner answered item 6. Items 1 to 5 were answered e
 - 2026-12-31 opencode/opus-5.6: the owner chose to build a smaller import page first, filed as APP-011J. Added APP-011J to `depends_on` on branch `plan/app-011d-slim`. Goal, Requirements, Acceptance criteria, `gate_approval` and `spec_approved` are unchanged (sha256:0c597433e5a0769ec0d413329823746c94b9dc551ad54ea12123b036506476c5).
 - 2026-12-31 opencode/opus-5.6: the owner confirmed the new dependency on APP-011J (option (a) of APP-011J Decisions needed 3) in the orchestrator session, answering "approve but this session is for planning and orchestrating v2 progress only" to a request that listed it. Gated sections, `gate_approval` and `spec_approved` are unchanged.
 - 2026-12-31 opencode/opus-5.6: planning pull request opened: https://github.com/gh-slee/kurafolio/pull/262
+- 2026-12-31 opencode/opus-5.6: added ANL-112 to `depends_on` on branch `plan/anl-112`, because this page offers "Mark closed" and Total must leave a closed account out first. The owner confirmed it in the orchestrator session (ANL-112 Decisions needed 3) with "approve ANL-112, all as recommended". Gated sections, `gate_approval` and `spec_approved` are unchanged (sha256:0c597433e5a0769ec0d413329823746c94b9dc551ad54ea12123b036506476c5).
