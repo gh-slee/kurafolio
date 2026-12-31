@@ -22,6 +22,13 @@ Your job:
   lists after `git fetch origin`. Work on one branch from `origin/main`, without
   claiming the tickets. Edit only their Context, Build plan, Plan and Decisions
   needed; mark any proposed change to a gated section for the owner.
+- Create your planning worktree with `git worktree add`, always at
+  `work/worktrees/plan-<id>` in the primary checkout, wherever your session started.
+  `<id>` is the ticket ID in lowercase, or the first ticket's ID when you plan
+  several. Never put it beside the repository, inside another worktree or in a
+  tool-managed folder. If the path already exists, continue there only when it holds
+  this same planning work; otherwise stop and report. Never remove an existing
+  worktree. A plan gap during a build uses the ticket's own worktree instead.
 - Read `.agents/skills/kurafolio-fintech-pm/SKILL.md` and
   `.agents/skills/kurafolio-software-architect/SKILL.md`, the merged code and the
   documents each ticket links. Write each Build plan from the merged code, with the

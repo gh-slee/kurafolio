@@ -69,8 +69,8 @@ is part of the spec: link it at a commit, and treat a change to it as a change t
 tickets that rely on it.
 
 **Planning.** One planning session at a time works the `next --plan` queue. It
-writes Build plans for one or more tickets on its own branch from `origin/main`,
-without claiming them, and opens one docs pull request. It edits only the Context,
+writes Build plans for one or more tickets on its own branch from `origin/main` in
+`work/worktrees/plan-<id>`, without claiming them, and opens one docs pull request. It edits only the Context,
 Build plan, Plan and Decisions needed of the tickets it plans, which is the planning exception to "edit only your own ticket file". A planning session may also record a Gate A the owner gave in that conversation, quoting the owner's words in the Log: it writes `gate_approval`, `spec_approved`, `status: ready` for a `backlog` ticket, the ticked Gate A step in Plan, the answered Decisions needed, the Handoff and that Log line. Nothing else about who may record an approval changes. A change it proposes to a gated section
 is marked in the pull request for the owner's approval. Each plan starts with the
 `main` commit it was written from, so a plan that predates a later dependency change
