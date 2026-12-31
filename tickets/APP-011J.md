@@ -2,7 +2,7 @@
 id: APP-011J
 title: Add a first V2 Import Data page for files that only add new data
 priority: P0
-status: in_progress
+status: done
 type: feature
 parent: APP-011
 depends_on: [APP-011A, APP-011C, IMP-007E, IMP-007U, IMP-007T, IMP-117, IMP-119]
@@ -307,11 +307,11 @@ None open. On 2026-12-31 the owner approved option (a) of items 1 to 3 together 
 
 ## Handoff
 
-- State: Repair round 1 for PR #265. Findings 1 to 12 are fixed and committed with reproduction tests, including Plan step 6 (the neutral `Answer below` marker for unanswered account questions in three locales, with the second case 04 browser test). Full `test:e2e`, refreshed screenshots, final PR body and the final `done` commit remain.
-- Next step: run the full checks, regenerate the changed synthetic screenshots, refresh `private/publication/pr-body.md` with all 12 finding dispositions, set `status: done` and the outcome Log line in the final commit, run `check_pr_image.py`, and return ready-to-push.
+- State: Repair round 1 is complete on PR #265. The independent QA and PM review of `45aaedd` took place and posted https://github.com/gh-slee/kurafolio/pull/265#issuecomment-8267230080 (all 12 acceptance criteria passed; 5 medium and 6 low findings; finding 12 came from the orchestrator). All 12 findings are fixed: 1 to 5 and 7 to 12 in `c5fcaaa`, and finding 6 in `d69629c` after Plan amendment round 1 and owner option (a). Full checks on the final code passed: build, 128 unit tests, 199 browser tests, `check:source`, `format:check`, `check_language.py` (753 files), `tickets.py check` (209 tickets), `check_publication.py --worktree` and `--staged` (959 files), `spec APP-011J --base origin/main` (matches, gated sections unchanged), and `check_pr_image.py` on the final commit. Screenshots were regenerated; `private/publication/pr-body.md` has all 12 finding dispositions. The repairs have not been re-reviewed yet.
+- Next step: push the branch with owner approval; the orchestrator starts the independent re-review of the repairs in a fresh session; the owner reviews and merges PR #265.
 - Verify: `npm --prefix frontend run build`; `npm --prefix frontend test`; `npm --prefix frontend run check:source`; `npm --prefix frontend run format:check`; `KURAFOLIO_E2E_PORT=50600 npm --prefix frontend run test:e2e`; `python3 scripts/check_language.py`; `python3 scripts/tickets.py check`; `python3 scripts/check_publication.py --worktree`; `python3 scripts/check_publication.py --staged`; `python3 scripts/tickets.py spec APP-011J --base origin/main`; `python scripts/check_pr_image.py`; `python scripts/check_pr_description.py --body-file private/publication/pr-body.md`.
-- Gotchas: The browser suite needs a Python environment with the Web test dependencies in `KURAFOLIO_TEST_PYTHON`, local port binding, a headless browser, and `KURAFOLIO_E2E_PORT=50600` (claim `port_base`; isolation `wl-app-011j-c049`). The browser tests use a stateful synthetic API fake. The one-synthetic-file trial on a disposable V2 instance is NOT RUN: no disposable instance was provided and the shared Docker engine is in use by parallel work; ENG-023 covers the real upload path.
-- Open questions: Independent QA is pending the orchestrator's fresh reviewer session after push.
+- Gotchas: The browser suite needs a Python environment with the Web test dependencies in `KURAFOLIO_TEST_PYTHON`, local port binding, a headless browser, and `KURAFOLIO_E2E_PORT=50600` (claim `port_base`; isolation `wl-app-011j-c049`). The browser tests use a stateful synthetic API fake. The one-synthetic-file trial on a disposable V2 instance is NOT RUN: no disposable instance was provided and the shared Docker engine is in use by parallel work; ENG-023 covers the real upload path. An earlier full `test:e2e` run hit the existing timing-sensitive `v2-investments.spec.ts` preference-save assertion; its focused rerun passed and the final full run passed 199/199.
+- Open questions: The repairs have not been re-reviewed yet; independent re-review is pending after push.
 
 ## Log
 
@@ -324,3 +324,4 @@ None open. On 2026-12-31 the owner approved option (a) of items 1 to 3 together 
 - 2026-12-31 opencode/deepseek-flash: repair round 1 fixed findings 1 to 5 and 7 to 12 of PR #265 with failing tests first (14 new browser tests, 2 new unit tests and locale assertions); verified build, 128 unit tests, 41 `v2-import` browser tests, source and format checks. Finding 6 remains pending the owner answer.
 - 2026-12-31 opencode/opus-5.6: Plan amendment (round 1). Question (finding 6 of the independent review on pull request #265): what marker does an account with an open question show before the user answers? Answer: option (a), a neutral "Answer below" marker until the user chooses. Basis: owner: "yes", in the orchestrator session, to the orchestrator's recommendation of (a) and its request to post the review comment; the orchestrator reads the answer as covering both. Changed Build plan (step 2 matching, Tests), Plan, Decisions needed and Handoff; set `status: in_progress`. No gated text changed.
 - 2026-12-31 opencode/deepseek-flash: repair round 1 Plan step 6 built from the plan amendment: unanswered account marker `Answer below` in en-CA, zh-TW and zh-CN with the second case 04 browser test; test failed before the fix and passed after. Full repair checks pending.
+- 2026-12-31 opencode/deepseek-flash: repair round 1 complete on PR #265, status `done`. Outcome: implementing model opencode/deepseek-flash; reviewing model opencode/opus-5.6 (independent QA and PM review of `45aaedd`, 5 medium and 6 low findings, finding 12 from the orchestrator); 1 repair round; what the spec or plan failed to say: which marker an unanswered account question shows before the user answers (resolved by Plan amendment round 1 and owner option (a), `Answer below`). The repairs have not been re-reviewed yet.
