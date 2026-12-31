@@ -12,7 +12,12 @@ import { LoaderCircle } from "lucide-react";
 import { DataTable } from "../components/data-table";
 import { Button } from "../components/ui/button";
 import { useI18n, type Message } from "../lib/i18n";
-import { formatSourceTime, nativeAmount } from "./analysis-format";
+import {
+  AnalysisDecimal,
+  formatSourceTime,
+  nativeAmount,
+  sourceTime,
+} from "./analysis-format";
 import { mutate, read, V2Error } from "./api";
 import { requestId } from "./identity";
 import { fill, StatusTag } from "./sources";
@@ -195,11 +200,16 @@ function entityName(entity: SourceEntityRow): string {
       return entity.source.label;
   }
 }
-function entityDetail(entity: SourceEntityRow): string {
+function entityDetail(
+  entity: SourceEntityRow,
+  t: (key: Message) => string,
+): string {
   switch (entity.entity_kind) {
     case "account":
       return entity.source.masked_identifier
-        ? entity.source.masked_identifier
+        ? fill(t("app011j.masked"), {
+            masked: entity.source.masked_identifier,
+          })
         : "";
     case "instrument": {
       const parts = [entity.source.kind, entity.source.currency ?? ""].filter(
@@ -210,6 +220,39 @@ function entityDetail(entity: SourceEntityRow): string {
     case "issuer":
       return "";
   }
+}
+
+function compareText(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function compareDecimalStrings(left: string, right: string): number {
+  try {
+    return new AnalysisDecimal(left).cmp(new AnalysisDecimal(right));
+  } catch {
+    return compareText(left, right);
+  }
+}
+
+function compareEntryDates(left: NewEntry, right: NewEntry): number {
+  const a = sourceTime(left.at);
+  const b = sourceTime(right.at);
+  if (a.kind !== "other" && b.kind !== "other") {
+    if (a.sortKey !== b.sortKey) return a.sortKey < b.sortKey ? -1 : 1;
+    return compareText(a.token, b.token);
+  }
+  if (a.kind !== "other") return -1;
+  if (b.kind !== "other") return 1;
+  return compareText(a.token, b.token);
+}
+
+function compareEntryValues(left: NewEntry, right: NewEntry): number {
+  if (!left.value && !right.value) return 0;
+  if (!left.value) return 1;
+  if (!right.value) return -1;
+  if (left.value.currency !== right.value.currency)
+    return compareText(left.value.currency, right.value.currency);
+  return compareDecimalStrings(left.value.amount, right.value.amount);
 }
 
 function wait(ms: number, signal: AbortSignal): Promise<void> {
@@ -325,7 +368,7 @@ function EntityList({
       <h3>{heading}</h3>
       <ul>
         {entities.map((entity) => {
-          const detail = entityDetail(entity);
+          const detail = entityDetail(entity, t);
           const role =
             entity.entity_kind === "account"
               ? t(ROLE_KEYS[entity.source.role] ?? "app011j.role.investment")
@@ -855,11 +898,13 @@ export function ImportReview({
         id: "value",
         accessorFn: (row) => valueText(row),
         header: t("app011j.review.column.value"),
+        sortingFn: (a, b) => compareEntryValues(a.original, b.original),
       },
       {
         id: "date",
         accessorFn: (row) => formatSourceTime(row.at, locale, zone),
         header: t("app011j.review.column.date"),
+        sortingFn: (a, b) => compareEntryDates(a.original, b.original),
       },
       {
         id: "status",

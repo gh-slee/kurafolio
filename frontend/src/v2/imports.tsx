@@ -173,6 +173,7 @@ export function ImportPage({ me }: { me: Me }) {
     setSetState(result);
   }
   const [setLoading, setSetLoading] = useState(Boolean(setParam));
+  const [setReloadToken, setSetReloadToken] = useState(0);
   const [setProblem, setSetProblem] = useState<Failure | null>(null);
   const [notice, setNotice] = useState<Message | null>(null);
   const [selection, setSelection] = useState<Selection>({
@@ -192,6 +193,7 @@ export function ImportPage({ me }: { me: Me }) {
   const [uploadProblemKind, setUploadProblemKind] = useState<
     "resend" | "read" | null
   >(null);
+  const lastUploadProblem = useRef<Message | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [accepted, setAccepted] = useState<AcceptedReview | null>(null);
   const [uploadAgainReason, setUploadAgainReason] =
@@ -240,6 +242,7 @@ export function ImportPage({ me }: { me: Me }) {
     setUploading(false);
     setUploadProblem(null);
     setUploadProblemKind(null);
+    lastUploadProblem.current = null;
     setConfirming(false);
     setAccepted(null);
     setUploadAgainReason(null);
@@ -257,22 +260,44 @@ export function ImportPage({ me }: { me: Me }) {
     prevWaitingRef.current = false;
   }
 
+  function invalidateHistoryQueries() {
+    return client.invalidateQueries({
+      queryKey: ["v2", me.user.id, me.portfolio.id, "imports"],
+    });
+  }
+
+  function invalidateConfirmQueries() {
+    return Promise.all([
+      client.invalidateQueries({
+        queryKey: ["v2", me.user.id, me.portfolio.id, "analysis"],
+      }),
+      invalidateHistoryQueries(),
+    ]);
+  }
+
   function cancelAndReturn() {
     const current = setRef.current;
     flowRef.current++;
     resetTransient();
     applySet(null);
     updateSetParam(null);
-    if (current && !isFinal(current.state)) {
-      void mutate(
-        `/import-sets/${current.id}/cancel`,
-        {
-          operation_id: requestId(),
-          expected_set_revision: current.revision,
-        },
-        "POST",
-      ).catch(() => {});
-    }
+    void (async () => {
+      if (current && !isFinal(current.state)) {
+        try {
+          await mutate(
+            `/import-sets/${current.id}/cancel`,
+            {
+              operation_id: requestId(),
+              expected_set_revision: current.revision,
+            },
+            "POST",
+          );
+        } catch {
+          // A failed cancel is ignored; history still refreshes.
+        }
+      }
+      await invalidateHistoryQueries();
+    })();
   }
 
   function handleNotFound() {
@@ -374,7 +399,7 @@ export function ImportPage({ me }: { me: Me }) {
       controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [setParam]);
+  }, [setParam, setReloadToken]);
 
   useEffect(() => {
     if (!set || !WAITING_STATES.has(set.state)) return;
@@ -495,6 +520,24 @@ export function ImportPage({ me }: { me: Me }) {
     if (!member || !KEEP_FILE_MEMBER_STATES.has(member.state)) setFile(null);
   }, [set, file]);
 
+  useEffect(() => {
+    if (!set || !file || uploading) return;
+    if (set.state !== "RECEIVING") return;
+    const first = set.members[0];
+    if (
+      !first ||
+      (first.state !== "waiting" && first.state !== "reupload_required")
+    )
+      return;
+    if (uploadProblemKind === "read") return;
+    const message: Message =
+      lastUploadProblem.current ?? "app011j.upload.uncertain";
+    if (uploadProblem !== message || uploadProblemKind !== "resend") {
+      setUploadProblem(message);
+      setUploadProblemKind("resend");
+    }
+  }, [set, file, uploading, uploadProblem, uploadProblemKind]);
+
   async function performUpload(
     targetSet: SetResult,
     uploadFile: File,
@@ -518,6 +561,9 @@ export function ImportPage({ me }: { me: Me }) {
       setUploading(false);
       applySet(result);
       setSetProblem(null);
+      lastUploadProblem.current = null;
+      setUploadProblem(null);
+      setUploadProblemKind(null);
     } catch (error) {
       if (flow !== flowRef.current) return;
       if (error instanceof DOMException && error.name === "AbortError") {
@@ -528,6 +574,7 @@ export function ImportPage({ me }: { me: Me }) {
         error instanceof V2Error
           ? importFailure(error.code, "upload").message
           : "app011j.upload.uncertain";
+      lastUploadProblem.current = message;
       try {
         const latest = await read<SetResult>(`/import-sets/${targetSet.id}`);
         if (flow !== flowRef.current) return;
@@ -585,8 +632,10 @@ export function ImportPage({ me }: { me: Me }) {
       applySet(result);
       setUploadProblem(null);
       setUploadProblemKind(null);
+      lastUploadProblem.current = null;
       skipReadRef.current = result.id;
       updateSetParam(result.id);
+      void invalidateHistoryQueries();
       await performUpload(result, uploadFile, flow);
     } catch (error) {
       if (flow !== flowRef.current) return;
@@ -644,6 +693,7 @@ export function ImportPage({ me }: { me: Me }) {
         member &&
         (member.state === "waiting" || member.state === "reupload_required")
       ) {
+        lastUploadProblem.current = "app011j.upload.uncertain";
         setUploadProblem("app011j.upload.uncertain");
         setUploadProblemKind("resend");
       }
@@ -676,6 +726,7 @@ export function ImportPage({ me }: { me: Me }) {
     if (!accepted || confirmBusy || confirmInFlight.current) return;
     const digest = accepted.page.preview_digest;
     if (!digest) return;
+    const wasUncertain = confirmUncertain;
     confirmInFlight.current = true;
     if (
       !confirmRequestRef.current ||
@@ -690,7 +741,6 @@ export function ImportPage({ me }: { me: Me }) {
     }
     const request = confirmRequestRef.current.body;
     setConfirmBusy(true);
-    setConfirmUncertain(false);
     setConfirmFailure(null);
     try {
       const receipt = await mutate<Receipt>(
@@ -700,49 +750,65 @@ export function ImportPage({ me }: { me: Me }) {
       );
       confirmRequestRef.current = null;
       const path = destination(accepted.roles);
-      await Promise.all([
-        client.invalidateQueries({
-          queryKey: ["v2", me.user.id, me.portfolio.id, "analysis"],
-        }),
-        client.invalidateQueries({
-          queryKey: ["v2", me.user.id, me.portfolio.id, "imports"],
-        }),
-      ]);
+      await invalidateConfirmQueries();
       if (receipt.no_change) {
         confirmInFlight.current = false;
         setConfirmBusy(false);
+        setConfirmUncertain(false);
         setNoChangePath(path);
       } else {
         confirmInFlight.current = false;
+        setConfirmUncertain(false);
         navigate(path);
       }
     } catch (error) {
       confirmInFlight.current = false;
       if (error instanceof DOMException && error.name === "AbortError") return;
       setConfirmBusy(false);
-      if (error instanceof V2Error && error.code === "import_stale") {
-        setConfirmFailure(null);
-        setUploadAgainReason("stale");
-        return;
-      }
-      if (error instanceof V2Error && error.code === "import_expired") {
-        setConfirmFailure(null);
-        setUploadAgainReason("expired");
-        return;
-      }
       if (
         error instanceof V2Error &&
-        error.code === "import_operation_conflict"
+        (error.code === "import_stale" ||
+          error.code === "import_expired" ||
+          error.code === "import_operation_conflict")
       ) {
-        confirmRequestRef.current = null;
         const latest = await readSetNow();
-        if (!latest) setConfirmFailure(importFailure(error.code, "confirm"));
+        if (!latest) {
+          if (setRef.current) {
+            if (wasUncertain) setConfirmUncertain(true);
+            else setConfirmFailure(importFailure(error.code, "confirm"));
+          }
+          return;
+        }
+        if (latest.state === "COMMITTED") {
+          confirmRequestRef.current = null;
+          setConfirmUncertain(false);
+          setConfirmFailure(null);
+          setUploadAgainReason(null);
+          await invalidateConfirmQueries();
+          return;
+        }
+        confirmRequestRef.current = null;
+        setConfirmUncertain(false);
+        if (error.code === "import_stale") {
+          setConfirmFailure(null);
+          setUploadAgainReason("stale");
+        } else if (error.code === "import_expired") {
+          setConfirmFailure(null);
+          setUploadAgainReason("expired");
+        } else {
+          setUploadAgainReason(null);
+          setConfirmFailure(importFailure(error.code, "confirm"));
+        }
         return;
       }
       if (
         retryable(error) ||
         (error instanceof V2Error && error.code === "import_commit_uncertain")
       ) {
+        setConfirmUncertain(true);
+        return;
+      }
+      if (wasUncertain) {
         setConfirmUncertain(true);
         return;
       }
@@ -783,9 +849,14 @@ export function ImportPage({ me }: { me: Me }) {
   function openSetFromHistory(id: string) {
     flowRef.current++;
     resetTransient();
+    skipReadRef.current = null;
     applySet(null);
     setSetLoading(true);
-    updateSetParam(id);
+    if (id === setParam) {
+      setSetReloadToken((value) => value + 1);
+    } else {
+      updateSetParam(id);
+    }
   }
 
   const catalogItems = catalogQuery.data?.items ?? [];
@@ -820,7 +891,7 @@ export function ImportPage({ me }: { me: Me }) {
   const member = set?.members[0] ?? null;
   const expiredNow = set !== null && isExpired(set, Date.now());
   let uploadReason: UploadReason | null = uploadAgainReason;
-  if (!uploadReason && set) {
+  if (!uploadReason && set && !confirmUncertain) {
     if (set.state === "REJECTED") uploadReason = "rejected";
     else if (expiredNow) uploadReason = "expired";
     else if (
@@ -1167,6 +1238,9 @@ export function ImportPage({ me }: { me: Me }) {
                 <label htmlFor={`${fileInputId}-file`}>
                   {t("app011j.step1.file")}
                 </label>
+                <small id={`${fileInputId}-file-hint`} className="muted">
+                  {t("app011j.step1.chooseFile")}
+                </small>
                 <input
                   ref={fileInputRef}
                   key={fileInputKey}
@@ -1174,9 +1248,12 @@ export function ImportPage({ me }: { me: Me }) {
                   type="file"
                   accept=".csv,text/csv"
                   aria-invalid={fileError ? true : undefined}
-                  aria-describedby={
-                    fileError ? `${fileInputId}-file-error` : undefined
-                  }
+                  aria-describedby={[
+                    `${fileInputId}-file-hint`,
+                    fileError ? `${fileInputId}-file-error` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
                   onChange={(event) => {
                     setFile(event.target.files?.[0] ?? null);
                     setFileError(null);

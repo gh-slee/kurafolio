@@ -649,6 +649,53 @@ describe("AC-APP-011J-02, AC-APP-011J-03 and AC-APP-011J-06 review", () => {
     });
   });
 
+  it("classifies authority on records or coverage without a snapshot authority as changed", () => {
+    const otherMember = "00000000-0000-4000-8000-0000000000a2";
+    expect(
+      refusalReasons([
+        fact({
+          collection: "records",
+          local_id: "1",
+          action: "conflict",
+          required_decision: "authority",
+        }),
+        fact({
+          collection: "coverage",
+          local_id: "2",
+          action: "conflict",
+          required_decision: "authority",
+        }),
+      ]),
+    ).toEqual({
+      reasons: ["changed"],
+      affected: { records: 1, coverage: 1, snapshots: 0, membership: 0 },
+      missingAccounts: [],
+    });
+    // Snapshot authority for another member does not make this member's
+    // record authority an older-file conflict.
+    expect(
+      refusalReasons([
+        fact({
+          collection: "snapshots",
+          local_id: "1",
+          action: "conflict",
+          required_decision: "authority",
+        }),
+        fact({
+          member_id: otherMember,
+          collection: "records",
+          local_id: "2",
+          action: "conflict",
+          required_decision: "authority",
+        }),
+      ]),
+    ).toEqual({
+      reasons: ["older", "changed"],
+      affected: { records: 1, coverage: 0, snapshots: 1, membership: 0 },
+      missingAccounts: [],
+    });
+  });
+
   it("classifies records-level identity, unsupported and invented actions", () => {
     for (const required_decision of ["identity", "unsupported"]) {
       const result = refusalReasons([
@@ -1110,6 +1157,47 @@ describe("AC-APP-011J-01 and AC-APP-011J-08 upload transport", () => {
     vi.stubGlobal("fetch", retryFetch);
     await upload("/import-sets/a/members/b/raw", new Blob(["x"]));
     expect(retryFetch.mock.calls[0][0]).toBe("/api/v2/auth/csrf");
+  });
+});
+
+describe("APP-011J repair wording", () => {
+  it("keeps stale and expired wording distinct and uses the Total menu name", () => {
+    expect(catalogs["en-CA"]["app011j.uploadAgain.stale"]).toContain(
+      "out of date",
+    );
+    expect(catalogs["en-CA"]["app011j.uploadAgain.stale"]).toContain(
+      "saved data changed",
+    );
+    expect(catalogs["zh-TW"]["app011j.uploadAgain.stale"]).toContain("過時");
+    expect(catalogs["zh-TW"]["app011j.uploadAgain.stale"]).not.toContain(
+      "過期",
+    );
+    expect(catalogs["zh-TW"]["app011j.uploadAgain.expired"]).toContain(
+      catalogs["zh-TW"]["app011j.state.EXPIRED"],
+    );
+    expect(catalogs["zh-TW"]["app011j.error.stale"]).toContain("過時");
+    expect(catalogs["zh-TW"]["app011j.error.stale"]).toContain("失效");
+    expect(catalogs["zh-CN"]["app011j.uploadAgain.stale"]).toContain("过时");
+    expect(catalogs["zh-CN"]["app011j.uploadAgain.stale"]).not.toContain(
+      "过期",
+    );
+    expect(catalogs["zh-CN"]["app011j.uploadAgain.expired"]).toContain(
+      catalogs["zh-CN"]["app011j.state.EXPIRED"],
+    );
+    expect(catalogs["zh-CN"]["app011j.error.stale"]).toContain("过时");
+    expect(catalogs["zh-CN"]["app011j.error.stale"]).toContain("过期");
+    for (const locale of ["zh-TW", "zh-CN"] as const) {
+      expect(catalogs[locale]["app011j.confirm.savedLink"]).toContain(
+        catalogs[locale]["wlP0011a.total"],
+      );
+      expect(catalogs[locale]["app011j.match.changeNote"]).toContain(
+        catalogs[locale]["app011j.history.title"],
+      );
+    }
+    for (const key of Object.keys(catalogs["zh-CN"]).filter((item) =>
+      item.startsWith("app011j."),
+    ))
+      expect(catalogs["zh-CN"][key], key).not.toContain("查看");
   });
 });
 

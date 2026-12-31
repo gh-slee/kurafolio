@@ -614,6 +614,14 @@ export function refusalReasons(rows: PreviewRow[]): Refusal {
     membership: 0,
   };
   const missingAccounts: string[] = [];
+  const snapshotAuthorityMembers = new Set<string>();
+  for (const row of list) {
+    if (text(row.type) !== "fact") continue;
+    if (text(row.collection) !== "snapshots") continue;
+    if (row.required_decision !== "authority") continue;
+    const rowMember = text(row.member_id);
+    if (rowMember !== null) snapshotAuthorityMembers.add(rowMember);
+  }
   let missingAccount = false;
   let older = false;
   let accountList = false;
@@ -650,13 +658,17 @@ export function refusalReasons(rows: PreviewRow[]): Refusal {
       }
       const slot = collection as FactCollection;
       const specific =
-        required === "authority"
+        required === "authority" && slot === "snapshots"
           ? "older"
-          : slot === "membership" && required === "parent"
-            ? "accountList"
-            : slot === "coverage" && required === "parent"
-              ? "orders"
-              : null;
+          : required === "authority" &&
+              (slot === "records" || slot === "coverage") &&
+              snapshotAuthorityMembers.has(member)
+            ? "older"
+            : slot === "membership" && required === "parent"
+              ? "accountList"
+              : slot === "coverage" && required === "parent"
+                ? "orders"
+                : null;
       if (specific === "older") {
         older = true;
         affected[slot] += 1;
