@@ -1058,11 +1058,14 @@ class ClosureImportPostgresTests(unittest.TestCase):
     def reader_positions(self):
         return {head.key_digest: len(head.positions) for head in self.reader_state().holdings}
 
-    def reader_calculation(self):
+    def calculate_state(self, state):
         from kurafolio.projection.model import ValuationInputs
         from kurafolio.projection.positions import calculate
-        return calculate(self.reader_state(), ValuationInputs(
+        return calculate(state, ValuationInputs(
             datetime(2026, 1, 15, 12, tzinfo=timezone.utc), ('CAD',), None, {}, {}))
+
+    def reader_calculation(self):
+        return self.calculate_state(self.reader_state())
 
     def assert_holdings_equivalent(self, state, *, expected_count):
         """AC-IMP-007T-01: compare all twelve holdings columns canonically.
@@ -1244,15 +1247,93 @@ class ClosureImportPostgresTests(unittest.TestCase):
         return holdings_minimal(name, [[('P', 'all', ('PA', 'PB'))]], day=day)
 
     def test_ac_imp_007t_01_03_05_close_and_replay(self):
-        """AC-IMP-007T-01, AC-IMP-007T-03, AC-IMP-007T-05, AC-ANL-112-01, AC-ANL-112-05: closure and receipt replay.
+        """AC-IMP-007T-01, AC-IMP-007T-03, AC-IMP-007T-05, AC-ANL-112-01, AC-ANL-112-05, AC-ANL-112-06: closure and receipt replay.
 
         PG18.6 peak gateway/worker RSS: 432,080/561,036 KiB.
         """
         from kurafolio.market.contract import Listing
+        from kurafolio.projection.accepted import ProjectionUnavailable, read_accepted_state
         from kurafolio.projection.held import held_listings
         f = self.fixture
-        f1, p, q, _, _ = self.fixture_s()
+        f1, p, q, _, r_map = self.fixture_s()
         account = q['account', '0']
+        r_account = r_map[('account', '0')]
+        with f.owner.engine.begin() as conn:
+            q_head = f.execute(conn, """SELECT account_id,account_version,key_digest,latest_revision_id::text
+                FROM wl_ingestion.snapshot_heads
+                WHERE tenant_id=:tenant AND portfolio_id=:portfolio
+                  AND fact_kind='holdings' AND account_id=:account""",
+                tenant=f.tenant, portfolio=f.portfolio, account=account).mappings().one()
+            p_head = f.execute(conn, """SELECT key_digest,latest_revision_id::text
+                FROM wl_ingestion.snapshot_heads
+                WHERE tenant_id=:tenant AND portfolio_id=:portfolio
+                  AND fact_kind='holdings' AND account_id=:account""",
+                tenant=f.tenant, portfolio=f.portfolio, account=p['account', '0']).mappings().one()
+            r_head = f.execute(conn, """SELECT key_digest,latest_revision_id::text
+                FROM wl_ingestion.snapshot_heads
+                WHERE tenant_id=:tenant AND portfolio_id=:portfolio
+                  AND fact_kind='holdings' AND account_id=:account""",
+                tenant=f.tenant, portfolio=f.portfolio, account=r_account).mappings().one()
+            plan_id = f.execute(conn, """SELECT id FROM wl_ingestion.accepted_plans
+                WHERE tenant_id=:tenant AND portfolio_id=:portfolio
+                ORDER BY created_at,id LIMIT 1""",
+                tenant=f.tenant, portfolio=f.portfolio).scalar_one()
+            connection_id = f.execute(conn, """SELECT connection_id FROM wl_ingestion.mappings
+                WHERE tenant_id=:tenant AND portfolio_id=:portfolio LIMIT 1""",
+                tenant=f.tenant, portfolio=f.portfolio).scalar_one()
+            record_revision = f.execute(conn, """SELECT id::text FROM wl_ingestion.source_revisions
+                WHERE tenant_id=:tenant AND portfolio_id=:portfolio AND collection='records'
+                LIMIT 1""", tenant=f.tenant, portfolio=f.portfolio).scalar_one()
+        self.assertNotEqual(r_head['latest_revision_id'], q_head['latest_revision_id'])
+        closing = {'tag': 'instant', 'token': '2026-01-16T12:00:00+00:00', 'zone': None}
+        cases = (
+            ('control', q_head['key_digest'], q_head['latest_revision_id'], None, Decimal('30')),
+            ('unknown key', 'f' * 64, q_head['latest_revision_id'],
+             'projection_head_inconsistent', None),
+            ('other account key and snapshot', p_head['key_digest'], p_head['latest_revision_id'],
+             'projection_head_inconsistent', None),
+            ('unknown revision', q_head['key_digest'], str(uuid.uuid4()),
+             'projection_reference_missing', None),
+            ('other account snapshot', q_head['key_digest'], r_head['latest_revision_id'],
+             'projection_head_inconsistent', None),
+            ('record revision', q_head['key_digest'], record_revision,
+             'projection_head_inconsistent', None),
+        )
+        for label, key_digest, revision_id, code, total in cases:
+            with self.subTest(case=label):
+                heads_bytes = encode([{'key_digest': key_digest, 'revision_id': revision_id}])
+                with f.owner.engine.connect().execution_options(
+                        isolation_level='REPEATABLE READ') as conn:
+                    transaction = conn.begin()
+                    try:
+                        f.execute(conn, """SELECT set_config('ledger.tenant_id',:t,true),
+                            set_config('ledger.portfolio_id',:p,true)""",
+                            t=f.tenant, p=f.portfolio)
+                        f.execute(conn, """INSERT INTO wl_ingestion.account_closures(
+                            tenant_id,portfolio_id,id,plan_id,connection_id,account_id,account_version,
+                            heads_bytes,heads_digest,closing_time_bytes,closed_at,created_at)
+                            VALUES(:tenant,:portfolio,pg_catalog.gen_random_uuid(),:plan_id,:connection_id,
+                             :account_id,:account_version,:heads_bytes,:heads_digest,:closing_bytes,
+                             :closed_at,:closed_at)""",
+                            tenant=f.tenant, portfolio=f.portfolio, plan_id=plan_id,
+                            connection_id=connection_id, account_id=account,
+                            account_version=q_head['account_version'], heads_bytes=heads_bytes,
+                            heads_digest=hashlib.sha256(heads_bytes).hexdigest(),
+                            closing_bytes=encode(closing),
+                            closed_at=datetime.fromisoformat(closing['token']))
+                        f.execute(conn, 'SET TRANSACTION READ ONLY')
+                        if code is None:
+                            state = read_accepted_state(conn, self.principal.context)
+                            self.assertEqual(
+                                self.calculate_state(state).total.complete_total['CAD'], total)
+                        else:
+                            with self.assertRaises(ProjectionUnavailable) as caught:
+                                read_accepted_state(conn, self.principal.context)
+                            self.assertEqual(caught.exception.code, code)
+                    finally:
+                        transaction.rollback()
+        self.assertEqual(f.scalar('SELECT count(*) FROM wl_ingestion.account_closures'), 0)
+        self.assertEqual(self.reader_calculation().total.complete_total['CAD'], Decimal('50'))
         before = self.dump_account(account)
         self.assertTrue(before)
         reader = self.reader_positions()

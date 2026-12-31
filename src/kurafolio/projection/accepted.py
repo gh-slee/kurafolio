@@ -32,7 +32,7 @@ def _money(value):
     return None if value is None else Money(Decimal(value['amount']), value['currency'])
 
 
-def _closed(closures, heads, revisions, accounts):
+def _closed(closures, heads, revisions, accounts, snapshot_pins):
     """Return ({closed key_digest}, (ClosedAccount, ...)); raise on an unresolvable pin."""
     closed_keys = set()
     grouped_keys = {}
@@ -51,6 +51,8 @@ def _closed(closures, heads, revisions, accounts):
                 raise ProjectionUnavailable('projection_head_inconsistent')
             if revision_id not in revisions:
                 raise ProjectionUnavailable('projection_reference_missing')
+            if (key_digest, revision_id) not in snapshot_pins:
+                raise ProjectionUnavailable('projection_head_inconsistent')
             if revision_id == head[1]:
                 active = True
                 closed_keys.add(key_digest)
@@ -131,8 +133,11 @@ def _read(connection, context):
         row['settlement_identity']) for row in rows('wl_pg.instruments',
         'id,version,kind,currency,ticker,mic,symbol,network,settlement_identity')}
     fact_index = {}
+    snapshot_pins = set()
     for row in plans:
         plan = _decode(row['canonical_bytes'])
+        snapshot_pins.update((head['key_digest'], head['next_revision_id'])
+                             for head in plan['heads'] if head['kind'] == 'snapshot')
         mappings = {(mapping['member_id'], mapping['entity_kind'], mapping['local_id']):
                     (mapping['target']['id'], mapping['target']['version'])
                     for mapping in plan['mappings']}
@@ -169,7 +174,7 @@ def _read(connection, context):
         " AND fact_kind='holdings' ORDER BY key_digest")
     head_pins = {row['key_digest']: (str(row['account_id']), str(row['latest_revision_id']))
                  for row in head_rows}
-    closed_keys, closed_accounts = _closed(closure_rows, head_pins, revisions, accounts)
+    closed_keys, closed_accounts = _closed(closure_rows, head_pins, revisions, accounts, snapshot_pins)
     holdings, kept = [], set()
     for head in head_rows:
         snapshot_id = str(head['latest_revision_id'])

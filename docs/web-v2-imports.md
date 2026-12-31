@@ -1259,12 +1259,17 @@ The reader applies stored account closures from revision `0007_account_closures`
 onward. A holdings head is closed when a closure for its account names the head
 and the snapshot revision it still points at; the head contributes no position,
 observation, assumption or gap. A pin to an older revision is the normal reopened
-case: a newer accepted file that advances the pinned head, or creates another head
-for the same account with a different scope, counts as usual, while a pinned head
-still at its closed snapshot stays out. A closure is not a sale and adds no
-proceeds, cash or price. A closure pin that cannot be matched to saved data fails the read with
-`projection_reference_missing` or `projection_head_inconsistent` instead of
-returning a partial state.
+case: a newer accepted file that advances the pinned head, or creates another
+head for the same account with a different scope, counts as usual, while a
+pinned head still at its closed snapshot stays out. A closure is not a sale and
+adds no proceeds, cash or price.
+
+Every pin in a stored closure, active or inactive, must match a
+`(key_digest, revision_id)` pair that an accepted plan wrote as a `snapshot`
+head. A missing revision fails with `projection_reference_missing`; an unknown
+key, another account's key, another account's snapshot, a non-snapshot record
+or a snapshot for another scope fails with `projection_head_inconsistent`. The
+read returns no partial state.
 
 `AcceptedState.closed_accounts` lists each closed account with its decoded closing
 time and sorted head keys. `Calculation.closed_accounts` exposes the account ID,

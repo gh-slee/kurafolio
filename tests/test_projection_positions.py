@@ -768,14 +768,18 @@ assert not any(name in sys.modules for name in ('kurafolio.source_report', 'kura
         accounts = {(q.id, q.version): q}
         revisions = {'r0': {}, 'r1': {}, 'r2': {}}
         heads = {'q1': ('q', 'r1'), 'q2': ('q', 'r2')}
+        snapshot_pins = {('q1', 'r0'), ('q1', 'r1'), ('q2', 'r1'), ('q2', 'r2')}
         closing = {'tag': 'instant', 'token': '2026-01-14T10:00:00+00:00', 'zone': 'UTC'}
-        keys, listed = _closed([closure_row(q, pin('q1', 'r1'))], heads, revisions, accounts)
+        keys, listed = _closed([closure_row(q, pin('q1', 'r1'))], heads, revisions, accounts,
+                               snapshot_pins)
         self.assertEqual(keys, {'q1'})
         self.assertEqual(listed, (ClosedAccount(q, closing, ('q1',)),))
-        keys, listed = _closed([closure_row(q, pin('q1', 'r0'))], heads, revisions, accounts)
+        keys, listed = _closed([closure_row(q, pin('q1', 'r0'))], heads, revisions, accounts,
+                               snapshot_pins)
         self.assertEqual((keys, listed), (set(), ()))
         keys, listed = _closed(
-            [closure_row(q, pin('q1', 'r1'), pin('q2', 'r1'))], heads, revisions, accounts)
+            [closure_row(q, pin('q1', 'r1'), pin('q2', 'r1'))], heads, revisions, accounts,
+            snapshot_pins)
         self.assertEqual(keys, {'q1'})
         self.assertEqual(listed[0].key_digests, ('q1',))
 
@@ -785,10 +789,11 @@ assert not any(name in sys.modules for name in ('kurafolio.source_report', 'kura
         accounts = {(q.id, q.version): q}
         revisions = {'r1': {}, 'r2': {}}
         heads = {'q1': ('q', 'r1'), 'q2': ('q', 'r2')}
+        snapshot_pins = {('q1', 'r1'), ('q2', 'r2')}
         same_head = _closed([
             closure_row(q, pin('q1', 'r1'), token='2026-01-14T10:00:00+00:00'),
             closure_row(q, pin('q1', 'r1'), token='2026-01-15T10:00:00+00:00'),
-        ], heads, revisions, accounts)
+        ], heads, revisions, accounts, snapshot_pins)
         self.assertEqual(same_head[0], {'q1'})
         self.assertEqual(len(same_head[1]), 1)
         self.assertEqual(same_head[1][0].key_digests, ('q1',))
@@ -796,7 +801,7 @@ assert not any(name in sys.modules for name in ('kurafolio.source_report', 'kura
         different_times = _closed([
             closure_row(q, pin('q2', 'r2'), token='2026-01-16T10:00:00+00:00'),
             closure_row(q, pin('q1', 'r1'), token='2026-01-14T10:00:00+00:00'),
-        ], heads, revisions, accounts)
+        ], heads, revisions, accounts, snapshot_pins)
         self.assertEqual(different_times[0], {'q1', 'q2'})
         self.assertEqual(len(different_times[1]), 1)
         self.assertEqual(different_times[1][0].key_digests, ('q1', 'q2'))
@@ -809,17 +814,18 @@ assert not any(name in sys.modules for name in ('kurafolio.source_report', 'kura
         accounts = {(q.id, q.version): q, (p.id, p.version): p}
         revisions = {'r1': {}, 'r2': {}}
         heads = {'p1': ('p', 'r1'), 'q1': ('q', 'r1'), 'q2': ('q', 'r2')}
+        snapshot_pins = {('p1', 'r1'), ('q1', 'r1'), ('q2', 'r2')}
         same = datetime(2026, 1, 14, 10, tzinfo=timezone.utc)
         keys, listed = _closed([
             closure_row(q, pin('q1', 'r1'), token='2026-01-14T10:00:00+00:00', closed_at=same),
             closure_row(q, pin('q2', 'r2'), token='2026-01-15T10:00:00+00:00', closed_at=same),
-        ], heads, revisions, accounts)
+        ], heads, revisions, accounts, snapshot_pins)
         self.assertEqual(keys, {'q1', 'q2'})
         self.assertEqual(listed[0].closing_time['token'], '2026-01-14T10:00:00+00:00')
         keys, listed = _closed([
             closure_row(q, pin('q1', 'r1')),
             closure_row(p, pin('p1', 'r1')),
-        ], heads, revisions, accounts)
+        ], heads, revisions, accounts, snapshot_pins)
         self.assertEqual(keys, {'p1', 'q1'})
         self.assertEqual([entry.account.id for entry in listed], ['p', 'q'])
 
@@ -830,6 +836,7 @@ assert not any(name in sys.modules for name in ('kurafolio.source_report', 'kura
         accounts = {(q.id, q.version): q, (p.id, p.version): p}
         revisions = {'r1': {}}
         heads = {'q1': ('q', 'r1'), 'p1': ('p', 'r1')}
+        snapshot_pins = {('q1', 'r1'), ('p1', 'r1')}
         cases = (
             ('unknown head', closure_row(q, pin('missing', 'r1')), 'projection_head_inconsistent'),
             ('other account head', closure_row(q, pin('p1', 'r1')), 'projection_head_inconsistent'),
@@ -840,8 +847,51 @@ assert not any(name in sys.modules for name in ('kurafolio.source_report', 'kura
         for label, row, code in cases:
             with self.subTest(case=label):
                 with self.assertRaises(ProjectionUnavailable) as caught:
-                    _closed([row], heads, revisions, accounts)
+                    _closed([row], heads, revisions, accounts, snapshot_pins)
                 self.assertEqual(caught.exception.code, code)
+
+    def test_ac_anl_112_06_closed_helper_snapshot_pin_membership(self):
+        """AC-ANL-112-06: every pin must match a snapshot head written by an accepted plan."""
+        q = replace(BROKER, id='q', label='Synthetic Q')
+        p = replace(BROKER, id='p', label='Synthetic P')
+        accounts = {(q.id, q.version): q, (p.id, p.version): p}
+        revisions = {'r1': {}, 'r2': {}, 'r3': {}, 'r4': {}, 'record': {}}
+        heads = {'q1': ('q', 'r2'), 'p1': ('p', 'r3')}
+        snapshot_pins = {('q1', 'r1'), ('q1', 'r2'), ('p1', 'r3'), ('q2', 'r4')}
+        for label, revision_id in (
+            ("another account's snapshot", 'r3'),
+            ('non-snapshot record', 'record'),
+            ('same account other scope', 'r4'),
+        ):
+            with self.subTest(case=label):
+                with self.assertRaises(ProjectionUnavailable) as caught:
+                    _closed([closure_row(q, pin('q1', revision_id))], heads, revisions,
+                            accounts, snapshot_pins)
+                self.assertEqual(caught.exception.code, 'projection_head_inconsistent')
+        with self.assertRaises(ProjectionUnavailable) as caught:
+            _closed([closure_row(q, pin('q1', 'r2'), pin('q1', 'r3'))], heads, revisions,
+                    accounts, snapshot_pins)
+        self.assertEqual(caught.exception.code, 'projection_head_inconsistent')
+        keys, listed = _closed([closure_row(q, pin('q1', 'r1'))], heads, revisions,
+                               accounts, snapshot_pins)
+        self.assertEqual((keys, listed), (set(), ()))
+        keys, listed = _closed([closure_row(q, pin('q1', 'r2'))], heads, revisions,
+                               accounts, snapshot_pins)
+        self.assertEqual(keys, {'q1'})
+        self.assertEqual(listed[0].key_digests, ('q1',))
+
+    def test_ac_anl_112_06_closed_helper_shared_snapshot_closes_only_owner_head(self):
+        """AC-ANL-112-06: one snapshot shared by P and Q closes only Q's pinned head."""
+        q = replace(BROKER, id='q', label='Synthetic Q')
+        p = replace(BROKER, id='p', label='Synthetic P')
+        accounts = {(q.id, q.version): q, (p.id, p.version): p}
+        revisions = {'r1': {}}
+        heads = {'p1': ('p', 'r1'), 'q1': ('q', 'r1')}
+        keys, listed = _closed([closure_row(q, pin('q1', 'r1'))], heads, revisions,
+                               accounts, {('p1', 'r1'), ('q1', 'r1')})
+        self.assertEqual(keys, {'q1'})
+        self.assertEqual([(entry.account.id, entry.key_digests) for entry in listed],
+                         [('q', ('q1',))])
 
     @classmethod
     def walk(cls, value):

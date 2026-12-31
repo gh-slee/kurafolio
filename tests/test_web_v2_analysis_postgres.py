@@ -209,15 +209,49 @@ class AnalysisPostgresTests(harness.ImportRoutesPostgresTests):
         self.assertEqual(Decimal(before_beta['value']['complete_total']), Decimal('466.2'))
         scope = {'tenant': self.alpha.tenant_id, 'portfolio': self.alpha.portfolio_id}
         closing_time = {'tag': 'instant', 'token': '2026-01-16T12:00:00+00:00', 'zone': None}
+        import json
         with self.owner.engine.begin() as conn:
-            plan_id = self.execute(conn, """SELECT id FROM wl_ingestion.accepted_plans
-                WHERE tenant_id=:tenant AND portfolio_id=:portfolio LIMIT 1""", **scope).scalar_one()
+            existing = self.execute(conn, """SELECT codec,canonical_bytes FROM wl_ingestion.accepted_plans
+                WHERE tenant_id=:tenant AND portfolio_id=:portfolio
+                ORDER BY created_at,id LIMIT 1""", **scope).mappings().one()
             connection_id = self.execute(conn, """SELECT connection_id FROM wl_ingestion.mappings
                 WHERE tenant_id=:tenant AND portfolio_id=:portfolio LIMIT 1""", **scope).scalar_one()
             head = self.execute(conn, """SELECT account_id,account_version,key_digest,latest_revision_id::text
                 FROM wl_ingestion.snapshot_heads
                 WHERE tenant_id=:tenant AND portfolio_id=:portfolio AND fact_kind='holdings'""",
                 **scope).mappings().one()
+            plan_id = accepted_fixture.identity()
+            preview_id = accepted_fixture.identity()
+            receipt_id = accepted_fixture.identity()
+            plan = json.loads(bytes(existing['canonical_bytes']))
+            plan['preview_id'] = preview_id
+            plan['heads'] = [{
+                'active': True,
+                'complete_base_id': None,
+                'key_digest': head['key_digest'],
+                'kind': 'snapshot',
+                'next_revision_id': head['latest_revision_id'],
+                'prior_revision_id': None,
+            }]
+            plan_bytes = encode(plan)
+            plan_digest = digest(plan)
+            realm = self.execute(conn, """SELECT incarnation,restore_epoch
+                FROM wl_pg.instance_state WHERE id=1""").mappings().one()
+            self.execute(conn, """INSERT INTO wl_ingestion.accepted_plans(
+                tenant_id,portfolio_id,id,preview_id,codec,canonical_bytes,digest,receipt_id,created_at)
+                VALUES(:tenant,:portfolio,:id,:preview_id,:codec,:canonical_bytes,:digest,
+                 :receipt_id,now())""", **scope, id=plan_id, preview_id=preview_id,
+                codec=existing['codec'], canonical_bytes=plan_bytes, digest=plan_digest,
+                receipt_id=receipt_id)
+            self.execute(conn, """INSERT INTO wl_ingestion.receipts(
+                tenant_id,portfolio_id,id,incarnation,restore_epoch,operation_id,operation_kind,
+                request_digest,preview_id,accepted_plan_id,plan_digest,result_bytes,created_at)
+                VALUES(:tenant,:portfolio,:id,:incarnation,:restore_epoch,:operation_id,'ACCEPT',
+                 :request_digest,:preview_id,:accepted_plan_id,:plan_digest,:result_bytes,now())""",
+                **scope, **realm, id=receipt_id, operation_id=accepted_fixture.identity(),
+                request_digest=hashlib.sha256(preview_id.encode()).hexdigest(),
+                preview_id=preview_id, accepted_plan_id=plan_id, plan_digest=plan_digest,
+                result_bytes=encode({}))
             heads_bytes = encode([{'key_digest': head['key_digest'],
                                    'revision_id': head['latest_revision_id']}])
             closing_bytes = encode(closing_time)
