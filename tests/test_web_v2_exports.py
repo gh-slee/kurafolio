@@ -29,7 +29,8 @@ from kurafolio.analysis_export.book import cell_text
 from kurafolio.analysis_export.render import FORMATS, RenderedFile, render_export
 from kurafolio.analysis_export.xlsx import MAIN, PKG_REL
 from kurafolio.market.store import StoredPrices
-from kurafolio.projection.references import FxRate, ReferenceSnapshot
+from kurafolio.market.contract import FxRate
+from kurafolio.projection.references import ReferenceSnapshot
 from kurafolio.web_v2.analysis import AnalysisService
 from kurafolio.web_v2.auth import RequestError
 from kurafolio.web_v2.exports import ExportService
@@ -55,7 +56,7 @@ def snapshot_s1():
 def snapshot_s2():
     previous = base.snapshot()
     now = projection.NOW + timedelta(seconds=60)
-    fx = tuple(FxRate(rate.currency, rate.per_usd, now.date(), rate.source)
+    fx = tuple(FxRate(rate.base, rate.quote, rate.rate, now.date(), rate.source)
                for rate in previous.fx)
     quote = replace(previous.btc, price=Decimal('70000'), as_of=now)
     return ReferenceSnapshot(now, quote, fx)

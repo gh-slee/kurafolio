@@ -72,7 +72,7 @@ A small `changes` job first decides whether the change is ticket-only (`scripts/
 
 `python-312-linux` has a 40-minute limit because its full suite took about 15 to 19.5 minutes on `main` in December 2026, and one slower runner took 1.38 times as long and hit the old 25-minute limit three times on one pull request. The 40 minutes cover a runner 1.5 times slower than the slowest measured run, plus the demos, with room for growth. `--durations 25` prints the 25 slowest tests after a completed run; a cancelled run prints no list, and `-v` still shows each failure as it happens. ENG-122 records the measurements, and ENG-105 covers splitting the suite into parallel jobs.
 
-`postgres-ingestion` has a 25-minute limit because its successful runs took 8m35s to 14m39s in December 2026, and a slow runner hit the old 15-minute limit on `main` while every test it reached passed. `imp-007g-acceptance` has a 120-minute limit because its successful runs took 43m41s to 73m22s after IMP-117 in December 2026, and a slow runner that needed about 90 minutes hit the old limit on a pull request while every test it finished passed. Each test applies every migration, so a new migration makes the job longer. ENG-133 and ENG-136 record the measurements, and ENG-105 covers splitting jobs to shorten them.
+`postgres-ingestion` has a 25-minute limit because its successful runs took 8m35s to 14m39s in December 2026, and a slow runner hit the old 15-minute limit on `main` while every test it reached passed. `imp-007g-acceptance` has a 120-minute limit because its successful runs took 43m41s to 73m22s after IMP-117 in December 2026, and a slow runner that needed about 90 minutes hit the old limit on a pull request while every test it finished passed. `postgres-market` has a 30-minute limit because at `44853ea` its 33-test market suite passed in 727.767s and its web suite was still passing when the old 15-minute limit cancelled the job. Each test applies every migration, so a new migration makes the job longer. ENG-133 and ENG-136 record the measurements, and ENG-105 covers splitting jobs to shorten them.
 
 These commands use only synthetic/public-format inputs. Run relevant focused tests
 while iterating and the full suite before publication. For financial/report changes,
@@ -192,7 +192,9 @@ Use [report spec](report-spec.md), [ODS implementation](workbook.md) and
   normalizing partial coverage. Sector needs explicit official GICS; retain other
   issuer taxonomies separately. Country needs official classification, not guesses
   from MIC/currency/ISIN. Region grouping is not revenue geography.
-- CAD/USD/TWD are alternative equivalents. Freeze historical references. Replaying
+- In V2 analysis, CAD, USD, TWD, EUR, GBP, JPY, AUD, CHF, HKD, SGD, CNY and KRW
+  are alternative views of one total at stored or request-time daily FX rates;
+  never add amounts across display currencies. Freeze historical references. Replaying
   `--lookthrough-run-id` requires the same financial fingerprint and no new input.
 - Formats share one payload/templates. ODS writes standard ODF, formulas, numeric
   caches, embedded PNG charts and licensed fonts; do not replace this with unverified
@@ -552,8 +554,10 @@ The `postgres-ingestion` CI job pulls the image pinned in
 `tickets/` runs the real ingestion SQL fragment tests. The separate
 `postgres-closures` job uses the same pinned image and
 `KURAFOLIO_INGESTION_TEST=1` to run the closure suite and the `0008` upgrade tests.
-The separate `postgres-market` job uses the same pinned image and
-`KURAFOLIO_INGESTION_TEST=1` to run the `0009` market storage, refresh and route suites.
+The separate `postgres-market` job uses the same pinned image with a 30-minute
+timeout and `KURAFOLIO_INGESTION_TEST=1` to run the `0009` market storage, refresh
+and route suites together with the `0012` FX tables, migration, request-time
+rates and `GET /api/v2/currencies` tests.
 The `postgres-import-scale` job uses that image with a 60-minute timeout for the
 `0010` scale measurement, its upgrade test and the 52-set history smoke
 (`KURAFOLIO_INGESTION_SCALE_TEST=1`, `KURAFOLIO_INGESTION_SCALE_SETS=52`); the

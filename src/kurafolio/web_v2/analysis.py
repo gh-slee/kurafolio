@@ -14,10 +14,16 @@ from kurafolio.persistence.identity import IdentityError
 
 from kurafolio.projection.accepted import ProjectionUnavailable, read_accepted_state
 from kurafolio.projection.entities import read_current_entities
-from kurafolio.projection.held import held_listings
+from kurafolio.projection.held import held_listings, observed_before
 from kurafolio.projection.model import Money, ValuationInputs, calculation_id
-from kurafolio.projection.positions import ARITHMETIC, calculate, convert_money, counted_activities
-from kurafolio.projection.references import NoReferences, ReferenceSnapshot
+from kurafolio.market import fx_paths
+from kurafolio.market.contract import Listing
+from kurafolio.market.currencies import DISPLAY_CURRENCIES, FX_SOURCE_NAMES
+from kurafolio.projection.positions import (ARITHMETIC, btc_equivalent, calculate,
+                                           convert_money, counted_activities,
+                                           crypto_gain_pairs, used_rates)
+from kurafolio.projection.references import NoReferences, ReferenceSnapshot, usable_rates
+from .fx_rates import resolve_rates
 
 from . import schemas
 from .auth import RequestError
@@ -25,7 +31,6 @@ from .auth import RequestError
 SCOPES = ('securities', 'crypto', 'total')
 ROUTE_MODELS = {'securities': schemas.SecuritiesAnalysis, 'crypto': schemas.CryptoAnalysis,
                 'total': schemas.TotalAnalysis}
-CURRENCIES = ('CAD', 'USD', 'TWD')
 _LINES = {
     'securities': ('securities', 'cash'),
     'crypto': ('crypto',),
@@ -188,15 +193,16 @@ def _gain_reasons(row):
     return reasons
 
 
-def _references(snapshot):
+def _references(snapshot, used=()):
     quote = snapshot.btc
     btc = ({'status': 'available', 'price': _amount(Money(quote.price, 'USD')),
             'as_of': _timestamp(quote.as_of), 'source': quote.source} if quote is not None else
            {'status': 'unavailable', 'price': None, 'as_of': None, 'source': None})
-    fx = [{'currency': rate.currency, 'per_pivot': _decimal(rate.per_usd),
-           'effective_date': rate.effective_date.isoformat(), 'source': rate.source}
-          for rate in snapshot.fx]
-    return {'btc': btc, 'fx_pivot': 'USD', 'fx': fx}
+    fx = [{'base': rate.base, 'quote': rate.quote, 'rate': _decimal(rate.rate),
+           'effective_date': rate.effective_date.isoformat(),
+           'source': FX_SOURCE_NAMES.get(rate.source, rate.source)}
+          for rate in used]
+    return {'btc': btc, 'fx': fx}
 
 
 def _btc_purchases(purchases, rows):
@@ -266,9 +272,45 @@ def build_document(calculation, state, snapshot, scope, currency, entities, coun
     with localcontext(ARITHMETIC):
         fx = snapshot.inputs(currency).fx
         rows = list(_position_rows(calculation, state, entities, scope, currency, fx))
+        if scope == 'crypto' and counted is None:
+            counted = counted_activities(state)
         by_class = defaultdict(list)
         for row in rows:
             by_class[row.document['asset_class']].append(row)
+        used_currencies = set()
+        for row in rows:
+            doc = row.document
+            if doc['value'] is not None:
+                used_currencies.add(doc['value']['currency'])
+            if doc['cost'] is not None:
+                used_currencies.add(doc['cost']['currency'])
+            if doc['unrealized_gain'] is not None:
+                used_currencies.add(doc['unrealized_gain']['currency'])
+        if scope == 'crypto' and counted:
+            for activity in counted:
+                if activity.cost is not None:
+                    used_currencies.add(activity.cost.currency)
+        used = used_rates(used_currencies, currency, fx)
+        snapshot_inputs = snapshot.inputs(currency)
+        native_fx = snapshot_inputs.native_fx
+        if native_fx is not None:
+            extra = {}
+            for row in rows:
+                document = row.document
+                if (document['unrealized_gain'] is not None
+                        and document['value'] is not None
+                        and document['cost'] is not None
+                        and document['value']['currency'] != document['cost']['currency']):
+                    legs = fx_paths.path(document['value']['currency'],
+                                         document['cost']['currency'])
+                    for source, base, quote, _ in legs or ():
+                        rate = native_fx.lookup(source, base, quote)
+                        if rate is not None:
+                            extra[(source, base, quote)] = rate
+            if extra:
+                used_map = {(r.source, r.base, r.quote): r for r in used}
+                used_map.update(extra)
+                used = tuple(used_map[key] for key in sorted(used_map))
         unscoped_gaps = [(gap.code, gap.account_id, gap.instrument_id)
                          for gap in calculation.gaps
                          if gap.instrument_id is None and scope in ('crypto', 'total')]
@@ -300,7 +342,7 @@ def build_document(calculation, state, snapshot, scope, currency, entities, coun
                                 'mapping': str(calculation.mapping_generation)},
             'valuation_time': _timestamp(calculation.valuation_time),
             'report_currency': currency,
-            'references': _references(snapshot),
+            'references': _references(snapshot, used),
             'value': (_value_figure(rows, calculation.total, currency, scope, crypto_reasons)
                       if scope == 'total' else lines[0]['value']),
             'cost': _sum_figure([(row.cost, row.document['gaps']) for row in cost_rows], scope),
@@ -321,6 +363,89 @@ def build_document(calculation, state, snapshot, scope, currency, entities, coun
                 counted = counted_activities(state)
             document['crypto'] = _crypto_detail(calculation, by_class['crypto'], counted, currency, fx)
         return document
+
+
+def _uses_btc_quote(instrument):
+    return (instrument.kind == 'CRYPTO'
+            and (btc_equivalent(instrument) or instrument.symbol == 'BTC'))
+
+
+def _crypto_quote_currency(instrument, snapshot):
+    if not _uses_btc_quote(instrument) or snapshot.btc is None:
+        return None
+    return snapshot.btc.currency
+
+
+def _needs_crypto_quote(state):
+    for head in state.holdings:
+        if head.account.role == 'funding':
+            continue
+        for fact in head.positions:
+            instrument = fact.instrument
+            if instrument.kind == 'CRYPTO' and fact.account.role == 'crypto':
+                continue
+            if fact.unsupported_reasons or instrument.kind != 'CRYPTO':
+                continue
+            if _uses_btc_quote(instrument):
+                return True
+    instruments = {leg.instrument.id: leg.instrument
+                   for fact in state.activities for leg in fact.legs}
+    for item in counted_activities(state):
+        instrument = instruments.get(item.instrument_id)
+        if instrument is not None and _uses_btc_quote(instrument):
+            return True
+    return False
+
+
+def _held_currencies(state, snapshot, stored, held=None):
+    currencies = set()
+    corporate_actions = {leg.instrument.id for fact in state.activities
+                         if fact.active and not fact.mirror and fact.kind == 'CORPORATE_ACTION'
+                         for leg in fact.legs}
+    for head in state.holdings:
+        if head.account.role == 'funding':
+            continue
+        for fact in head.positions:
+            instrument = fact.instrument
+            if instrument.kind == 'CRYPTO' and fact.account.role == 'crypto':
+                continue
+            if instrument.kind != 'CASH' and fact.cost_native is not None:
+                currencies.add(fact.cost_native.currency)
+            if fact.unsupported_reasons or instrument.kind == 'UNSUPPORTED':
+                continue
+            if instrument.kind == 'CASH':
+                if instrument.currency:
+                    currencies.add(instrument.currency)
+            elif instrument.kind == 'CRYPTO':
+                currency = _crypto_quote_currency(instrument, snapshot)
+                if currency:
+                    currencies.add(currency)
+            elif instrument.kind == 'SECURITY':
+                if instrument.id in corporate_actions:
+                    continue
+                listing = None
+                if instrument.mic is not None and instrument.ticker is not None:
+                    try:
+                        listing = Listing.of(instrument.mic, instrument.ticker)
+                    except ValueError:
+                        listing = None
+                stored_listing = (stored is not None and listing is not None
+                                  and (held is None or listing in held.securities))
+                quote = stored.securities.get(listing) if stored_listing else None
+                flag = stored.splits.get(listing) if stored_listing else None
+                if flag is not None and observed_before(fact.observed_at, flag):
+                    continue
+                if quote is not None:
+                    if quote.currency == instrument.currency:
+                        currencies.add(quote.currency)
+                elif fact.market_value is not None:
+                    currencies.add(fact.market_value.currency)
+    for activity in counted_activities(state):
+        if activity.kind == 'BUY' and activity.cost is not None:
+            currencies.add(activity.cost.currency)
+    if _needs_crypto_quote(state) and snapshot.btc is not None:
+        currencies.add(snapshot.btc.currency)
+    return currencies
 
 
 @dataclass(frozen=True, slots=True)
@@ -398,16 +523,34 @@ class AnalysisService:
     def _read(self, principal, scope, currency, snapshot):
         context = principal.context
         database = RequestDatabase(self._database_of(), principal)
+        day = snapshot.valuation_time.astimezone(timezone.utc).date()
         with database.transaction(context, readonly=True) as unit:
             state = read_accepted_state(unit.connection, context)
             entities = read_current_entities(unit.connection, context)
             held = held_listings(state)
             stored = self._market.read(unit.connection, held) if self._market is not None else None
+            fx_reader = getattr(self._market, 'fx', None)
+            stored_fx = fx_reader(unit.connection, day) if callable(fx_reader) else None
             incarnation, restore_epoch = unit.incarnation, unit.epoch
         live = snapshot.btc
         if stored is not None and held.btc and stored.btc is not None:
             if stored.btc_current or live is None:
                 snapshot = replace(snapshot, btc=stored.btc)
+        required = set()
+        for native in _held_currencies(state, snapshot, stored, held):
+            legs = fx_paths.path(native, currency)
+            if legs:
+                required.update((source, base, quote)
+                                for source, base, quote, _ in legs)
+        quotes = {'BTC': snapshot.btc} if snapshot.btc is not None else {}
+        for value_currency, cost_currency in crypto_gain_pairs(state, quotes):
+            legs = fx_paths.path(value_currency, cost_currency)
+            if legs:
+                required.update((source, base, quote)
+                                for source, base, quote, _ in legs)
+        resolved = resolve_rates(self._references, snapshot, stored_fx, required,
+                                 day, snapshot.valuation_time)
+        snapshot = replace(snapshot, fx=resolved.rates)
         inputs = snapshot.inputs(currency)
         if stored is not None:
             securities = {listing: quote for listing, quote in stored.securities.items()

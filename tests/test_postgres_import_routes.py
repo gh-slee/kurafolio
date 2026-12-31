@@ -113,6 +113,9 @@ class ImportRoutesPostgresTests(unittest.TestCase):
         from kurafolio.persistence.streams_migration import migrate_competing_streams
         migrate_competing_streams(self.owner,self.fixture['runtime_role'],self.fixture['identity_role'],self.worker_role,
                                   self.market_role,hashlib.sha256(self.key).hexdigest(),empty)
+        from kurafolio.persistence.fx_migration import migrate_market_fx
+        migrate_market_fx(self.owner,self.fixture['runtime_role'],self.fixture['identity_role'],self.worker_role,
+                          self.market_role,hashlib.sha256(self.key).hexdigest(),empty)
         descriptor = replace(builtin_descriptors(package_distribution='synthetic-import-tests',package_version='1',
             artifact_sha256='a'*64,execution_image_digest='b'*64,entry_point_target='kurafolio.source_builtin:registrations')[0],
             plugin_id='synthetic.qa',provider_id='synthetic.qa',adapter_id='synthetic.qa.csv',

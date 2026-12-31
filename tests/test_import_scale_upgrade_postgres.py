@@ -506,6 +506,16 @@ class ImportScaleUpgradePostgresTests(unittest.TestCase):
                 FROM wl_ingestion.roots r
             """).one()
         self.assertEqual(tuple(after_0011), tuple(before_0011[:3]))
+        from kurafolio.persistence import fx_migration
+        fx_result = fx_migration.migrate_market_fx(
+            *self.migration_arguments(SimpleNamespace(owner=owner), dbname, catalog))
+        self.assertEqual(fx_result['schema_revision'], '0012_market_fx')
+        with owner.engine.begin() as conn:
+            after_0012 = execute(conn, """
+                SELECT r.accepted_generation, r.mapping_generation, r.control_generation
+                FROM wl_ingestion.roots r
+            """).one()
+        self.assertEqual(tuple(after_0012), tuple(before_0011[:3]))
         env = self.attach(dbname, booked['realm_digest'])
         set_id = booked['set_id']
         with env.owner.engine.begin() as conn:

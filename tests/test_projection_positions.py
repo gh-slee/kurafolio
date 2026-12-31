@@ -8,7 +8,7 @@ import subprocess
 import sys
 import unittest
 
-from kurafolio.market.contract import DelayClass, Listing, Quote
+from kurafolio.market.contract import DelayClass, FxRate, Listing, Quote
 from kurafolio.projection.model import (
     AcceptedState, Account, ActivityFact, CryptoQuote, FxTable, HoldingsHead,
     Instrument, Leg, Money, PositionFact, ValuationInputs, calculation_id, to_document,
@@ -55,9 +55,21 @@ def state(activities=(), holdings=()):
     return AcceptedState('tenant', 'portfolio', 2, 1, tuple(holdings), tuple(activities))
 
 
+def fx_table(keys=('USD', 'CAD', 'TWD')):
+    keys = set(keys)
+    rates = []
+    if {'USD', 'CAD'} <= keys:
+        rates.append(FxRate('USD', 'CAD', D('1.4'), NOW.date(), 'boc'))
+    if {'TWD', 'CAD'} <= keys:
+        rates.append(FxRate('TWD', 'CAD', D('0.04375'), NOW.date(), 'boc'))
+    if {'USD', 'TWD'} <= keys:
+        rates.append(FxRate('USD', 'TWD', D('32'), NOW.date(), 'cbc'))
+    return FxTable(tuple(rates))
+
+
 def inputs():
     return ValuationInputs(NOW, ('CAD', 'USD', 'TWD'),
-        FxTable('USD', {'USD': D(1), 'CAD': D('1.4'), 'TWD': D(32)}, NOW, 'fixture'),
+        fx_table(),
         {Listing.of('XNYS', 'DEMO-A'): Quote(Listing.of('XNYS', 'DEMO-A'), D(100), 'USD',
                                            NOW, 'fixture', DelayClass.END_OF_DAY, NOW)},
         {'BTC': CryptoQuote('BTC', D(60000), 'USD', NOW, 'fixture')})
@@ -75,6 +87,21 @@ class ProjectionPositionsTests(unittest.TestCase):
     def calc(self, activities=None, holdings=(), valuation=None):
         return calculate(state(purchases() if activities is None else activities, holdings),
                          inputs() if valuation is None else valuation)
+
+    def test_mkt_009c_crypto_gain_pairs_match_calculate_rules(self):
+        """MKT-009C item 10: crypto_gain_pairs selects exactly counted gain conversions."""
+        from kurafolio.projection.positions import crypto_gain_pairs
+        quotes = {'BTC': CryptoQuote('BTC', D(60000), 'USD', NOW, 'fixture')}
+        self.assertEqual(crypto_gain_pairs(state(purchases()), quotes), (('USD', 'CAD'),))
+        other_btc = replace(BTC, id='other-btc', symbol='BTC', network='ethereum')
+        other = buy('other', '.010', '700', instrument=other_btc)
+        self.assertEqual(crypto_gain_pairs(state((other,)), quotes), (('USD', 'CAD'),))
+        sold = state((buy('x', '.010', '700'), sale('.005')))
+        self.assertEqual(crypto_gain_pairs(sold, quotes), ())
+        krw = replace(A, id='krw', currency='KRW', ticker='DEMO-KRW', mic='XTSE')
+        held = (head((position('krw', krw, '100', '1000', '800', 'KRW'),)),)
+        self.assertEqual(crypto_gain_pairs(state((), held), quotes), ())
+        self.assertEqual(crypto_gain_pairs(state(purchases()), {}), ())
 
     def test_ac_anl_008_01_fixed_oracle(self):
         """AC-ANL-008-01: literal G05 purchase oracle."""
@@ -203,6 +230,7 @@ class ProjectionPositionsTests(unittest.TestCase):
         code = '''import sys
 sys.path.insert(0, SOURCE)
 from kurafolio.projection.positions import calculate
+from kurafolio.market.contract import FxRate
 from kurafolio.projection.model import (AcceptedState, Account, ActivityFact, CryptoQuote,
     FxTable, HoldingsHead, Instrument, Leg, Money, PositionFact, ValuationInputs)
 from datetime import datetime, timezone
@@ -229,7 +257,7 @@ buy = ActivityFact('buy', 'buy-r1', True, False, 'BUY', 'completed', (), exchang
                    Money(D(2200), 'CAD'), False, time)
 state = AcceptedState('t', 'p', 2, 1, (head,), (buy,))
 inputs = ValuationInputs(at, ('CAD', 'USD', 'TWD'),
-    FxTable('USD', {'USD': D(1), 'CAD': D('1.4'), 'TWD': D(32)}, at, 'fixture'),
+    FxTable((FxRate('USD', 'CAD', D('1.4'), at.date(), 'boc'), FxRate('TWD', 'CAD', D('0.04375'), at.date(), 'boc'), FxRate('USD', 'TWD', D('32'), at.date(), 'cbc'))),
     {}, {'BTC': CryptoQuote('BTC', D(60000), 'USD', at, 'fixture')})
 result = calculate(state, inputs)
 assert len(result.positions) == 3
@@ -255,7 +283,7 @@ assert not any(name in sys.modules for name in ('kurafolio.source_report', 'kura
         self.assertEqual(result.total.known_subtotal['USD'], D(2800))
         self.assertIsNone(result.total.complete_total['USD'])
         valuation = inputs()
-        valuation = replace(valuation, fx=replace(valuation.fx, per_pivot={'USD': D(1), 'CAD': D('1.4')}))
+        valuation = replace(valuation, fx=fx_table(('USD', 'CAD')))
         result = self.calc(holdings=securities(), valuation=valuation)
         self.assertTrue(all(p.values['TWD'] is None for p in result.positions))
         self.assertIsNone(result.total.known_subtotal['TWD'])
@@ -389,7 +417,7 @@ assert not any(name in sys.modules for name in ('kurafolio.source_report', 'kura
         no_quote = replace(inputs(), crypto_quotes={})
         zero_values = {'CAD': D(0), 'USD': D(0), 'TWD': D(0)}
         for valuation in (no_quote, replace(no_quote, fx=None),
-                          replace(no_quote, fx=replace(no_quote.fx, per_pivot={'USD': D(1)}))):
+                          replace(no_quote, fx=fx_table(('USD',)))):
             with self.subTest(fx=valuation.fx):
                 result = self.calc(closed, valuation=valuation)
                 item, = result.positions
@@ -429,7 +457,7 @@ assert not any(name in sys.modules for name in ('kurafolio.source_report', 'kura
         self.assertEqual(item.values, {'CAD': D(0), 'USD': D(0), 'TWD': D(0)})
         self.assertEqual(result.gaps, ())
         valuation = inputs()
-        valuation = replace(valuation, fx=replace(valuation.fx, per_pivot={'USD': D(1), 'CAD': D('1.4')}))
+        valuation = replace(valuation, fx=fx_table(('USD', 'CAD')))
         result = self.calc(closed, valuation=valuation)
         self.assertEqual(result.positions[0].values, {'CAD': D(0), 'USD': D(0), 'TWD': None})
         self.assertEqual([gap.code for gap in result.gaps], ['fx_unavailable'])

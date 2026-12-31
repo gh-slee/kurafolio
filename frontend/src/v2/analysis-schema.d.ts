@@ -207,7 +207,7 @@ export interface components {
              * Report Currency
              * @enum {string}
              */
-            report_currency: "CAD" | "USD" | "TWD";
+            report_currency: "CAD" | "USD" | "TWD" | "EUR" | "GBP" | "JPY" | "AUD" | "CHF" | "HKD" | "SGD" | "CNY" | "KRW";
             /** Rows */
             rows: components["schemas"]["AnalysisRow"][];
             /**
@@ -294,15 +294,14 @@ export interface components {
         };
         /** FxReference */
         FxReference: {
-            /**
-             * Currency
-             * @enum {string}
-             */
-            currency: "CAD" | "TWD";
+            /** Base */
+            base: string;
             /** Effective Date */
             effective_date: string;
-            /** Per Pivot */
-            per_pivot: string;
+            /** Quote */
+            quote: string;
+            /** Rate */
+            rate: string;
             /** Source */
             source: string;
         };
@@ -348,11 +347,6 @@ export interface components {
             btc: components["schemas"]["BtcReference"];
             /** Fx */
             fx: components["schemas"]["FxReference"][];
-            /**
-             * Fx Pivot
-             * @constant
-             */
-            fx_pivot: "USD";
         };
         /** SecuritiesAnalysis */
         SecuritiesAnalysis: {
@@ -378,7 +372,7 @@ export interface components {
              * Report Currency
              * @enum {string}
              */
-            report_currency: "CAD" | "USD" | "TWD";
+            report_currency: "CAD" | "USD" | "TWD" | "EUR" | "GBP" | "JPY" | "AUD" | "CHF" | "HKD" | "SGD" | "CNY" | "KRW";
             /** Rows */
             rows: components["schemas"]["AnalysisRow"][];
             /**
@@ -415,7 +409,7 @@ export interface components {
              * Report Currency
              * @enum {string}
              */
-            report_currency: "CAD" | "USD" | "TWD";
+            report_currency: "CAD" | "USD" | "TWD" | "EUR" | "GBP" | "JPY" | "AUD" | "CHF" | "HKD" | "SGD" | "CNY" | "KRW";
             /** Rows */
             rows: components["schemas"]["AnalysisRow"][];
             /**
@@ -440,7 +434,7 @@ export interface operations {
     read_api_v2_analysis_crypto_get: {
         parameters: {
             query: {
-                currency: "CAD" | "USD" | "TWD";
+                currency: "CAD" | "USD" | "TWD" | "EUR" | "GBP" | "JPY" | "AUD" | "CHF" | "HKD" | "SGD" | "CNY" | "KRW";
             };
             header?: never;
             path?: never;
@@ -579,7 +573,7 @@ export interface operations {
     read_api_v2_analysis_securities_get: {
         parameters: {
             query: {
-                currency: "CAD" | "USD" | "TWD";
+                currency: "CAD" | "USD" | "TWD" | "EUR" | "GBP" | "JPY" | "AUD" | "CHF" | "HKD" | "SGD" | "CNY" | "KRW";
             };
             header?: never;
             path?: never;
@@ -718,7 +712,7 @@ export interface operations {
     read_api_v2_analysis_total_get: {
         parameters: {
             query: {
-                currency: "CAD" | "USD" | "TWD";
+                currency: "CAD" | "USD" | "TWD" | "EUR" | "GBP" | "JPY" | "AUD" | "CHF" | "HKD" | "SGD" | "CNY" | "KRW";
             };
             header?: never;
             path?: never;

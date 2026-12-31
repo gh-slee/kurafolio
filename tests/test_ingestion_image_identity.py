@@ -388,6 +388,8 @@ class ImageIdentityActivationTests(DockerFixture, unittest.TestCase):
         migrate_market(self.owner, runtime, identity, worker, market, self.key_digest, catalog)
         migrate_import_scale(self.owner, runtime, identity, worker, market, self.key_digest, catalog)
         migrate_competing_streams(self.owner, runtime, identity, worker, market, self.key_digest, catalog)
+        from kurafolio.persistence.fx_migration import migrate_market_fx
+        migrate_market_fx(self.owner, runtime, identity, worker, market, self.key_digest, catalog)
         profiles = [profile(installation_id=installation_id(d), image_digest=self.digest,
                             distribution=d.package_distribution, entry_point=d.entry_point_target,
                             format_versions=list(d.format_versions),

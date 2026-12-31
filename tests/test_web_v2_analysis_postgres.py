@@ -90,6 +90,9 @@ class AnalysisPostgresTests(harness.ImportRoutesPostgresTests):
         from kurafolio.persistence.streams_migration import migrate_competing_streams
         migrate_competing_streams(self.owner, self.fixture['runtime_role'], self.fixture['identity_role'],
                                   self.worker_role, self.market_role, key_digest, catalog)
+        from kurafolio.persistence.fx_migration import migrate_market_fx
+        migrate_market_fx(self.owner, self.fixture['runtime_role'], self.fixture['identity_role'],
+                          self.worker_role, self.market_role, key_digest, catalog)
         descriptor = encode({'plugin_id': 'synthetic.projection', 'provider_id': 'synthetic.projection',
                              'adapter_id': 'synthetic.projection'})
         type(self).installation = hashlib.sha256(descriptor).hexdigest()

@@ -59,7 +59,7 @@ class PinnedAnalysisExportTests(unittest.TestCase):
             self.assertIn(s1_id, text)
             self.assertIn("2026-01-15 12:00 UTC", text)
             for value in ("4,720.00", "2,520.00", "2,200.00", "3,920.00", "800.00",
-                          "46.61%", "53.39%", "73,333.33", "60,000.00", "1.4000", "32.0000"):
+                          "46.61%", "53.39%", "73,333.33", "60,000.00", "1.4"):
                 self.assertIn(value, text)
             for forbidden in ("5,140.00", "2,940.00"):
                 self.assertNotIn(forbidden, text)
@@ -83,6 +83,35 @@ class PinnedAnalysisExportTests(unittest.TestCase):
                         self.assertNotEqual(D(value), D("2940"))
                         self.assertNotEqual(D(value), D("1220"))
                         self.assertNotEqual(D(value), D("740"))
+
+    def test_ac_mkt_009c_pinned_export_keeps_its_rates_after_newer_rates_arrive(self):
+        """AC-MKT-009C: newer stored/live FX rates cannot reach an export pinned earlier."""
+        from dataclasses import replace
+        from decimal import Decimal
+        from kurafolio.market.contract import FxRate
+        from kurafolio.projection.references import ReferenceSnapshot
+        with self.fx.analysis_harness() as harness:
+            first = harness.service.read(harness.principal, "total", "CAD")
+            self.assertIn("1.4", [r["rate"] for r in first["references"]["fx"]])
+            pin = harness.service.pin(harness.principal, first["calculation_id"])
+            self.assertIsNotNone(pin)
+            changed = tuple(
+                replace(rate, rate=Decimal("9.99"), effective_date=rate.effective_date.replace(day=14))
+                if (rate.base, rate.quote) == ("USD", "CAD") else rate
+                for rate in self.fx.snapshot_s1().fx
+            )
+            harness.references.current = ReferenceSnapshot(
+                self.fx.snapshot_s1().valuation_time.replace(day=15), None, changed)
+            later = harness.service.read(harness.principal, "total", "CAD")
+            self.assertNotEqual(later["calculation_id"], first["calculation_id"])
+            self.assertIn("9.99", [r["rate"] for r in later["references"]["fx"]])
+            documents = harness.service.pinned_documents(harness.principal, pin)
+        book = self.book(documents)
+        text = self.fx.render_export(documents, "markdown", "en-CA", self.project / "markdown")
+        markdown = (self.project / "markdown" / text.name).read_text(encoding="utf-8")
+        self.assertIn("USD / CAD", markdown)
+        self.assertIn("1.4", markdown)
+        self.assertNotIn("9.99", markdown)
 
     def test_ac_08_three_locales_all_formats_render_with_intact_cjk(self):
         """AC-RPT-013A-08: pinned source documents render in every locale and format."""

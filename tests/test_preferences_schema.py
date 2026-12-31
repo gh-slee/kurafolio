@@ -195,7 +195,7 @@ class PreferencesSchemaTests(unittest.TestCase):
             store = IdentityStore(config, schema_mode=mode)
             self.addCleanup(store.close)
             self.assertEqual('read_preferences_v1' in store.signatures, present)
-        self.assertEqual(store.database.revision, '0011_competing_streams')
+        self.assertEqual(store.database.revision, '0012_market_fx')
 
 
 if __name__ == '__main__':

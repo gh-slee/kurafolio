@@ -1,7 +1,19 @@
 import type { components } from "./schema";
 export type Models = components["schemas"];
 export type Locale = "en-CA" | "zh-TW" | "zh-CN";
-export type Currency = "CAD" | "USD" | "TWD";
+export type Currency =
+  | "CAD"
+  | "USD"
+  | "TWD"
+  | "EUR"
+  | "GBP"
+  | "JPY"
+  | "AUD"
+  | "CHF"
+  | "HKD"
+  | "SGD"
+  | "CNY"
+  | "KRW";
 export type Report = Models["ReportView"];
 export type Job = Models["JobView"];
 export type Portfolio = Models["PortfolioView"];

@@ -1,10 +1,10 @@
 """PostgreSQL market store: privileged writer functions and public readers."""
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import json
 
-from .contract import DelayClass, Listing, Quote
+from .contract import DelayClass, FxRate, Listing, Quote
 from .splits import newest_jump_start
 from kurafolio.projection.held import HeldListings, observed_before
 from kurafolio.projection.model import CryptoQuote
@@ -140,6 +140,29 @@ class MarketStore:
                 " FROM wl_market.checks ORDER BY listing_key", {})
         return {row["listing_key"]: dict(row) for row in rows}
 
+    def record_fx(self, holder, token, results):
+        with self.engine.begin() as conn:
+            value = conn.execute(_statement(
+                "SELECT wl_market.record_fx_v1(CAST(:holder AS uuid), CAST(:token AS bigint),"
+                " CAST(:results AS jsonb))"),
+                {"holder": str(holder), "token": int(token),
+                 "results": json.dumps(results, sort_keys=True, separators=(",", ":"))}).scalar_one()
+        return _check(value)
+
+    def fx_checks(self):
+        with self.engine.begin() as conn:
+            rows = _rows(conn,
+                "SELECT source, status, reason, last_checked_at, last_success_at"
+                " FROM wl_market.fx_checks ORDER BY source", {})
+        return {row["source"]: dict(row) for row in rows}
+
+    def fx_newest_dates(self):
+        with self.engine.begin() as conn:
+            rows = _rows(conn,
+                "SELECT source, pg_catalog.max(effective_date) AS newest_date"
+                " FROM wl_market.fx_rates GROUP BY source ORDER BY source", {})
+        return {row["source"]: row["newest_date"] for row in rows}
+
     def recent_quotes(self, keys):
         keys = sorted(set(keys))
         if not keys:
@@ -171,6 +194,12 @@ class StoredPrices:
     btc: CryptoQuote | None
     splits: object
     btc_current: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class StoredFx:
+    rates: tuple[FxRate, ...]
+    checks: dict
 
 
 class MarketReader:
@@ -206,6 +235,25 @@ class MarketReader:
             grouped.setdefault(row["listing_key"], []).append(
                 (row["before_as_of"], row["after_as_of"]))
         return {key: newest_jump_start(pairs) for key, pairs in grouped.items()}
+
+    def fx(self, connection, day: date) -> StoredFx:
+        if not isinstance(day, date) or isinstance(day, datetime):
+            raise ValueError("FX read day must be a date")
+        rows = connection.execute(_statement("""
+            SELECT DISTINCT ON (source, base, quote)
+                   source, base, quote, rate_token, effective_date
+            FROM wl_market.fx_rates
+            WHERE effective_date BETWEEN :start AND :day
+            ORDER BY source, base, quote, effective_date DESC
+        """), {"start": day - timedelta(days=10), "day": day}).mappings().all()
+        rates = tuple(FxRate(row["base"], row["quote"], Decimal(row["rate_token"]),
+                             row["effective_date"], row["source"]) for row in rows)
+        checks = {
+            row["source"]: dict(row) for row in connection.execute(_statement(
+                "SELECT source, status, reason, last_checked_at, last_success_at"
+                " FROM wl_market.fx_checks ORDER BY source")).mappings().all()
+        }
+        return StoredFx(rates, checks)
 
     def read(self, connection, held: HeldListings) -> StoredPrices:
         keys = [listing.key() for listing in held.securities]

@@ -132,13 +132,13 @@ function base(): CryptoAnalysis {
       },
       fx: [
         {
-          currency: "CAD",
-          per_pivot: "1.25",
+          base: "USD",
+          quote: "CAD",
+          rate: "1.25",
           effective_date: "2026-11-30",
           source: "Bank of Canada",
         },
       ],
-      fx_pivot: "USD",
     },
     assumptions: ["acquisitions_assumed_held"],
     gaps: [],
@@ -324,7 +324,6 @@ function empty(): CryptoAnalysis {
     references: {
       btc: { status: "unavailable", as_of: null, price: null, source: null },
       fx: [],
-      fx_pivot: "USD",
     },
     rows: [],
     observations: [],

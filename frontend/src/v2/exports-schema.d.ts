@@ -101,7 +101,7 @@ export interface components {
              * Currency
              * @enum {string}
              */
-            currency: "CAD" | "USD" | "TWD";
+            currency: "CAD" | "USD" | "TWD" | "EUR" | "GBP" | "JPY" | "AUD" | "CHF" | "HKD" | "SGD" | "CNY" | "KRW";
             /** Error Code */
             error_code: "export_render_failed" | null;
             /** Expires At */
@@ -137,7 +137,7 @@ export interface components {
              * Currency
              * @enum {string}
              */
-            currency: "CAD" | "USD" | "TWD";
+            currency: "CAD" | "USD" | "TWD" | "EUR" | "GBP" | "JPY" | "AUD" | "CHF" | "HKD" | "SGD" | "CNY" | "KRW";
             /**
              * Format
              * @enum {string}

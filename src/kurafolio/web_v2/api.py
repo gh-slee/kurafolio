@@ -22,6 +22,7 @@ from . import schemas as s
 from .analysis import AnalysisService, SCOPES, install_routes
 from .exports import ExportService, install_export_routes
 from .market import MarketService, install_routes as install_market_routes
+from .currencies import CurrenciesService, install_routes as install_currencies_routes
 from kurafolio.market.store import MarketReader
 from kurafolio.projection.references import LiveReferences
 from kurafolio.persistence.identity import IdentityError
@@ -69,7 +70,8 @@ BIND_KEYS = frozenset({'version', 'job_id', 'set_id', 'member_id', 'fence', 'raw
 INVITATION_STATUS = '/api/v2/auth/invitation-status'
 PREFERENCES = '/api/v2/me/preferences'
 ANALYSIS_ROUTES = {f'/api/v2/analysis/{scope}': ('GET',) for scope in SCOPES}
-MARKET_ROUTES = {'/api/v2/market/refresh': ('POST',), '/api/v2/market/status': ('GET',)}
+MARKET_ROUTES = {'/api/v2/market/refresh': ('POST',), '/api/v2/market/status': ('GET',),
+                 '/api/v2/currencies': ('GET',)}
 EXPORT_ROUTES = {'/api/v2/exports': ('POST',)}
 EXPORT_DYNAMIC = ((re.compile(r'/api/v2/exports/[^/]+\Z'), ('GET',)),
                   (re.compile(r'/api/v2/exports/[^/]+/file\Z'), ('GET',)))
@@ -751,12 +753,14 @@ def create_app(settings, *, frontend_root=None, references=None):
             return imported(request, 'read_receipt_v1', {'receipt_id': checked_uuid(receipt)}, 'Receipt')
 
         reader = MarketReader()
-        app.state.analysis = AnalysisService(lambda: auth.financial,
-                                             references if references is not None else LiveReferences(),
+        reference_provider = references if references is not None else LiveReferences()
+        app.state.analysis = AnalysisService(lambda: auth.financial, reference_provider,
                                              market=reader)
         install_routes(app, lambda request: request.app.state.analysis, errors)
         app.state.market = MarketService(lambda: auth.financial, reader)
         install_market_routes(app, lambda request: request.app.state.market, errors)
+        app.state.currencies = CurrenciesService(lambda: auth.financial, reader, reference_provider)
+        install_currencies_routes(app, lambda request: request.app.state.currencies, errors)
         app.state.exports = ExportService(lambda: app.state.analysis)
         install_export_routes(app, lambda request: request.app.state.exports, errors)
         s.install_import_openapi(app, IMPORT_CONTRACTS)

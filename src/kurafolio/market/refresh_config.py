@@ -30,6 +30,7 @@ _RANGES = {
 @dataclass(frozen=True, slots=True)
 class RefreshSettings:
     btc: bool = True
+    fx: bool = True
     btc_interval_seconds: int = 300
     securities_interval_seconds: int = 900
     manual_min_seconds: int = 60
@@ -42,6 +43,8 @@ class RefreshSettings:
     def __post_init__(self):
         if type(self.btc) is not bool:
             raise ValueError("Refresh setting btc must be true or false")
+        if type(self.fx) is not bool:
+            raise ValueError("Refresh setting fx must be true or false")
         for name, (low, high) in _RANGES.items():
             value = getattr(self, name)
             if type(value) is not int:

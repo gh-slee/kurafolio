@@ -1,7 +1,19 @@
 import Decimal from "decimal.js";
 import type { Locale } from "../lib/api";
 
-export type AnalysisCurrency = "CAD" | "USD" | "TWD";
+export type AnalysisCurrency =
+  | "CAD"
+  | "USD"
+  | "TWD"
+  | "EUR"
+  | "GBP"
+  | "JPY"
+  | "AUD"
+  | "CHF"
+  | "HKD"
+  | "SGD"
+  | "CNY"
+  | "KRW";
 export const ANALYSIS_CURRENCIES: readonly AnalysisCurrency[] = [
   "CAD",
   "USD",

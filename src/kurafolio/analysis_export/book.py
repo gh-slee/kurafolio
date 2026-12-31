@@ -480,8 +480,8 @@ def _references_table(total: dict) -> tuple[tuple[str, ...], list[tuple]]:
         rows.append((_text('BTC / USD'), _warning(), _warning(), _warning()))
     for rate in references['fx']:
         rows.append((
-            _text(f"{rate['currency']} / USD"),
-            _number(rate['per_pivot'], 'rate'),
+            _text(f"{rate['base']} / {rate['quote']}"),
+            _text(rate['rate']),
             _text(rate['effective_date']),
             _text(rate['source']),
         ))

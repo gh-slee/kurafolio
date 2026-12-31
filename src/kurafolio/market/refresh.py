@@ -9,7 +9,8 @@ import uuid
 
 from kurafolio.projection.references import btc_quote
 
-from .contract import Listing, QuoteStatus
+from .contract import FxBatch, Listing, NoData, ProviderError, QuoteStatus
+from .fx_schedule import fx_due
 from .sessions import due, exchange_zone
 from .splits import factor_token, previous_close, split_factor
 from .store import BTC_KEY, MarketError
@@ -18,6 +19,7 @@ LOGGER = logging.getLogger("kurafolio.market")
 BTC_TIMEOUT = 4
 NEEDED_CACHE_SECONDS = 60
 BACKOFF_SECONDS = 60
+FX_WRITE_FAILURE_PAUSE = timedelta(hours=1)
 
 _UUID_PATTERN = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 _MIC = re.compile(r"^[A-Z0-9]{4}$")
@@ -146,12 +148,13 @@ class RefreshRunner:
     holders. The lease token and the database round state fence stale leaders.
     """
 
-    def __init__(self, store, quotes, settings, *, btc_fetch, holder=None, request_budget=None,
-                 logger=LOGGER):
+    def __init__(self, store, quotes, settings, *, btc_fetch, fx_sources=None, holder=None,
+                 request_budget=None, logger=LOGGER):
         self._store = store
         self._quotes = quotes
         self._settings = settings
         self._btc_fetch = btc_fetch
+        self._fx_sources = {source.name: source for source in (fx_sources or ())}
         self._holder = str(holder) if holder is not None else str(uuid.uuid4())
         self._logger = logger
         self._token = None
@@ -166,6 +169,7 @@ class RefreshRunner:
         self._checks = None
         self._backoff_until = None
         self._abandoned_round = None
+        self._fx_paused_until = {}
 
     def _settings_payload(self):
         return {"manual_min_seconds": self._settings.manual_min_seconds,
@@ -254,6 +258,97 @@ class RefreshRunner:
                 targets.append(target)
         return targets
 
+    def _refresh_fx(self, now):
+        if not self._settings.fx or not self._fx_sources:
+            return True
+        if not hasattr(self._store, "fx_checks") or not hasattr(self._store, "fx_newest_dates"):
+            return True
+        try:
+            checks = self._store.fx_checks()
+            newest = self._store.fx_newest_dates()
+        except Exception:
+            self._logger.warning("market fx refresh failed code=operation_failed")
+            return True
+        order = tuple(name for name in ("boc", "ecb", "cbc") if name in self._fx_sources)
+        order += tuple(sorted(name for name in self._fx_sources if name not in order))
+        day = now.astimezone(timezone.utc).date()
+        for source_name in order:
+            paused_until = self._fx_paused_until.get(source_name)
+            if paused_until is not None:
+                if now < paused_until:
+                    continue
+                self._fx_paused_until.pop(source_name, None)
+            check = checks.get(source_name)
+            if not fx_due(source_name, check, newest.get(source_name), now):
+                continue
+            item = None
+            try:
+                result = self._fx_sources[source_name].fetch(day)
+                if isinstance(result, FxBatch):
+                    item = {
+                        "source": source_name, "status": "fresh",
+                        "source_url": result.source_url,
+                        "fetched_at": _iso(result.fetched_at),
+                        "evidence_sha256": result.evidence_sha256,
+                        "rates": [{
+                            "base": rate.base, "quote": rate.quote,
+                            "rate": format(rate.rate, "f"),
+                            "effective_date": rate.effective_date.isoformat(),
+                        } for rate in result.rates],
+                    }
+                elif isinstance(result, NoData):
+                    item = {"source": source_name, "status": "failed", "reason": result.reason}
+                    self._logger.warning("market fx refresh failed source=%s code=%s",
+                                         source_name, result.reason)
+                else:
+                    raise ValueError("unexpected FX source result")
+            except Exception as error:
+                code = error.code if isinstance(error, ProviderError) else "provider_error"
+                if not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", code):
+                    code = "provider_error"
+                item = {"source": source_name, "status": "failed", "reason": code}
+                self._logger.warning("market fx refresh failed source=%s code=%s", source_name, code)
+            stored = False
+            try:
+                self._store.record_fx(self._holder, self._token, [item])
+                stored = True
+            except Exception as error:
+                code = error.code if isinstance(error, MarketError) else "operation_failed"
+                if not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", code):
+                    code = "operation_failed"
+                self._logger.warning("market fx refresh failed source=%s code=%s", source_name, code)
+                if code == "market_lease_lost":
+                    return False
+                try:
+                    self._store.record_fx(self._holder, self._token, [
+                        {"source": source_name, "status": "failed", "reason": code}])
+                    stored = True
+                except Exception as retry_error:
+                    retry_code = (retry_error.code if isinstance(retry_error, MarketError)
+                                  else "operation_failed")
+                    if not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", retry_code):
+                        retry_code = "operation_failed"
+                    self._logger.warning("market fx refresh failed source=%s code=%s",
+                                         source_name, retry_code)
+                    if retry_code == "market_lease_lost":
+                        return False
+                if not self._renew():
+                    self._logger.warning("market fx refresh failed source=%s code=market_lease_lost",
+                                         source_name)
+                    return False
+                if stored:
+                    self._fx_paused_until.pop(source_name, None)
+                else:
+                    self._fx_paused_until[source_name] = now + FX_WRITE_FAILURE_PAUSE
+                continue
+            if not self._renew():
+                self._logger.warning("market fx refresh failed source=%s code=market_lease_lost",
+                                     source_name)
+                return False
+            if stored:
+                self._fx_paused_until.pop(source_name, None)
+        return True
+
     def tick(self):
         acquired = self._store.acquire(self._holder, self._settings_payload(),
                                        seconds=self._settings.lease_seconds)
@@ -268,6 +363,10 @@ class RefreshRunner:
             self._clear_caches()
             self._abandoned_round = None
         now = _parse(acquired["now"])
+        if not self._refresh_fx(now):
+            self._token = None
+            self._clear_caches()
+            return {"leader": True, "round": None}
         manual = self._store.manual_pending()
         abandoned_pending = self._abandoned_round is not None
         recovery_only = False

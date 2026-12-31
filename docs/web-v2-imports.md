@@ -1,7 +1,7 @@
 # V2 CSV ingestion
 
 The explicit `ingestion` profile serves authenticated import control and history
-routes on PostgreSQL `0011_competing_streams`. Completing an import also needs
+routes on PostgreSQL `0012_market_fx`. Completing an import also needs
 instance activation, the upload handoff and the dedicated worker. This profile
 does not provide a new browser import workflow. Use
 the existing [daily source workflow](source-projections.md#default-daily-workflow)
@@ -547,8 +547,9 @@ check the revision. `0005` adds no table, column, constraint, index, policy, typ
 trigger, so the structure digests of `0004` still apply. Run the operator order for
 an ingestion instance as follows: `migrate-ingestion`, then `migrate-invite-status`,
 then `migrate-preferences`, `migrate-account-closures`, `migrate-bounded-validators`,
-`migrate-market`, `migrate-import-scale`, `migrate-competing-streams` and `serve --schema-profile ingestion --market-role <market role>`.
-The `ingestion` runtime profile serves only `0011_competing_streams`. An older
+`migrate-market`, `migrate-import-scale`, `migrate-competing-streams`,
+`migrate-market-fx` and `serve --schema-profile ingestion --market-role <market role>`.
+The `ingestion` runtime profile serves only `0012_market_fx`. An older
 database is refused at startup, and so are the operator `setup`, `invite`,
 `account` and `identity status` commands with `--schema-profile ingestion`.
 
@@ -568,9 +569,9 @@ and answers `schema_unsupported` on a `0005` database. `0005` is not applied to
 `identity` or `sources` instances. Take `backup-ingestion` first; to go back, restore
 that `0004` backup into a new empty database.
 
-`backup-ingestion` and `restore-ingestion` accept `0004` through `0011`.
+`backup-ingestion` and `restore-ingestion` accept `0004` through `0012`.
 The manifest `revision` selects the profile (`functions` is `68`, `69`, `71`, `71`, `71`,
-`71`, `71` and `71` for `0004` through `0011`, respectively). Other revisions return
+`71`, `71`, `71` and `71` for `0004` through `0012`, respectively). Other revisions return
 `restore_required`. Earlier manifests verify unchanged, and a restore returns the
 revision the backup recorded.
 
@@ -582,13 +583,13 @@ to any role), and two gateway functions, `read_preferences_v1(text, bigint)` and
 `write_preferences_v1(text, bigint, bigint, text, text, text)`. Both find the user from
 the session digest only; no argument names a user. `0006` re-guards the 29 functions
 that check the revision (the 28 of `0005` and `invite_status_v1`). The profile checks the
-installed revision and inventory at startup and refuses databases older than `0011`; a
+installed revision and inventory at startup and refuses databases older than `0012`; a
 catalog whose revision row disagrees with the function bodies answers
 `instance_not_ready`. The
 operator order for an ingestion instance is `migrate-ingestion`, `migrate-invite-status`,
 `migrate-preferences`, `migrate-account-closures`, `migrate-bounded-validators`,
-`migrate-market`, `migrate-import-scale`, `migrate-competing-streams`, then
-`serve --schema-profile ingestion --market-role <market role>`.
+`migrate-market`, `migrate-import-scale`, `migrate-competing-streams`,
+`migrate-market-fx`, then `serve --schema-profile ingestion --market-role <market role>`.
 
 ```sh
 python -m kurafolio.web_v2 operator migrate-preferences \
@@ -715,7 +716,7 @@ bodies and moves 31 revision checks to `0008` in one transaction. It returns
 Active ingestion stays ready; the command does not activate an inactive instance.
 A second run verifies the installed catalog.
 
-Backup and restore accept `0008` through `0011` and continue to verify `0007` backups.
+Backup and restore accept `0008` through `0012` and continue to verify `0007` backups.
 There is no downgrade. Take a `0007` backup before upgrading; to roll back,
 restore that backup to a new empty database.
 
@@ -743,8 +744,8 @@ the market role reads them and calls the other six functions; the gateway and
 worker have no access to `wl_market`. No login role can insert, update or delete a
 market row directly.
 
-`backup-ingestion` and `restore-ingestion` take `--market-role` at `0009`, `0010`
-and `0011` and refuse it for earlier revisions. The manifest carries the `wl_market`
+`backup-ingestion` and `restore-ingestion` take `--market-role` at `0009` through
+`0012` and refuse it for earlier revisions. The manifest carries the `wl_market`
 relation evidence and the frozen market structure digest; restore verifies them
 and returns the revision the backup recorded. `activate-ingestion` and `serve`
 require `--market-role`. There is no downgrade: take a `0008` backup first; to
@@ -789,8 +790,8 @@ returns `import_stale` and the worker reports `no_work`; submit the same
 decisions again with a new operation ID and the current set revision, or cancel
 the set. A second run only verifies. There is no downgrade: take a `0009` backup
 first; restore it to a new empty database to roll back. `backup-ingestion` and
-`restore-ingestion` accept `0004` through `0011` and require `--market-role` at
-`0009`, `0010` and `0011`. The `0010` restore profile verifies the new lookup tables'
+`restore-ingestion` accept `0004` through `0012` and require `--market-role` at
+`0009` through `0012`. The `0010` restore profile verifies the new lookup tables'
 relation evidence and the frozen structure digest.
 
 ## Explicit 0011 competing streams
@@ -830,10 +831,46 @@ choice. The operator output gives counts only, never document contents. A second
 run only verifies. There is no downgrade: take a `0010` backup before upgrading and
 restore it into a new empty database to roll back; imports accepted after the
 backup are not in it. `backup-ingestion` and `restore-ingestion` accept `0004`
-through `0011`, require `--market-role` at `0009`, `0010` and `0011`, and the `0011`
+through `0012`, require `--market-role` at `0009` through `0012`, and the `0011`
 restore profile verifies the unchanged `0010` structure digest plus the `0011`
 function inventory. The `0011` worker and API understand the two new basis rows;
 an older worker cannot read them and an older image refuses the new revision.
+
+## Explicit 0012 market FX
+
+Run `migrate-market-fx` after `migrate-competing-streams` and before serving or
+activating on the current profile:
+
+```sh
+python -m kurafolio.web_v2 operator migrate-market-fx \
+  --secret-file operator.conninfo --key-file identity.key \
+  --source-catalog-file source-catalog.json \
+  --runtime-role financial_reader --identity-role identity_gateway \
+  --worker-role ingestion_worker --market-role market_refresher
+```
+
+On a verified, initialized `0011_competing_streams` database it adds
+`wl_market.fx_rates` and `wl_market.fx_checks`, the guarded
+`wl_market.record_fx_v1` function, advances the 39 revision guards from
+`0011_competing_streams` to `0012_market_fx`, and returns
+`{"schema_revision": "0012_market_fx", "functions": 71, "refused_stages": ...,
+"refused_accepted_inputs": ..., "stale_plans": ..., "expired_plans": ...,
+"validated_plans": ..., "ready": ...}` in one transaction. It performs no import
+validator change, but the serving revision changes, so it validates stored
+accepted inputs, non-terminal set stages and every confirmable stored Plan once
+with the unchanged `0011` validators, following Decisions needed item 9 (a). A
+refusal aborts with `migration_target_invalid`, rolls back both FX tables and the
+guards, and leaves the database on `0011_competing_streams`; the operator output
+contains the code and counts only. An expired or `import_stale` Plan is counted
+and left as it is. The migration moves no generation counter, so stored documents
+keep their bytes and an open READY preview can still be confirmed. An active
+instance stays active; an instance never activated still needs
+`activate-ingestion`. A second run only verifies. Take a `0011` backup before
+upgrading; there is no downgrade. Restore that backup into a new empty database
+and run the previous image to roll back. `backup-ingestion` and
+`restore-ingestion` accept `0004` through `0012`, require `--market-role` at
+`0009` through `0012`, and the `0012` restore profile additionally verifies
+`wl_market.fx_rates` and `wl_market.fx_checks` row evidence.
 
 When more than 128 pairs are unresolved, the review shows the real `pair_count`
 and the first 128 pairs. Import a file with a shorter period or cancel the set to

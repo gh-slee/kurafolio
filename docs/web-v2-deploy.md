@@ -70,18 +70,27 @@ differs from the current checkout, with `Images do not match this checkout; run
 upgrade.`, before anything starts or changes; `status`, `stop`, `backup` and
 `export-key` still work with those older images.
 
-The `start` command reaches `0011_competing_streams`. It provisions the separate
+The `start` command reaches `0012_market_fx`. It provisions the separate
 `kf_market` PostgreSQL login and its private market secret directory once, and
 installs or restarts the services with the current schema. The `refresh-market`
 service is on by default: with the shipped configuration its market provider is
-`none`, but the Bitcoin price is fetched every five minutes from Coinbase. Pass a
-refresh configuration with `{"btc": false}` to turn that request off. To stop all
-outbound requests, use `start --no-reference-fetch`; it also stops
-`refresh-market` and keeps it stopped across `stop`, `start` and `upgrade`. Use
-`start --reference-fetch` to turn reference fetches and the refresh service back
-on. `start`, `stop`, `status`, `backup` and `export-key` do not need an Internet
-connection when the required local images are present and reference fetches are
-off.
+`none`, but the Bitcoin price is fetched every five minutes from Coinbase and
+daily FX rates are fetched from the Bank of Canada, Frankfurter (ECB) and the
+Taiwan central bank. Pass a refresh configuration with `{"btc": false}` to turn
+the Bitcoin request off, and `{"fx": false}` to stop the daily FX fetch only. To
+stop all outbound requests, use `start --no-reference-fetch`; it also stops
+`refresh-market`, request-time FX fetches and keeps the service stopped across
+`stop`, `start` and `upgrade`. Use `start --reference-fetch` to turn reference
+fetches and the refresh service back on. Without `--no-reference-fetch`, the API
+may also fetch missing FX rates at request time. `start`, `stop`, `status`,
+`backup` and `export-key` do not need an Internet connection when the required
+local images are present and reference fetches are off.
+
+Before `upgrade` across `migrate-market-fx`, stop the services and run `backup`
+and `export-key` with the old checkout. Then run `upgrade` with the new checkout.
+The upgrade validates stored imports and open previews once and can take longer
+with many stored documents; open previews can still be confirmed after a
+successful upgrade.
 
 `start` and `upgrade` accept `--reference-fetch` and `--no-reference-fetch`.
 Omitting both keeps the stored choice. When given, the choice is saved together
@@ -163,8 +172,9 @@ after validation succeeds but before `refresh-market` is stopped and restarted,
 rerun the same `start` command with the same files; validation and replacement
 are repeatable and recover both the pair and the service state. The market
 configuration defaults to `{"provider":"none"}` and the refresh configuration to
-`{}`. See [market data](market-data.md#scheduled-and-on-demand-refresh-v2) for
-all keys and provider limits, including the optional unofficial adapter.
+`{}`, which keeps both Bitcoin and the daily FX fetch on. See
+[market data](market-data.md#scheduled-and-on-demand-refresh-v2) for all keys
+and provider limits, including the optional unofficial adapter.
 
 ## Backup and quarantined restore
 
@@ -175,6 +185,8 @@ python3 scripts/v2_mvp.py restore --from work/v2-backup --key-file work/v2-insta
   --project kurafolio-v2-restore --port 8101 --db-subnet 172.30.232.0/24
 ```
 
+Take a backup before upgrading a project whose schema revision changes,
+especially before `migrate-market-fx` and any other migration that adds tables.
 Keep the dump, manifest and receipt together and the separately exported
 instance key somewhere else. Protect both locations. The command uses a new
 mode-0700 backup directory and a new mode-0600 key file. Never put either in
@@ -249,11 +261,15 @@ private file modes. Do not paste setup links, keys or backups into issue reports
 - `migration_target_invalid (refused_stages=N, refused_accepted_inputs=M)`: when
   `migrate-import-scale` refuses stored inputs, the transaction rolls back to
   `0009_market_prices`; when `migrate-competing-streams` refuses stored inputs,
-  stages or Plans, it rolls back to `0010_import_scale`. The command prints only
-  this code with the two counts. Those two counts cover only refused accepted
-  inputs and stages: when a confirmable Plan fails validation, the command still
-  prints this code and the two counts can both be `0`. Leave the project stopped,
-  inspect the refused documents and seek assistance before retrying `upgrade`.
+  stages or Plans, it rolls back to `0010_import_scale`; when `migrate-market-fx`
+  refuses stored inputs, stages or Plans, it rolls back to `0011_competing_streams`
+  and the database stays at the predecessor with nothing changed. The command
+  prints only this code with the two counts. Those two counts cover only refused
+  accepted inputs and stages: when a confirmable Plan fails validation, the
+  command still prints this code and the two counts can both be `0` (both zero
+  means a stored preview was refused). Leave the project stopped, inspect the
+  refused documents and seek assistance before retrying `upgrade`; the refused
+  upgrade has not exposed document contents and no tables or grants were changed.
 - `operation_failed`: the operator command failed without a more specific
   documented code, and diagnostics are withheld. Do not edit state or database
   files; leave the project stopped and seek assistance.

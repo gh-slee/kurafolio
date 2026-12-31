@@ -1,9 +1,11 @@
 # V2 analysis API
 
-The V2 ingestion profile exposes three authenticated, read-only routes. Each
-uses the portfolio in the session and requires exactly one query parameter,
-`currency=CAD`, `currency=USD` or `currency=TWD`. The API has no analysis page
-or daily value series yet.
+The V2 ingestion profile exposes three authenticated, read-only analysis routes.
+Each uses the portfolio in the session and requires exactly one query parameter:
+`currency=` with any of the twelve display currencies (CAD, USD, TWD, EUR, GBP,
+JPY, AUD, CHF, HKD, SGD, CNY or KRW). Any other code is a typed validation
+error, never a default currency. The API has no analysis page or daily value
+series yet.
 
 | GET route | Rows | Value figure |
 | --- | --- | --- |
@@ -75,17 +77,65 @@ value show zero. Broker cash is a separate line on Total.
 ## References and errors
 
 `references` contains the latest available BTC/USD quote with its date and
-source, the USD FX pivot, and any available CAD and TWD rates with their
-effective dates and sources. A stored Bitcoin price within twice the runner's
-`btc_interval_seconds` (ten minutes when no settings are published) takes
-precedence; an older stored price falls back to the request-time Coinbase quote
-when one is available, and is otherwise kept with its own `as_of` time. The
-reference provider uses Coinbase Exchange,
-Bank of Canada and CBC. It refreshes the shared snapshot after 60 seconds,
-accepts a Bitcoin candle up to five minutes old, and caches FX rates for one
-hour. A daily rate older than ten days is unavailable. A failed source is
-retried after 60 seconds. Missing inputs can produce `quote_unavailable` or
-`fx_unavailable` without discarding independently known values.
+source and `fx`, a list of only the rates the response used, each with `base`,
+`quote`, published `rate`, `effective_date` and `source`. The rate `source` is
+the provider display name `Bank of Canada`, `European Central Bank` or
+`Central Bank of the Republic of China (Taiwan)`, not the internal `boc`, `ecb`
+or `cbc` code; names are not translated. The old `fx_pivot`
+field is removed. Conversion follows one path per pair: Bank of Canada when a
+pair includes CAD; the Taiwan central bank USD/TWD rate joined at USD with ECB
+rates for pairs with TWD and without CAD; and ECB rates through EUR otherwise.
+An inverse pair is exact division, never a rounded inverse rate. A rate dated
+after the valuation day or more than ten days older is unusable; a weekend or
+holiday uses the newest earlier published rate and reports that rate's date.
+
+A stored daily rate takes precedence over a live one. Only rates missing from
+the store are fetched at request time, one call per missing source, and fetched
+rates are not written. The required set contains only amounts that `calculate`
+or `build_document` converts: held positions and their costs, the costs of
+counted purchases in `counted_activities(state)`, the quote currency only when
+a held or counted crypto position has a quote, and every value-to-cost leg that
+a counted crypto gain needs, whatever the report currency. Excluded activities
+need no rate, and the native gain does not depend on the report currency. When
+recorded sales exceed purchases, the Bitcoin quote's rate can still be
+requested even though no value is converted.
+`--no-reference-fetch` stops request-time fetches; stored rates remain usable.
+A stored Bitcoin price within twice the runner's `btc_interval_seconds` (ten
+minutes when no settings are published) takes precedence; an older stored price
+falls back to the request-time Coinbase quote when one is available, and is
+otherwise kept with its own `as_of` time. The reference provider uses Coinbase
+Exchange, Bank of Canada, Frankfurter with `providers=ECB` and the Taiwan
+central bank. It refreshes the shared snapshot after 60 seconds and accepts a
+Bitcoin candle up to five minutes old. A successful FX source is cached for one
+hour and a failed source for 60 seconds; both windows count from the end of the
+attempt, when the clock is read again.
+
+One reader fetches a source and other readers wait for it only until 4 seconds
+after that fetch started, measured with a monotonic clock. Sources are read one
+after another, so a request waits at most 4 seconds for each source another
+reader is fetching, or 12 seconds for all three. A reader that gives up treats
+that source as failed for its own request: its rates are missing, analysis
+reports `fx_unavailable`, and currencies reports `provider_error`. It does not
+write the cache, end the running fetch or start a second fetch. When the fetch
+ends, its result is cached as usual and later requests use it. Outcomes belong
+to the same call as the rates. Known limitation: a fetching reader itself has no
+total time limit. For each FX source, the 4 seconds apply to each socket
+operation, so an FX source that sends bytes very slowly can hold one request;
+at most three FX requests, one per FX source, can be held this way. The Bitcoin
+quote fetch has the same per-operation limit and can hold another request.
+Until the first snapshot exists, other requests wait for that first fetch
+without a total time limit, as before. These requests are among the eight the
+API serves at once.
+
+Missing inputs can produce `quote_unavailable` or `fx_unavailable` without
+discarding independently known values or native amounts. A missing rate makes
+only that currency's converted `complete_total` null, with `known_subtotal`
+kept.
+
+The same stored rates serve `GET /api/v2/currencies`, which lists all twelve
+approved currencies with localized names in en-CA, zh-TW and zh-CN, minor-unit
+digits, latest rate date and an unavailable reason. The toolbar selector still
+offers the original three currencies until ANL-116.
 
 On `serve --schema-profile ingestion`, set `--no-reference-fetch` to stop
 reference network requests. There is no separate per-user analysis rate limit.

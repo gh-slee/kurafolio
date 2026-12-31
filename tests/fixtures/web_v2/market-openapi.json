@@ -24,6 +24,131 @@
         "title": "Amount",
         "type": "object"
       },
+      "Currencies": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CurrencyItem"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "Currencies",
+        "type": "object"
+      },
+      "CurrencyItem": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "CAD",
+              "USD",
+              "TWD",
+              "EUR",
+              "GBP",
+              "JPY",
+              "AUD",
+              "CHF",
+              "HKD",
+              "SGD",
+              "CNY",
+              "KRW"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "digits": {
+            "maximum": 3.0,
+            "minimum": 0.0,
+            "title": "Digits",
+            "type": "integer"
+          },
+          "names": {
+            "$ref": "#/components/schemas/CurrencyNames"
+          },
+          "rate_date": {
+            "anyOf": [
+              {
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate Date"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "provider_error",
+                  "not_checked",
+                  "rate_expired"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "status": {
+            "enum": [
+              "available",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "names",
+          "digits",
+          "status",
+          "rate_date",
+          "reason"
+        ],
+        "title": "CurrencyItem",
+        "type": "object"
+      },
+      "CurrencyNames": {
+        "additionalProperties": false,
+        "properties": {
+          "en-CA": {
+            "maxLength": 4096,
+            "minLength": 0,
+            "title": "En-Ca",
+            "type": "string"
+          },
+          "zh-CN": {
+            "maxLength": 4096,
+            "minLength": 0,
+            "title": "Zh-Cn",
+            "type": "string"
+          },
+          "zh-TW": {
+            "maxLength": 4096,
+            "minLength": 0,
+            "title": "Zh-Tw",
+            "type": "string"
+          }
+        },
+        "required": [
+          "en-CA",
+          "zh-TW",
+          "zh-CN"
+        ],
+        "title": "CurrencyNames",
+        "type": "object"
+      },
       "Error": {
         "additionalProperties": false,
         "properties": {
@@ -366,6 +491,154 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v2/currencies": {
+      "get": {
+        "operationId": "currencies_api_v2_currencies_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Currencies"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Method Not Allowed"
+          },
+          "408": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request Timeout"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Currencies"
+      }
+    },
     "/api/v2/market/refresh": {
       "post": {
         "operationId": "refresh_api_v2_market_refresh_post",
