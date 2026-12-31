@@ -717,6 +717,7 @@ export function ImportPage({ me }: { me: Me }) {
         navigate(path);
       }
     } catch (error) {
+      confirmInFlight.current = false;
       if (error instanceof DOMException && error.name === "AbortError") return;
       setConfirmBusy(false);
       if (error instanceof V2Error && error.code === "import_stale") {

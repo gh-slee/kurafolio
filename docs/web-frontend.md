@@ -107,6 +107,62 @@ IDs and times. They never use any of its amounts, and a failed crypto read does
 not hide Total's values. Browser specs mock both analysis routes and preferences
 with typed synthetic documents.
 
+### V2 Import Data page
+
+Import Data at `/app/import` is a trial V2 page for a CSV file that only adds new
+data. It reads the Parser Plugin Store catalog and connections, offers only
+enabled file sources and enabled connections, and accepts one CSV file up to
+10 MB. A first import creates an import set, uploads the file and waits for the
+worker to prepare the review. It reaches the analysis page for the account roles
+in the file without asking for a portfolio, a snapshot kind or a timestamp.
+
+Step 1 asks for the source, asks for the connection when the source has several
+and for the format version when the capability has several, and links to the
+source documentation and the Parser Plugin Store. Step 2 first lists the
+accounts, securities and issuers found in the file and marks which ones will
+be added as new. A security with one saved match uses it, and an account or
+security with no saved match is added as new. An account with exactly one saved
+candidate asks whether it is the same account; no answer is preselected and
+nothing is sent until all answers are chosen. When several saved matches could
+apply, or two entries match the same saved account or security, the page
+refuses the file without offering a choice or sending decisions. Step 2 then
+shows the review: the counts of new records, supporting entries and already
+saved entries, every new entry in a table with account, what, quantity, value,
+date and status, the new accounts and securities, and any diagnostics as
+warnings. Unknown values are shown as Unknown, not as zero. Step 3 confirms
+exactly the displayed review with one preview digest; a repeated click or a
+retry after a lost answer sends the same operation. On success the page
+invalidates analysis and history queries, then opens the analysis page for the
+file's account roles. A file with nothing new says that nothing changed and
+links to that page.
+
+A review that would change, replace, close or contradict saved data, lacks an
+account saved earlier, is older than saved data, changes the saved account list
+or order coverage, overlaps another source's activity, or contains a row or
+action this page does not know is refused. The page names the affected kinds of
+data, says that nothing was saved, offers the existing application as the next
+step, and has no confirmation control. A stale or expired review, or a refused
+member, says why, that nothing was saved and that files are not kept, and
+offers Upload again. Browser history below the steps lists past imports by
+source, date and time and outcome. An unfinished import can be opened or
+cancelled after confirmation, and an overdue import is shown as expired.
+Every error is a plain message with one next step; raw error codes are never
+shown. File content, file names and financial data are never written to browser
+storage or the address, and a file stays only in page memory until its member
+leaves the waiting, receiving and re-upload states.
+
+This is a trial version with explicit limits. It only adds new data and refuses
+any change to saved data until APP-011D. An account with one saved candidate is
+asked about at every later import, and a file with two accounts of the same type
+is refused because a wrong account match is not detectable before IMP-143. A
+Bull Bitcoin export can be imported the first time; a later export with a new
+order changes coverage and is refused until IMP-143 and APP-011D. Older holdings
+files are refused for the same reason. The existing application remains the main
+record until IMP-109 and ANL-112. The page is covered by
+`frontend/tests/v2-imports.test.ts` and
+`frontend/tests/browser/v2-import.spec.ts`, including all three locales, light
+and dark themes, keyboard focus and 375 px and 1024 px layouts.
+
 ### V2 sign-in, setup and invitations
 
 After the probe, the V2 app reads `GET /api/v2/me`. Without a session, every

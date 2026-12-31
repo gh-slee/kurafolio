@@ -281,7 +281,7 @@ Python, SQL, contracts, the V1 import page, the analysis pages, `importableSourc
 - [x] 2. Step 1, waiting and re-upload (cases 09 and 11).
 - [x] 3. Step 2 with matching, review and refusal (cases 02 to 06).
 - [x] 4. Step 3 and "Upload again" (cases 01, 07 and 08), then history (case 10).
-- [ ] 5. Three locales, accessibility and layout (case 12), docs, and synthetic screenshots for the pull request. No README image shows this page.
+- [x] 5. Three locales, accessibility and layout (case 12), docs, and synthetic screenshots for the pull request. No README image shows this page.
 
 ## Decisions needed
 
@@ -299,11 +299,11 @@ None open. On 2026-12-31 the owner approved option (a) of items 1 to 3 together 
 
 ## Handoff
 
-- State: Plan steps 1 to 4 committed: model, upload transport, route, step 1, waiting and re-upload, matching/review/refusal, step 3, Upload again, history, locale keys (182 app011j keys) and browser tests. `v2-import.spec.ts` has 27 passing tests; unit tests 26 passing. Docs and synthetic screenshots remain.
-- Next step: Plan step 5: docs in `docs/web-frontend.md`, `docs/capability-status.md`, `docs/web-v2-deploy.md`, synthetic screenshots, full command runs and PR body.
-- Verify: `npm --prefix frontend run build`; `npm --prefix frontend test`; `npm --prefix frontend run check:source`; `npm --prefix frontend run format:check`; `npm --prefix frontend run test:e2e`
-- Gotchas: The browser suite needs local port binding and a headless browser; set `KURAFOLIO_E2E_PORT` to the claim's `port_base`. The fakes cannot prove the real upload path; ENG-023 covers that, so try one synthetic file on a disposable V2 instance if one is available and report whether that ran.
-- Open questions: none.
+- State: All five Plan steps are implemented and committed. The trial `/app/import` page, model, review, history, locale keys (182 `app011j.*` keys in all three catalogs), docs and tests are in place. Six synthetic screenshots are prepared under ignored `private/publication/app-011j/`. Verification passed: frontend build, 126 unit tests, 184 browser tests, `check:source`, `format:check`, `check_language.py` (753 files), `tickets.py check` (209 tickets), `check_publication.py --worktree` and `--staged`, and `spec APP-011J --base origin/main` (matches, gated sections unchanged). The PR body draft is in ignored `private/publication/pr-body.md`.
+- Next step: the owner or orchestrator approves the push scope for this branch, pushes it, opens the pull request from `private/publication/pr-body.md`, and starts the independent reviewer in a fresh session. The ticket stays `in_progress` because no PR URL exists yet.
+- Verify: `npm --prefix frontend run build`; `npm --prefix frontend test`; `npm --prefix frontend run check:source`; `npm --prefix frontend run format:check`; `KURAFOLIO_E2E_PORT=50600 npm --prefix frontend run test:e2e`; `python3 scripts/check_language.py`; `python3 scripts/tickets.py check`; `python3 scripts/check_publication.py --worktree`; `python3 scripts/check_publication.py --staged`; `python3 scripts/tickets.py spec APP-011J --base origin/main`; `python scripts/check_pr_image.py`; `python scripts/check_pr_description.py --body-file private/publication/pr-body.md`.
+- Gotchas: The browser suite needs a Python environment with the Web test dependencies in `KURAFOLIO_TEST_PYTHON`, local port binding, a headless browser, and `KURAFOLIO_E2E_PORT=50600` (claim `port_base`; isolation `wl-app-011j-c049`). The browser tests use a stateful synthetic API fake. The one-synthetic-file trial on a disposable V2 instance is NOT RUN: no disposable instance was provided and the shared Docker engine is in use by parallel work; ENG-023 covers the real upload path.
+- Open questions: Independent QA is pending the orchestrator's fresh reviewer session after push.
 
 ## Log
 
@@ -311,3 +311,4 @@ None open. On 2026-12-31 the owner approved option (a) of items 1 to 3 together 
 - 2026-12-31 opencode/opus-5.6: Gate A. The orchestrator asked the owner to approve the text at sha256:d9f420be77459b0614c3d01f73169bd6de17470c2ff074a32542af7d6ec47176, option (a) of Decisions needed 1 to 3, and publication of this plan. The owner answered: "approve but this session is for planning and orchestrating v2 progress only". Recorded `gate_approval`, `spec_approved` and `status: ready`. No gated text changed. The answer does not start a build in that session.
 - 2026-12-31 opencode/opus-5.6: planning pull request opened: https://github.com/gh-slee/kurafolio/pull/262
 - 2026-12-31 opencode/deepseek-flash: claimed in worktree `work/worktrees/app-011j` on branch `ticket/app-011j-add-a-first-v2-import-data-page-for-file`; completed Plan steps 1 to 4 (model, upload transport, route, UI for steps 1 to 3, history, locale keys, unit tests and browser spec).
+- 2026-12-31 opencode/deepseek-flash: completed Plan step 5 (docs and synthetic screenshots), fixed lost-confirmation retry lock, and verified build, 126 unit tests, 184 browser tests, language, tickets, publication and spec checks. Ready to push; PR body at `private/publication/pr-body.md`. Independent QA pending; ticket not marked done because no PR URL exists yet.
