@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
+from decimal import Decimal
 import hashlib
 import json
 import os
@@ -1040,7 +1041,7 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return mapped, evidence, review, plan
 
-    def reader_positions(self):
+    def reader_state(self):
         from kurafolio.persistence.context import Database, execute
         from kurafolio.projection.accepted import read_accepted_state
         f = self.fixture
@@ -1050,10 +1051,18 @@ class ClosureImportPostgresTests(unittest.TestCase):
                 execute(conn, 'SET TRANSACTION READ ONLY')
                 execute(conn, "SELECT set_config('ledger.tenant_id',:t,true),set_config('ledger.portfolio_id',:p,true)",
                         t=f.tenant, p=f.portfolio)
-                return {head.key_digest: len(head.positions)
-                        for head in read_accepted_state(conn, self.principal.context).holdings}
+                return read_accepted_state(conn, self.principal.context)
         finally:
             runtime.close()
+
+    def reader_positions(self):
+        return {head.key_digest: len(head.positions) for head in self.reader_state().holdings}
+
+    def reader_calculation(self):
+        from kurafolio.projection.model import ValuationInputs
+        from kurafolio.projection.positions import calculate
+        return calculate(self.reader_state(), ValuationInputs(
+            datetime(2026, 1, 15, 12, tzinfo=timezone.utc), ('CAD',), None, {}, {}))
 
     def assert_holdings_equivalent(self, state, *, expected_count):
         """AC-IMP-007T-01: compare all twelve holdings columns canonically.
@@ -1281,6 +1290,35 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertEqual(json.loads(bytes(fact[4])), plan)
         self.assertEqual(set(fact[5]['changed_head_keys']), {head[0], plan['heads'][0]['key_digest']})
         self.assert_holdings_equivalent('F2', expected_count=3)
+        state = self.reader_state()
+        self.assertNotIn(account, {head_item.account.id for head_item in state.holdings})
+        self.assertEqual([(item.account.id, item.account.label, item.closing_time['token'], item.key_digests)
+                          for item in state.closed_accounts],
+                         [(account, 'Synthetic Q', closing['token'], (head[0],))])
+        calculation = self.reader_calculation()
+        self.assertEqual(calculation.total.complete_total['CAD'], Decimal('30'))
+        self.assertEqual([(item.account_id, item.label, item.closed_at, item.key_digests)
+                          for item in calculation.closed_accounts],
+                         [(account, 'Synthetic Q', closing['token'], (head[0],))])
+        from kurafolio.market.contract import Listing
+        from kurafolio.projection.held import held_listings
+        from kurafolio.projection.references import FixedReferences
+        from kurafolio.web_v2.analysis import AnalysisService
+        from tests.test_web_v2_analysis import snapshot as analysis_snapshot
+        service = AnalysisService(lambda: f.app.state.auth.financial,
+                                  FixedReferences(analysis_snapshot()))
+        total = service.read(self.principal, 'total', 'CAD')
+        securities = service.read(self.principal, 'securities', 'CAD')
+        self.assertEqual(Decimal(total['value']['complete_total']), Decimal('30'))
+        self.assertEqual(Decimal(securities['value']['complete_total']), Decimal('30'))
+        pin = service.pin(self.principal, total['calculation_id'])
+        self.assertIsNotNone(pin)
+        documents = service.pinned_documents(self.principal, pin)
+        self.assertEqual(Decimal(documents['total']['value']['complete_total']), Decimal('30'))
+        self.assertEqual(Decimal(documents['securities']['value']['complete_total']), Decimal('30'))
+        held = held_listings(state)
+        self.assertNotIn(Listing.of('XTSE', 'QA'), held.securities)
+        self.assertNotIn(Listing.of('XTSE', 'QB'), held.securities)
         self.assert_restore_keeps_closure()
         self.assert_scoped_reader_and_immutable()
 
@@ -1354,7 +1392,13 @@ class ClosureImportPostgresTests(unittest.TestCase):
         absent, = [row for row in review['content']['rows'] if row['type'] == 'absent_account']
         self.assertEqual((absent['account_id'], absent['head_count'], absent['position_count']), (account, 2, 4))
         positions = self.reader_positions()
-        self.assertEqual([positions[pin['key_digest']] for pin in absent['heads']], [2, 2])
+        self.assertEqual(positions.get(head['key_digest']), 2)
+        old_pin, = [pin for pin in absent['heads'] if pin['key_digest'] != head['key_digest']]
+        self.assertNotIn(old_pin['key_digest'], positions)
+        calculation = self.reader_calculation()
+        self.assertEqual(calculation.total.complete_total['CAD'], Decimal('50'))
+        self.assertEqual([(item.account_id, item.key_digests) for item in calculation.closed_accounts],
+                         [(account, (old_pin['key_digest'],))])
         self.assertEqual(f.scalar('SELECT to_jsonb(c)::text FROM wl_ingestion.account_closures c'), closure)
 
     def test_ac_imp_007t_06_existing_head_reopens(self):
@@ -1379,6 +1423,10 @@ class ClosureImportPostgresTests(unittest.TestCase):
         advanced, = reopen['heads']
         self.assertEqual((advanced['key_digest'], advanced['prior_revision_id']),
                          (head['key_digest'], head['revision_id']))
+        self.assertEqual(self.reader_positions().get(head['key_digest']), 1)
+        calculation = self.reader_calculation()
+        self.assertEqual(calculation.total.complete_total['CAD'], Decimal('40'))
+        self.assertEqual(calculation.closed_accounts, ())
         _, _, review, plan = self.prepare_holdings(self.p_file('F5', day=4), p)
         self.assertEqual((review['state'], plan['version']), ('READY', 1))
         row, = [r for r in review['content']['rows'] if r['type'] == 'absent_account']
@@ -1929,6 +1977,12 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertEqual(reopened['CASH']['key_digest'], first['CASH']['key_digest'])
         self.assertNotEqual(reopened['CASH']['revision_id'], first['CASH']['revision_id'])
         self.assert_holdings_equivalent('Q2 partial reopening', expected_count=3)
+        current = {head.key_digest: len(head.positions) for head in self.reader_state().holdings}
+        self.assertEqual(current.get(reopened['CASH']['key_digest']), 1)
+        self.assertNotIn(first['SECURITY']['key_digest'], current)
+        listed = self.reader_calculation().closed_accounts
+        self.assertEqual([(item.account_id, item.key_digests) for item in listed],
+                         [(account, (first['SECURITY']['key_digest'],))])
 
         next_id, _ = self.upload(holdings_minimal('Q2-lack', [[('Y2', 'all', ('Y2A',))]], day=5))
         next_review, _ = self.prepare(next_id)

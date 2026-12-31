@@ -200,6 +200,52 @@ class AnalysisPostgresTests(harness.ImportRoutesPostgresTests):
         self.assertEqual((unauthed.status_code, unauthed.json()['error']['code']),
                          (401, 'authentication_required'))
 
+    def test_ac_anl_112_04_closures_are_scoped_to_one_tenant(self):
+        """AC-ANL-112-04: a closure in Alpha changes Alpha's total and not Beta's."""
+        from kurafolio.projection.accepted import read_accepted_state
+        before_alpha = self.report('SyntheticAlpha')
+        before_beta = self.report('SyntheticBeta')
+        self.assertEqual(Decimal(before_alpha['value']['complete_total']), Decimal('2200'))
+        self.assertEqual(Decimal(before_beta['value']['complete_total']), Decimal('466.2'))
+        scope = {'tenant': self.alpha.tenant_id, 'portfolio': self.alpha.portfolio_id}
+        closing_time = {'tag': 'instant', 'token': '2026-01-16T12:00:00+00:00', 'zone': None}
+        with self.owner.engine.begin() as conn:
+            plan_id = self.execute(conn, """SELECT id FROM wl_ingestion.accepted_plans
+                WHERE tenant_id=:tenant AND portfolio_id=:portfolio LIMIT 1""", **scope).scalar_one()
+            connection_id = self.execute(conn, """SELECT connection_id FROM wl_ingestion.mappings
+                WHERE tenant_id=:tenant AND portfolio_id=:portfolio LIMIT 1""", **scope).scalar_one()
+            head = self.execute(conn, """SELECT account_id,account_version,key_digest,latest_revision_id::text
+                FROM wl_ingestion.snapshot_heads
+                WHERE tenant_id=:tenant AND portfolio_id=:portfolio AND fact_kind='holdings'""",
+                **scope).mappings().one()
+            heads_bytes = encode([{'key_digest': head['key_digest'],
+                                   'revision_id': head['latest_revision_id']}])
+            closing_bytes = encode(closing_time)
+            self.execute(conn, """INSERT INTO wl_ingestion.account_closures(
+                tenant_id,portfolio_id,id,plan_id,connection_id,account_id,account_version,
+                heads_bytes,heads_digest,closing_time_bytes,closed_at,created_at)
+                VALUES(:tenant,:portfolio,pg_catalog.gen_random_uuid(),:plan_id,:connection_id,
+                 :account_id,:account_version,:heads_bytes,:heads_digest,:closing_bytes,
+                 CAST(:closed_at AS timestamptz),CAST(:closed_at AS timestamptz))""",
+                **scope, plan_id=plan_id, connection_id=connection_id,
+                account_id=head['account_id'], account_version=head['account_version'],
+                heads_bytes=heads_bytes, heads_digest=hashlib.sha256(heads_bytes).hexdigest(),
+                closing_bytes=closing_bytes, closed_at=closing_time['token'])
+            self.execute(conn, """UPDATE wl_ingestion.roots
+                SET accepted_generation=accepted_generation+1
+                WHERE tenant_id=:tenant AND portfolio_id=:portfolio""", **scope)
+        alpha = self.report('SyntheticAlpha')
+        self.assertEqual(alpha['value']['status'], 'unavailable')
+        self.assertIsNone(alpha['value']['known_subtotal'])
+        self.assertIsNone(alpha['value']['complete_total'])
+        self.assertEqual(alpha['value']['reasons'], ['no_positions'])
+        beta = self.report('SyntheticBeta')
+        self.assertEqual(Decimal(beta['value']['complete_total']), Decimal('466.2'))
+        database = self.app.state.auth.financial
+        with database.transaction(self.beta, readonly=True) as unit:
+            beta_state = read_accepted_state(unit.connection, self.beta)
+        self.assertEqual(beta_state.closed_accounts, ())
+
     def test_ac_01_mapping_revision_renames_and_repoint_resolves_history(self):
         """AC-ANL-012A-01: a rename changes metadata generation and a repoint keeps prior labels."""
         before = self.report()
