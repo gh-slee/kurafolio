@@ -271,8 +271,9 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn('40-minute', guide)
 
     def test_slow_postgres_job_limits(self):
-        """AC-ENG-133-01, AC-ENG-133-02, AC-ENG-133-04, AC-ENG-136-01, AC-ENG-136-03: slow PostgreSQL job limits and guide."""
-        for job_name, limit in (('postgres-ingestion', '25'), ('imp-007g-acceptance', '120')):
+        """AC-ENG-133-01, AC-ENG-133-02, AC-ENG-133-04, AC-ENG-136-01, AC-ENG-136-03; MKT-009C: slow PostgreSQL job limits and guide."""
+        for job_name, limit in (('postgres-ingestion', '25'), ('imp-007g-acceptance', '120'),
+                                ('postgres-market', '30')):
             with self.subTest(job=job_name):
                 timeout_lines = [line for line in workflow_jobs()[job_name] if 'timeout-minutes' in line]
                 self.assertEqual(timeout_lines, [f'    timeout-minutes: {limit}'])
@@ -280,7 +281,8 @@ class WorkflowTest(unittest.TestCase):
         paragraphs = [' '.join(paragraph.split()) for paragraph in guide.split('\n\n')]
         recorded = [paragraph for paragraph in paragraphs if 'ENG-133' in paragraph]
         self.assertEqual(len(recorded), 1)
-        for phrase in ('postgres-ingestion', '25-minute', 'imp-007g-acceptance', '120-minute', 'ENG-136'):
+        for phrase in ('postgres-ingestion', '25-minute', 'imp-007g-acceptance', '120-minute',
+                       'postgres-market', '30-minute', 'ENG-136'):
             self.assertIn(phrase, recorded[0])
         self.assertNotIn('75-minute', recorded[0])
 

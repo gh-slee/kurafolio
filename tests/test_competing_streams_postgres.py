@@ -1782,7 +1782,8 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
         """AC-IMP-007X-09: full-state 0010 -> 0011 upgrade, faults, altered docs and restores."""
         import os
         import psycopg
-        from kurafolio.persistence import scale_migration, streams_migration, streams_schema
+        from kurafolio.persistence import (fx_migration, scale_migration, streams_migration,
+                                          streams_schema)
         from kurafolio.persistence.errors import PersistenceError
         self.provision('parser2')
         connection1 = self.connection['id']
@@ -2005,18 +2006,24 @@ class CompetingStreamsPostgresTests(impg.Imp007gBookingPostgresTests):
                       if r['type'] == 'competing_streams']
         self.assertEqual(competing['pair_count'], '1')
         self.assertEqual(competing['pairs'][0]['accepted_revision_id'], accepted_a1)
-        # The open READY preview still confirms.
-        response = self.accept(open_review, open_plan)
-        self.assertEqual(200, response.status_code, response.text)
-        with self.owner_db.engine.begin() as conn:
-            self.assertEqual(execute(conn, 'SELECT state FROM wl_ingestion.sets WHERE id=:id',
-                                     id=open_set['id']).scalar_one(), 'COMMITTED')
-        # 0011 backup and restore into an empty database.
+        # 0011 backup and restore into an empty database while still at 0011.
         with self.owner_db.engine.begin() as conn:
             counts = {table: execute(conn, f'SELECT count(*) FROM wl_ingestion.{table}').scalar_one()
                       for table in ('accepted_plans', 'accepted_inputs')}
         self.backup_restore(self.configs['migration'], '0011_competing_streams',
                             expected_rows=counts)
+        # The served revision is 0012; the open READY preview still confirms there.
+        fx_result = fx_migration.migrate_market_fx(*arguments)
+        self.assertEqual(fx_result, {
+            'schema_revision': '0012_market_fx', 'functions': 71,
+            'refused_stages': 0, 'refused_accepted_inputs': 0, 'stale_plans': 0,
+            'expired_plans': 1, 'validated_plans': 1, 'ready': True,
+        })
+        response = self.accept(open_review, open_plan)
+        self.assertEqual(200, response.status_code, response.text)
+        with self.owner_db.engine.begin() as conn:
+            self.assertEqual(execute(conn, 'SELECT state FROM wl_ingestion.sets WHERE id=:id',
+                                     id=open_set['id']).scalar_one(), 'COMMITTED')
 
     def test_ac_imp_007x_cost_500_by_500(self):
         """AC-IMP-007X cost: 500 accepted x 500 incoming with no choices, 128 choices and 500 links."""
