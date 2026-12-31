@@ -745,12 +745,18 @@ assert not any(name in sys.modules for name in ('kurafolio.source_report', 'kura
         self.assertEqual(closed.closed_accounts[0].account_id, 'exchange')
 
     def test_ac_anl_112_07_no_closures_preserves_literals_and_ids(self):
-        """AC-ANL-112-07: no closures keeps literal totals, gaps and calculation ID."""
+        """AC-ANL-112-07: no closures keeps literal totals, gaps and calculation ID.
+
+        The literal expected calculation ID came from running this synthetic state
+        and inputs against the origin/main code, not this branch's code.
+        """
         accepted = state(purchases(), securities())
         explicit = replace(accepted, closed_accounts=())
         result = calculate(accepted, inputs())
+        expected_id = 'bfbe61341186869e2d5df8ca251504efa517b52b0471cffee6ee47e2e1eee0f6'
         self.assertEqual(result.closed_accounts, ())
-        self.assertEqual(calculation_id(accepted, inputs()), calculation_id(explicit, inputs()))
+        self.assertEqual(calculation_id(accepted, inputs()), expected_id)
+        self.assertEqual(calculation_id(explicit, inputs()), expected_id)
         self.assertEqual(result.classes['securities'].complete_total['CAD'], D(2200))
         self.assertEqual(result.classes['crypto'].complete_total['CAD'], D(2520))
         self.assertEqual(result.total.complete_total['CAD'], D(4720))

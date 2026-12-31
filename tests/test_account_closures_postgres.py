@@ -1248,6 +1248,8 @@ class ClosureImportPostgresTests(unittest.TestCase):
 
         PG18.6 peak gateway/worker RSS: 432,080/561,036 KiB.
         """
+        from kurafolio.market.contract import Listing
+        from kurafolio.projection.held import held_listings
         f = self.fixture
         f1, p, q, _, _ = self.fixture_s()
         account = q['account', '0']
@@ -1255,6 +1257,9 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertTrue(before)
         reader = self.reader_positions()
         self.assertEqual(sorted(reader.values()), [1, 2, 2])
+        held_before = held_listings(self.reader_state())
+        self.assertIn(Listing.of('XTSE', 'QA'), held_before.securities)
+        self.assertIn(Listing.of('XTSE', 'QB'), held_before.securities)
         generation = f.scalar('SELECT accepted_generation FROM wl_ingestion.roots')
         with f.owner.engine.begin() as conn:
             head = f.execute(conn, """SELECT key_digest,latest_revision_id::text FROM wl_ingestion.snapshot_heads
@@ -1300,8 +1305,6 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertEqual([(item.account_id, item.label, item.closed_at, item.key_digests)
                           for item in calculation.closed_accounts],
                          [(account, 'Synthetic Q', closing['token'], (head[0],))])
-        from kurafolio.market.contract import Listing
-        from kurafolio.projection.held import held_listings
         from kurafolio.projection.references import FixedReferences
         from kurafolio.web_v2.analysis import AnalysisService
         from tests.test_web_v2_analysis import snapshot as analysis_snapshot

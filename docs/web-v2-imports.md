@@ -1260,9 +1260,9 @@ onward. A holdings head is closed when a closure for its account names the head
 and the snapshot revision it still points at; the head contributes no position,
 observation, assumption or gap. A pin to an older revision is the normal reopened
 case: a newer accepted file that advances the pinned head, or creates another head
-for the same account or scope, counts as usual, while a pinned head still at its
-closed snapshot stays out. A closure is not a sale and adds no proceeds, cash or
-price. A closure pin that cannot be matched to saved data fails the read with
+for the same account with a different scope, counts as usual, while a pinned head
+still at its closed snapshot stays out. A closure is not a sale and adds no
+proceeds, cash or price. A closure pin that cannot be matched to saved data fails the read with
 `projection_reference_missing` or `projection_head_inconsistent` instead of
 returning a partial state.
 
