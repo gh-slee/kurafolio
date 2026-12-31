@@ -96,7 +96,9 @@ or `build_document` converts: held positions and their costs, the costs of
 counted purchases in `counted_activities(state)`, the quote currency only when
 a held or counted crypto position has a quote, and every value-to-cost leg that
 a counted crypto gain needs, whatever the report currency. Excluded activities
-need no rate, and the native gain does not depend on the report currency.
+need no rate, and the native gain does not depend on the report currency. When
+recorded sales exceed purchases, the Bitcoin quote's rate can still be
+requested even though no value is converted.
 `--no-reference-fetch` stops request-time fetches; stored rates remain usable.
 A stored Bitcoin price within twice the runner's `btc_interval_seconds` (ten
 minutes when no settings are published) takes precedence; an older stored price
@@ -116,10 +118,14 @@ that source as failed for its own request: its rates are missing, analysis
 reports `fx_unavailable`, and currencies reports `provider_error`. It does not
 write the cache, end the running fetch or start a second fetch. When the fetch
 ends, its result is cached as usual and later requests use it. Outcomes belong
-to the same call as the rates. Known limitation: the fetching reader itself has
-no total limit; the 4 seconds apply to each socket operation, so a source that
-sends bytes very slowly can hold one request. At most three requests, one per
-source, can be held this way, out of the eight the API serves at once.
+to the same call as the rates. Known limitation: a fetching reader itself has no
+total time limit. For each FX source, the 4 seconds apply to each socket
+operation, so an FX source that sends bytes very slowly can hold one request;
+at most three FX requests, one per FX source, can be held this way. The Bitcoin
+quote fetch has the same per-operation limit and can hold another request.
+Until the first snapshot exists, other requests wait for that first fetch
+without a total time limit, as before. These requests are among the eight the
+API serves at once.
 
 Missing inputs can produce `quote_unavailable` or `fx_unavailable` without
 discarding independently known values or native amounts. A missing rate makes

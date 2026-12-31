@@ -136,7 +136,13 @@ class LiveOracleReferences:
     def snapshot(self):
         return self.snapshot_value
 
+    def rates(self, sources, now):
+        return self._answer(sources)[0]
+
     def rates_with_outcomes(self, sources, now):
+        return self._answer(sources)
+
+    def _answer(self, sources):
         names = (sources,) if isinstance(sources, str) else tuple(sources)
         self.calls.append(tuple(names))
         allowed = set(names)
@@ -980,6 +986,233 @@ class AnalysisServiceFxFixTests(unittest.TestCase):
         doc = service.read(self.principal, 'total', 'CAD')
         self.assertIsNotNone(doc['rows'][0]['cost_converted'])
         self.assertEqual(references.calls, [('boc',)])
+
+    def test_ac_mkt_009c_04_position_cost_currency_needs_fx(self):
+        """MKT-009C N1/B: a foreign position cost needs its FX rate and conversion."""
+        from kurafolio.projection.model import Money
+        position = replace(
+            fixture.position('cost-fx', B, '10', None, None, account=BROKER),
+            market_value=Money(D('800'), 'CAD'), cost_native=Money(D('600'), 'USD'))
+        self.accepted.return_value = fixture.state((), (fixture.head((position,), BROKER),))
+        references = LiveOracleReferences()
+        service = AnalysisService(lambda: object(), references, market=EmptyFxMarket())
+        doc = service.read(self.principal, 'securities', 'CAD')
+        row = next(row for row in doc['rows'] if row['instrument']['id'] == B.id)
+        self.assertEqual(references.calls, [('boc',)])
+        self.assertEqual(D(row['cost_converted']), D('840'))
+
+    def test_ac_mkt_009c_04_cash_currency_needs_fx(self):
+        """MKT-009C N1/B: foreign cash needs its FX rate and conversion."""
+        usd_cash = replace(fixture.CASH, id=id_(35), currency='USD')
+        position = fixture.position('cash-fx', usd_cash, '10', None, None, account=BROKER)
+        self.accepted.return_value = fixture.state((), (fixture.head((position,), BROKER),))
+        references = LiveOracleReferences()
+        service = AnalysisService(lambda: object(), references, market=EmptyFxMarket())
+        doc = service.read(self.principal, 'total', 'CAD')
+        row = next(row for row in doc['rows'] if row['instrument']['id'] == usd_cash.id)
+        self.assertEqual(references.calls, [('boc',)])
+        self.assertEqual(D(row['value_converted']), D('14'))
+        self.assertEqual(D(doc['value']['complete_total']), D('14'))
+
+    def test_ac_mkt_009c_04_stored_quote_currency_needs_fx(self):
+        """MKT-009C N1/B: a stored security quote currency needs its FX rate."""
+        from kurafolio.market.contract import DelayClass, Listing, Quote
+        from kurafolio.market.store import StoredFx, StoredPrices
+        from kurafolio.projection.model import Money
+        listing = Listing.of('XNYS', 'DEMO-A')
+        quote = Quote(listing, D(100), 'USD', fixture.NOW, 'Synthetic stored',
+                      DelayClass.DELAYED, fixture.NOW)
+        stored = StoredPrices(securities={listing: quote}, btc=None, splits={})
+        class Market:
+            def read(self, connection, held):
+                return stored
+            def fx(self, connection, day):
+                return StoredFx((), {})
+        position = replace(
+            fixture.position('quote-fx', A, '10', None, None, account=BROKER),
+            market_value=Money(D('1000'), 'CAD'), cost_native=Money(D('600'), 'CAD'))
+        self.accepted.return_value = fixture.state((), (fixture.head((position,), BROKER),))
+        references = LiveOracleReferences()
+        service = AnalysisService(lambda: object(), references, market=Market())
+        doc = service.read(self.principal, 'securities', 'CAD')
+        row = next(row for row in doc['rows'] if row['instrument']['id'] == A.id)
+        self.assertEqual(references.calls, [('boc',)])
+        self.assertEqual(D(row['value_converted']), D('1400'))
+
+    def test_ac_mkt_009c_04_source_reported_value_currency_needs_fx(self):
+        """MKT-009C N1/B: a source-reported value currency needs its FX rate."""
+        from kurafolio.projection.model import Money
+        position = replace(
+            fixture.position('reported-fx', A, '10', None, None, account=BROKER),
+            market_value=Money(D('800'), 'USD'), cost_native=Money(D('600'), 'CAD'))
+        self.accepted.return_value = fixture.state((), (fixture.head((position,), BROKER),))
+        references = LiveOracleReferences()
+        service = AnalysisService(lambda: object(), references, market=EmptyFxMarket())
+        doc = service.read(self.principal, 'securities', 'CAD')
+        row = next(row for row in doc['rows'] if row['instrument']['id'] == A.id)
+        self.assertEqual(references.calls, [('boc',)])
+        self.assertEqual(D(row['value_converted']), D('1120'))
+
+    def test_ac_mkt_009c_04_btc_quote_currency_needs_fx(self):
+        """MKT-009C N1/B: the BTC quote currency needs its FX rate for a sold group."""
+        from kurafolio.projection.model import Leg
+        buy = purchase(37, '0.010', '700')
+        sale = fixture.buy(id_(38), '0.005', '0', EXCHANGE, BTC, kind='SELL',
+                           legs=(Leg(EXCHANGE, BTC, -D('0.005'), 'OTHER'),))
+        self.accepted.return_value = fixture.state((buy, sale), ())
+        references = LiveOracleReferences()
+        service = AnalysisService(lambda: object(), references, market=EmptyFxMarket())
+        doc = service.read(self.principal, 'crypto', 'CAD')
+        row = next(row for row in doc['rows'] if row['asset_class'] == 'crypto')
+        self.assertEqual(references.calls, [('boc',)])
+        self.assertEqual(D(row['value_converted']), D('420'))
+
+    def test_ac_mkt_009c_04_required_rates_reproduce_all_documents(self):
+        """MKT-009C N1/B: required rates alone reproduce every synthetic document."""
+        import random
+        from kurafolio.market import fx_paths
+        from kurafolio.market.contract import DelayClass, Listing, Quote
+        from kurafolio.market.currencies import DISPLAY_CURRENCIES
+        from kurafolio.market.store import StoredPrices
+        from kurafolio.projection.held import held_listings
+        from kurafolio.projection.model import Leg, Money
+        from kurafolio.projection.positions import crypto_gain_pairs
+        from kurafolio.web_v2.analysis import _held_currencies
+        rng = random.Random(20261230)
+        next_id = [400]
+        def new_id():
+            next_id[0] += 1
+            return id_(next_id[0])
+        eth = replace(BTC, id=id_(303), symbol='ETH', network='ethereum')
+        def make_state(holdings=(), activities=()):
+            heads = (fixture.head(tuple(holdings), BROKER),) if holdings else ()
+            return replace(fixture.state(tuple(activities), heads),
+                           tenant_id=id_(201), portfolio_id=id_(202),
+                           accepted_generation=2, mapping_generation=1)
+        def buy_fact(name, quantity, cost_currency='CAD', instrument=BTC):
+            fact = fixture.buy(name, quantity, '700', EXCHANGE, instrument)
+            return replace(fact, acquisition_cost=Money(D('700'), cost_currency))
+        def sale_fact(name, quantity, instrument=BTC):
+            return fixture.buy(
+                name, quantity, '0', EXCHANGE, instrument, kind='SELL',
+                legs=(Leg(EXCHANGE, instrument, -D(quantity), 'OTHER'),))
+        def render(state, snapshot, stored, scope, currency):
+            held = held_listings(state)
+            inputs = snapshot.inputs(currency)
+            if stored is not None:
+                inputs = replace(
+                    inputs,
+                    security_quotes={listing: quote for listing, quote in stored.securities.items()
+                                     if listing in held.securities},
+                    split_flags={listing: instant for listing, instant in stored.splits.items()
+                                 if listing in held.securities})
+            calculation = calculate(state, inputs)
+            response = build_document(calculation, state, snapshot, scope, currency,
+                                      EMPTY_ENTITIES)
+            return MODELS[scope].model_validate(response).model_dump()
+
+        curated = []
+        cost_position = replace(
+            fixture.position('p-cost', B, '10', None, None, account=BROKER),
+            market_value=Money(D('800'), 'CAD'), cost_native=Money(D('600'), 'USD'))
+        curated.append((make_state((cost_position,)), None))
+        usd_cash = replace(fixture.CASH, id=id_(301), currency='USD')
+        cash_position = fixture.position('p-cash', usd_cash, '10', None, None, account=BROKER)
+        curated.append((make_state((cash_position,)), None))
+        listing = Listing.of('XNYS', 'DEMO-A')
+        stored_quote = StoredPrices(
+            securities={listing: Quote(listing, D(100), 'USD', fixture.NOW,
+                                       'Synthetic stored', DelayClass.DELAYED, fixture.NOW)},
+            btc=None, splits={})
+        quoted_position = replace(
+            fixture.position('p-quote', A, '10', None, None, account=BROKER),
+            market_value=Money(D('1000'), 'CAD'), cost_native=Money(D('600'), 'CAD'))
+        curated.append((make_state((quoted_position,)), stored_quote))
+        reported_position = replace(
+            fixture.position('p-reported', A, '10', None, None, account=BROKER),
+            market_value=Money(D('800'), 'USD'), cost_native=Money(D('600'), 'CAD'))
+        curated.append((make_state((reported_position,)), None))
+        curated.append((make_state(
+            (), (buy_fact(id_(401), '0.010'), sale_fact(id_(402), '0.005'))), None))
+
+        def random_state():
+            holdings, quotes, activities = [], {}, []
+            for number in range(rng.randint(0, 2)):
+                kind = rng.choice(('security', 'cash', 'crypto'))
+                if kind == 'security':
+                    instrument = rng.choice((A, B))
+                    position = replace(
+                        fixture.position(f'rs-{number}', instrument, '10', None, None, account=BROKER),
+                        market_value=Money(D(rng.choice(('100', '400', '800'))),
+                                           rng.choice(('CAD', 'USD', 'EUR', 'TWD'))),
+                        cost_native=Money(D(rng.choice(('50', '200', '600'))),
+                                          rng.choice(('CAD', 'USD', 'EUR', 'TWD'))))
+                    holdings.append(position)
+                    if rng.random() < 0.5:
+                        key = Listing.of(instrument.mic, instrument.ticker)
+                        currency = (instrument.currency if rng.random() < 0.7
+                                    else rng.choice(('CAD', 'USD', 'EUR')))
+                        quotes[key] = Quote(
+                            key, D(rng.choice(('50', '100'))), currency, fixture.NOW,
+                            'Synthetic stored', DelayClass.DELAYED, fixture.NOW)
+                elif kind == 'cash':
+                    cash = replace(fixture.CASH, id=new_id(),
+                                   currency=rng.choice(('CAD', 'USD', 'EUR', 'TWD', 'KRW')))
+                    holdings.append(fixture.position(
+                        f'rc-{number}', cash, rng.choice(('5', '10')), None, None,
+                        account=BROKER))
+                else:
+                    crypto = rng.choice((BTC, eth, replace(BTC, id=new_id(), symbol='BTC',
+                                                           network='ethereum')))
+                    position = fixture.position(
+                        f'rh-{number}', crypto, rng.choice(('0.010', '0.020')), None, None,
+                        account=BROKER)
+                    holdings.append(replace(position, cost_native=Money(
+                        D(rng.choice(('100', '300'))), rng.choice(('CAD', 'USD', 'EUR')))))
+            for number in range(rng.randint(0, 2)):
+                instrument = rng.choice((BTC, eth, replace(BTC, id=new_id(), symbol='BTC',
+                                                           network='ethereum')))
+                name = new_id()
+                fact = fixture.buy(name, rng.choice(('0.010', '0.020')), '700',
+                                   EXCHANGE, instrument)
+                fact = replace(fact, acquisition_cost=Money(
+                    D(rng.choice(('400', '700'))), rng.choice(('CAD', 'USD', 'EUR', 'TWD'))))
+                choice = rng.random()
+                if choice < 0.25:
+                    fact = replace(fact, active=False)
+                elif choice < 0.5:
+                    fact = replace(fact, kind='SELL', acquisition_cost=None,
+                                   legs=(Leg(EXCHANGE, instrument, -D('0.005'), 'OTHER'),))
+                activities.append(fact)
+            stored = StoredPrices(securities=quotes, btc=None, splits={}) if quotes else None
+            return make_state(holdings, activities), stored
+
+        states = curated + [random_state() for _ in range(6)]
+        all_rates = oracle_rates()
+        btc = fixture.inputs().crypto_quotes['BTC']
+        for index, (state, stored) in enumerate(states):
+            held = held_listings(state)
+            full = ReferenceSnapshot(fixture.NOW, btc, all_rates)
+            naturals = _held_currencies(state, full, stored, held)
+            gain_pairs = crypto_gain_pairs(state, {'BTC': btc})
+            for currency in DISPLAY_CURRENCIES:
+                required = set()
+                for native in naturals:
+                    for source, base, quote, _ in fx_paths.path(native, currency) or ():
+                        required.add((source, base, quote))
+                for value_currency, cost_currency in gain_pairs:
+                    for source, base, quote, _ in fx_paths.path(value_currency, cost_currency) or ():
+                        required.add((source, base, quote))
+                limited = tuple(rate for rate in all_rates
+                                if (rate.source, rate.base, rate.quote) in required)
+                narrow = ReferenceSnapshot(fixture.NOW, btc, limited)
+                for scope in MODELS:
+                    with self.subTest(state=index, currency=currency, scope=scope):
+                        with_all = render(state, full, stored, scope, currency)
+                        with_required = render(state, narrow, stored, scope, currency)
+                        with_all.pop('calculation_id')
+                        with_required.pop('calculation_id')
+                        self.assertEqual(with_required, with_all)
 
     def test_ac_mkt_009c_03_waiting_reader_timeout_is_fx_unavailable(self):
         """MKT-009C B1/B3: an analysis request that gives up on a fetch leaves only FX missing."""
