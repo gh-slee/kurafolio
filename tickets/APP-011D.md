@@ -5,7 +5,7 @@ priority: P0
 status: ready
 type: feature
 parent: APP-011
-depends_on: [APP-011A, IMP-007E, IMP-007U, IMP-007T, IMP-117, IMP-119, IMP-143, IMP-144]
+depends_on: [APP-011A, IMP-007E, IMP-007U, IMP-007T, IMP-117, IMP-119, IMP-143, IMP-144, APP-011J]
 resources: [frontend-imports-ui]
 risk: medium
 size: M
@@ -17,7 +17,7 @@ branch:
 pr: 
 spec: docs/specs/v2-drafts/WL-P0-011.md
 spec_approved: sha256:0c597433e5a0769ec0d413329823746c94b9dc551ad54ea12123b036506476c5
-updated: 2026-12-28
+updated: 2026-12-31
 ---
 
 # APP-011D: Add V2 import upload, review and history UI
@@ -27,6 +27,10 @@ updated: 2026-12-28
 Upload, reconciled preview, decisions, confirmation and import history on the V2 import routes. A user picks an enabled source, uploads a file, reviews what will change, confirms, and lands on their analysis, without choosing a snapshot kind, typing timestamps or creating a portfolio.
 
 ## Context
+
+### A smaller page comes first
+
+[APP-011J](APP-011J.md) (filed 2026-12-31) builds the page, its three steps and a plain history for files that only add new data. It refuses every file that changes saved data. This ticket then adds what APP-011J leaves out: replacing saved values, "keep unchanged or mark closed", older files, activities that a second source also reports, the remembered account, automatic matching, and file names and counts in history. The text below was written before that split.
 
 ### Current behaviour
 
@@ -103,7 +107,7 @@ A Bull Bitcoin export has one coverage row per kind, with a fixed ID and a revis
 
 ## Draft build plan
 
-**This is not a Build plan yet, so do not build from it.** The heading is deliberate: the board and the orchestrator look for a section named "Build plan", so this ticket counts as unplanned. It returns to the planning queue when IMP-143 and IMP-144 are done. A planner then checks this draft against `main`, fills in the waiting parts and renames the section.
+**This is not a Build plan yet, so do not build from it.** It was written as if no import page existed. APP-011J now creates the files, `upload`, step 1, confirmation and history, so the planner must rewrite this draft as changes to that page. The section on PR #221 is obsolete because that pull request has merged. The heading is deliberate: the board and the orchestrator look for a section named "Build plan", so this ticket counts as unplanned. It returns to the planning queue when IMP-143, IMP-144 and APP-011J are done. A planner then checks this draft against `main`, fills in the waiting parts and renames the section.
 
 - Based on: `main` at `5ced227` (2026-12-28); the code is the same as at `9c0490c`, where it was read.
 - Parts marked (waits for IMP-143) or (waits for IMP-144) need interfaces that are not merged. Their field names are not known yet. Everything else uses merged interfaces and follows the answers in Decisions needed 1 to 6.
@@ -290,7 +294,7 @@ Python code, SQL, contracts, the V1 import page, the analysis pages, `importable
 
 Each build step fits one session.
 
-- [ ] 0. Before any build: IMP-143 and then IMP-144 merge (the owner's order is OPS-107, IMP-007X, MKT-009C, IMP-143, IMP-144), and a planner completes the draft and renames it "Build plan".
+- [ ] 0. Before any build: APP-011J, IMP-143 and then IMP-144 merge (the owner's order is OPS-107, IMP-007X, MKT-009C, IMP-143, IMP-144), and a planner completes the draft and renames it "Build plan".
 - [ ] 1. `imports-model.ts` with its unit tests, `upload`, the route in `shell.tsx` and the first locale keys.
 - [ ] 2. Step 1, waiting and re-upload, with browser cases 01 (up to the review), 03 and 08.
 - [ ] 3. Step 2: accounts, counts, conflicts and absent accounts, with case 04.
@@ -328,10 +332,10 @@ None open. On 2026-12-28 the owner answered item 6. Items 1 to 5 were answered e
 ## Handoff
 
 - State: Gate A is recorded. A draft of the Build plan is written from `main` at `5ced227`; it is not complete and not buildable. Answers 1 to 6 are in it. Not started.
-- Next step: IMP-143 and then IMP-144 are planned, built and merged. After both merge, a planner completes the draft and renames it "Build plan".
+- Next step: APP-011J, IMP-143 and then IMP-144 are built and merged. After that, a planner completes the draft and renames it "Build plan".
 - Verify: `npm --prefix frontend run build`; `npm --prefix frontend test`; `npm --prefix frontend run check:source`; `npm --prefix frontend run format:check`; `npm --prefix frontend run test:e2e`
-- Gotchas: The browser suite needs local port binding and a headless browser; set `KURAFOLIO_E2E_PORT` to the claim's `port_base`. If your sandbox has neither (see ENG-102), say so here and leave browser criteria unchecked. PR #221 changes some of the same files.
-- Open questions: none.
+- Gotchas: The browser suite needs local port binding and a headless browser; set `KURAFOLIO_E2E_PORT` to the claim's `port_base`. If your sandbox has neither (see ENG-102), say so here and leave browser criteria unchecked.
+- Open questions: the owner's confirmation of the new dependency on APP-011J (its Decisions needed 3).
 
 ## Log
 
@@ -352,3 +356,4 @@ None open. On 2026-12-28 the owner answered item 6. Items 1 to 5 were answered e
 - 2026-12-28 opencode/opus-5.6: merged `origin/main` at `5ced227`, which changed only ticket files, and rechecked the order of the backend tickets. IMP-143 now waits for OPS-107 and IMP-007X. Noted that IMP-007X adds a preview row and a conflict this page must ask about. Gated sections, `gate_approval`, `spec_approved` and `depends_on` are unchanged.
 - 2026-12-28 opencode/opus-5.6: recorded the owner's answer to Decisions needed 6. In the orchestrator session the orchestrator listed the open questions of this ticket, IMP-143 and IMP-144 and said that "go rec" means option (a) for each; the owner replied "go rec". Updated the draft plan to match. The owner also gave Gate A for IMP-143 and IMP-144, recorded in those tickets. The draft still waits for their merged interfaces. Gated sections, `gate_approval`, `spec_approved` and `depends_on` are unchanged.
 - 2026-12-28 opencode/opus-5.6: planning pull request opened: https://github.com/gh-slee/kurafolio/pull/244
+- 2026-12-31 opencode/opus-5.6: the owner chose to build a smaller import page first, filed as APP-011J. Added APP-011J to `depends_on` on branch `plan/app-011d-slim`; the owner has not confirmed that change yet (APP-011J Decisions needed 3), and it must be confirmed before the pull request merges. Goal, Requirements, Acceptance criteria, `gate_approval` and `spec_approved` are unchanged (sha256:0c597433e5a0769ec0d413329823746c94b9dc551ad54ea12123b036506476c5).
