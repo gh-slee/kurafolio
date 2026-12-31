@@ -63,6 +63,35 @@ async function mockV2(page: Page) {
     }
     return route.fulfill({ json: preferences });
   });
+  const emptyRealm = {
+    incarnation: "00000000-0000-4000-8000-0000000000aa",
+    restore_epoch: "0",
+  };
+  await page.route("**/api/v2/sources?*", (route) =>
+    route.fulfill({
+      json: {
+        items: [],
+        next_after: null,
+        catalog_revision: "1",
+        state_revision: "1",
+        realm: emptyRealm,
+      },
+    }),
+  );
+  await page.route("**/api/v2/source-connections?*", (route) =>
+    route.fulfill({
+      json: {
+        items: [],
+        next_after: null,
+        catalog_revision: "1",
+        state_revision: "1",
+        realm: emptyRealm,
+      },
+    }),
+  );
+  await page.route("**/api/v2/import-sets?*", (route) =>
+    route.fulfill({ json: { items: [], next_cursor: null } }),
+  );
   const none = {
     status: "unavailable",
     known_subtotal: null,

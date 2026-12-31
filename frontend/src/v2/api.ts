@@ -134,6 +134,11 @@ async function csrfToken() {
   return csrf;
 }
 
+function endSignedInSession() {
+  clearTransport();
+  window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+}
+
 export async function mutate<T>(
   path: string,
   body: unknown = {},
@@ -175,10 +180,27 @@ export async function mutate<T>(
         // A signed-in token stops matching when another tab signs out or
         // signs in as someone else. Never resend as that other user: end
         // this session instead.
-        clearTransport();
-        window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+        endSignedInSession();
       }
       throw error;
     }
+  }
+}
+
+export async function upload<T>(path: string, file: Blob): Promise<T> {
+  const token = await csrfToken();
+  try {
+    return await transport<T>(path, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "X-CSRF-Token": token,
+      },
+      body: file,
+    });
+  } catch (error) {
+    if (error instanceof V2Error && error.code === "csrf_rejected")
+      endSignedInSession();
+    throw error;
   }
 }

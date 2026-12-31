@@ -130,6 +130,22 @@ async function mockV2(page: Page, fake: Fake) {
         return route.fulfill({ status: 204 });
       case "POST /auth/activity":
         return route.fulfill({ status: 204 });
+      case "GET /sources":
+      case "GET /source-connections":
+        return route.fulfill({
+          json: {
+            items: [],
+            next_after: null,
+            catalog_revision: "1",
+            state_revision: "1",
+            realm: {
+              incarnation: "00000000-0000-4000-8000-0000000000aa",
+              restore_epoch: "0",
+            },
+          },
+        });
+      case "GET /import-sets":
+        return route.fulfill({ json: { items: [], next_cursor: null } });
       case "GET /me/preferences": {
         if (!fake.signedIn) return error(route, 401, "authentication_required");
         if (fake.beforePreferencesRead) await fake.beforePreferencesRead();

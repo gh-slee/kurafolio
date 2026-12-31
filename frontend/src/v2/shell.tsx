@@ -50,6 +50,7 @@ import { TotalPage } from "./total";
 import { Language } from "./language";
 import { PageEmpty, PageError, PageLoading } from "./page-state";
 import { SourceStore } from "./sources";
+import { ImportPage } from "./imports";
 import { ProfilePage } from "./profile";
 import { AppSettingsPage } from "./app-settings";
 import { usePreferences, useSavePreferences } from "./use-preferences";
@@ -372,6 +373,14 @@ function ShellLayout({
                     <>
                       <h1 tabIndex={-1}>{t(page.label)}</h1>
                       <SourceStore userId={me.user.id} />
+                    </>
+                  ) : page.path === "/app/import" ? (
+                    <>
+                      <h1 tabIndex={-1}>{t(page.label)}</h1>
+                      <ImportPage
+                        key={`${me.user.id}:${me.portfolio.id}`}
+                        me={me}
+                      />
                     </>
                   ) : page.path === "/app/investments" ? (
                     <InvestmentsPage
