@@ -8,10 +8,13 @@ import subprocess
 import sys
 import unittest
 
+from kurafolio.ingestion.codec import encode
 from kurafolio.market.contract import DelayClass, FxRate, Listing, Quote
+from kurafolio.projection.accepted import ProjectionUnavailable, _closed
 from kurafolio.projection.model import (
-    AcceptedState, Account, ActivityFact, CryptoQuote, FxTable, HoldingsHead,
-    Instrument, Leg, Money, PositionFact, ValuationInputs, calculation_id, to_document,
+    AcceptedState, Account, ActivityFact, ClosedAccount, ClosedAccountResult, CryptoQuote,
+    FxTable, HoldingsHead, Instrument, Leg, Money, PositionFact, ValuationInputs,
+    calculation_id, to_document,
 )
 from kurafolio.projection.positions import calculate
 
@@ -51,8 +54,9 @@ def head(positions, account=BROKER, coverage='partial'):
                         TIME, coverage, tuple(positions))
 
 
-def state(activities=(), holdings=()):
-    return AcceptedState('tenant', 'portfolio', 2, 1, tuple(holdings), tuple(activities))
+def state(activities=(), holdings=(), closed_accounts=()):
+    return AcceptedState('tenant', 'portfolio', 2, 1, tuple(holdings), tuple(activities),
+                         tuple(closed_accounts))
 
 
 def fx_table(keys=('USD', 'CAD', 'TWD')):
@@ -73,6 +77,18 @@ def inputs():
         {Listing.of('XNYS', 'DEMO-A'): Quote(Listing.of('XNYS', 'DEMO-A'), D(100), 'USD',
                                            NOW, 'fixture', DelayClass.END_OF_DAY, NOW)},
         {'BTC': CryptoQuote('BTC', D(60000), 'USD', NOW, 'fixture')})
+
+
+def pin(key_digest, revision_id):
+    return {'key_digest': key_digest, 'revision_id': revision_id}
+
+
+def closure_row(account, *pins, token='2026-01-14T10:00:00+00:00', closed_at=None, version=None):
+    return {'id': 'closure-' + token, 'account_id': account.id,
+            'account_version': account.version if version is None else version,
+            'heads_bytes': encode(list(pins)),
+            'closing_time_bytes': encode({'tag': 'instant', 'token': token, 'zone': 'UTC'}),
+            'closed_at': datetime.fromisoformat(token) if closed_at is None else closed_at}
 
 
 def purchases():
@@ -698,6 +714,128 @@ assert not any(name in sys.modules for name in ('kurafolio.source_report', 'kura
         missing = set(revisions) - set(SUPPORTED_REVISIONS)
         message = ' '.join(f'Add {rev} to SUPPORTED_REVISIONS in src/kurafolio/projection/accepted.py after confirming it leaves READ_TABLES, wl_pg.accounts, wl_pg.instruments and the financial reader grants unchanged; otherwise stop and ask.' for rev in sorted(missing))
         self.assertEqual(SUPPORTED_REVISIONS, revisions, message)
+
+    def test_ac_anl_112_01_closed_account_output_and_document(self):
+        """AC-ANL-112-01: closed account reaches output and document; funding is omitted."""
+        closing = {'tag': 'instant', 'token': '2026-01-14T10:00:00+00:00', 'zone': 'UTC'}
+        funding = replace(BROKER, id='funding', role='funding')
+        result = calculate(state(closed_accounts=(
+            ClosedAccount(BROKER, closing, ('head-q1', 'head-q2')),
+            ClosedAccount(funding, closing, ('head-funding',)),
+        )), inputs())
+        self.assertEqual(result.closed_accounts, (
+            ClosedAccountResult('broker', 'Synthetic broker', closing['token'],
+                                ('head-q1', 'head-q2')),
+        ))
+        self.assertEqual(to_document(result)['closed_accounts'], [{
+            'account_id': 'broker', 'label': 'Synthetic broker',
+            'closed_at': closing['token'], 'key_digests': ['head-q1', 'head-q2'],
+        }])
+
+    def test_ac_anl_112_08_closure_does_not_change_activity_purchases(self):
+        """AC-ANL-112-08: crypto purchases from activity files still count when an account is closed."""
+        closing = {'tag': 'instant', 'token': '2026-01-14T10:00:00+00:00', 'zone': 'UTC'}
+        opened = self.calc(purchases(), ())
+        closed = calculate(state(purchases(), (), (
+            ClosedAccount(EXCHANGE, closing, ('head-exchange',)),
+        )), inputs())
+        self.assertEqual(opened.crypto.btc_equivalent_quantity, D('.030'))
+        self.assertEqual(closed.crypto.btc_equivalent_quantity, opened.crypto.btc_equivalent_quantity)
+        self.assertEqual(closed.total.complete_total['CAD'], D(2520))
+        self.assertEqual(closed.closed_accounts[0].account_id, 'exchange')
+
+    def test_ac_anl_112_07_no_closures_preserves_literals_and_ids(self):
+        """AC-ANL-112-07: no closures keeps literal totals, gaps and calculation ID."""
+        accepted = state(purchases(), securities())
+        explicit = replace(accepted, closed_accounts=())
+        result = calculate(accepted, inputs())
+        self.assertEqual(result.closed_accounts, ())
+        self.assertEqual(calculation_id(accepted, inputs()), calculation_id(explicit, inputs()))
+        self.assertEqual(result.classes['securities'].complete_total['CAD'], D(2200))
+        self.assertEqual(result.classes['crypto'].complete_total['CAD'], D(2520))
+        self.assertEqual(result.total.complete_total['CAD'], D(4720))
+        self.assertEqual(result.gaps, ())
+
+    def test_ac_anl_112_01_closed_helper_active_and_inactive_pins(self):
+        """AC-ANL-112-01 AC-ANL-112-02: active pins close heads; inactive pins are not errors."""
+        q = replace(BROKER, id='q', label='Synthetic Q')
+        accounts = {(q.id, q.version): q}
+        revisions = {'r0': {}, 'r1': {}, 'r2': {}}
+        heads = {'q1': ('q', 'r1'), 'q2': ('q', 'r2')}
+        closing = {'tag': 'instant', 'token': '2026-01-14T10:00:00+00:00', 'zone': 'UTC'}
+        keys, listed = _closed([closure_row(q, pin('q1', 'r1'))], heads, revisions, accounts)
+        self.assertEqual(keys, {'q1'})
+        self.assertEqual(listed, (ClosedAccount(q, closing, ('q1',)),))
+        keys, listed = _closed([closure_row(q, pin('q1', 'r0'))], heads, revisions, accounts)
+        self.assertEqual((keys, listed), (set(), ()))
+        keys, listed = _closed(
+            [closure_row(q, pin('q1', 'r1'), pin('q2', 'r1'))], heads, revisions, accounts)
+        self.assertEqual(keys, {'q1'})
+        self.assertEqual(listed[0].key_digests, ('q1',))
+
+    def test_ac_anl_112_02_closed_helper_two_closures_one_head_and_account_times(self):
+        """AC-ANL-112-01 AC-ANL-112-02: multiple closures deduplicate heads and pick the latest closing time."""
+        q = replace(BROKER, id='q', label='Synthetic Q')
+        accounts = {(q.id, q.version): q}
+        revisions = {'r1': {}, 'r2': {}}
+        heads = {'q1': ('q', 'r1'), 'q2': ('q', 'r2')}
+        same_head = _closed([
+            closure_row(q, pin('q1', 'r1'), token='2026-01-14T10:00:00+00:00'),
+            closure_row(q, pin('q1', 'r1'), token='2026-01-15T10:00:00+00:00'),
+        ], heads, revisions, accounts)
+        self.assertEqual(same_head[0], {'q1'})
+        self.assertEqual(len(same_head[1]), 1)
+        self.assertEqual(same_head[1][0].key_digests, ('q1',))
+        self.assertEqual(same_head[1][0].closing_time['token'], '2026-01-15T10:00:00+00:00')
+        different_times = _closed([
+            closure_row(q, pin('q2', 'r2'), token='2026-01-16T10:00:00+00:00'),
+            closure_row(q, pin('q1', 'r1'), token='2026-01-14T10:00:00+00:00'),
+        ], heads, revisions, accounts)
+        self.assertEqual(different_times[0], {'q1', 'q2'})
+        self.assertEqual(len(different_times[1]), 1)
+        self.assertEqual(different_times[1][0].key_digests, ('q1', 'q2'))
+        self.assertEqual(different_times[1][0].closing_time['token'], '2026-01-16T10:00:00+00:00')
+
+    def test_ac_anl_112_01_closed_helper_same_closed_at_and_account_order(self):
+        """AC-ANL-112-01: equal closing times keep the first row; listed accounts sort by ID."""
+        q = replace(BROKER, id='q', label='Synthetic Q')
+        p = replace(BROKER, id='p', label='Synthetic P')
+        accounts = {(q.id, q.version): q, (p.id, p.version): p}
+        revisions = {'r1': {}, 'r2': {}}
+        heads = {'p1': ('p', 'r1'), 'q1': ('q', 'r1'), 'q2': ('q', 'r2')}
+        same = datetime(2026, 1, 14, 10, tzinfo=timezone.utc)
+        keys, listed = _closed([
+            closure_row(q, pin('q1', 'r1'), token='2026-01-14T10:00:00+00:00', closed_at=same),
+            closure_row(q, pin('q2', 'r2'), token='2026-01-15T10:00:00+00:00', closed_at=same),
+        ], heads, revisions, accounts)
+        self.assertEqual(keys, {'q1', 'q2'})
+        self.assertEqual(listed[0].closing_time['token'], '2026-01-14T10:00:00+00:00')
+        keys, listed = _closed([
+            closure_row(q, pin('q1', 'r1')),
+            closure_row(p, pin('p1', 'r1')),
+        ], heads, revisions, accounts)
+        self.assertEqual(keys, {'p1', 'q1'})
+        self.assertEqual([entry.account.id for entry in listed], ['p', 'q'])
+
+    def test_ac_anl_112_06_closed_helper_failures(self):
+        """AC-ANL-112-06: unresolvable closure pins fail with the existing projection codes."""
+        q = replace(BROKER, id='q', label='Synthetic Q')
+        p = replace(BROKER, id='p', label='Synthetic P')
+        accounts = {(q.id, q.version): q, (p.id, p.version): p}
+        revisions = {'r1': {}}
+        heads = {'q1': ('q', 'r1'), 'p1': ('p', 'r1')}
+        cases = (
+            ('unknown head', closure_row(q, pin('missing', 'r1')), 'projection_head_inconsistent'),
+            ('other account head', closure_row(q, pin('p1', 'r1')), 'projection_head_inconsistent'),
+            ('unknown revision', closure_row(q, pin('q1', 'missing')), 'projection_reference_missing'),
+            ('unknown account version', closure_row(q, pin('q1', 'r1'), version='missing'),
+             'projection_reference_missing'),
+        )
+        for label, row, code in cases:
+            with self.subTest(case=label):
+                with self.assertRaises(ProjectionUnavailable) as caught:
+                    _closed([row], heads, revisions, accounts)
+                self.assertEqual(caught.exception.code, code)
 
     @classmethod
     def walk(cls, value):
