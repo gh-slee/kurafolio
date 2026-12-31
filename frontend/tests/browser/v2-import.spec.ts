@@ -2805,3 +2805,82 @@ test.describe("APP-011J repair round 1", () => {
     await expect(main).toContainText("Choose a CSV file");
   });
 });
+
+test("AC-APP-011J-04: an unanswered account shows Answer below and its marker follows the current answer (finding 6)", async ({
+  browser,
+}) => {
+  const unansweredText = {
+    "en-CA": "Answer below",
+    "zh-TW": "請在下方回答",
+    "zh-CN": "请在下方回答",
+  } as const;
+  for (const locale of ["en-CA", "zh-TW", "zh-CN"] as LocaleCode[]) {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await page.addInitScript(
+      (value) => localStorage.setItem("kurafolio-v2-locale", value),
+      locale,
+    );
+    const fake = newFake();
+    const a1 = accountEntity("1", "Example TFSA");
+    const a2 = accountEntity("2", "Example RRSP");
+    const s1 = instrumentEntity("3", "XEQT");
+    const s2 = instrumentEntity("4", "VEQT");
+    const seeded = seedReadyReview(
+      fake,
+      [
+        a1,
+        a2,
+        s1,
+        s2,
+        existingCandidate(a1, "saved-account-1"),
+        proposedCandidate(a1),
+        existingCandidate(a2, "saved-account-2"),
+        proposedCandidate(a2),
+        existingCandidate(s1, "saved-security-1"),
+        proposedCandidate(s1),
+        existingCandidate(s2, "saved-security-2"),
+        proposedCandidate(s2),
+      ],
+      { pageState: "NEEDS_MAPPING", setState: "NEEDS_MAPPING" },
+    );
+    await mockV2(page, fake);
+    await page.goto(`/app/import?set=${seeded.set.id}`);
+    const copy = catalogs[locale];
+    const markerText = unansweredText[locale];
+    const main = page.getByRole("main");
+    await expect(
+      main.getByRole("heading", { name: copy["app011j.match.title"] }),
+    ).toBeVisible();
+    const entity = (name: string) =>
+      main.locator(".v2-imports-entity").filter({ hasText: name });
+    const first = entity("Example TFSA");
+    const second = entity("Example RRSP");
+    await expect(first).toContainText(markerText);
+    await expect(second).toContainText(markerText);
+    await expect(first).not.toContainText(copy["app011j.match.saved"]);
+    await expect(first).not.toContainText(copy["app011j.match.new"]);
+    await expect(second).not.toContainText(copy["app011j.match.saved"]);
+    await expect(second).not.toContainText(copy["app011j.match.new"]);
+    await expect(entity("XEQT")).toContainText(copy["app011j.match.saved"]);
+    await expect(entity("VEQT")).toContainText(copy["app011j.match.saved"]);
+    expect(fake.decides).toEqual([]);
+    if (locale === "en-CA") {
+      const questions = main.locator("fieldset.v2-imports-question");
+      await expect(questions).toHaveCount(2);
+      await questions.nth(0).getByLabel(copy["app011j.match.yes"]).check();
+      await expect(first).toContainText(copy["app011j.match.saved"]);
+      await expect(first).not.toContainText(markerText);
+      await expect(second).toContainText(markerText);
+      await questions.nth(0).getByLabel(copy["app011j.match.no"]).check();
+      await expect(first).toContainText(copy["app011j.match.new"]);
+      await expect(first).not.toContainText(copy["app011j.match.saved"]);
+      await expect(second).toContainText(markerText);
+      await questions.nth(0).getByLabel(copy["app011j.match.yes"]).check();
+      await expect(first).toContainText(copy["app011j.match.saved"]);
+      await expect(second).toContainText(markerText);
+      expect(fake.decides).toEqual([]);
+    }
+    await context.close();
+  }
+});

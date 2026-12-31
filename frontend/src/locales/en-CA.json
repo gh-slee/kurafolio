@@ -925,6 +925,7 @@
   "app011j.match.issuers": "Issuers in this file",
   "app011j.match.saved": "Already saved",
   "app011j.match.new": "Will be added as new",
+  "app011j.match.unanswered": "Answer below",
   "app011j.match.question": "Is {account} from {connection} the same account?",
   "app011j.match.connectionLabel": "Connection: {connection}",
   "app011j.match.helper": "If you have more than one account of this type, check the number.",

@@ -925,6 +925,7 @@
   "app011j.match.issuers": "此檔案中的發行機構",
   "app011j.match.saved": "已儲存",
   "app011j.match.new": "將新增為新項目",
+  "app011j.match.unanswered": "請在下方回答",
   "app011j.match.question": "{connection} 的 {account} 是同一個帳戶嗎？",
   "app011j.match.connectionLabel": "連線：{connection}",
   "app011j.match.helper": "如果你有超過一個同類型的帳戶，請核對號碼。",

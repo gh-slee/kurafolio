@@ -343,11 +343,19 @@ function RefusalPanel({
   );
 }
 
-function Marker({ saved }: { saved: boolean }) {
+type MarkerState = "saved" | "new" | "unanswered";
+
+function Marker({ state }: { state: MarkerState }) {
   const { t } = useI18n();
+  const key =
+    state === "saved"
+      ? "app011j.match.saved"
+      : state === "new"
+        ? "app011j.match.new"
+        : "app011j.match.unanswered";
   return (
-    <StatusTag tone={saved ? "good" : "neutral"}>
-      {t(saved ? "app011j.match.saved" : "app011j.match.new")}
+    <StatusTag tone={state === "saved" ? "good" : "neutral"}>
+      {t(key)}
     </StatusTag>
   );
 }
@@ -355,11 +363,11 @@ function Marker({ saved }: { saved: boolean }) {
 function EntityList({
   heading,
   entities,
-  saved,
+  marker,
 }: {
   heading: string;
   entities: SourceEntityRow[];
-  saved: (entity: SourceEntityRow) => boolean;
+  marker: (entity: SourceEntityRow) => MarkerState;
 }) {
   const { t } = useI18n();
   if (entities.length === 0) return null;
@@ -383,7 +391,7 @@ function EntityList({
                     .join(" · ")}
                 </span>
               </div>
-              <Marker saved={saved(entity)} />
+              <Marker state={marker(entity)} />
             </li>
           );
         })}
@@ -687,10 +695,16 @@ export function ImportReview({
     const questionKeys = new Set(
       plan.questions.map((question) => entityKey(question.entity)),
     );
-    const saved = (entity: SourceEntityRow) => {
+    const marker = (entity: SourceEntityRow): MarkerState => {
       const key = entityKey(entity);
-      if (automatic.has(key)) return automatic.get(key)?.mode === "existing";
-      return answers[key] === "existing";
+      if (automatic.has(key))
+        return automatic.get(key)?.mode === "existing" ? "saved" : "new";
+      if (questionKeys.has(key)) {
+        const answer = answers[key];
+        if (!answer) return "unanswered";
+        return answer === "existing" ? "saved" : "new";
+      }
+      return "new";
     };
     const accounts = entities.filter(
       (
@@ -727,17 +741,17 @@ export function ImportReview({
         <EntityList
           heading={t("app011j.match.accounts")}
           entities={accounts}
-          saved={saved}
+          marker={marker}
         />
         <EntityList
           heading={t("app011j.match.securities")}
           entities={instruments}
-          saved={saved}
+          marker={marker}
         />
         <EntityList
           heading={t("app011j.match.issuers")}
           entities={issuers}
-          saved={saved}
+          marker={marker}
         />
         {plan.questions.length > 0 && (
           <section
