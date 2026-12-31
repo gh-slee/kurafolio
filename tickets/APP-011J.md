@@ -2,7 +2,7 @@
 id: APP-011J
 title: Add a first V2 Import Data page for files that only add new data
 priority: P0
-status: backlog
+status: ready
 type: feature
 parent: APP-011
 depends_on: [APP-011A, APP-011C, IMP-007E, IMP-007U, IMP-007T, IMP-117, IMP-119]
@@ -11,12 +11,12 @@ risk: medium
 size: M
 agent_tier: standard
 gate: owner
-gate_approval:
+gate_approval: "owner 2026-12-31, \"approve but this session is for planning and orchestrating v2 progress only\", in the orchestrator session, to Gate A on the full Goal, Requirements and Acceptance criteria of APP-011J at sha256:d9f420be77459b0614c3d01f73169bd6de17470c2ff074a32542af7d6ec47176"
 review: independent
 branch:
 pr:
 spec:
-spec_approved:
+spec_approved: sha256:d9f420be77459b0614c3d01f73169bd6de17470c2ff074a32542af7d6ec47176
 updated: 2026-12-31
 ---
 
@@ -30,7 +30,7 @@ Give the owner a working import page in the new application now, as a trial vers
 
 ### Why this ticket exists
 
-On 2026-12-31 the owner decided, in the orchestrator session, to build this smaller page without waiting for IMP-143 and IMP-144. The decision covers the direction; Gate A for the text below is still open.
+On 2026-12-31 the owner decided, in the orchestrator session, to build this smaller page without waiting for IMP-143 and IMP-144. The owner approved the text below (Gate A) the same day.
 
 - APP-011D keeps its approved text, its two backend dependencies and the rest of the work: replacing saved values, "keep or mark closed", older files, remembered accounts, file names and counts in history.
 - The old application stays the record of truth until IMP-109 (finishing a restore) and ANL-112 (closed accounts left out of the calculation) are done.
@@ -285,26 +285,27 @@ Python, SQL, contracts, the V1 import page, the analysis pages, `importableSourc
 
 ## Decisions needed
 
-Gate A covers the text above. These points are worth a look before approving it; the text follows the recommendation in each.
+None open. On 2026-12-31 the owner approved option (a) of items 1 to 3 together with Gate A. The text above already follows these answers.
 
-1. **Two accounts of the same type.** After the first import, a user with two accounts of one type, for example two non-registered accounts, cannot import again until IMP-143 and APP-011D.
+1. **Two accounts of the same type.** Answered: (a), refuse. After the first import, a user with two accounts of one type, for example two non-registered accounts, cannot import again until IMP-143 and APP-011D.
    - (a) Recommended: refuse. A wrong choice is saved without any warning and puts holdings in the wrong account.
    - (b) Ask which is which. The saved accounts look the same on screen, so the user would have to guess.
-2. **One possible account.** The page asks "is this the same account?" at every later import, once per account.
+2. **One possible account.** Answered: (a), ask every time. The page asks "is this the same account?" at every later import, once per account.
    - (a) Recommended: ask. With a second connection, a wrong automatic match would replace another account's holdings.
    - (b) Match automatically. Saves clicks, but carries that risk.
-3. **`depends_on` of APP-011D.** This branch adds APP-011J to it, because the full page builds on this one. A change to an approved ticket's dependencies needs the owner's confirmation.
+3. **`depends_on` of APP-011D.** Answered: (a), confirmed. This branch adds APP-011J to it, because the full page builds on this one. A change to an approved ticket's dependencies needs the owner's confirmation.
    - (a) Recommended: confirm.
    - (b) Leave it out. The two tickets could then be claimed in the wrong order.
 
 ## Handoff
 
-- State: Spec and Build plan written, not started. Gate A is open.
-- Next step: the owner approves the spec text, then the plan pull request merges and a builder claims the ticket.
+- State: Gate A is recorded and the Build plan is written. Not started.
+- Next step: the owner merges the plan pull request, then a builder claims the ticket in a new session.
 - Verify: `npm --prefix frontend run build`; `npm --prefix frontend test`; `npm --prefix frontend run check:source`; `npm --prefix frontend run format:check`; `npm --prefix frontend run test:e2e`
 - Gotchas: The browser suite needs local port binding and a headless browser; set `KURAFOLIO_E2E_PORT` to the claim's `port_base`. The fakes cannot prove the real upload path; ENG-023 covers that, so try one synthetic file on a disposable V2 instance if one is available and report whether that ran.
-- Open questions: Decisions needed 1 to 3.
+- Open questions: none.
 
 ## Log
 
-- 2026-12-31 opencode/opus-5.6: filed and planned from `main` at `ee23423` on branch `plan/app-011d-slim`, after the owner answered "yes" to the orchestrator's proposal for a smaller first import page. That answer covers the direction, not this text, so no Gate A is recorded.
+- 2026-12-31 opencode/opus-5.6: filed and planned from `main` at `ee23423` on branch `plan/app-011d-slim`, after the owner answered "yes" to the orchestrator's proposal for a smaller first import page. That answer covers the direction, not this text.
+- 2026-12-31 opencode/opus-5.6: Gate A. The orchestrator asked the owner to approve the text at sha256:d9f420be77459b0614c3d01f73169bd6de17470c2ff074a32542af7d6ec47176, option (a) of Decisions needed 1 to 3, and publication of this plan. The owner answered: "approve but this session is for planning and orchestrating v2 progress only". Recorded `gate_approval`, `spec_approved` and `status: ready`. No gated text changed. The answer does not start a build in that session.

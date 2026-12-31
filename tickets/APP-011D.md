@@ -335,7 +335,7 @@ None open. On 2026-12-28 the owner answered item 6. Items 1 to 5 were answered e
 - Next step: APP-011J, IMP-143 and then IMP-144 are built and merged. After that, a planner completes the draft and renames it "Build plan".
 - Verify: `npm --prefix frontend run build`; `npm --prefix frontend test`; `npm --prefix frontend run check:source`; `npm --prefix frontend run format:check`; `npm --prefix frontend run test:e2e`
 - Gotchas: The browser suite needs local port binding and a headless browser; set `KURAFOLIO_E2E_PORT` to the claim's `port_base`. If your sandbox has neither (see ENG-102), say so here and leave browser criteria unchecked.
-- Open questions: the owner's confirmation of the new dependency on APP-011J (its Decisions needed 3).
+- Open questions: none.
 
 ## Log
 
@@ -356,4 +356,5 @@ None open. On 2026-12-28 the owner answered item 6. Items 1 to 5 were answered e
 - 2026-12-28 opencode/opus-5.6: merged `origin/main` at `5ced227`, which changed only ticket files, and rechecked the order of the backend tickets. IMP-143 now waits for OPS-107 and IMP-007X. Noted that IMP-007X adds a preview row and a conflict this page must ask about. Gated sections, `gate_approval`, `spec_approved` and `depends_on` are unchanged.
 - 2026-12-28 opencode/opus-5.6: recorded the owner's answer to Decisions needed 6. In the orchestrator session the orchestrator listed the open questions of this ticket, IMP-143 and IMP-144 and said that "go rec" means option (a) for each; the owner replied "go rec". Updated the draft plan to match. The owner also gave Gate A for IMP-143 and IMP-144, recorded in those tickets. The draft still waits for their merged interfaces. Gated sections, `gate_approval`, `spec_approved` and `depends_on` are unchanged.
 - 2026-12-28 opencode/opus-5.6: planning pull request opened: https://github.com/gh-slee/kurafolio/pull/244
-- 2026-12-31 opencode/opus-5.6: the owner chose to build a smaller import page first, filed as APP-011J. Added APP-011J to `depends_on` on branch `plan/app-011d-slim`; the owner has not confirmed that change yet (APP-011J Decisions needed 3), and it must be confirmed before the pull request merges. Goal, Requirements, Acceptance criteria, `gate_approval` and `spec_approved` are unchanged (sha256:0c597433e5a0769ec0d413329823746c94b9dc551ad54ea12123b036506476c5).
+- 2026-12-31 opencode/opus-5.6: the owner chose to build a smaller import page first, filed as APP-011J. Added APP-011J to `depends_on` on branch `plan/app-011d-slim`. Goal, Requirements, Acceptance criteria, `gate_approval` and `spec_approved` are unchanged (sha256:0c597433e5a0769ec0d413329823746c94b9dc551ad54ea12123b036506476c5).
+- 2026-12-31 opencode/opus-5.6: the owner confirmed the new dependency on APP-011J (option (a) of APP-011J Decisions needed 3) in the orchestrator session, answering "approve but this session is for planning and orchestrating v2 progress only" to a request that listed it. Gated sections, `gate_approval` and `spec_approved` are unchanged.

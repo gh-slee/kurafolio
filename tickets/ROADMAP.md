@@ -90,7 +90,7 @@ The owner's flow works end to end: register, enable plugins, import, see Stock/B
 | 3 | IMP-007S | Operator command that activates an ingestion instance | frontier | IMP-007E, IMP-007F, IMP-108 (owner decision 2026-11-29, #131) |
 | 3 | ANL-012A | One analysis contract for securities, crypto and total | frontier | ANL-008 (done), IMP-007E for the ingestion runtime profile (owner decision 2026-11-22, recorded in #106); shares `identity-api` with IMP-007U, so one at a time |
 | 4 | ANL-012B | Stock/Bond page and the shared toolbar | standard | ANL-012A |
-| 4 | APP-011J | First Import Data page (trial): files that only add new data | standard | the owner's Gate A |
+| 4 | APP-011J | First Import Data page (trial): files that only add new data | standard | APP-011A, APP-011C, IMP-007E, IMP-007U (all done); Gate A given 2026-12-31 |
 | 5 | APP-011D | Rest of the Import Data page: changed data, closed accounts, file names and counts in history | standard | APP-011J, IMP-143, IMP-144 |
 | 4 | OPS-021 | One-command deployment; its pull request says "ready to use" | frontier | IMP-007E, IMP-007F, IMP-007S, IMP-007U, ANL-012A |
 | 4 | IMP-007G | Independent acceptance of imports (36 cases) | frontier | IMP-007E, IMP-007F, IMP-007U, IMP-007S, IMP-007V |
