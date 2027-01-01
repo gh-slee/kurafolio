@@ -8,8 +8,9 @@ from kurafolio.market import fx_paths
 from kurafolio.market.contract import Listing
 from .held import observed_before
 from .model import (AcceptedState, ActivityFact, Calculation, ClassResult,
-                    CountedActivity, CryptoSummary, EXCLUDED_CODES, FxTable, Gap,
-                    Leg, Money, ObservationResult, PositionResult, calculation_id)
+                    ClosedAccountResult, CountedActivity, CryptoSummary, EXCLUDED_CODES,
+                    FxTable, Gap, Leg, Money, ObservationResult, PositionResult,
+                    calculation_id)
 
 ARITHMETIC = Context(prec=120, rounding=ROUND_HALF_EVEN,
                      traps=[InvalidOperation, DivisionByZero, Overflow])
@@ -361,10 +362,15 @@ def _calculate(state, inputs):
     fx_as_of = (datetime.combine(min(rate.effective_date for rate in fx_rates),
                                  time.min, timezone.utc) if fx_rates else None)
     fx_source = '; '.join(sorted({rate.source for rate in fx_rates})) if fx_rates else None
+    closed_accounts = tuple(
+        ClosedAccountResult(item.account.id, item.account.label, item.closing_time['token'],
+                            item.key_digests)
+        for item in sorted(state.closed_accounts, key=lambda entry: entry.account.id)
+        if item.account.role != 'funding')
     return Calculation(calculation_id(state, inputs), state.tenant_id, state.portfolio_id,
         state.accepted_generation, state.mapping_generation, inputs.valuation_time,
         inputs.report_currencies, fx_as_of, fx_source, positions, tuple(observations), classes,
         aggregate(positions, sale_shape_gap), CryptoSummary('acquisitions_assumed_held',
             btc_quantity, purchases_counted, bool(sales_counted_count), sales_counted_count, excluded),
         tuple(Gap(*item) for item in sorted(gaps, key=lambda item: tuple(value or '' for value in item))),
-        tuple(sorted(assumptions)))
+        tuple(sorted(assumptions)), closed_accounts)

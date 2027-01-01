@@ -1255,10 +1255,34 @@ add `missing_from_newer_snapshot_is_sold` as an assumption. This implements the
 owner-approved ANL-008 rule; the stored complete-base and uncertainty markers are
 retained by ingestion and are not changed by this reader.
 
-The current reader does not apply stored account closures. [ANL-112](../tickets/ANL-112.md)
-will make a holdings head contribute no position when a closure names its current
-revision and the account has no later head. The calculation will report the
-account and closing time so the page can explain the omission.
+The reader applies stored account closures from revision `0007_account_closures`
+onward. A holdings head is closed when a closure for its account names the head
+and the snapshot revision it still points at; the head contributes no position,
+observation, assumption or gap. A pin to an older revision is the normal reopened
+case: a newer accepted file that advances the pinned head, or creates another
+head for the same account with a different scope, counts as usual, while a
+pinned head still at its closed snapshot stays out. A closure is not a sale and
+adds no proceeds, cash or price.
+
+Every pin in a stored closure, active or inactive, must match a
+`(key_digest, revision_id)` pair that an accepted plan wrote as a `snapshot`
+head. A missing revision fails with `projection_reference_missing`; an unknown
+key, another account's key, another account's snapshot, a non-snapshot record
+or a snapshot for another scope fails with `projection_head_inconsistent`. The
+read returns no partial state.
+
+`AcceptedState.closed_accounts` lists each closed account with its decoded closing
+time and sorted head keys. `Calculation.closed_accounts` exposes the account ID,
+label, source closing-time token and head keys for each non-funding account. When
+closures overlap, the closure chosen per head is the most recently created one
+(`created_at`, then `id`, both descending) with an active pin to that head; the
+account then shows the candidate with the greatest `closed_at`, with ties going
+to the most recently created closure. The account version, label and closing time
+all come from that closure. Funding accounts are not listed. Activity purchases
+and sales are unaffected by a closure. Price refresh may still fetch prices for a
+closed account because its listing query reads holdings heads directly; that
+adds requests without changing a total. Databases before `0007_account_closures`
+do not query the closure table.
 
 `calculate(state, inputs)` is pure. It reads no files or report artifacts and
 fetches, writes and logs no financial values. Securities, cash and crypto remain

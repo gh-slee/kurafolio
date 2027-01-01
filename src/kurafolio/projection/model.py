@@ -110,6 +110,13 @@ class CountedActivity:
 
 
 @dataclass(frozen=True, slots=True)
+class ClosedAccount:
+    account: Account
+    closing_time: dict
+    key_digests: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class AcceptedState:
     tenant_id: str
     portfolio_id: str
@@ -117,6 +124,7 @@ class AcceptedState:
     mapping_generation: int
     holdings: tuple[HoldingsHead, ...]
     activities: tuple[ActivityFact, ...]
+    closed_accounts: tuple[ClosedAccount, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,6 +223,14 @@ class Gap:
 
 
 @dataclass(frozen=True, slots=True)
+class ClosedAccountResult:
+    account_id: str
+    label: str
+    closed_at: str
+    key_digests: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class Calculation:
     calculation_id: str
     tenant_id: str
@@ -232,6 +248,7 @@ class Calculation:
     crypto: CryptoSummary
     gaps: tuple[Gap, ...]
     assumptions: tuple[str, ...]
+    closed_accounts: tuple[ClosedAccountResult, ...] = ()
 
 
 def _document(value):

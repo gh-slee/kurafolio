@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
+from decimal import Decimal
 import hashlib
 import json
 import os
@@ -587,11 +588,13 @@ class ClosureMigrationPostgresTests(unittest.TestCase):
         probe('iv', v1, 'import_invalid')
 
     def test_ac_imp_007t_09_transactional_install_and_inventory(self):
+        """AC-IMP-007T-09, AC-ANL-112-07: transactional install and empty reads at 0006 and 0007."""
         from kurafolio.persistence import closure_migration as m, ingestion_migration
-        from kurafolio.persistence.context import Database, execute
+        from kurafolio.persistence.context import Database, TenantContext, execute
         from kurafolio.persistence.errors import PersistenceError
         from kurafolio.persistence.invite_status_migration import migrate_invite_status
         from kurafolio.persistence.preferences_migration import migrate_preferences
+        from kurafolio.projection.accepted import read_accepted_state
 
         class Rollback(Exception):
             pass
@@ -610,9 +613,36 @@ class ClosureMigrationPostgresTests(unittest.TestCase):
                 self.assertEqual(execute(conn, 'SELECT version_num FROM wl_pg.alembic_version').scalar_one(),
                                  '0006_user_preferences')
                 self.assertIsNone(execute(conn, "SELECT to_regclass('wl_ingestion.account_closures')").scalar_one())
+
+        def read_empty_at(revision):
+            tenant, portfolio = str(uuid.uuid4()), str(uuid.uuid4())
+            with owner.engine.connect().execution_options(
+                    isolation_level='REPEATABLE READ') as conn:
+                transaction = conn.begin()
+                try:
+                    execute(conn, """SELECT set_config('ledger.tenant_id',:t,true),
+                        set_config('ledger.portfolio_id',:p,true)""", t=tenant, p=portfolio)
+                    execute(conn, 'UPDATE wl_pg.instance_state SET ready=true WHERE id=1')
+                    execute(conn, 'INSERT INTO wl_pg.tenant_roots(tenant_id,portfolio_id) VALUES(:t,:p)',
+                            t=tenant, p=portfolio)
+                    execute(conn, 'INSERT INTO wl_pg.portfolios(tenant_id,portfolio_id) VALUES(:t,:p)',
+                            t=tenant, p=portfolio)
+                    execute(conn, """INSERT INTO wl_ingestion.roots(tenant_id,portfolio_id,
+                        accepted_generation,mapping_generation,control_generation)
+                        VALUES(:t,:p,0,0,0)""", t=tenant, p=portfolio)
+                    execute(conn, 'SET TRANSACTION READ ONLY')
+                    self.assertEqual(execute(conn,
+                        'SELECT version_num FROM wl_pg.alembic_version').scalar_one(), revision)
+                    state = read_accepted_state(conn, TenantContext(tenant, portfolio))
+                    self.assertEqual((state.holdings, state.closed_accounts), ((), ()))
+                finally:
+                    transaction.rollback()
+
+        read_empty_at('0006_user_preferences')
         expected = {'schema_revision': '0007_account_closures', 'functions': 71}
         for _ in range(2):
             self.assertEqual(m.migrate_account_closures(*arguments), dict(expected, ready=False))
+        read_empty_at('0007_account_closures')
         runtime = Database(f.config(name, f.runtime_options), schema_mode='ingestion')
         self.addCleanup(runtime.close)
         with owner.engine.begin() as conn, runtime.engine.begin() as read:
@@ -1040,7 +1070,7 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return mapped, evidence, review, plan
 
-    def reader_positions(self):
+    def reader_state(self):
         from kurafolio.persistence.context import Database, execute
         from kurafolio.projection.accepted import read_accepted_state
         f = self.fixture
@@ -1050,10 +1080,21 @@ class ClosureImportPostgresTests(unittest.TestCase):
                 execute(conn, 'SET TRANSACTION READ ONLY')
                 execute(conn, "SELECT set_config('ledger.tenant_id',:t,true),set_config('ledger.portfolio_id',:p,true)",
                         t=f.tenant, p=f.portfolio)
-                return {head.key_digest: len(head.positions)
-                        for head in read_accepted_state(conn, self.principal.context).holdings}
+                return read_accepted_state(conn, self.principal.context)
         finally:
             runtime.close()
+
+    def reader_positions(self):
+        return {head.key_digest: len(head.positions) for head in self.reader_state().holdings}
+
+    def calculate_state(self, state):
+        from kurafolio.projection.model import ValuationInputs
+        from kurafolio.projection.positions import calculate
+        return calculate(state, ValuationInputs(
+            datetime(2026, 1, 15, 12, tzinfo=timezone.utc), ('CAD',), None, {}, {}))
+
+    def reader_calculation(self):
+        return self.calculate_state(self.reader_state())
 
     def assert_holdings_equivalent(self, state, *, expected_count):
         """AC-IMP-007T-01: compare all twelve holdings columns canonically.
@@ -1235,17 +1276,166 @@ class ClosureImportPostgresTests(unittest.TestCase):
         return holdings_minimal(name, [[('P', 'all', ('PA', 'PB'))]], day=day)
 
     def test_ac_imp_007t_01_03_05_close_and_replay(self):
-        """AC-IMP-007T-01, AC-IMP-007T-03, AC-IMP-007T-05: closure and receipt replay.
+        """AC-IMP-007T-01, AC-IMP-007T-03, AC-IMP-007T-05, AC-ANL-112-01, AC-ANL-112-05, AC-ANL-112-06: closure and receipt replay.
 
         PG18.6 peak gateway/worker RSS: 432,080/561,036 KiB.
         """
+        from kurafolio.market.contract import Listing
+        from kurafolio.projection.accepted import ProjectionUnavailable, read_accepted_state
+        from kurafolio.projection.held import held_listings
         f = self.fixture
-        f1, p, q, _, _ = self.fixture_s()
+        f1, p, q, _, r_map = self.fixture_s()
         account = q['account', '0']
+        r_account = r_map[('account', '0')]
+        with f.owner.engine.begin() as conn:
+            q_head = f.execute(conn, """SELECT account_id,account_version,key_digest,latest_revision_id::text
+                FROM wl_ingestion.snapshot_heads
+                WHERE tenant_id=:tenant AND portfolio_id=:portfolio
+                  AND fact_kind='holdings' AND account_id=:account""",
+                tenant=f.tenant, portfolio=f.portfolio, account=account).mappings().one()
+            p_head = f.execute(conn, """SELECT key_digest,latest_revision_id::text
+                FROM wl_ingestion.snapshot_heads
+                WHERE tenant_id=:tenant AND portfolio_id=:portfolio
+                  AND fact_kind='holdings' AND account_id=:account""",
+                tenant=f.tenant, portfolio=f.portfolio, account=p['account', '0']).mappings().one()
+            r_head = f.execute(conn, """SELECT account_version,key_digest,latest_revision_id::text
+                FROM wl_ingestion.snapshot_heads
+                WHERE tenant_id=:tenant AND portfolio_id=:portfolio
+                  AND fact_kind='holdings' AND account_id=:account""",
+                tenant=f.tenant, portfolio=f.portfolio, account=r_account).mappings().one()
+            r_input_id = f.execute(conn, """SELECT input_id FROM wl_ingestion.source_revisions
+                WHERE tenant_id=:tenant AND portfolio_id=:portfolio AND id=:revision""",
+                tenant=f.tenant, portfolio=f.portfolio,
+                revision=r_head['latest_revision_id']).scalar_one()
+            plan_id = f.execute(conn, """SELECT id FROM wl_ingestion.accepted_plans
+                WHERE tenant_id=:tenant AND portfolio_id=:portfolio
+                ORDER BY created_at,id LIMIT 1""",
+                tenant=f.tenant, portfolio=f.portfolio).scalar_one()
+            connection_id = f.execute(conn, """SELECT connection_id FROM wl_ingestion.mappings
+                WHERE tenant_id=:tenant AND portfolio_id=:portfolio LIMIT 1""",
+                tenant=f.tenant, portfolio=f.portfolio).scalar_one()
+            record_revision = f.execute(conn, """SELECT id::text FROM wl_ingestion.source_revisions
+                WHERE tenant_id=:tenant AND portfolio_id=:portfolio AND collection='records'
+                LIMIT 1""", tenant=f.tenant, portfolio=f.portfolio).scalar_one()
+        self.assertNotEqual(r_head['latest_revision_id'], q_head['latest_revision_id'])
+        closing = {'tag': 'instant', 'token': '2026-01-16T12:00:00+00:00', 'zone': None}
+        cases = (
+            ('control', q_head['key_digest'], q_head['latest_revision_id'], None, Decimal('30')),
+            ('unknown key', 'f' * 64, q_head['latest_revision_id'],
+             'projection_head_inconsistent', None),
+            ('other account key and snapshot', p_head['key_digest'], p_head['latest_revision_id'],
+             'projection_head_inconsistent', None),
+            ('unknown revision', q_head['key_digest'], str(uuid.uuid4()),
+             'projection_reference_missing', None),
+            ('other account snapshot', q_head['key_digest'], r_head['latest_revision_id'],
+             'projection_head_inconsistent', None),
+            ('record revision', q_head['key_digest'], record_revision,
+             'projection_head_inconsistent', None),
+        )
+        for label, key_digest, revision_id, code, total in cases:
+            with self.subTest(case=label):
+                heads_bytes = encode([{'key_digest': key_digest, 'revision_id': revision_id}])
+                with f.owner.engine.connect().execution_options(
+                        isolation_level='REPEATABLE READ') as conn:
+                    transaction = conn.begin()
+                    try:
+                        f.execute(conn, """SELECT set_config('ledger.tenant_id',:t,true),
+                            set_config('ledger.portfolio_id',:p,true)""",
+                            t=f.tenant, p=f.portfolio)
+                        f.execute(conn, """INSERT INTO wl_ingestion.account_closures(
+                            tenant_id,portfolio_id,id,plan_id,connection_id,account_id,account_version,
+                            heads_bytes,heads_digest,closing_time_bytes,closed_at,created_at)
+                            VALUES(:tenant,:portfolio,pg_catalog.gen_random_uuid(),:plan_id,:connection_id,
+                             :account_id,:account_version,:heads_bytes,:heads_digest,:closing_bytes,
+                             :closed_at,:closed_at)""",
+                            tenant=f.tenant, portfolio=f.portfolio, plan_id=plan_id,
+                            connection_id=connection_id, account_id=account,
+                            account_version=q_head['account_version'], heads_bytes=heads_bytes,
+                            heads_digest=hashlib.sha256(heads_bytes).hexdigest(),
+                            closing_bytes=encode(closing),
+                            closed_at=datetime.fromisoformat(closing['token']))
+                        f.execute(conn, 'SET TRANSACTION READ ONLY')
+                        if code is None:
+                            state = read_accepted_state(conn, self.principal.context)
+                            self.assertEqual(
+                                self.calculate_state(state).total.complete_total['CAD'], total)
+                        else:
+                            with self.assertRaises(ProjectionUnavailable) as caught:
+                                read_accepted_state(conn, self.principal.context)
+                            self.assertEqual(caught.exception.code, code)
+                    finally:
+                        transaction.rollback()
+        r_heads_bytes = encode([{'key_digest': r_head['key_digest'],
+                                 'revision_id': r_head['latest_revision_id']}])
+        with f.owner.engine.connect().execution_options(
+                isolation_level='REPEATABLE READ') as conn:
+            transaction = conn.begin()
+            try:
+                f.execute(conn, """SELECT set_config('ledger.tenant_id',:t,true),
+                    set_config('ledger.portfolio_id',:p,true)""",
+                    t=f.tenant, p=f.portfolio)
+                f.execute(conn, """INSERT INTO wl_ingestion.account_closures(
+                    tenant_id,portfolio_id,id,plan_id,connection_id,account_id,account_version,
+                    heads_bytes,heads_digest,closing_time_bytes,closed_at,created_at)
+                    VALUES(:tenant,:portfolio,pg_catalog.gen_random_uuid(),:plan_id,:connection_id,
+                     :account_id,:account_version,:heads_bytes,:heads_digest,:closing_bytes,
+                     :closed_at,:closed_at)""",
+                    tenant=f.tenant, portfolio=f.portfolio, plan_id=plan_id,
+                    connection_id=connection_id, account_id=r_account,
+                    account_version=r_head['account_version'], heads_bytes=r_heads_bytes,
+                    heads_digest=hashlib.sha256(r_heads_bytes).hexdigest(),
+                    closing_bytes=encode(closing),
+                    closed_at=datetime.fromisoformat(closing['token']))
+                f.execute(conn, 'SET TRANSACTION READ ONLY')
+                state = read_accepted_state(conn, self.principal.context)
+                self.assertEqual(self.calculate_state(state).total.complete_total['CAD'],
+                                 Decimal('40'))
+            finally:
+                transaction.rollback()
+        with f.owner.engine.connect().execution_options(
+                isolation_level='REPEATABLE READ') as conn:
+            transaction = conn.begin()
+            try:
+                f.execute(conn, """SELECT set_config('ledger.tenant_id',:t,true),
+                    set_config('ledger.portfolio_id',:p,true)""",
+                    t=f.tenant, p=f.portfolio)
+                f.execute(conn, 'ALTER TABLE wl_ingestion.lineage DISABLE TRIGGER USER')
+                deleted = f.execute(conn, """DELETE FROM wl_ingestion.lineage
+                    WHERE tenant_id=:tenant AND portfolio_id=:portfolio
+                      AND input_id=:input_id AND collection='records'""",
+                    tenant=f.tenant, portfolio=f.portfolio, input_id=r_input_id).rowcount
+                self.assertEqual(deleted, 1)
+                f.execute(conn, """INSERT INTO wl_ingestion.account_closures(
+                    tenant_id,portfolio_id,id,plan_id,connection_id,account_id,account_version,
+                    heads_bytes,heads_digest,closing_time_bytes,closed_at,created_at)
+                    VALUES(:tenant,:portfolio,pg_catalog.gen_random_uuid(),:plan_id,:connection_id,
+                     :account_id,:account_version,:heads_bytes,:heads_digest,:closing_bytes,
+                     :closed_at,:closed_at)""",
+                    tenant=f.tenant, portfolio=f.portfolio, plan_id=plan_id,
+                    connection_id=connection_id, account_id=r_account,
+                    account_version=r_head['account_version'], heads_bytes=r_heads_bytes,
+                    heads_digest=hashlib.sha256(r_heads_bytes).hexdigest(),
+                    closing_bytes=encode(closing),
+                    closed_at=datetime.fromisoformat(closing['token']))
+                f.execute(conn, 'SET TRANSACTION READ ONLY')
+                with self.assertRaises(ProjectionUnavailable) as caught:
+                    read_accepted_state(conn, self.principal.context)
+                self.assertEqual(caught.exception.code, 'projection_reference_missing')
+            finally:
+                transaction.rollback()
+        with f.owner.engine.begin() as conn:
+            self.assertEqual(f.execute(conn, """SELECT count(*) FROM pg_trigger
+                WHERE tgrelid='wl_ingestion.lineage'::regclass
+                  AND NOT tgisinternal AND tgenabled='D'""").scalar_one(), 0)
+        self.assertEqual(f.scalar('SELECT count(*) FROM wl_ingestion.account_closures'), 0)
+        self.assertEqual(self.reader_calculation().total.complete_total['CAD'], Decimal('50'))
         before = self.dump_account(account)
         self.assertTrue(before)
         reader = self.reader_positions()
         self.assertEqual(sorted(reader.values()), [1, 2, 2])
+        held_before = held_listings(self.reader_state())
+        self.assertIn(Listing.of('XTSE', 'QA'), held_before.securities)
+        self.assertIn(Listing.of('XTSE', 'QB'), held_before.securities)
         generation = f.scalar('SELECT accepted_generation FROM wl_ingestion.roots')
         with f.owner.engine.begin() as conn:
             head = f.execute(conn, """SELECT key_digest,latest_revision_id::text FROM wl_ingestion.snapshot_heads
@@ -1281,11 +1471,38 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertEqual(json.loads(bytes(fact[4])), plan)
         self.assertEqual(set(fact[5]['changed_head_keys']), {head[0], plan['heads'][0]['key_digest']})
         self.assert_holdings_equivalent('F2', expected_count=3)
+        state = self.reader_state()
+        self.assertNotIn(account, {head_item.account.id for head_item in state.holdings})
+        self.assertEqual([(item.account.id, item.account.label, item.closing_time['token'], item.key_digests)
+                          for item in state.closed_accounts],
+                         [(account, 'Synthetic Q', closing['token'], (head[0],))])
+        calculation = self.reader_calculation()
+        self.assertEqual(calculation.total.complete_total['CAD'], Decimal('30'))
+        self.assertEqual([(item.account_id, item.label, item.closed_at, item.key_digests)
+                          for item in calculation.closed_accounts],
+                         [(account, 'Synthetic Q', closing['token'], (head[0],))])
+        from kurafolio.projection.references import FixedReferences
+        from kurafolio.web_v2.analysis import AnalysisService
+        from tests.test_web_v2_analysis import snapshot as analysis_snapshot
+        service = AnalysisService(lambda: f.app.state.auth.financial,
+                                  FixedReferences(analysis_snapshot()))
+        total = service.read(self.principal, 'total', 'CAD')
+        securities = service.read(self.principal, 'securities', 'CAD')
+        self.assertEqual(Decimal(total['value']['complete_total']), Decimal('30'))
+        self.assertEqual(Decimal(securities['value']['complete_total']), Decimal('30'))
+        pin = service.pin(self.principal, total['calculation_id'])
+        self.assertIsNotNone(pin)
+        documents = service.pinned_documents(self.principal, pin)
+        self.assertEqual(Decimal(documents['total']['value']['complete_total']), Decimal('30'))
+        self.assertEqual(Decimal(documents['securities']['value']['complete_total']), Decimal('30'))
+        held = held_listings(state)
+        self.assertNotIn(Listing.of('XTSE', 'QA'), held.securities)
+        self.assertNotIn(Listing.of('XTSE', 'QB'), held.securities)
         self.assert_restore_keeps_closure()
         self.assert_scoped_reader_and_immutable()
 
     def test_ac_imp_007t_06_new_scope_reopening(self):
-        """AC-IMP-007T-06: old existing/new-scope files cannot reopen; F7 can.
+        """AC-IMP-007T-06, AC-ANL-112-03: old existing/new-scope files cannot reopen; F7 can.
 
         PG18.6 peak gateway/worker RSS: 430,616/548,672 KiB.
         """
@@ -1354,11 +1571,17 @@ class ClosureImportPostgresTests(unittest.TestCase):
         absent, = [row for row in review['content']['rows'] if row['type'] == 'absent_account']
         self.assertEqual((absent['account_id'], absent['head_count'], absent['position_count']), (account, 2, 4))
         positions = self.reader_positions()
-        self.assertEqual([positions[pin['key_digest']] for pin in absent['heads']], [2, 2])
+        self.assertEqual(positions.get(head['key_digest']), 2)
+        old_pin, = [pin for pin in absent['heads'] if pin['key_digest'] != head['key_digest']]
+        self.assertNotIn(old_pin['key_digest'], positions)
+        calculation = self.reader_calculation()
+        self.assertEqual(calculation.total.complete_total['CAD'], Decimal('50'))
+        self.assertEqual([(item.account_id, item.key_digests) for item in calculation.closed_accounts],
+                         [(account, (old_pin['key_digest'],))])
         self.assertEqual(f.scalar('SELECT to_jsonb(c)::text FROM wl_ingestion.account_closures c'), closure)
 
     def test_ac_imp_007t_06_existing_head_reopens(self):
-        """AC-IMP-007T-06: F4 reopens Q's existing scope and F5 asks again.
+        """AC-IMP-007T-06, AC-ANL-112-02: F4 reopens Q's existing scope and F5 asks again.
 
         PG18.6 peak gateway/worker RSS: 430,700/561,252 KiB.
         """
@@ -1379,6 +1602,10 @@ class ClosureImportPostgresTests(unittest.TestCase):
         advanced, = reopen['heads']
         self.assertEqual((advanced['key_digest'], advanced['prior_revision_id']),
                          (head['key_digest'], head['revision_id']))
+        self.assertEqual(self.reader_positions().get(head['key_digest']), 1)
+        calculation = self.reader_calculation()
+        self.assertEqual(calculation.total.complete_total['CAD'], Decimal('40'))
+        self.assertEqual(calculation.closed_accounts, ())
         _, _, review, plan = self.prepare_holdings(self.p_file('F5', day=4), p)
         self.assertEqual((review['state'], plan['version']), ('READY', 1))
         row, = [r for r in review['content']['rows'] if r['type'] == 'absent_account']
@@ -1868,7 +2095,7 @@ class ClosureImportPostgresTests(unittest.TestCase):
             time.sleep(float(seconds))
 
     def test_ac_imp_007t_03_06_partial_reopening(self):
-        """AC-IMP-007T-03, AC-IMP-007T-06: Q2 closes two heads and reopens one.
+        """AC-IMP-007T-03, AC-IMP-007T-06, AC-ANL-112-02: Q2 closes two heads and reopens one.
 
         PG18.6: 11.133 s; worker/gateway peaks 549,864/432,836 KiB,
         maximum basis 0.219 s, reference/rewrite equivalence 0.007/0.003 s.
@@ -1905,12 +2132,16 @@ class ClosureImportPostgresTests(unittest.TestCase):
         old_id, old_at = self.upload(holdings_minimal('Q2-old', [[('Q2', 'all', ('Q2S',))]], day=2))
         old_review, _ = self.prepare(old_id)
         self.assertEqual(old_review['state'], 'NEEDS_MAPPING')
-        after_evidence(old_at)
+        z2_id, z2_at = self.upload(holdings_minimal('Z2', [[('Z2', 'all', ('Z2A',))]], day=2))
+        z2_review, z2_plan = self.prepare(z2_id)
+        self.assertEqual((z2_review['state'], z2_plan), ('NEEDS_MAPPING', None))
+        after_evidence(z2_at)
         y_map, closed_at, review, plan = self.paid(
             holdings_minimal('Q2-close', [[('Y2', 'all', ('Y2A',))]], day=3),
             closures=[{'account_id': account, 'choice': 'close'}],
         )
         self.assertLess(old_at['token'], closed_at['token'])
+        self.assertLess(z2_at['token'], closed_at['token'])
         pins = sorted(first.values(), key=lambda pin: pin['key_digest'])
         row = absent(review)
         self.assertEqual((row['choice'], row['heads']), ('close', pins))
@@ -1929,6 +2160,12 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertEqual(reopened['CASH']['key_digest'], first['CASH']['key_digest'])
         self.assertNotEqual(reopened['CASH']['revision_id'], first['CASH']['revision_id'])
         self.assert_holdings_equivalent('Q2 partial reopening', expected_count=3)
+        current = {head.key_digest: len(head.positions) for head in self.reader_state().holdings}
+        self.assertEqual(current.get(reopened['CASH']['key_digest']), 1)
+        self.assertNotIn(first['SECURITY']['key_digest'], current)
+        listed = self.reader_calculation().closed_accounts
+        self.assertEqual([(item.account_id, item.key_digests) for item in listed],
+                         [(account, (first['SECURITY']['key_digest'],))])
 
         next_id, _ = self.upload(holdings_minimal('Q2-lack', [[('Y2', 'all', ('Y2A',))]], day=5))
         next_review, _ = self.prepare(next_id)
@@ -1948,6 +2185,26 @@ class ClosureImportPostgresTests(unittest.TestCase):
         self.assertEqual(self.confirm(old_review, None).json()['error']['code'], 'import_conflict')
         self.assertEqual(q_heads(), reopened)
         self.assertEqual(f.scalar('SELECT to_jsonb(c)::text FROM wl_ingestion.account_closures c'), closure_before)
+        self.decide(z2_id, z2_review, closures=[{'account_id': account, 'choice': 'close'}])
+        z2_review, z2_plan = self.prepare(z2_id)
+        self.assertEqual((z2_review['state'], z2_plan['version']), ('READY', 2))
+        response = self.confirm(z2_review, z2_plan)
+        self.assertEqual(response.status_code, 200, response.text)
+        current_heads = q_heads()
+        expected_keys = tuple(sorted(pin['key_digest'] for pin in current_heads.values()))
+        listed = self.reader_calculation().closed_accounts
+        self.assertEqual([(item.account_id, item.closed_at, item.key_digests) for item in listed],
+                         [(account, z2_at['token'], expected_keys)])
+        from kurafolio.persistence.ingestion_schema import _holdings_summary_sql
+        tenant, portfolio = '%(tenant)s::uuid', '%(portfolio)s::uuid'
+        with direct_operator(f.configs['migration'].conninfo) as conn:
+            closed, closing_time = conn.execute(
+                f"""SELECT closed,closing_time FROM ({_holdings_summary_sql(tenant, portfolio)}) s
+                    WHERE s.account_id=%(account)s::uuid""",
+                {'tenant': f.tenant, 'portfolio': f.portfolio, 'account': account}).fetchone()
+        self.assertTrue(closed)
+        self.assertEqual(closing_time['token'], z2_at['token'])
+        self.assertEqual(closing_time['token'], listed[0].closed_at)
 
     def test_ac_imp_007t_01_03_mixed_account_versions(self):
         """AC-IMP-007T-01, AC-IMP-007T-03: Q3 versions and fresh-backend memory differential.
