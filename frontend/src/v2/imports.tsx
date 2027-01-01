@@ -199,7 +199,7 @@ export function ImportPage({ me }: { me: Me }) {
   const [uploadAgainReason, setUploadAgainReason] =
     useState<UploadReason | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
-  const confirmInFlight = useRef(false);
+  const confirmInFlight = useRef<number | null>(null);
   const [confirmUncertain, setConfirmUncertain] = useState(false);
   const [confirmFailure, setConfirmFailure] = useState<Failure | null>(null);
   const [noChangePath, setNoChangePath] = useState<string | null>(null);
@@ -247,6 +247,7 @@ export function ImportPage({ me }: { me: Me }) {
     setAccepted(null);
     setUploadAgainReason(null);
     setConfirmBusy(false);
+    confirmInFlight.current = null;
     setConfirmUncertain(false);
     setConfirmFailure(null);
     setNoChangePath(null);
@@ -308,17 +309,23 @@ export function ImportPage({ me }: { me: Me }) {
     updateSetParam(null);
   }
 
-  async function readSetNow(): Promise<SetResult | null> {
+  async function readSetNow(guardFlow?: number): Promise<SetResult | null> {
+    const guarded = guardFlow !== undefined;
+    const flow = guardFlow ?? flowRef.current;
+    if (guarded && flow !== flowRef.current) return null;
     const id = setParam ?? setRef.current?.id;
     if (!id) return null;
     setSetProblem(null);
     if (!setRef.current) setSetLoading(true);
     try {
       const result = await read<SetResult>(`/import-sets/${id}`);
+      if (result.state === "COMMITTED") await invalidateConfirmQueries();
+      if (guarded && flow !== flowRef.current) return result;
       applySet(result);
       setSetLoading(false);
       return result;
     } catch (error) {
+      if (guarded && flow !== flowRef.current) return null;
       setSetLoading(false);
       if (
         error instanceof V2Error &&
@@ -353,6 +360,13 @@ export function ImportPage({ me }: { me: Me }) {
     waitingStartRef.current = null;
     prevWaitingRef.current = false;
   }, [setParam]);
+
+  useEffect(() => {
+    if (!set) return;
+    void invalidateHistoryQueries();
+    // History refreshes only when the current set changes, never by polling.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [set?.id, set?.state, set?.revision]);
 
   useEffect(() => {
     if (!setParam) {
@@ -723,11 +737,12 @@ export function ImportPage({ me }: { me: Me }) {
   }
 
   async function sendConfirm() {
-    if (!accepted || confirmBusy || confirmInFlight.current) return;
+    const flow = flowRef.current;
+    if (!accepted || confirmBusy || confirmInFlight.current === flow) return;
     const digest = accepted.page.preview_digest;
     if (!digest) return;
     const wasUncertain = confirmUncertain;
-    confirmInFlight.current = true;
+    confirmInFlight.current = flow;
     if (
       !confirmRequestRef.current ||
       confirmRequestRef.current.previewId !== accepted.page.id ||
@@ -748,21 +763,26 @@ export function ImportPage({ me }: { me: Me }) {
         request,
         "POST",
       );
-      confirmRequestRef.current = null;
-      const path = destination(accepted.roles);
       await invalidateConfirmQueries();
+      if (flow !== flowRef.current) {
+        if (confirmInFlight.current === flow) confirmInFlight.current = null;
+        return;
+      }
+      confirmRequestRef.current = null;
+      if (confirmInFlight.current === flow) confirmInFlight.current = null;
+      const path = destination(accepted.roles);
       if (receipt.no_change) {
-        confirmInFlight.current = false;
         setConfirmBusy(false);
         setConfirmUncertain(false);
         setNoChangePath(path);
       } else {
-        confirmInFlight.current = false;
+        setConfirmBusy(false);
         setConfirmUncertain(false);
         navigate(path);
       }
     } catch (error) {
-      confirmInFlight.current = false;
+      if (confirmInFlight.current === flow) confirmInFlight.current = null;
+      if (flow !== flowRef.current) return;
       if (error instanceof DOMException && error.name === "AbortError") return;
       setConfirmBusy(false);
       if (
@@ -771,7 +791,8 @@ export function ImportPage({ me }: { me: Me }) {
           error.code === "import_expired" ||
           error.code === "import_operation_conflict")
       ) {
-        const latest = await readSetNow();
+        const latest = await readSetNow(flow);
+        if (flow !== flowRef.current) return;
         if (!latest) {
           if (setRef.current) {
             if (wasUncertain) setConfirmUncertain(true);
@@ -784,7 +805,6 @@ export function ImportPage({ me }: { me: Me }) {
           setConfirmUncertain(false);
           setConfirmFailure(null);
           setUploadAgainReason(null);
-          await invalidateConfirmQueries();
           return;
         }
         confirmRequestRef.current = null;
@@ -809,7 +829,21 @@ export function ImportPage({ me }: { me: Me }) {
         return;
       }
       if (wasUncertain) {
+        const latest = await readSetNow(flow);
+        if (flow !== flowRef.current) return;
+        if (latest?.state === "COMMITTED") {
+          confirmRequestRef.current = null;
+          setConfirmUncertain(false);
+          setConfirmFailure(null);
+          setUploadAgainReason(null);
+          return;
+        }
         setConfirmUncertain(true);
+        setConfirmFailure(
+          error instanceof V2Error
+            ? importFailure(error.code, "confirm")
+            : { message: "app011j.error.uncertain", action: "retry" },
+        );
         return;
       }
       if (error instanceof V2Error)
@@ -891,7 +925,7 @@ export function ImportPage({ me }: { me: Me }) {
   const member = set?.members[0] ?? null;
   const expiredNow = set !== null && isExpired(set, Date.now());
   let uploadReason: UploadReason | null = uploadAgainReason;
-  if (!uploadReason && set && !confirmUncertain) {
+  if (!uploadReason && set && !confirmUncertain && !noChangePath) {
     if (set.state === "REJECTED") uploadReason = "rejected";
     else if (expiredNow) uploadReason = "expired";
     else if (
@@ -1034,6 +1068,7 @@ export function ImportPage({ me }: { me: Me }) {
           {confirmUncertain ? (
             <div className="error v2-imports-alert" role="alert">
               <p>{t("app011j.confirm.uncertain")}</p>
+              {confirmFailure && <p>{t(confirmFailure.message)}</p>}
               <Button
                 variant="secondary"
                 type="button"
