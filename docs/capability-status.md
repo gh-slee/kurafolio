@@ -56,8 +56,13 @@ passed on `4867f02`. This source baseline does not establish deployment or a dat
 confirmation and reusable connections do not import financial facts. Default
 SQLite and the optional `0002` identity profile remain separate. The browser Parser Plugin Store
 (`/app/sources`, APP-011C) manages enablement and connections on this profile and
-imports nothing. V2 upload/financial acceptance, the remaining frontend pages, reporting
-parity and existing-ledger migration remain later stages. The fake offline API is not an available live provider.
+imports nothing. The trial [V2 Import Data page](web-frontend.md#v2-import-data-page)
+(APP-011J) uploads, reviews, confirms and lists imports that only add new data.
+It refuses changes to saved data, files with two accounts of the same type and
+later Bull Bitcoin order exports with a new order until APP-011D and IMP-143.
+Full V2 upload/financial acceptance, the remaining frontend pages, reporting
+parity and existing-ledger migration remain later stages. The fake offline API
+is not an available live provider.
 
 ## V2 CSV acceptance under implementation
 
@@ -73,5 +78,10 @@ parser2 members only and refuses native discovery with
 verifies the served schema and launcher receipt before enabling imports. It does
 not finalize restores, rotate credentials or deactivate an instance. Native
 discovery in the child (IMP-007Z) remains unfinished; the worker's prepare step
-builds the preview of a normalized set. No new financial booking, browser workflow or
-workspace migration is activated.
+builds the preview of a normalized set. The trial [V2 Import Data page](web-frontend.md#v2-import-data-page)
+(APP-011J) now provides the browser upload, review, confirmation and history
+workflow for CSV files that only add new data. It refuses any change to saved
+data, older files, two accounts of the same type and later Bull Bitcoin order
+exports with new orders for the reasons recorded in that page's limits; the
+existing application remains the main record until IMP-109 and ANL-112. No new
+financial booking rule or workspace migration is activated.

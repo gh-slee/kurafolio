@@ -60,7 +60,9 @@ type Notice =
   | { kind: "stale" }
   | { kind: "failed"; message: Message; retry: Action | null };
 
-async function readAll<T extends SourceCatalogPage | SourceConnectionPage>(
+export async function readAll<
+  T extends SourceCatalogPage | SourceConnectionPage,
+>(
   base: "/sources" | "/source-connections",
   signal: AbortSignal,
 ): Promise<Listing<T["items"][number]>> {
@@ -82,7 +84,7 @@ function common(revision: string, realm: SourceRealm) {
 }
 
 /** Reject anything but a plain web link from catalog metadata. */
-function safeLink(value: string | null): string | null {
+export function safeLink(value: string | null): string | null {
   if (!value) return null;
   try {
     const url = new URL(value);
@@ -98,14 +100,14 @@ function restoreFocus(origin: HTMLElement | null) {
   else document.querySelector<HTMLElement>("main h1")?.focus();
 }
 
-function fill(text: string, values: Record<string, string>) {
+export function fill(text: string, values: Record<string, string>) {
   return Object.entries(values).reduce(
     (result, [key, value]) => result.replaceAll(`{${key}}`, value),
     text,
   );
 }
 
-function StatusTag({
+export function StatusTag({
   tone,
   children,
 }: {

@@ -314,5 +314,9 @@ reverting the deployment code does not remove the volumes.
   are not implemented.
 - One portfolio per user. The refresh service defaults to provider `none`, so
   securities use values from the imported file until a provider is configured;
-  no official quote provider ships yet (MKT-101). The Import Data page (APP-011D)
-  and independent import acceptance (IMP-007G) are separate from this deployment.
+  no official quote provider ships yet (MKT-101). The trial Import Data page
+  (APP-011J) uploads, reviews and confirms files that only add new data;
+  replacing saved data, older files, two accounts of the same type and later
+  Bull Bitcoin order exports with new orders wait for APP-011D and IMP-143.
+  The full Import Data workflow (APP-011D) and independent import acceptance
+  (IMP-007G) are separate from this deployment.

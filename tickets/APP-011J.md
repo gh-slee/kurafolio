@@ -2,7 +2,7 @@
 id: APP-011J
 title: Add a first V2 Import Data page for files that only add new data
 priority: P0
-status: ready
+status: done
 type: feature
 parent: APP-011
 depends_on: [APP-011A, APP-011C, IMP-007E, IMP-007U, IMP-007T, IMP-117, IMP-119]
@@ -13,8 +13,8 @@ agent_tier: standard
 gate: owner
 gate_approval: "owner 2026-12-31, \"approve but this session is for planning and orchestrating v2 progress only\", in the orchestrator session, to Gate A on the full Goal, Requirements and Acceptance criteria of APP-011J at sha256:d9f420be77459b0614c3d01f73169bd6de17470c2ff074a32542af7d6ec47176"
 review: independent
-branch:
-pr:
+branch: ticket/app-011j-add-a-first-v2-import-data-page-for-file
+pr: https://github.com/gh-slee/kurafolio/pull/265
 spec:
 spec_approved: sha256:d9f420be77459b0614c3d01f73169bd6de17470c2ff074a32542af7d6ec47176
 updated: 2026-12-31
@@ -203,7 +203,10 @@ Paths are relative to `/api/v2`.
 
 **Step 2, matching (`NEEDS_MAPPING`).** Read all preview pages. On `import_busy` keep the pages read, wait 30 seconds and continue. On `import_stale` read the set again and start over.
 
-- List the accounts (label, type, masked number when there is one) and securities, each marked "Already saved" or "Will be added as new".
+- List the accounts (label, type, masked number when there is one) and securities, each with one marker:
+  - An automatic entity is marked "Already saved" (existing target) or "Will be added as new" (proposed target).
+  - An account with a question is marked "Answer below" until one of its radio buttons is chosen. After that the marker follows the current answer: "Already saved" for "Yes, the same account", "Will be added as new" for "No, add it as a new account". It changes at once when the user changes the answer, before "Check this file", and only for that account.
+  - "Answer below" uses the neutral `StatusTag` and the new key `app011j.match.unanswered` in all three catalogs: en-CA `Answer below`, zh-TW `\u8acb\u5728\u4e0b\u65b9\u56de\u7b54`, zh-CN `\u8bf7\u5728\u4e0b\u65b9\u56de\u7b54`. The escapes keep this file in English; write the characters in the catalogs. The list stays above the questions, so "below" is correct.
 - For each question show the file's account and connection label, and two radio buttons with neither selected: "Yes, the same account" (the existing candidate) and "No, add it as a new account" (the proposed one). Helper text: "If you have more than one account of this type, check the number."
 - "Check this file" is enabled when every question is answered. It sends one `Decide`, then the page waits again. The page never sends decisions without this click. On a retryable failure read the set; when its revision has not changed, offer the same body again.
 - `tooMany` and `ambiguous` show the refusal panel and never send `Decide`.
@@ -253,6 +256,7 @@ Name the acceptance ID in each test. The browser spec uses a stateful fake of th
 | 02 | 3 positions, one with `market_value: null`; one BTC purchase with legs `-500` CAD and `0.01000000` BTC; one deposit with empty `legs` and a `cash_flow` of `500.00` CAD in | 3 position rows, one with "Unknown"; the purchase shows `-500 CAD` and `0.01000000 BTC`; the deposit shows `500.00 CAD` and "money in"; new accounts and securities are named |
 | 03 | Every fact `duplicate`; receipt `no_change: true` | "Everything in this file is already saved"; after confirmation "nothing changed" and no navigation |
 | 04 | 2 accounts with 1 existing candidate each and 2 securities with 1 each | 2 questions with no radio checked; the button is disabled after 1 answer; Decide has 4 existing mappings and no `new_entities`; confirm opens `/app/investments` |
+| 04 | Markers in the same flow, before "Check this file": no answer; "Yes" for account 1; "No" for account 1; "Yes" for account 1 again. Repeat the unanswered state in zh-TW and zh-CN | Both accounts show "Answer below" and neither shows "Already saved" or "Will be added as new", while both securities show "Already saved"; account 1 then shows "Already saved", "Will be added as new" and "Already saved" in turn, while account 2 keeps "Answer below"; each locale shows its text from step 2; 0 `Decide` requests so far |
 | 05 | An account with 2 existing candidates; separately 2 accounts with the same existing target | The refusal panel; no radio buttons; 0 `Decide` requests |
 | 06 | One case each: `parent` on membership with an `absent_account`; `parent` on coverage; `authority` on a snapshot with children; `identity` and `unsupported` on a record; `competing_streams`; an invented row type and an invented action in a `READY` page with `can_confirm: true` | Reasons `missingAccount` and `accountList`; `orders`; `older`; `changed`; `otherSource`; `unknown` or `changed`. "Nothing from this file was saved"; no "Continue"; 0 confirm requests |
 | 07 | Confirm answers 409 `import_stale`; separately 409 `import_expired`; an overdue `READY` set | A different reason for stale and expired; "Upload again"; no navigation; no second confirm request |
@@ -277,15 +281,16 @@ Python, SQL, contracts, the V1 import page, the analysis pages, `importableSourc
 
 ## Plan
 
-- [ ] 1. `imports-model.ts` with unit tests, `upload`, the exports from `sources.tsx`, the route and the shell fakes.
-- [ ] 2. Step 1, waiting and re-upload (cases 09 and 11).
-- [ ] 3. Step 2 with matching, review and refusal (cases 02 to 06).
-- [ ] 4. Step 3 and "Upload again" (cases 01, 07 and 08), then history (case 10).
-- [ ] 5. Three locales, accessibility and layout (case 12), docs, and synthetic screenshots for the pull request. No README image shows this page.
+- [x] 1. `imports-model.ts` with unit tests, `upload`, the exports from `sources.tsx`, the route and the shell fakes.
+- [x] 2. Step 1, waiting and re-upload (cases 09 and 11).
+- [x] 3. Step 2 with matching, review and refusal (cases 02 to 06).
+- [x] 4. Step 3 and "Upload again" (cases 01, 07 and 08), then history (case 10).
+- [x] 5. Three locales, accessibility and layout (case 12), docs, and synthetic screenshots for the pull request. No README image shows this page.
+- [x] 6. Plan amendment, round 1: the "Answer below" marker for an account whose question is not answered yet, in three locales, with the second case 04 test (finding 6 of the review on pull request #265).
 
 ## Decisions needed
 
-None open. On 2026-12-31 the owner approved option (a) of items 1 to 3 together with Gate A. The text above already follows these answers.
+None open. On 2026-12-31 the owner approved option (a) of items 1 to 3 together with Gate A, and later that day option (a) of item 4 during the build. The text above already follows these answers.
 
 1. **Two accounts of the same type.** Answered: (a), refuse. After the first import, a user with two accounts of one type, for example two non-registered accounts, cannot import again until IMP-143 and APP-011D.
    - (a) Recommended: refuse. A wrong choice is saved without any warning and puts holdings in the wrong account.
@@ -296,17 +301,31 @@ None open. On 2026-12-31 the owner approved option (a) of items 1 to 3 together 
 3. **`depends_on` of APP-011D.** Answered: (a), confirmed. This branch adds APP-011J to it, because the full page builds on this one. A change to an approved ticket's dependencies needs the owner's confirmation.
    - (a) Recommended: confirm.
    - (b) Leave it out. The two tickets could then be claimed in the wrong order.
+4. **Marker of an account whose question is not answered yet** (plan gap, round 1; finding 6 of the independent review on pull request #265). Answered: (a). The Build plan marked every account "Already saved" or "Will be added as new" and did not say what an unanswered account shows. The page showed "Will be added as new" with no radio button selected, which looks like a preselected answer.
+   - (a) Recommended: show the neutral marker "Answer below" until the user chooses, then "Already saved" or "Will be added as new". It costs one more text in each of the three languages.
+   - (b) Keep the current marker.
 
 ## Handoff
 
-- State: Gate A is recorded and the Build plan is written. Not started.
-- Next step: the owner merges the plan pull request, then a builder claims the ticket in a new session.
-- Verify: `npm --prefix frontend run build`; `npm --prefix frontend test`; `npm --prefix frontend run check:source`; `npm --prefix frontend run format:check`; `npm --prefix frontend run test:e2e`
-- Gotchas: The browser suite needs local port binding and a headless browser; set `KURAFOLIO_E2E_PORT` to the claim's `port_base`. The fakes cannot prove the real upload path; ENG-023 covers that, so try one synthetic file on a disposable V2 instance if one is available and report whether that ran.
-- Open questions: none.
+- State: Repair round 3 is complete on PR #265. The independent QA and PM review of `45aaedd` posted https://github.com/gh-slee/kurafolio/pull/265#issuecomment-8267230080 (all 12 acceptance criteria passed; 5 medium and 6 low findings; finding 12 from the orchestrator). The fresh-context independent re-review of `1d6b2daa` by opencode/opus-5.6 passed the round 1 repairs and all 12 acceptance criteria and raised N1 to N4. The fresh-context independent re-review of `8e95a7cf` by opencode/opus-5.6 approved round 2 with no blocking finding (N1, N2 and N4 resolved; N3 resolved for history Continue but reachable through browser Back) and raised regressions R1 to R3 plus E1 to E4. Round 1 findings 1 to 12 were fixed in `c5fcaaa` and `d69629c`; round 2 findings N1 to N4 and the saved-read invalidation note were fixed in `82f5a59`; round 3 findings R1 to R3 and E1 to E4 plus the saved-read analysis-refresh test gap were fixed in `6343010`, with tests that failed first. Full checks on the final code passed: build, 128 unit tests, 221 browser tests (221 passed in 9.7m), `check:source`, `format:check`, `check_language.py` (753 files), `tickets.py check` (209 tickets), `check_publication.py --worktree` and `--staged` (959 files), `spec APP-011J --base origin/main` (matches, gated sections unchanged), and `check_pr_image.py` on the final commit. Screenshots were regenerated in round 1; `private/publication/pr-body.md` includes all earlier findings and R1 to R3 and E1 to E4 dispositions. Round 3 has not been independently re-reviewed yet.
+- Next step: push the branch with owner approval; the orchestrator starts the independent re-review of round 3 in a fresh session; the owner reviews and merges PR #265.
+- Verify: `npm --prefix frontend run build`; `npm --prefix frontend test`; `npm --prefix frontend run check:source`; `npm --prefix frontend run format:check`; `KURAFOLIO_E2E_PORT=50600 npm --prefix frontend run test:e2e`; `python3 scripts/check_language.py`; `python3 scripts/tickets.py check`; `python3 scripts/check_publication.py --worktree`; `python3 scripts/check_publication.py --staged`; `python3 scripts/tickets.py spec APP-011J --base origin/main`; `python scripts/check_pr_image.py`; `python scripts/check_pr_description.py --body-file private/publication/pr-body.md`.
+- Gotchas: The browser suite needs a Python environment with the Web test dependencies in `KURAFOLIO_TEST_PYTHON`, local port binding, a headless browser, and `KURAFOLIO_E2E_PORT=50600` (claim `port_base`; isolation `wl-app-011j-c049`). The browser tests use a stateful synthetic API fake. The one-synthetic-file trial on a disposable V2 instance is NOT RUN: no disposable instance was provided and the shared Docker engine is in use by parallel work; ENG-023 covers the real upload path. The existing `v2-investments.spec.ts` preference-save assertion has been timing-sensitive across full runs, but the final round 3 full run passed 221/221.
+- Open questions: Round 3 has not been independently re-reviewed yet; independent re-review is pending after push.
 
 ## Log
 
 - 2026-12-31 opencode/opus-5.6: filed and planned from `main` at `ee23423` on branch `plan/app-011d-slim`, after the owner answered "yes" to the orchestrator's proposal for a smaller first import page. That answer covers the direction, not this text.
 - 2026-12-31 opencode/opus-5.6: Gate A. The orchestrator asked the owner to approve the text at sha256:d9f420be77459b0614c3d01f73169bd6de17470c2ff074a32542af7d6ec47176, option (a) of Decisions needed 1 to 3, and publication of this plan. The owner answered: "approve but this session is for planning and orchestrating v2 progress only". Recorded `gate_approval`, `spec_approved` and `status: ready`. No gated text changed. The answer does not start a build in that session.
 - 2026-12-31 opencode/opus-5.6: planning pull request opened: https://github.com/gh-slee/kurafolio/pull/262
+- 2026-12-31 opencode/deepseek-flash: claimed in worktree `work/worktrees/app-011j` on branch `ticket/app-011j-add-a-first-v2-import-data-page-for-file`; completed Plan steps 1 to 4 (model, upload transport, route, UI for steps 1 to 3, history, locale keys, unit tests and browser spec).
+- 2026-12-31 opencode/deepseek-flash: completed Plan step 5 (docs and synthetic screenshots), fixed lost-confirmation retry lock, and verified build, 126 unit tests, 184 browser tests, language, tickets, publication and spec checks. Ready to push; PR body at `private/publication/pr-body.md`. Independent QA pending; ticket not marked done because no PR URL exists yet.
+- 2026-12-31 opencode/deepseek-flash: repair round 1 for PR #265 after independent QA/PM review by opencode/opus-5.6; set status `in_review`, pr URL and started findings 1 to 5 and 7 to 12 (finding 6 left pending owner answer).
+- 2026-12-31 opencode/deepseek-flash: repair round 1 fixed findings 1 to 5 and 7 to 12 of PR #265 with failing tests first (14 new browser tests, 2 new unit tests and locale assertions); verified build, 128 unit tests, 41 `v2-import` browser tests, source and format checks. Finding 6 remains pending the owner answer.
+- 2026-12-31 opencode/opus-5.6: Plan amendment (round 1). Question (finding 6 of the independent review on pull request #265): what marker does an account with an open question show before the user answers? Answer: option (a), a neutral "Answer below" marker until the user chooses. Basis: owner: "yes", in the orchestrator session, to the orchestrator's recommendation of (a) and its request to post the review comment; the orchestrator reads the answer as covering both. Changed Build plan (step 2 matching, Tests), Plan, Decisions needed and Handoff; set `status: in_progress`. No gated text changed.
+- 2026-12-31 opencode/deepseek-flash: repair round 1 Plan step 6 built from the plan amendment: unanswered account marker `Answer below` in en-CA, zh-TW and zh-CN with the second case 04 browser test; test failed before the fix and passed after. Full repair checks pending.
+- 2026-12-31 opencode/deepseek-flash: repair round 1 complete on PR #265, status `done`. Outcome: implementing model opencode/deepseek-flash; reviewing model opencode/opus-5.6 (independent QA and PM review of `45aaedd`, 5 medium and 6 low findings, finding 12 from the orchestrator); 1 repair round; what the spec or plan failed to say: which marker an unanswered account question shows before the user answers (resolved by Plan amendment round 1 and owner option (a), `Answer below`). The repairs have not been re-reviewed yet.
+- 2026-12-31 opencode/deepseek-flash: started repair round 2 for PR #265 after independent re-review of `1d6b2daa` by opencode/opus-5.6 (all acceptance criteria passed; four low findings N1 to N4).
+- 2026-12-31 opencode/deepseek-flash: repair round 2 complete on PR #265, status done. Outcome: implementing model opencode/deepseek-flash; reviewing model opencode/opus-5.6 (independent QA and PM review of `45aaedd`, independent re-review of `1d6b2daa` passed the round 1 repairs and all 12 acceptance criteria and raised N1 to N4); 2 repair rounds; what the spec or plan failed to say: which marker an unanswered account question shows before the user answers (resolved by Plan amendment round 1 and owner option (a), `Answer below`). Round 2 has not been independently re-reviewed yet.
+- 2027-01-01 opencode/deepseek-flash: started repair round 3 for PR #265 after independent re-review of `8e95a7cf` by opencode/opus-5.6 (round 2 approved with no blocking finding; regressions R1 to R3 and earlier E1 to E4).
+- 2027-01-01 opencode/deepseek-flash: repair round 3 complete on PR #265, status done. Outcome: implementing model opencode/deepseek-flash; reviewing model opencode/opus-5.6 (independent QA and PM review of `45aaedd`, independent re-review of `1d6b2daa` passed round 1 repairs and raised N1 to N4, independent re-review of `8e95a7cf` approved round 2 with no blocking finding and raised R1 to R3 and E1 to E4); 3 repair rounds; what the spec or plan failed to say: which marker an unanswered account question shows before the user answers (resolved by Plan amendment round 1 and owner option (a), `Answer below`; rounds 2 and 3 used existing texts and behaviour). Round 3 has not been independently re-reviewed yet.
