@@ -200,16 +200,10 @@ class AnalysisPostgresTests(harness.ImportRoutesPostgresTests):
         self.assertEqual((unauthed.status_code, unauthed.json()['error']['code']),
                          (401, 'authentication_required'))
 
-    def test_ac_anl_112_04_closures_are_scoped_to_one_tenant(self):
-        """AC-ANL-112-04: a closure in Alpha changes Alpha's total and not Beta's."""
-        from kurafolio.projection.accepted import read_accepted_state
-        before_alpha = self.report('SyntheticAlpha')
-        before_beta = self.report('SyntheticBeta')
-        self.assertEqual(Decimal(before_alpha['value']['complete_total']), Decimal('2200'))
-        self.assertEqual(Decimal(before_beta['value']['complete_total']), Decimal('466.2'))
+    def close_account(self, account_id):
+        import json
         scope = {'tenant': self.alpha.tenant_id, 'portfolio': self.alpha.portfolio_id}
         closing_time = {'tag': 'instant', 'token': '2026-01-16T12:00:00+00:00', 'zone': None}
-        import json
         with self.owner.engine.begin() as conn:
             existing = self.execute(conn, """SELECT codec,canonical_bytes FROM wl_ingestion.accepted_plans
                 WHERE tenant_id=:tenant AND portfolio_id=:portfolio
@@ -218,8 +212,8 @@ class AnalysisPostgresTests(harness.ImportRoutesPostgresTests):
                 WHERE tenant_id=:tenant AND portfolio_id=:portfolio LIMIT 1""", **scope).scalar_one()
             head = self.execute(conn, """SELECT account_id,account_version,key_digest,latest_revision_id::text
                 FROM wl_ingestion.snapshot_heads
-                WHERE tenant_id=:tenant AND portfolio_id=:portfolio AND fact_kind='holdings'""",
-                **scope).mappings().one()
+                WHERE tenant_id=:tenant AND portfolio_id=:portfolio AND fact_kind='holdings'
+                  AND account_id=:account""", **scope, account=account_id).mappings().one()
             plan_id = accepted_fixture.identity()
             preview_id = accepted_fixture.identity()
             receipt_id = accepted_fixture.identity()
@@ -268,6 +262,15 @@ class AnalysisPostgresTests(harness.ImportRoutesPostgresTests):
             self.execute(conn, """UPDATE wl_ingestion.roots
                 SET accepted_generation=accepted_generation+1
                 WHERE tenant_id=:tenant AND portfolio_id=:portfolio""", **scope)
+
+    def test_ac_anl_112_04_closures_are_scoped_to_one_tenant(self):
+        """AC-ANL-112-04 AC-ANL-112-08: closures stay in one tenant and leave activity purchases counted."""
+        from kurafolio.projection.accepted import read_accepted_state
+        before_alpha = self.report('SyntheticAlpha')
+        before_beta = self.report('SyntheticBeta')
+        self.assertEqual(Decimal(before_alpha['value']['complete_total']), Decimal('2200'))
+        self.assertEqual(Decimal(before_beta['value']['complete_total']), Decimal('466.2'))
+        self.close_account(self.alpha_entities['account', fixture.BROKER.id])
         alpha = self.report('SyntheticAlpha')
         self.assertEqual(alpha['value']['status'], 'unavailable')
         self.assertIsNone(alpha['value']['known_subtotal'])
@@ -279,6 +282,27 @@ class AnalysisPostgresTests(harness.ImportRoutesPostgresTests):
         with database.transaction(self.beta, readonly=True) as unit:
             beta_state = read_accepted_state(unit.connection, self.beta)
         self.assertEqual(beta_state.closed_accounts, ())
+        holding = fixture.fixture.head((fixture.fixture.position(
+            'closed-b', fixture.B, '8', '800', '600', 'CAD', account=fixture.EXCHANGE),),
+            fixture.EXCHANGE)
+        with self.owner.engine.begin() as conn:
+            exchange_entities = self.seed(
+                conn, self.alpha, (holding,), fixture.purchases(), append=True)
+        exchange_id = exchange_entities[('account', fixture.EXCHANGE.id)]
+        before_close = self.report('SyntheticAlpha')
+        self.assertEqual(Decimal(before_close['value']['complete_total']), Decimal('3320'))
+        self.close_account(exchange_id)
+        after_close = self.report('SyntheticAlpha')
+        crypto_after = self.report('SyntheticAlpha', scope='crypto')
+        self.assertEqual(Decimal(after_close['value']['complete_total']), Decimal('2520'))
+        self.assertEqual(Decimal(crypto_after['value']['complete_total']), Decimal('2520'))
+        with database.transaction(self.alpha, readonly=True) as unit:
+            alpha_state = read_accepted_state(unit.connection, self.alpha)
+        self.assertEqual(alpha_state.holdings, ())
+        self.assertIn(exchange_id, {item.account.id for item in alpha_state.closed_accounts})
+        self.assertTrue(alpha_state.activities)
+        self.assertEqual({leg.account.id for fact in alpha_state.activities for leg in fact.legs},
+                         {exchange_id})
 
     def test_ac_01_mapping_revision_renames_and_repoint_resolves_history(self):
         """AC-ANL-012A-01: a rename changes metadata generation and a repoint keeps prior labels."""

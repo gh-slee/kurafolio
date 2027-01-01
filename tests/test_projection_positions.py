@@ -761,6 +761,11 @@ assert not any(name in sys.modules for name in ('kurafolio.source_report', 'kura
         self.assertEqual(result.classes['crypto'].complete_total['CAD'], D(2520))
         self.assertEqual(result.total.complete_total['CAD'], D(4720))
         self.assertEqual(result.gaps, ())
+        from kurafolio.projection.accepted import BEFORE_CLOSURES, SUPPORTED_REVISIONS
+        self.assertEqual(BEFORE_CLOSURES, frozenset((
+            '0004_ingestion', '0005_invite_status', '0006_user_preferences')))
+        self.assertEqual(BEFORE_CLOSURES,
+                         frozenset(SUPPORTED_REVISIONS[:SUPPORTED_REVISIONS.index('0007_account_closures')]))
 
     def test_ac_anl_112_01_closed_helper_active_and_inactive_pins(self):
         """AC-ANL-112-01 AC-ANL-112-02: active pins close heads; inactive pins are not errors."""
@@ -784,12 +789,12 @@ assert not any(name in sys.modules for name in ('kurafolio.source_report', 'kura
         self.assertEqual(listed[0].key_digests, ('q1',))
 
     def test_ac_anl_112_02_closed_helper_two_closures_one_head_and_account_times(self):
-        """AC-ANL-112-01 AC-ANL-112-02: multiple closures deduplicate heads and pick the latest closing time."""
+        """AC-ANL-112-01 AC-ANL-112-02: multiple closures deduplicate heads and pick the closing time shown."""
         q = replace(BROKER, id='q', label='Synthetic Q')
         accounts = {(q.id, q.version): q}
-        revisions = {'r1': {}, 'r2': {}}
+        revisions = {'r1': {}, 'r2': {}, 'r3': {}}
         heads = {'q1': ('q', 'r1'), 'q2': ('q', 'r2')}
-        snapshot_pins = {('q1', 'r1'), ('q2', 'r2')}
+        snapshot_pins = {('q1', 'r1'), ('q2', 'r2'), ('q2', 'r3')}
         same_head = _closed([
             closure_row(q, pin('q1', 'r1'), token='2026-01-14T10:00:00+00:00'),
             closure_row(q, pin('q1', 'r1'), token='2026-01-15T10:00:00+00:00'),
@@ -797,7 +802,34 @@ assert not any(name in sys.modules for name in ('kurafolio.source_report', 'kura
         self.assertEqual(same_head[0], {'q1'})
         self.assertEqual(len(same_head[1]), 1)
         self.assertEqual(same_head[1][0].key_digests, ('q1',))
-        self.assertEqual(same_head[1][0].closing_time['token'], '2026-01-15T10:00:00+00:00')
+        self.assertEqual(same_head[1][0].closing_time['token'], '2026-01-14T10:00:00+00:00')
+        second_row_new_head = _closed([
+            closure_row(q, pin('q1', 'r1'), token='2026-01-14T10:00:00+00:00'),
+            closure_row(q, pin('q1', 'r1'), pin('q2', 'r2'), token='2026-01-15T10:00:00+00:00'),
+        ], heads, revisions, accounts, snapshot_pins)
+        self.assertEqual(second_row_new_head[0], {'q1', 'q2'})
+        self.assertEqual(len(second_row_new_head[1]), 1)
+        self.assertEqual(second_row_new_head[1][0].key_digests, ('q1', 'q2'))
+        self.assertEqual(second_row_new_head[1][0].closing_time['token'],
+                         '2026-01-15T10:00:00+00:00')
+        first_row_both_heads = _closed([
+            closure_row(q, pin('q1', 'r1'), pin('q2', 'r2'), token='2026-01-15T10:00:00+00:00'),
+            closure_row(q, pin('q1', 'r1'), token='2026-01-14T10:00:00+00:00'),
+        ], heads, revisions, accounts, snapshot_pins)
+        self.assertEqual(first_row_both_heads[0], {'q1', 'q2'})
+        self.assertEqual(len(first_row_both_heads[1]), 1)
+        self.assertEqual(first_row_both_heads[1][0].key_digests, ('q1', 'q2'))
+        self.assertEqual(first_row_both_heads[1][0].closing_time['token'],
+                         '2026-01-15T10:00:00+00:00')
+        moved_heads = {'q1': ('q', 'r1'), 'q2': ('q', 'r3')}
+        moved_q2 = _closed([
+            closure_row(q, pin('q1', 'r1'), token='2026-01-14T10:00:00+00:00'),
+            closure_row(q, pin('q1', 'r1'), pin('q2', 'r2'), token='2026-01-15T10:00:00+00:00'),
+        ], moved_heads, revisions, accounts, snapshot_pins)
+        self.assertEqual(moved_q2[0], {'q1'})
+        self.assertEqual(len(moved_q2[1]), 1)
+        self.assertEqual(moved_q2[1][0].key_digests, ('q1',))
+        self.assertEqual(moved_q2[1][0].closing_time['token'], '2026-01-14T10:00:00+00:00')
         different_times = _closed([
             closure_row(q, pin('q2', 'r2'), token='2026-01-16T10:00:00+00:00'),
             closure_row(q, pin('q1', 'r1'), token='2026-01-14T10:00:00+00:00'),

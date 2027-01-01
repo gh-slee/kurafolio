@@ -1,4 +1,4 @@
-"""Read accepted 0004 facts from a caller-owned, scoped read-only snapshot."""
+"""Read accepted facts and account closures from a caller-owned, scoped read-only snapshot."""
 from decimal import Decimal
 import json
 
@@ -43,7 +43,7 @@ def _closed(closures, heads, revisions, accounts, snapshot_pins):
         if account is None:
             raise ProjectionUnavailable('projection_reference_missing')
         closing_time = _decode(row['closing_time_bytes'])
-        active = False
+        active = []
         for pin in _decode(row['heads_bytes']):
             key_digest, revision_id = pin['key_digest'], pin['revision_id']
             head = heads.get(key_digest)
@@ -54,10 +54,12 @@ def _closed(closures, heads, revisions, accounts, snapshot_pins):
             if (key_digest, revision_id) not in snapshot_pins:
                 raise ProjectionUnavailable('projection_head_inconsistent')
             if revision_id == head[1]:
-                active = True
-                closed_keys.add(key_digest)
-                grouped_keys.setdefault(account_id, set()).add(key_digest)
-        if not active:
+                active.append(key_digest)
+        candidate = any(key_digest not in closed_keys for key_digest in active)
+        for key_digest in active:
+            closed_keys.add(key_digest)
+            grouped_keys.setdefault(account_id, set()).add(key_digest)
+        if not candidate:
             continue
         previous = chosen.get(account_id)
         if previous is None or row['closed_at'] > previous['closed_at']:

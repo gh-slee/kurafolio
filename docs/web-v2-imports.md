@@ -1273,11 +1273,15 @@ read returns no partial state.
 
 `AcceptedState.closed_accounts` lists each closed account with its decoded closing
 time and sorted head keys. `Calculation.closed_accounts` exposes the account ID,
-label, source closing-time token and head keys for each non-funding account.
-Funding accounts are not listed. Activity purchases and sales are unaffected by a
-closure. Price refresh may still fetch prices for a closed account because its
-listing query reads holdings heads directly; that adds requests without changing a
-total. Databases before `0007_account_closures` do not query the closure table.
+label, source closing-time token and head keys for each non-funding account. When
+closures overlap, the first closure in row order with an active pin to a head is
+the candidate for that head; the account then shows the candidate with the
+greatest `closed_at`, ties going to the first in row order. The account version,
+label and closing time all come from that closure. Funding accounts are not
+listed. Activity purchases and sales are unaffected by a closure. Price refresh
+may still fetch prices for a closed account because its listing query reads
+holdings heads directly; that adds requests without changing a total. Databases
+before `0007_account_closures` do not query the closure table.
 
 `calculate(state, inputs)` is pure. It reads no files or report artifacts and
 fetches, writes and logs no financial values. Securities, cash and crypto remain
