@@ -400,6 +400,8 @@ type Fake = {
   setFlows: Map<string, Flow>;
   historyPages: SetList[];
   historyRequests: number;
+  historyGate?: () => Promise<void>;
+  analysisRequests: { scope: string; currency: string }[];
   onGetHistory?: (page: SetList) => void;
   historyError?: { status: number; code: string };
   createError?: { status: number; code: string };
@@ -441,6 +443,7 @@ function newFake(overrides: Partial<Fake> = {}): Fake {
     setFlows: new Map(),
     historyPages: [{ items: [], next_cursor: null }],
     historyRequests: 0,
+    analysisRequests: [],
     nextFlow: {},
     nextSetNumber: 1,
     nextMemberNumber: 1,
@@ -699,8 +702,51 @@ async function mockV2(page: Page, fake: Fake) {
     if (mutating && request.headers()["x-csrf-token"] !== CSRF) {
       return errorResponse(route, 403, "csrf_rejected");
     }
+    if (method === "GET" && path === "/analysis/securities") {
+      const currency = url.searchParams.get("currency") ?? "CAD";
+      fake.analysisRequests.push({ scope: "securities", currency });
+      const none = {
+        status: "unavailable",
+        known_subtotal: null,
+        complete_total: null,
+        counted_count: 0,
+        position_count: 0,
+        reasons: ["no_positions"],
+      };
+      return route.fulfill({
+        json: {
+          scope: "securities",
+          contract_version: 1,
+          report_currency: currency === "USD" ? "USD" : "CAD",
+          calculation_id: "synthetic-empty",
+          fact_generation: { accepted: "0", mapping: "0" },
+          references: {
+            btc: {
+              status: "unavailable",
+              as_of: null,
+              price: null,
+              source: null,
+            },
+            fx: [],
+          },
+          valuation_time: BASE_TIME,
+          assumptions: [],
+          gaps: [],
+          rows: [],
+          observations: [],
+          lines: [
+            { asset_class: "securities", native_known: [], value: none },
+            { asset_class: "cash", native_known: [], value: none },
+          ],
+          value: none,
+          cost: none,
+          unrealized_gain: none,
+        },
+      });
+    }
     if (method === "GET" && path === "/import-sets") {
       fake.historyRequests += 1;
+      if (fake.historyGate) await fake.historyGate();
       if (fake.historyError)
         return errorResponse(
           route,
@@ -3241,7 +3287,7 @@ test.describe("APP-011J repair round 2", () => {
     expect(fake.setReads).toBeGreaterThan(readsBefore);
   });
 
-  test("AC-APP-011J-07: a saved set found after a failed uncertain read invalidates history (round 1 note)", async ({
+  test("AC-APP-011J-07: a saved set found after a failed uncertain read invalidates history and analysis (round 1 note)", async ({
     page,
   }) => {
     const fake = newFake();
@@ -3254,10 +3300,31 @@ test.describe("APP-011J repair round 2", () => {
         ],
       },
     });
-    await page.goto(`/app/import?set=${seeded.set.id}`);
+    fake.historyPages = [{ items: [seeded.set], next_cursor: null }];
+    await page.goto("/app/investments");
+    await expect
+      .poll(() => fake.analysisRequests.length, { timeout: 3000 })
+      .toBe(1);
+    const navigation = page.getByRole("navigation");
+    await navigation
+      .getByRole("link", { name: "Import Data", exact: true })
+      .click();
+    await expect(page).toHaveURL(/\/app\/import$/);
+    await page
+      .locator("#import-history tbody tr")
+      .first()
+      .getByRole("button", { name: "Continue" })
+      .click();
+    await expect(page).toHaveURL(new RegExp(`set=${seeded.set.id}`));
     const main = page.getByRole("main");
-    await page.getByRole("button", { name: "Continue" }).click();
-    await page.getByRole("button", { name: "Save import" }).click();
+    await expect(
+      main.getByRole("heading", { name: "Review this file" }),
+    ).toBeVisible();
+    await main
+      .locator(".v2-imports-actions")
+      .getByRole("button", { name: "Continue" })
+      .click();
+    await main.getByRole("button", { name: "Save import" }).click();
     await expect(main).toContainText(
       "We could not tell whether this was saved.",
     );
@@ -3271,5 +3338,446 @@ test.describe("APP-011J repair round 2", () => {
     await expect
       .poll(() => fake.historyRequests, { timeout: 3000 })
       .toBeGreaterThan(historyBefore);
+    const analysisBefore = fake.analysisRequests.length;
+    await navigation
+      .getByRole("link", { name: "Stock/Bond", exact: true })
+      .click();
+    await expect(page).toHaveURL(/\/app\/investments$/);
+    await expect
+      .poll(() => fake.analysisRequests.length, { timeout: 3000 })
+      .toBeGreaterThan(analysisBefore);
+  });
+});
+
+test.describe("APP-011J repair round 3", () => {
+  const rowsFor = (
+    label = "Example TFSA",
+    role: AccountRole = "investment",
+  ) => {
+    const account = accountEntity("1", label, role);
+    const asset = instrumentEntity("2", "XEQT");
+    return [
+      account,
+      asset,
+      factRow("records", "20", {
+        record: positionRecord("1", "2", "Example ETF", "10", {
+          amount: "250.00",
+          currency: "CAD",
+        }),
+      }),
+    ] as PreviewRow[];
+  };
+
+  const openConfirm = async (page: Page, setId: string) => {
+    await page.goto(`/app/import?set=${setId}`);
+    const main = page.getByRole("main");
+    await expect(
+      main.getByRole("heading", { name: "Review this file" }),
+    ).toBeVisible();
+    await main
+      .locator(".v2-imports-actions")
+      .getByRole("button", { name: "Continue" })
+      .click();
+    await expect(
+      main.getByRole("heading", { name: "Confirm this import" }),
+    ).toBeVisible();
+    return main;
+  };
+
+  const finalStates: {
+    state: SetState;
+    member: MemberResult["state"];
+  }[] = [
+    { state: "EXPIRED", member: "expired" },
+    { state: "CANCELLED", member: "cancelled" },
+    { state: "REJECTED", member: "rejected" },
+  ];
+  const confirmErrors = [
+    { status: 404, code: "not_found" },
+    { status: 429, code: "import_busy" },
+  ];
+
+  for (const { state, member } of finalStates) {
+    for (const failure of confirmErrors) {
+      test(`AC-APP-011J-07 and AC-APP-011J-09: ${state} with ${failure.status} clears uncertain and shows its reason (R1)`, async ({
+        page,
+      }) => {
+        const fake = newFake();
+        await mockV2(page, fake);
+        const seeded = seedReadyReview(fake, rowsFor(), {
+          flow: {
+            confirmFailures: [
+              { status: 503, code: "import_commit_uncertain" },
+              failure,
+            ],
+          },
+        });
+        const main = await openConfirm(page, seeded.set.id);
+        await main.getByRole("button", { name: "Save import" }).click();
+        await expect(main).toContainText(
+          "We could not tell whether this was saved.",
+        );
+        seeded.set.state = state;
+        seeded.set.revision = bump(seeded.set.revision);
+        if (seeded.set.members[0]) seeded.set.members[0].state = member;
+        const readsBefore = fake.setReads;
+        await main.getByRole("button", { name: "Check again" }).click();
+        await expect.poll(() => fake.confirms.length).toBe(2);
+        await expect(main).not.toContainText(
+          "We could not tell whether this was saved.",
+        );
+        expect(fake.setReads).toBeGreaterThan(readsBefore);
+        expect(fake.confirms[1].body).toEqual(fake.confirms[0].body);
+        if (state === "CANCELLED") {
+          await expect(main).toContainText("Import cancelled.");
+          await expect(
+            main.getByRole("heading", { name: "Choose a source and file" }),
+          ).toBeVisible();
+        } else {
+          await expect(main).toContainText(
+            state === "EXPIRED"
+              ? "This review has expired. Nothing from this file was saved. Files are not kept."
+              : "The server refused this file. Nothing from this file was saved. Files are not kept.",
+          );
+          await expect(
+            main.getByRole("button", { name: "Upload again" }),
+          ).toBeVisible();
+        }
+      });
+    }
+  }
+
+  test("AC-APP-011J-08: reopening the same import while its confirmation is pending sends no second request (R2)", async ({
+    page,
+  }) => {
+    const fake = newFake();
+    await mockV2(page, fake);
+    const seeded = seedReadyReview(fake, rowsFor());
+    fake.historyPages = [{ items: [seeded.set], next_cursor: null }];
+    const main = await openConfirm(page, seeded.set.id);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fake.confirmGate = () => gate;
+    await main.getByRole("button", { name: "Save import" }).click();
+    await expect.poll(() => fake.confirms.length).toBe(1);
+    try {
+      await page
+        .locator("#import-history tbody tr")
+        .first()
+        .getByRole("button", { name: "Continue" })
+        .click();
+      await expect(
+        main.getByRole("heading", { name: "Review this file" }),
+      ).toBeVisible();
+      await main
+        .locator(".v2-imports-actions")
+        .getByRole("button", { name: "Continue" })
+        .click();
+      await expect(
+        main.getByRole("heading", { name: "Confirm this import" }),
+      ).toBeVisible();
+      const save = main
+        .locator(".v2-imports-actions")
+        .getByRole("button")
+        .first();
+      await expect(save).toHaveText("Saving…");
+      await expect(save).toBeDisabled();
+      expect(fake.confirms).toHaveLength(1);
+    } finally {
+      fake.confirmGate = undefined;
+      release();
+    }
+    await expect(page).toHaveURL(/\/app\/investments$/);
+    expect(fake.confirms).toHaveLength(1);
+    expect(fake.savedCount).toBe(1);
+  });
+
+  test("AC-APP-011J-08: reopening an unsettled import keeps its uncertain state and request object (R2)", async ({
+    page,
+  }) => {
+    const fake = newFake();
+    await mockV2(page, fake);
+    const seeded = seedReadyReview(fake, rowsFor(), {
+      flow: {
+        confirmFailures: [{ status: 503, code: "import_commit_uncertain" }],
+      },
+    });
+    fake.historyPages = [{ items: [seeded.set], next_cursor: null }];
+    const main = await openConfirm(page, seeded.set.id);
+    await main.getByRole("button", { name: "Save import" }).click();
+    await expect(main).toContainText(
+      "We could not tell whether this was saved.",
+    );
+    await page
+      .getByRole("navigation")
+      .getByRole("link", { name: "Import Data", exact: true })
+      .click();
+    await page
+      .locator("#import-history tbody tr")
+      .first()
+      .getByRole("button", { name: "Continue" })
+      .click();
+    await expect(page).toHaveURL(new RegExp(`set=${seeded.set.id}`));
+    await expect(
+      main.getByRole("heading", { name: "Review this file" }),
+    ).toBeVisible();
+    await main
+      .locator(".v2-imports-actions")
+      .getByRole("button", { name: "Continue" })
+      .click();
+    await expect(
+      main.getByRole("heading", { name: "Confirm this import" }),
+    ).toBeVisible();
+    await expect(main).toContainText(
+      "We could not tell whether this was saved.",
+    );
+    await expect(main.getByRole("button", { name: "Save import" })).toHaveCount(
+      0,
+    );
+    await main.getByRole("button", { name: "Check again" }).click();
+    await expect(page).toHaveURL(/\/app\/investments$/);
+    expect(fake.confirms).toHaveLength(2);
+    expect(fake.confirms[1].body).toEqual(fake.confirms[0].body);
+  });
+
+  test("AC-APP-011J-07: a saved set applies before its history refresh finishes (R3)", async ({
+    page,
+  }) => {
+    const fake = newFake();
+    await mockV2(page, fake);
+    const seeded = seedReadyReview(fake, rowsFor(), {
+      flow: {
+        confirmFailures: [
+          { status: 503, code: "import_commit_uncertain" },
+          { status: 409, code: "source_unavailable", commit: true },
+        ],
+      },
+    });
+    const main = await openConfirm(page, seeded.set.id);
+    await main.getByRole("button", { name: "Save import" }).click();
+    await expect(main).toContainText(
+      "We could not tell whether this was saved.",
+    );
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fake.historyGate = () => gate;
+    const historyBefore = fake.historyRequests;
+    try {
+      await main.getByRole("button", { name: "Check again" }).click();
+      await expect
+        .poll(() => fake.historyRequests, { timeout: 3000 })
+        .toBeGreaterThan(historyBefore);
+      await expect(main).toContainText("This import was saved.", {
+        timeout: 1500,
+      });
+    } finally {
+      fake.historyGate = undefined;
+      release();
+    }
+  });
+
+  test("AC-APP-011J-07 and AC-APP-011J-08: browser Back advances the flow so import B's late no-change does not affect import A (E1)", async ({
+    page,
+  }) => {
+    const fake = newFake();
+    await mockV2(page, fake);
+    const a = seedReadyReview(fake, rowsFor("Example A"));
+    const b = seedReadyReview(fake, rowsFor("Example B"), {
+      flow: { confirmNoChange: true },
+    });
+    fake.historyPages = [{ items: [b.set], next_cursor: null }];
+    await page.goto(`/app/import?set=${a.set.id}`);
+    const main = page.getByRole("main");
+    await expect(main).toContainText("Example A");
+    await page
+      .getByRole("navigation")
+      .getByRole("link", { name: "Import Data", exact: true })
+      .click();
+    await page
+      .locator("#import-history tbody tr")
+      .first()
+      .getByRole("button", { name: "Continue" })
+      .click();
+    await expect(page).toHaveURL(new RegExp(`set=${b.set.id}`));
+    await expect(main).toContainText("Example B");
+    await main
+      .locator(".v2-imports-actions")
+      .getByRole("button", { name: "Continue" })
+      .click();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fake.confirmGate = () => gate;
+    await main.getByRole("button", { name: "Save import" }).click();
+    await expect.poll(() => fake.confirms.length).toBe(1);
+    try {
+      await page.goBack();
+      await expect(page).toHaveURL(new RegExp(`set=${a.set.id}`));
+      await expect(main).toContainText("Example A");
+    } finally {
+      fake.confirmGate = undefined;
+      release();
+    }
+    await expect.poll(() => fake.savedCount).toBe(1);
+    await page.waitForTimeout(200);
+    await expect(page).toHaveURL(new RegExp(`set=${a.set.id}`));
+    await expect(main).toContainText("Example A");
+    await expect(main).not.toContainText("Nothing changed");
+    await main
+      .locator(".v2-imports-actions")
+      .getByRole("button", { name: "Continue" })
+      .click();
+    await expect(
+      main.getByRole("heading", { name: "Confirm this import" }),
+    ).toBeVisible();
+    await expect(
+      main.getByRole("button", { name: "Save import" }),
+    ).toBeVisible();
+    await expect(main).not.toContainText("Nothing changed");
+  });
+
+  test("AC-APP-011J-07 and AC-APP-011J-08: browser Back advances the flow so import B's late stale error stays out of import A (E1)", async ({
+    page,
+  }) => {
+    const fake = newFake();
+    await mockV2(page, fake);
+    const a = seedReadyReview(fake, rowsFor("Example A"));
+    const b = seedReadyReview(fake, rowsFor("Example B"), {
+      flow: {
+        confirmFailures: [{ status: 409, code: "import_stale" }],
+      },
+    });
+    fake.historyPages = [{ items: [b.set], next_cursor: null }];
+    await page.goto(`/app/import?set=${a.set.id}`);
+    const main = page.getByRole("main");
+    await expect(main).toContainText("Example A");
+    await page
+      .getByRole("navigation")
+      .getByRole("link", { name: "Import Data", exact: true })
+      .click();
+    await page
+      .locator("#import-history tbody tr")
+      .first()
+      .getByRole("button", { name: "Continue" })
+      .click();
+    await expect(page).toHaveURL(new RegExp(`set=${b.set.id}`));
+    await expect(main).toContainText("Example B");
+    await main
+      .locator(".v2-imports-actions")
+      .getByRole("button", { name: "Continue" })
+      .click();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fake.confirmGate = () => gate;
+    await main.getByRole("button", { name: "Save import" }).click();
+    await expect.poll(() => fake.confirms.length).toBe(1);
+    try {
+      await page.goBack();
+      await expect(page).toHaveURL(new RegExp(`set=${a.set.id}`));
+      await expect(main).toContainText("Example A");
+    } finally {
+      fake.confirmGate = undefined;
+      release();
+    }
+    await page.waitForTimeout(250);
+    await expect(page).toHaveURL(new RegExp(`set=${a.set.id}`));
+    await expect(main).toContainText("Example A");
+    await expect(
+      main.getByRole("button", { name: "Upload again" }),
+    ).toHaveCount(0);
+    await expect(main).not.toContainText("This review is out of date");
+  });
+
+  test("AC-APP-011J-10: the Import Data link without a set clears the current review and shows step 1 (E2)", async ({
+    page,
+  }) => {
+    const fake = newFake();
+    await mockV2(page, fake);
+    const seeded = seedReadyReview(fake, rowsFor("Example A"));
+    await page.goto(`/app/import?set=${seeded.set.id}`);
+    const main = page.getByRole("main");
+    await expect(main).toContainText("Example A");
+    await page
+      .getByRole("navigation")
+      .getByRole("link", { name: "Import Data", exact: true })
+      .click();
+    await expect(page).toHaveURL(/\/app\/import$/);
+    await expect(
+      main.getByRole("heading", { name: "Choose a source and file" }),
+    ).toBeVisible();
+    await expect(
+      main.getByRole("heading", { name: "Review this file" }),
+    ).toHaveCount(0);
+    await expect(main).not.toContainText("Example A");
+  });
+
+  test("AC-APP-011J-07 and AC-APP-011J-08: a late success does not navigate after the import page unmounts but still invalidates analysis (E3)", async ({
+    page,
+  }) => {
+    const fake = newFake();
+    await mockV2(page, fake);
+    const seeded = seedReadyReview(fake, rowsFor("Example Crypto", "crypto"));
+    const main = await openConfirm(page, seeded.set.id);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fake.confirmGate = () => gate;
+    await main.getByRole("button", { name: "Save import" }).click();
+    await expect.poll(() => fake.confirms.length).toBe(1);
+    try {
+      await page
+        .getByRole("navigation")
+        .getByRole("link", { name: "Stock/Bond", exact: true })
+        .click();
+      await expect(page).toHaveURL(/\/app\/investments$/);
+      await expect
+        .poll(() => fake.analysisRequests.length, { timeout: 3000 })
+        .toBe(1);
+    } finally {
+      fake.confirmGate = undefined;
+      release();
+    }
+    await expect.poll(() => fake.savedCount).toBe(1);
+    const before = fake.analysisRequests.length;
+    await expect
+      .poll(() => fake.analysisRequests.length, { timeout: 3000 })
+      .toBeGreaterThan(before);
+    await page.waitForTimeout(200);
+    await expect(page).toHaveURL(/\/app\/investments$/);
+  });
+
+  test("AC-APP-011J-08: Saving does not wait for the history refresh after a successful confirmation (E4)", async ({
+    page,
+  }) => {
+    const fake = newFake();
+    await mockV2(page, fake);
+    const seeded = seedReadyReview(fake, rowsFor());
+    const main = await openConfirm(page, seeded.set.id);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fake.historyGate = () => gate;
+    const historyBefore = fake.historyRequests;
+    try {
+      await main.getByRole("button", { name: "Save import" }).click();
+      await expect.poll(() => fake.confirms.length).toBe(1);
+      await expect
+        .poll(() => fake.historyRequests, { timeout: 3000 })
+        .toBeGreaterThan(historyBefore);
+      await expect(page).toHaveURL(/\/app\/investments$/, { timeout: 1500 });
+    } finally {
+      fake.historyGate = undefined;
+      release();
+    }
+    expect(fake.savedCount).toBe(1);
   });
 });

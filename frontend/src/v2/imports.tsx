@@ -63,6 +63,18 @@ type Selection = {
   formatVersion: string;
 };
 type Receipt = { id: string; no_change: boolean };
+type ConfirmRequest = {
+  previewId: string;
+  digest: string;
+  body: ConfirmBody;
+};
+type ConfirmEntry = {
+  request: ConfirmRequest;
+  pending: boolean;
+  unsettled: boolean;
+  failure: Failure | null;
+};
+type FlowGuard = { flow: number; setId: string };
 
 const WAITING_STATES: ReadonlySet<SetState> = new Set([
   "RECEIVING",
@@ -199,25 +211,39 @@ export function ImportPage({ me }: { me: Me }) {
   const [uploadAgainReason, setUploadAgainReason] =
     useState<UploadReason | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
-  const confirmInFlight = useRef<number | null>(null);
   const [confirmUncertain, setConfirmUncertain] = useState(false);
   const [confirmFailure, setConfirmFailure] = useState<Failure | null>(null);
   const [noChangePath, setNoChangePath] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState<Message | null>(null);
   const [slow, setSlow] = useState(false);
   const flowRef = useRef(0);
+  const mountedRef = useRef(true);
   const skipReadRef = useRef<string | null>(null);
-  const confirmRequestRef = useRef<{
-    previewId: string;
-    digest: string;
-    body: ConfirmBody;
-  } | null>(null);
+  const confirmBySetRef = useRef<Map<string, ConfirmEntry>>(new Map());
   const attemptRef = useRef(0);
   const attemptSetRef = useRef<string | null>(null);
   const waitingStartRef = useRef<number | null>(null);
   const prevWaitingRef = useRef(false);
   const previousParamRef = useRef<string | null>(setParam);
   const fileInputId = useId();
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  function isCurrentFlow(flow: number, setId?: string) {
+    return (
+      flow === flowRef.current ||
+      (setId !== undefined && setRef.current?.id === setId)
+    );
+  }
+
+  function isCurrentImport(flow: number, setId: string) {
+    return mountedRef.current && isCurrentFlow(flow, setId);
+  }
 
   function updateSetParam(id: string | null) {
     setSearchParams(
@@ -233,7 +259,6 @@ export function ImportPage({ me }: { me: Me }) {
 
   function resetTransient() {
     pendingCreate.current = null;
-    confirmRequestRef.current = null;
     setCreating(false);
     setCreateFailure(null);
     setFileError(null);
@@ -247,7 +272,6 @@ export function ImportPage({ me }: { me: Me }) {
     setAccepted(null);
     setUploadAgainReason(null);
     setConfirmBusy(false);
-    confirmInFlight.current = null;
     setConfirmUncertain(false);
     setConfirmFailure(null);
     setNoChangePath(null);
@@ -309,23 +333,40 @@ export function ImportPage({ me }: { me: Me }) {
     updateSetParam(null);
   }
 
-  async function readSetNow(guardFlow?: number): Promise<SetResult | null> {
-    const guarded = guardFlow !== undefined;
-    const flow = guardFlow ?? flowRef.current;
-    if (guarded && flow !== flowRef.current) return null;
-    const id = setParam ?? setRef.current?.id;
+  function showFinalOutcome(result: SetResult) {
+    setConfirming(false);
+    setAccepted(null);
+    setConfirmBusy(false);
+    setConfirmUncertain(false);
+    setConfirmFailure(null);
+    setNoChangePath(null);
+    setUploadAgainReason(null);
+    setNotice(
+      result.state === "CANCELLED" ? "app011j.history.cancelled" : null,
+    );
+    if (result.state === "REJECTED") setUploadAgainReason("rejected");
+    else if (result.state === "EXPIRED" || isExpired(result, Date.now()))
+      setUploadAgainReason("expired");
+  }
+
+  async function readSetNow(guard?: FlowGuard): Promise<SetResult | null> {
+    if (guard && !isCurrentImport(guard.flow, guard.setId)) return null;
+    const id = guard?.setId ?? setParam ?? setRef.current?.id;
     if (!id) return null;
     setSetProblem(null);
     if (!setRef.current) setSetLoading(true);
     try {
       const result = await read<SetResult>(`/import-sets/${id}`);
-      if (result.state === "COMMITTED") await invalidateConfirmQueries();
-      if (guarded && flow !== flowRef.current) return result;
+      if (guard && !isCurrentImport(guard.flow, guard.setId)) {
+        if (result.state === "COMMITTED") void invalidateConfirmQueries();
+        return result;
+      }
       applySet(result);
       setSetLoading(false);
+      if (result.state === "COMMITTED") void invalidateConfirmQueries();
       return result;
     } catch (error) {
-      if (guarded && flow !== flowRef.current) return null;
+      if (guard && !isCurrentImport(guard.flow, guard.setId)) return null;
       setSetLoading(false);
       if (
         error instanceof V2Error &&
@@ -344,7 +385,11 @@ export function ImportPage({ me }: { me: Me }) {
   useEffect(() => {
     if (previousParamRef.current === setParam) return;
     previousParamRef.current = setParam;
-    confirmRequestRef.current = null;
+    flowRef.current++;
+    if (setParam === null) {
+      applySet(null);
+      setSetLoading(false);
+    }
     setConfirming(false);
     setAccepted(null);
     setUploadAgainReason(null);
@@ -571,7 +616,7 @@ export function ImportPage({ me }: { me: Me }) {
         `/import-sets/${targetSet.id}/members/${member.id}/raw`,
         uploadFile,
       );
-      if (flow !== flowRef.current) return;
+      if (!isCurrentFlow(flow, targetSet.id)) return;
       setUploading(false);
       applySet(result);
       setSetProblem(null);
@@ -579,7 +624,7 @@ export function ImportPage({ me }: { me: Me }) {
       setUploadProblem(null);
       setUploadProblemKind(null);
     } catch (error) {
-      if (flow !== flowRef.current) return;
+      if (!isCurrentFlow(flow, targetSet.id)) return;
       if (error instanceof DOMException && error.name === "AbortError") {
         setUploading(false);
         return;
@@ -591,7 +636,7 @@ export function ImportPage({ me }: { me: Me }) {
       lastUploadProblem.current = message;
       try {
         const latest = await read<SetResult>(`/import-sets/${targetSet.id}`);
-        if (flow !== flowRef.current) return;
+        if (!isCurrentFlow(flow, targetSet.id)) return;
         setUploading(false);
         applySet(latest);
         setSetProblem(null);
@@ -611,7 +656,7 @@ export function ImportPage({ me }: { me: Me }) {
           setUploadProblemKind(null);
         }
       } catch (readError) {
-        if (flow !== flowRef.current) return;
+        if (!isCurrentFlow(flow, targetSet.id)) return;
         setUploading(false);
         if (
           readError instanceof V2Error &&
@@ -737,53 +782,74 @@ export function ImportPage({ me }: { me: Me }) {
   }
 
   async function sendConfirm() {
-    const flow = flowRef.current;
-    if (!accepted || confirmBusy || confirmInFlight.current === flow) return;
+    const currentSet = setRef.current;
+    if (!accepted || confirmBusy || !currentSet) return;
+    const setId = currentSet.id;
+    let entry = confirmBySetRef.current.get(setId);
+    if (entry?.pending) return;
     const digest = accepted.page.preview_digest;
     if (!digest) return;
-    const wasUncertain = confirmUncertain;
-    confirmInFlight.current = flow;
-    if (
-      !confirmRequestRef.current ||
-      confirmRequestRef.current.previewId !== accepted.page.id ||
-      confirmRequestRef.current.digest !== digest
-    ) {
-      confirmRequestRef.current = {
-        previewId: accepted.page.id,
-        digest,
-        body: { operation_id: requestId(), preview_digest: digest },
+    const flow = flowRef.current;
+    const wasUncertain = confirmUncertain || entry?.unsettled === true;
+    if (!entry) {
+      entry = {
+        request: {
+          previewId: accepted.page.id,
+          digest,
+          body: { operation_id: requestId(), preview_digest: digest },
+        },
+        pending: false,
+        unsettled: false,
+        failure: null,
       };
+      confirmBySetRef.current.set(setId, entry);
     }
-    const request = confirmRequestRef.current.body;
+    const active = entry;
+    active.pending = true;
+    active.failure = null;
     setConfirmBusy(true);
     setConfirmFailure(null);
     try {
       const receipt = await mutate<Receipt>(
-        `/import-previews/${accepted.page.id}/confirm`,
-        request,
+        `/import-previews/${active.request.previewId}/confirm`,
+        active.request.body,
         "POST",
       );
-      await invalidateConfirmQueries();
-      if (flow !== flowRef.current) {
-        if (confirmInFlight.current === flow) confirmInFlight.current = null;
-        return;
-      }
-      confirmRequestRef.current = null;
-      if (confirmInFlight.current === flow) confirmInFlight.current = null;
-      const path = destination(accepted.roles);
+      active.pending = false;
+      active.unsettled = false;
+      confirmBySetRef.current.delete(setId);
+      void invalidateConfirmQueries();
+      if (!isCurrentImport(flow, setId)) return;
+      setConfirmBusy(false);
+      setConfirmUncertain(false);
+      setConfirmFailure(null);
+      setUploadAgainReason(null);
+      setNoChangePath(null);
       if (receipt.no_change) {
-        setConfirmBusy(false);
-        setConfirmUncertain(false);
-        setNoChangePath(path);
+        setNoChangePath(destination(accepted.roles));
       } else {
-        setConfirmBusy(false);
-        setConfirmUncertain(false);
-        navigate(path);
+        navigate(destination(accepted.roles));
       }
     } catch (error) {
-      if (confirmInFlight.current === flow) confirmInFlight.current = null;
-      if (flow !== flowRef.current) return;
-      if (error instanceof DOMException && error.name === "AbortError") return;
+      active.pending = false;
+      const current = isCurrentImport(flow, setId);
+      if (error instanceof DOMException && error.name === "AbortError") {
+        active.unsettled = true;
+        if (current) setConfirmBusy(false);
+        return;
+      }
+      if (!current) {
+        if (
+          retryable(error) ||
+          (error instanceof V2Error && error.code === "import_commit_uncertain")
+        ) {
+          active.unsettled = true;
+          active.failure = null;
+        } else {
+          confirmBySetRef.current.delete(setId);
+        }
+        return;
+      }
       setConfirmBusy(false);
       if (
         error instanceof V2Error &&
@@ -791,23 +857,32 @@ export function ImportPage({ me }: { me: Me }) {
           error.code === "import_expired" ||
           error.code === "import_operation_conflict")
       ) {
-        const latest = await readSetNow(flow);
-        if (flow !== flowRef.current) return;
+        const latest = await readSetNow({ flow, setId });
+        if (!isCurrentImport(flow, setId)) return;
         if (!latest) {
           if (setRef.current) {
+            active.unsettled = wasUncertain;
+            active.failure = wasUncertain
+              ? active.failure
+              : importFailure(error.code, "confirm");
             if (wasUncertain) setConfirmUncertain(true);
             else setConfirmFailure(importFailure(error.code, "confirm"));
           }
           return;
         }
         if (latest.state === "COMMITTED") {
-          confirmRequestRef.current = null;
+          confirmBySetRef.current.delete(setId);
           setConfirmUncertain(false);
           setConfirmFailure(null);
           setUploadAgainReason(null);
           return;
         }
-        confirmRequestRef.current = null;
+        if (isFinal(latest.state)) {
+          confirmBySetRef.current.delete(setId);
+          showFinalOutcome(latest);
+          return;
+        }
+        confirmBySetRef.current.delete(setId);
         setConfirmUncertain(false);
         if (error.code === "import_stale") {
           setConfirmFailure(null);
@@ -825,34 +900,43 @@ export function ImportPage({ me }: { me: Me }) {
         retryable(error) ||
         (error instanceof V2Error && error.code === "import_commit_uncertain")
       ) {
+        active.unsettled = true;
+        active.failure = null;
         setConfirmUncertain(true);
         return;
       }
       if (wasUncertain) {
-        const latest = await readSetNow(flow);
-        if (flow !== flowRef.current) return;
+        const latest = await readSetNow({ flow, setId });
+        if (!isCurrentImport(flow, setId)) return;
         if (latest?.state === "COMMITTED") {
-          confirmRequestRef.current = null;
+          confirmBySetRef.current.delete(setId);
           setConfirmUncertain(false);
           setConfirmFailure(null);
           setUploadAgainReason(null);
           return;
         }
-        setConfirmUncertain(true);
-        setConfirmFailure(
+        if (latest && isFinal(latest.state)) {
+          confirmBySetRef.current.delete(setId);
+          showFinalOutcome(latest);
+          return;
+        }
+        const failure: Failure =
           error instanceof V2Error
             ? importFailure(error.code, "confirm")
-            : { message: "app011j.error.uncertain", action: "retry" },
-        );
+            : { message: "app011j.error.uncertain", action: "retry" };
+        active.unsettled = true;
+        active.failure = failure;
+        setConfirmUncertain(true);
+        setConfirmFailure(failure);
         return;
       }
-      if (error instanceof V2Error)
-        setConfirmFailure(importFailure(error.code, "confirm"));
-      else
-        setConfirmFailure({
-          message: "app011j.error.uncertain",
-          action: "retry",
-        });
+      const failure: Failure =
+        error instanceof V2Error
+          ? importFailure(error.code, "confirm")
+          : { message: "app011j.error.uncertain", action: "retry" };
+      active.unsettled = false;
+      active.failure = failure;
+      setConfirmFailure(failure);
     }
   }
 
@@ -1131,9 +1215,13 @@ export function ImportPage({ me }: { me: Me }) {
           onRefreshSet={readSetNow}
           onUploadAgain={(reason) => setUploadAgainReason(reason)}
           onContinue={(value) => {
+            const entry = set ? confirmBySetRef.current.get(set.id) : undefined;
             setAccepted(value);
-            setConfirmFailure(null);
-            setConfirmUncertain(false);
+            setConfirmFailure(entry?.unsettled ? entry.failure : null);
+            setConfirmUncertain(entry?.unsettled ?? false);
+            setConfirmBusy(entry?.pending ?? false);
+            setNoChangePath(null);
+            setUploadAgainReason(null);
             setConfirming(true);
           }}
           onLeave={cancelAndReturn}
