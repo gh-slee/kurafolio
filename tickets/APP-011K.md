@@ -2,7 +2,7 @@
 id: APP-011K
 title: Keep late answers on the V2 Import Data page with the import they belong to
 priority: P2
-status: backlog
+status: ready
 type: bug
 parent: APP-011
 depends_on: [APP-011J]
@@ -11,12 +11,12 @@ risk: low
 size: M
 agent_tier: standard
 gate: owner
-gate_approval:
+gate_approval: "owner 2026-12-31, \"go rec\", covering the Goal, Requirements and Acceptance criteria at the hash in spec_approved, with Decisions needed 1 (a) and 2 (a), the proposed fields and the build order, in the orchestrator session"
 review: independent
 branch:
 pr:
 spec:
-spec_approved:
+spec_approved: sha256:900fe48af529293c21117a219b33f92bc5cdf4210e34c4c89b8cf4b58168ed52
 updated: 2026-12-31
 ---
 
@@ -100,7 +100,7 @@ All data is synthetic. "A" and "B" are two unfinished imports of the same user.
 
 ## Plan
 
-- [ ] Owner answers Decisions needed and gives Gate A.
+- [x] Owner answers Decisions needed and gives Gate A.
 - [ ] APP-011J merges.
 - [ ] A planner rechecks the findings against the merged page and writes the Build plan.
 - [ ] Browser tests for each criterion, run first on the unchanged page to record which ones fail.
@@ -108,15 +108,17 @@ All data is synthetic. "A" and "B" are two unfinished imports of the same user.
 
 ## Decisions needed
 
-The gated text above is written for option (a) of items 1 and 2.
+None open. On 2026-12-31 the owner answered "go rec": option (a) for items 1 and 2, and Gate A for item 3. The gated text above is written for these answers. The questions are kept as the record.
 
 1. **Must a kept confirmation survive a reload?**
    - (a) Recommended: no, keep it in memory for the open tab. After a reload the page reads the import from the server, as it does today. If the import was saved, the page says so; otherwise a new save is a new request, and the server should still save the import once.
    - (b) Yes, keep the request ID and the review digest in session storage. This covers reloads, but adds browser storage that must be cleared at sign-out.
+   - **Resolved (owner, 2026-12-31):** (a), memory only.
 2. **What happens to an import that was created after the user left step 1?**
    - (a) Recommended: keep it in history, where the user can cancel it. It counts towards the limit of unfinished imports until it is cancelled or expires after 24 hours.
    - (b) Cancel it automatically. History stays cleaner, but the page then sends a cancellation the user did not ask for, and that request can fail as well.
-3. **Gate A** on the Goal, Requirements and Acceptance criteria, with these proposed fields:
+   - **Resolved (owner, 2026-12-31):** (a), keep it in history.
+3. **Gate A** on the Goal, Requirements and Acceptance criteria, with these proposed fields. **Resolved (owner, 2026-12-31):** approved at the hash in `spec_approved`, with these fields and this order:
    - `priority: P2`. All six findings are low and need an unusual order of steps. P2 matches APP-112, a similar finding.
    - `risk: low`. Only the frontend changes, and nothing is saved without a confirmation. The server, not this page, prevents a second save.
    - `agent_tier: standard`. The fixes depend on the order of requests and answers, so the plan needs exact cases.
@@ -125,16 +127,17 @@ The gated text above is written for option (a) of items 1 and 2.
 
 ## Handoff
 
-- State: filed as `backlog`. No Gate A, no Build plan, no code.
-- Next step: the owner answers Decisions needed. After Gate A and the merge of APP-011J, a planner writes the Build plan from `main`.
+- State: `ready`, Gate A given on 2026-12-31. No Build plan and no code, so it cannot be built yet.
+- Next step: after APP-011J merges, a planner writes the Build plan from `main`.
 - Verify: `python3 scripts/tickets.py check` and `python3 scripts/tickets.py spec APP-011K`.
 - Gotchas:
   - Clearing every notice when the address changes would also remove "This import is no longer available." (328-334), which AC-09 keeps.
   - After a create request the page already holds the new import before the address changes (`skipReadRef`). A change for AC-06 must not read it twice or lose the chosen file.
   - History calls `onSetUpdated` for the loaded import (1446). It needs the same check as the other late answers.
   - "Import cancelled." comes from two places: the page (344) and the history section's own notice after a cancel there. AC-09 covers both.
-- Open questions: Decisions needed 1 to 3.
+- Open questions: none.
 
 ## Log
 
 - 2026-12-31 opencode/opus-5.6: filed on branch `plan/app-011k-import-page-followups` from `main` at `fa3b988`, after the owner agreed in the orchestrator session to file the low findings of the APP-011J review as a follow-up. Checked L1 to L6 against the code at `654caa29` by reading; nothing was run. The owner has not given Gate A.
+- 2026-12-31 opencode/opus-5.6: recorded Gate A, given in the orchestrator session. The orchestrator asked for decisions 1 and 2, each with (a) recommended, and for Gate A on `sha256:900fe48af529293c21117a219b33f92bc5cdf4210e34c4c89b8cf4b58168ed52` with the proposed fields, the build order and permission to open a pull request. It said that following every recommendation means "1a 2a, approved, open the PR". The owner's whole reply: "go rec". The orchestrator reads it as 1 (a), 2 (a), Gate A on that exact hash, and approval to open the pull request. The gated text did not change. Status `backlog` to `ready`; still no Build plan.
